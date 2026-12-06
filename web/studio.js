@@ -78,7 +78,7 @@ function offerReplacement(data,failed) {
   button.onclick=()=>{
     const key=data.id+"replace";
     if(controls.has(key)) return;
-    $("replacement-quote").textContent="Up to $"+(failed.ceiling/100).toFixed(2)+" for one replacement. Earlier provider charges still count. All other saved outputs are kept.";
+    $("replacement-quote").textContent="Up to $"+(failed.ceiling/100).toFixed(2)+" to replace "+failed.name+". Earlier provider charges still count. All other saved outputs are kept.";
     $("replace-confirm").onclick=async()=>{
       if(controls.has(key)) return;
       controls.add(key);$("replace-confirm").disabled=true;
@@ -135,7 +135,7 @@ function render(data) {
   if (data.state==="hold"&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
     buttons.append(action("Resume saved run",data.id,"resume"));
   if(data.state==="hold"&&!data.steps.some(x=>["uncertain","dispatching","accepted"].includes(x.state))) {
-    const failed=data.steps.find(x=>x.state==="rejected"&&x.ceiling>0);
+    const failed=data.replacement;
     if(failed) buttons.append(offerReplacement(data,failed));
   }
   if(buttons.childElementCount) bottom.append(buttons);

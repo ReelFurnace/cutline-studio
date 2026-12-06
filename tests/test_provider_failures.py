@@ -1,14 +1,16 @@
+import base64
 import io
 import json
 from http.client import IncompleteRead
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import wave
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 from cutline import media, providers
-from cutline.db import Conflict, Store
+from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, Store
 from cutline.engine import Engine
 
 
@@ -44,6 +46,43 @@ class ProviderContracts(unittest.TestCase):
                 providers.Live().script(p,"test brief")
             self.assertFalse(p.exists())
 
+    def test_gemini_default_unary_wav_and_raw_pcm_normalize_to_same_speech(self):
+        pcm=bytes((2,0,3,0))*24_000
+        with TemporaryDirectory() as d:
+            source=Path(d)/"fixture.wav"
+            media.wav_pcm(source,pcm)
+            for mime,payload in (("audio/wav",source.read_bytes()),("audio/l16;codec=pcm;rate=24000",pcm)):
+                with self.subTest(mime=mime):
+                    response={"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{
+                        "mimeType":mime,"data":base64.b64encode(payload).decode(),
+                    }}]}}]}
+                    p=Path(d)/"normalized.wav"
+                    with patch("cutline.providers.json_body",return_value=response):
+                        providers.Live().narrate(p,"Fixture narration","Aoede")
+                    with wave.open(str(p),"rb") as output:
+                        self.assertEqual((output.getframerate(),output.getnchannels(),output.getsampwidth()),(24000,1,2))
+                        self.assertEqual(output.readframes(output.getnframes()),pcm)
+
+    def test_malformed_or_mislabeled_audio_never_emits_a_saved_artifact(self):
+        with TemporaryDirectory() as d:
+            d=Path(d)
+            source=d/"fixture.wav"
+            media.wav_pcm(source,b"\0"*48000)
+            wave_bytes=source.read_bytes()
+            for mime,payload in (
+                ("audio/wav",wave_bytes[:-2]),("audio/l16;rate=16000",b"\0"*48000),
+                ("audio/l16;rate=24000",wave_bytes),("audio/mp3",b"\0"*48000),
+                ("audio/wav",b"\0"*48000),
+            ):
+                with self.subTest(mime=mime):
+                    response={"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{
+                        "mimeType":mime,"data":base64.b64encode(payload).decode(),
+                    }}]}}]}
+                    target=d/"out.wav"
+                    with patch("cutline.providers.json_body",return_value=response), self.assertRaises(providers.InvalidOutput):
+                        providers.Live().narrate(target,"Fixture narration","Aoede")
+                    self.assertFalse(target.exists())
+
     def test_gemini_definite_response_retains_exposure_and_cannot_auto_retry(self):
         for error in (providers.DefiniteRejection("HTTP 429: provider quota or rate limit was reached."),
                       providers.InvalidOutput("Gemini did not complete generation (MAX_TOKENS).")):
@@ -67,6 +106,40 @@ class ProviderContracts(unittest.TestCase):
                     store.resume(rid)
                 with self.assertRaises(Conflict):
                     store.replace_rejected(rid,10)
+
+    def test_one_explicit_narration_replacement_preserves_saved_script_and_both_exposures(self):
+        with TemporaryDirectory() as d:
+            store=Store(d)
+            rid=store.create("Why snow is quiet","Aoede","live",400)
+            work=store.root/rid
+            work.mkdir()
+            def start():
+                with store.tx() as cx:
+                    cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
+            start()
+            engine=Engine(store)
+            engine.stage({"id":rid},work,"script",0,"script.json",
+                lambda dest:dest.write_text(json.dumps(media.FIXTURE)),provider="gemini",ceiling=10)
+            def bad(_):
+                raise providers.InvalidOutput(NARRATION_FORMAT_FAILURE)
+            with self.assertRaises(providers.InvalidOutput):
+                engine.stage({"id":rid},work,"narration 1",1,"voice-1.wav",bad,provider="gemini",ceiling=10)
+            store.hold(rid,NARRATION_FORMAT_FAILURE)
+            self.assertEqual(store.view(rid)["replacement"],{"name":"narration 1","ceiling":10})
+            with self.assertRaises(Conflict):
+                store.resume(rid)
+            store.replace_rejected(rid,10)
+            self.assertEqual(store.view(rid)["exposure"],20)
+            start()
+            engine.stage({"id":rid},work,"script",0,"script.json",lambda _:self.fail("Saved script repurchased"),
+                         provider="gemini",ceiling=10)
+            with self.assertRaises(providers.InvalidOutput):
+                engine.stage({"id":rid},work,"narration 1",1,"voice-1.wav",bad,provider="gemini",ceiling=10)
+            store.hold(rid,NARRATION_FORMAT_FAILURE)
+            self.assertEqual(store.view(rid)["exposure"],30)
+            self.assertNotIn("replacement",store.view(rid))
+            with self.assertRaises(Conflict):
+                store.replace_rejected(rid,10)
 
 
 if __name__=="__main__":

@@ -51,7 +51,9 @@ FFmpeg export → Checks → Owner review`
   again. Unknown submissions are held for reconciliation rather than buying
   another clip. Provider rejection and an unusable response are reported separately;
   neither proves the provider did not bill. When the provider confirms a terminal failed shot, the owner
-  can authorize a replacement while retaining the original charge estimate.
+  can authorize a replacement while retaining the original charge estimate. A
+  confirmed unusable narration can also be replaced once without regenerating
+  the saved script or any completed beats.
 - Authorized estimated exposure is enforced transactionally. It is not the
   provider invoice. Ceiling assumptions: $0.10 for Gemini script and each
   Gemini TTS call, and $0.08 per requested second of Grok Imagine Video 1.5 at

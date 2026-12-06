@@ -1,12 +1,15 @@
 import base64
 import json
+import io
 import os
 import re
+import wave
 from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
+from .db import NARRATION_FORMAT_FAILURE
 from .media import MediaError, read_plan, wav_pcm
 
 TEXT_CEILING = 10
@@ -84,6 +87,35 @@ def json_body(*args,**kw):
         raise ProviderError("The provider returned an invalid response.") from None
 
 
+def normalize_tts(path, part):
+    """Write one canonical WAV from Gemini's unary WAV or documented raw PCM."""
+    mime=part["mimeType"].lower().replace(" ","")
+    kind,*parameters=mime.split(";")
+    metadata=dict(pair.split("=",1) for pair in parameters if "=" in pair)
+    if metadata.get("rate","24000")!="24000" or metadata.get("channels","1")!="1":
+        raise ValueError("Unexpected audio rate or channel count.")
+    payload=base64.b64decode(part["data"],validate=True)
+    if kind in ("audio/wav","audio/wave","audio/x-wav"):
+        if (len(payload)<44 or payload[:4]!=b"RIFF" or payload[8:12]!=b"WAVE"
+                or int.from_bytes(payload[4:8],"little")+8!=len(payload)):
+            raise ValueError("Invalid WAV container.")
+        with wave.open(io.BytesIO(payload),"rb") as source:
+            if (source.getframerate(),source.getnchannels(),source.getsampwidth(),source.getcomptype())!=(24000,1,2,"NONE"):
+                raise ValueError("Unexpected WAV audio layout.")
+            frames=source.getnframes()
+            if not 24_000<=frames<=72*24_000:
+                raise ValueError("Unexpected WAV duration.")
+            payload=source.readframes(frames)
+            if len(payload)!=frames*2:
+                raise ValueError("Incomplete WAV audio.")
+    elif kind in ("audio/l16","audio/pcm"):
+        if payload.startswith(b"RIFF") or metadata.get("codec","pcm")!="pcm":
+            raise ValueError("Raw PCM was mislabeled.")
+    else:
+        raise ValueError("Unsupported narration media type.")
+    wav_pcm(path,payload)
+
+
 class Live:
     def __init__(self):
         self.google = os.getenv("CUTLINE_GEMINI_KEY")
@@ -132,12 +164,9 @@ class Live:
             {"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":voice}}}})
         try:
             part = next(p["inlineData"] for p in parts if "inlineData" in p)
-            mime = part["mimeType"].lower().replace(" ","")
-            if not mime.startswith(("audio/l16;","audio/pcm;")) or "rate=24000" not in mime:
-                raise ValueError
-            wav_pcm(path,base64.b64decode(part["data"],validate=True))
-        except (StopIteration,KeyError,TypeError,ValueError,AttributeError,MediaError):
-            raise InvalidOutput("Gemini responded, but the narration audio was invalid or unsupported.") from None
+            normalize_tts(path,part)
+        except (StopIteration,KeyError,TypeError,ValueError,AttributeError,MediaError,wave.Error,EOFError):
+            raise InvalidOutput(NARRATION_FORMAT_FAILURE) from None
 
     def submit(self,shot):
         response = json_body(f"{XAI}/generations",

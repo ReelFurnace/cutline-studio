@@ -11,6 +11,7 @@ VOICES = ("Kore", "Aoede", "Puck", "Charon", "Fenrir", "Leda", "Orus", "Zephyr")
 MIN_CAP = 400
 DAILY_CAP = 2000
 MONTHLY_CAP = 18000
+NARRATION_FORMAT_FAILURE = "Gemini responded, but the narration audio was invalid or unsupported."
 
 
 class Conflict(Exception):
@@ -81,6 +82,9 @@ class Store:
             data.pop("manifest")
             data["steps"] = [dict(x) for x in cx.execute(
                 "SELECT name,state,ceiling,reason FROM steps WHERE run_id=? ORDER BY ordinal", (rid,))]
+            candidate=self.rejected_for_replacement(cx,rid)
+            if data["state"]=="hold" and candidate is not None:
+                data["replacement"]={"name":candidate["name"],"ceiling":candidate["ceiling"]}
             data["events"] = [dict(x) for x in cx.execute(
                 "SELECT stage,message,created FROM events WHERE run_id=? ORDER BY id DESC LIMIT 25", (rid,))]
             data["exposure"] = cx.execute(
@@ -128,28 +132,40 @@ class Store:
             if total + estimate > limit:
                 raise Conflict(f"Not authorized: this step exceeds the {label} spending limit.")
 
+    @staticmethod
+    def rejected_for_replacement(cx, rid):
+        return cx.execute("SELECT s.name,s.request_id,s.provider,s.reason,b.ceiling,b.created FROM steps s "
+                          "JOIN budget_records b ON b.run_id=s.run_id AND b.step=s.name "
+                          "WHERE s.run_id=? AND s.state='rejected' AND b.disposition='exposure' AND "
+                          "((s.provider='xai' AND s.request_id IS NOT NULL) OR "
+                          "(s.provider='gemini' AND s.name IN ('narration 1','narration 2','narration 3','narration 4') "
+                          "AND s.reason=? AND s.artifact IS NULL AND NOT EXISTS (SELECT 1 FROM replaced_narration_attempts a "
+                          "WHERE a.run_id=s.run_id AND a.step=s.name))) ORDER BY s.ordinal LIMIT 1",
+                          (rid,NARRATION_FORMAT_FAILURE)).fetchone()
+
     def replace_rejected(self,rid,ceiling):
         if type(ceiling) is not int:
             raise ValueError("Confirm the quoted replacement amount.")
         with self.tx() as cx:
             run = cx.execute("SELECT state,cap,manifest FROM runs WHERE id=?", (rid,)).fetchone()
             if not run or run["state"]!="hold":
-                raise Conflict("Only a held run can replace a failed shot.")
+                raise Conflict("Only a held run can replace a failed step.")
             if cx.execute("SELECT 1 FROM steps WHERE run_id=? AND state IN ('uncertain','dispatching','accepted')",
                           (rid,)).fetchone():
                 raise Conflict("Reconcile the outstanding provider request before buying a replacement.")
-            old = cx.execute("SELECT s.name,s.request_id,b.ceiling,b.created FROM steps s "
-                             "JOIN budget_records b ON b.run_id=s.run_id AND b.step=s.name "
-                             "WHERE s.run_id=? AND s.state='rejected' AND s.provider='xai' "
-                             "AND b.disposition='exposure' ORDER BY s.ordinal LIMIT 1", (rid,)).fetchone()
-            if not old or not old["request_id"] or old["ceiling"]!=ceiling:
-                raise Conflict("There is no terminal shot matching this replacement quote.")
+            old = self.rejected_for_replacement(cx,rid)
+            if not old or old["ceiling"]!=ceiling:
+                raise Conflict("There is no failed step matching this replacement quote.")
             completed = {x[0] for x in cx.execute("SELECT name FROM steps WHERE run_id=? AND state='done'",(rid,))}
             remaining = sum(s["ceiling"] for s in json.loads(run["manifest"] or "[]")
                             if f"shot {s['beat']}" not in completed)
             self.check_budget(cx,rid,run["cap"],max(ceiling,remaining))
-            cx.execute("INSERT INTO replaced_attempts(run_id,step,request_id,ceiling,created) VALUES (?,?,?,?,?)",
-                       (rid,*old))
+            if old["provider"]=="xai":
+                cx.execute("INSERT INTO replaced_attempts(run_id,step,request_id,ceiling,created) VALUES (?,?,?,?,?)",
+                           (rid,old["name"],old["request_id"],old["ceiling"],old["created"]))
+            else:
+                cx.execute("INSERT INTO replaced_narration_attempts(run_id,step,reason,ceiling,created) VALUES (?,?,?,?,?)",
+                           (rid,old["name"],old["reason"],old["ceiling"],old["created"]))
             cx.execute("DELETE FROM budget_records WHERE run_id=? AND step=?", (rid,old["name"]))
             cx.execute("UPDATE steps SET state='ready',request_id=NULL,reason=NULL WHERE run_id=? AND name=?",
                        (rid,old["name"]))
