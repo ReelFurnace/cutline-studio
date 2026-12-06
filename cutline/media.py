@@ -88,19 +88,44 @@ def read_plan(path):
     return data
 
 
-def edit_manifest(beats, directory):
+def wave_frames(path):
+    try:
+        with wave.open(str(path),"rb") as audio:
+            if (audio.getframerate(),audio.getsampwidth(),audio.getnchannels())!=(24000,2,1):
+                raise MediaError("Narration has an unexpected audio format.")
+            return math.ceil(audio.getnframes()/800)
+    except (OSError,EOFError,wave.Error):
+        raise MediaError("A saved narration artifact is missing or unreadable.") from None
+
+
+def edit_manifest(beats, directory, *, flexible=False):
+    source = [wave_frames(directory / f"voice-{i}.wav") for i in range(1,len(beats)+1)]
+    if any(not 2*FPS<=frames<=14*FPS for frames in source):
+        raise MediaError("A narration beat is outside the supported timing window. No video was purchased.")
+    total = sum(source)/FPS
+    pace = 1.0
+    minimum, maximum = (22*FPS,40*FPS) if flexible else (MIN_FRAMES,MAX_FRAMES)
+    if flexible and not MIN_FRAMES<=sum(source)<=MAX_FRAMES:
+        pace = min(1.12,total/35.8) if total>36 else max(.90,total/24.2)
+    if not minimum/FPS-.1<=total/pace<=maximum/FPS+.1:
+        raise MediaError("Narration cannot fit the Short within safe pacing limits. No video was purchased.")
     result = []
     for i,(text,prompt) in enumerate(beats,1):
-        with wave.open(str(directory / f"voice-{i}.wav"),"rb") as audio:
-            if audio.getframerate()!=24000 or audio.getsampwidth()!=2 or audio.getnchannels()!=1:
-                raise MediaError("Narration has an unexpected audio format.")
-            frames = math.ceil(audio.getnframes()/800)
-        if not 2*FPS <= frames <= 14*FPS:
-            raise MediaError(f"Narration beat {i} is outside the supported timing window. No video was purchased.")
+        original = directory / f"voice-{i}.wav"
+        frames = source[i-1]
+        if pace!=1.0:
+            adjusted = directory / f"voice-{i}-paced.wav"
+            atomic(adjusted,lambda out:ff("-i",original,"-af",f"atempo={pace:.7f}",
+                                            "-ar",24000,"-ac",1,"-c:a","pcm_s16le",out))
+            frames = wave_frames(adjusted)
+        if not 2*FPS <= frames <= (15*FPS if flexible else 14*FPS):
+            raise MediaError(f"Narration beat {i} cannot fit a full-motion shot. No video was purchased.")
         result.append({"beat":i,"text":text,"prompt":prompt,"frames":frames,
                        "seconds":math.ceil(frames/FPS)})
-    if not MIN_FRAMES<=sum(s["frames"] for s in result)<=MAX_FRAMES:
-        raise MediaError("Narration is outside the 24–36 second edit window. No video was purchased.")
+        if pace!=1.0:
+            result[-1]["pace"] = pace
+    if not minimum<=sum(s["frames"] for s in result)<=maximum:
+        raise MediaError("Narration cannot fit the Short within safe pacing limits. No video was purchased.")
     return result
 
 
@@ -142,7 +167,10 @@ def render(path, directory, shots):
                 video = next(s for s in probe(part)["streams"] if s["codec_type"]=="video")
                 if int(video["nb_frames"])!=n:
                     raise MediaError("A rendered shot did not contain the expected number of frames.")
-                with wave.open(str(directory / f"voice-{i}.wav"),"rb") as speech:
+                audio_name = f"voice-{i}-paced.wav" if "pace" in shot else f"voice-{i}.wav"
+                if wave_frames(directory / audio_name)!=n:
+                    raise MediaError("Saved narration no longer matches the pinned edit.")
+                with wave.open(str(directory / audio_name),"rb") as speech:
                     if (speech.getframerate(),speech.getsampwidth(),speech.getnchannels())!=(24000,2,1):
                         raise MediaError("The saved narration has an unexpected format.")
                     data = speech.readframes(speech.getnframes())

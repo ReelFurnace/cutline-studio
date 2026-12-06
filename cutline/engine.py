@@ -165,7 +165,7 @@ class Engine:
                        provider="gemini" if live else None,ceiling=VOICE_CEILING if live else 0)
         with self.store.tx() as cx:
             pinned = cx.execute("SELECT manifest FROM runs WHERE id=?", (rid,)).fetchone()[0]
-            manifest = json.loads(pinned) if pinned else media.edit_manifest(beats,directory)
+            manifest = json.loads(pinned) if pinned else media.edit_manifest(beats,directory,flexible=live)
             if not pinned or (live and not all("model" in shot for shot in manifest)
                               and not cx.execute("SELECT 1 FROM steps WHERE run_id=? AND name GLOB 'shot *'",(rid,)).fetchone()):
                 for shot in manifest:
@@ -179,7 +179,8 @@ class Engine:
                     except Conflict as error:
                         raise Conflict(str(error)+" No video shots were purchased.") from None
                 cx.execute("UPDATE runs SET manifest=? WHERE id=?", (json.dumps(manifest),rid))
-                self.store.event(cx,rid,"edit","Narration measured; timeline pinned")
+                self.store.event(cx,rid,"edit","Narration paced locally; timeline and shot costs pinned"
+                                 if any("pace" in s for s in manifest) else "Narration measured; timeline pinned")
         for shot in manifest:
             index = shot["beat"]
             self.stage(run,directory,f"shot {index}",10+index,f"shot-{index}.mp4",lambda p:media.fixture_clip(p,shot),
