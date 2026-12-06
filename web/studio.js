@@ -70,6 +70,33 @@ function action(label,id,verb) {
   };
   return b;
 }
+const dialog=$("replacement");
+$("replace-cancel").onclick=()=>dialog.close();
+function offerReplacement(data,failed) {
+  const button=el("button","Review paid replacement","secondary");
+  button.type="button";
+  button.onclick=()=>{
+    const key=data.id+"replace";
+    if(controls.has(key)) return;
+    $("replacement-quote").textContent="Up to $"+(failed.ceiling/100).toFixed(2)+" for one replacement. Earlier provider charges still count. All other saved outputs are kept.";
+    $("replace-confirm").onclick=async()=>{
+      if(controls.has(key)) return;
+      controls.add(key);$("replace-confirm").disabled=true;
+      error();
+      try {
+        await req("/api/runs/"+data.id+"/replace",{ceiling:failed.ceiling,confirmed:true});
+        dialog.close();
+        await refresh();
+      } catch(err) {
+        dialog.close();error(err.message);
+      } finally {
+        controls.delete(key);$("replace-confirm").disabled=false;
+      }
+    };
+    dialog.showModal();
+  };
+  return button;
+}
 function render(data) {
   if (data.id!==current) return;
   $("run-title").textContent=data.mode==="fixture"?"Offline demo":data.topic;
@@ -107,6 +134,10 @@ function render(data) {
   }
   if (data.state==="hold"&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
     buttons.append(action("Resume saved run",data.id,"resume"));
+  if(data.state==="hold"&&!data.steps.some(x=>["uncertain","dispatching","accepted"].includes(x.state))) {
+    const failed=data.steps.find(x=>x.state==="rejected"&&x.ceiling>0);
+    if(failed) buttons.append(offerReplacement(data,failed));
+  }
   if(buttons.childElementCount) bottom.append(buttons);
   if(steps.childElementCount) bottom.append(steps);
   if(data.events.length) {

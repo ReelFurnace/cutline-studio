@@ -23,6 +23,7 @@ ASSETS = {"/":("index.html","text/html"),"/studio.css":("studio.css","text/css")
 class Studio:
     def __init__(self,store,password):
         self.store, self.live = store, Live()
+        self.worker = None
         self.credential = ("Basic "+base64.b64encode(("owner:"+password).encode()).decode()) if password else None
 
     def __call__(self,e,start):
@@ -41,6 +42,8 @@ class Studio:
         if path=="/healthz" and method in ("HEAD","GET"):
             with self.store.tx(False) as cx:
                 cx.execute("SELECT 1 FROM runs LIMIT 1").fetchone()
+            if self.worker is not None and not self.worker.is_alive():
+                return respond("503 Service Unavailable",{"status":"worker unavailable"})
             return respond("200 OK",{"status":"ok"})
         if self.credential and not hmac.compare_digest(e.get("HTTP_AUTHORIZATION","").encode(),self.credential.encode()):
             return respond("401 Unauthorized",{"error":"Sign in to this private studio."},
@@ -50,7 +53,7 @@ class Studio:
             return respond("200 OK",(WEB/file).read_bytes(),kind+"; charset=utf-8")
         if method=="GET" and path=="/api/runs":
             return respond("200 OK",{"runs":self.store.list(),"voices":VOICES,"live":self.live.enabled})
-        match = re.fullmatch(rf"/api/runs/({RUN})(?:/(video|captions|resume|approve))?",path)
+        match = re.fullmatch(rf"/api/runs/({RUN})(?:/(video|captions|resume|replace|approve))?",path)
         if match and method in ("GET","HEAD"):
             rid,action = match.groups()
             view = self.store.view(rid)
@@ -101,6 +104,11 @@ class Studio:
                     rid,action = match.groups()
                     if action=="resume":
                         self.store.resume(rid)
+                        return respond("200 OK",{"ok":True})
+                    if action=="replace":
+                        if data.get("confirmed") is not True or not self.live.enabled:
+                            raise Conflict("Replacement requires live credentials and explicit confirmation.")
+                        self.store.replace_rejected(rid,data.get("ceiling"))
                         return respond("200 OK",{"ok":True})
                     if action=="approve":
                         with self.store.tx() as cx:
@@ -156,7 +164,8 @@ def main():
         p.error("Set CUTLINE_OWNER_PASSWORD (24+ characters) before binding publicly or enabling paid providers.")
     db = Store(options.data)
     stop = threading.Event()
-    with make_server(options.host,options.port,Studio(db,password),server_class=Server,handler_class=Quiet) as server:
+    studio = Studio(db,password)
+    with make_server(options.host,options.port,studio,server_class=Server,handler_class=Quiet) as server:
         worker = Engine(db)
         def supervise():
             try:
@@ -164,6 +173,7 @@ def main():
             except Exception:
                 logging.exception("Generation worker stopped")
         thread = threading.Thread(target=supervise,daemon=True)
+        studio.worker = thread
         thread.start()
         print(f"Cutline Studio listening on {options.host}:{options.port}",flush=True)
         try:

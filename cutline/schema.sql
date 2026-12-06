@@ -51,3 +51,21 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS runs_schedule ON runs(state,created);
 CREATE INDEX IF NOT EXISTS events_by_run ON events(run_id,id);
+
+-- Explicit replacements archive a terminal provider receipt and its estimated
+-- charge before opening a new attempt at the same logical shot.
+CREATE TABLE IF NOT EXISTS replaced_attempts (
+ id INTEGER PRIMARY KEY,
+ run_id TEXT NOT NULL,
+ step TEXT NOT NULL,
+ request_id TEXT NOT NULL,
+ ceiling INTEGER NOT NULL CHECK(ceiling > 0),
+ created INTEGER NOT NULL,
+ replaced INTEGER NOT NULL DEFAULT (unixepoch()),
+ FOREIGN KEY(run_id,step) REFERENCES steps(run_id,name),
+ UNIQUE(run_id,step,request_id)
+);
+CREATE VIEW IF NOT EXISTS all_exposure AS
+ SELECT run_id,step,ceiling,disposition,created FROM budget_records
+ UNION ALL
+ SELECT run_id,step,ceiling,'exposure' AS disposition,created FROM replaced_attempts;

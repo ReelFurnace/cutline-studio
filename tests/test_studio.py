@@ -2,7 +2,6 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import json
-from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 import unittest
@@ -14,7 +13,7 @@ from wsgiref.util import setup_testing_defaults
 from cutline import media
 from cutline.db import Conflict, Store
 from cutline.engine import Engine
-from cutline.providers import Live, ProviderError, VIDEO_CENTS_PER_SECOND
+from cutline.providers import Live, ProviderError
 from cutline.server import Studio
 
 
@@ -133,9 +132,43 @@ class State(unittest.TestCase):
         self.assertEqual(calls,["submit","receipt-001","receipt-001"])
         self.assertEqual(self.store.view(rid)["exposure"],80)
 
+    def test_explicit_replacement_keeps_failed_charge_and_remaining_cost(self):
+        rid=self.create()
+        self.running(rid)
+        manifest=[{"beat":1,"ceiling":180},{"beat":2,"ceiling":80}]
+        with self.store.tx() as cx:
+            cx.execute("UPDATE runs SET manifest=? WHERE id=?",(json.dumps(manifest),rid))
+        self.store.step(rid,"shot 1",1,"xai",180)
+        self.store.dispatch(rid,"shot 1")
+        self.store.transition(rid,"shot 1","accepted",receipt="rejected-001")
+        self.store.transition(rid,"shot 1","rejected")
+        self.store.hold(rid,"terminal proof")
+        with self.assertRaises(Conflict):
+            self.store.resume(rid)
+        with self.assertRaises(Conflict):
+            self.store.replace_rejected(rid,179)
+        with self.store.tx() as cx:
+            cx.execute("UPDATE runs SET cap=439 WHERE id=?",(rid,))
+        with self.assertRaisesRegex(Conflict,"run spending"):
+            self.store.replace_rejected(rid,180)
+        with self.store.tx() as cx:
+            cx.execute("UPDATE runs SET cap=440 WHERE id=?",(rid,))
+        self.store.replace_rejected(rid,180)
+        self.assertEqual(self.store.view(rid)["exposure"],180)
+        with self.assertRaises(Conflict):
+            self.store.replace_rejected(rid,180)
+        self.running(rid)
+        self.store.dispatch(rid,"shot 1")
+        self.store.transition(rid,"shot 1","accepted",receipt="replacement-002")
+        self.store.transition(rid,"shot 1","done",artifact="shot-1.mp4")
+        self.assertEqual(self.store.view(rid)["exposure"],360)
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT request_id FROM replaced_attempts WHERE run_id=?",(rid,)).fetchone()[0],
+                             "rejected-001")
+
     def test_whole_invalid_edit_fails_before_buying_any_shot(self):
         rid=self.create()
-        with patch("cutline.media.ff"), patch("cutline.media.probe"), patch("cutline.media.shutil",create=True):
+        with patch("cutline.media.ff"), patch("cutline.media.probe"):
             class Adapter:
                 enabled=True
                 def script(self,p,topic):

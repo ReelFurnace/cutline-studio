@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
@@ -67,7 +68,7 @@ class Live:
     def script(self,path,topic):
         parts = self.gemini("gemini-3.8-flash",topic,{"maxOutputTokens":1600,"responseMimeType":"application/json"},
             'Create a factual 30-second vertical explainer based on the brief. Return exactly four JSON arrays, each ["narration", "visual prompt"]. '
-            'Use 14 to 17 spoken words per beat, plain punctuation, and no headings. Each visual prompt describes full motion, a continuous editorial style, '
+            'Use 18 to 20 spoken words per beat, plain punctuation, and no headings. Each visual prompt describes full motion, a continuous editorial style, '
             'and a composition for mobile. Include no on-screen text. Do not output markdown.')
         try:
             plan = json.loads("".join(p["text"] for p in parts if "text" in p and not p.get("thought")))
@@ -77,7 +78,7 @@ class Live:
 
     def narrate(self,path,text,voice):
         parts = self.gemini("gemini-3.8-flash-tts",
-            "Read only the following narration clearly at a natural, brisk studio pace:\n"+text,
+            "Read only the following narration clearly at a natural studio pace:\n"+text,
             {"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":voice}}}})
         try:
             part = next(p["inlineData"] for p in parts if "inlineData" in p)
@@ -94,7 +95,6 @@ class Live:
              "aspect_ratio":"9:16","resolution":"480p","generate_audio":False},
             {"Authorization":f"Bearer {self.xai}"})
         rid = response.get("request_id")
-        import re
         if not isinstance(rid,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,128}",rid):
             raise ProviderError("xAI did not return a usable request ID.")
         return rid

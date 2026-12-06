@@ -1,6 +1,7 @@
 """The database is the queue and the authorization ledger for a single studio."""
 from contextlib import contextmanager
 from pathlib import Path
+import json
 import re
 import sqlite3
 import uuid
@@ -83,7 +84,7 @@ class Store:
             data["events"] = [dict(x) for x in cx.execute(
                 "SELECT stage,message,created FROM events WHERE run_id=? ORDER BY id DESC LIMIT 25", (rid,))]
             data["exposure"] = cx.execute(
-                "SELECT coalesce(sum(ceiling),0) FROM budget_records WHERE run_id=?", (rid,)).fetchone()[0]
+                "SELECT coalesce(sum(ceiling),0) FROM all_exposure WHERE run_id=?", (rid,)).fetchone()[0]
             return data
 
     def list(self):
@@ -105,23 +106,55 @@ class Store:
                 raise Conflict("Already started or not eligible to dispatch.")
             estimate = step["ceiling"]
             if estimate:
-                checks = (
-                    ("run_id=?", (rid,), run["cap"], "run"),
-                    ("created>=unixepoch(date('now'))", (), DAILY_CAP, "UTC day"),
-                    ("created>=unixepoch(date('now','start of month'))", (), MONTHLY_CAP, "UTC month"),
-                )
-                for where, args, limit, label in checks:
-                    # Never wash unresolved submissions out of a newer calendar window.
-                    total = cx.execute(
-                        f"SELECT coalesce(sum(ceiling),0) FROM budget_records WHERE ({where})"
-                        + (" OR disposition='reserved'" if where.startswith("created") else ""), args
-                    ).fetchone()[0]
-                    if total + estimate > limit:
-                        raise Conflict(f"Not authorized: this step exceeds the {label} spending limit.")
+                self.check_budget(cx, rid, run["cap"], estimate)
                 cx.execute("INSERT INTO budget_records(run_id,step,ceiling,disposition) VALUES (?,?,?,'reserved')",
                            (rid,name,estimate))
             cx.execute("UPDATE steps SET state='dispatching' WHERE run_id=? AND name=?", (rid,name))
             self.event(cx,rid,name,"Submission recorded before contacting provider")
+
+    @staticmethod
+    def check_budget(cx, rid, cap, estimate):
+        checks = (
+            ("run_id=?", (rid,), cap, "run"),
+            ("created>=unixepoch(date('now'))", (), DAILY_CAP, "UTC day"),
+            ("created>=unixepoch(date('now','start of month'))", (), MONTHLY_CAP, "UTC month"),
+        )
+        for where, args, limit, label in checks:
+            # Never wash unresolved submissions out of a newer calendar window.
+            total = cx.execute(
+                f"SELECT coalesce(sum(ceiling),0) FROM all_exposure WHERE ({where})"
+                + (" OR disposition='reserved'" if where.startswith("created") else ""), args
+            ).fetchone()[0]
+            if total + estimate > limit:
+                raise Conflict(f"Not authorized: this step exceeds the {label} spending limit.")
+
+    def replace_rejected(self,rid,ceiling):
+        if type(ceiling) is not int:
+            raise ValueError("Confirm the quoted replacement amount.")
+        with self.tx() as cx:
+            run = cx.execute("SELECT state,cap,manifest FROM runs WHERE id=?", (rid,)).fetchone()
+            if not run or run["state"]!="hold":
+                raise Conflict("Only a held run can replace a failed shot.")
+            if cx.execute("SELECT 1 FROM steps WHERE run_id=? AND state IN ('uncertain','dispatching','accepted')",
+                          (rid,)).fetchone():
+                raise Conflict("Reconcile the outstanding provider request before buying a replacement.")
+            old = cx.execute("SELECT s.name,s.request_id,b.ceiling,b.created FROM steps s "
+                             "JOIN budget_records b ON b.run_id=s.run_id AND b.step=s.name "
+                             "WHERE s.run_id=? AND s.state='rejected' AND s.provider='xai' "
+                             "AND b.disposition='exposure' ORDER BY s.ordinal LIMIT 1", (rid,)).fetchone()
+            if not old or not old["request_id"] or old["ceiling"]!=ceiling:
+                raise Conflict("There is no terminal shot matching this replacement quote.")
+            completed = {x[0] for x in cx.execute("SELECT name FROM steps WHERE run_id=? AND state='done'",(rid,))}
+            remaining = sum(s["ceiling"] for s in json.loads(run["manifest"] or "[]")
+                            if f"shot {s['beat']}" not in completed)
+            self.check_budget(cx,rid,run["cap"],max(ceiling,remaining))
+            cx.execute("INSERT INTO replaced_attempts(run_id,step,request_id,ceiling,created) VALUES (?,?,?,?,?)",
+                       (rid,*old))
+            cx.execute("DELETE FROM budget_records WHERE run_id=? AND step=?", (rid,old["name"]))
+            cx.execute("UPDATE steps SET state='ready',request_id=NULL,reason=NULL WHERE run_id=? AND name=?",
+                       (rid,old["name"]))
+            cx.execute("UPDATE runs SET state='queued',public_error=NULL,updated=unixepoch() WHERE id=?", (rid,))
+            self.event(cx,rid,old["name"],"Owner authorized a replacement; prior budget exposure was kept")
 
     def transition(self, rid, name, state, *, receipt=None, artifact=None, reason=None):
         allowed = {

@@ -48,8 +48,9 @@ FFmpeg export → Checks → Owner review`
 - SQLite WAL tracks the immutable edit, provider attempts, receipts, budget
   reservations, and events. Each completed artifact is stored independently.
   A restart resumes only the missing work. A known pending request can be polled
-  again. An unknown submission or provider-declared failure is held for
-  reconciliation rather than automatically buying another clip.
+  again. Unknown submissions are held for reconciliation rather than buying
+  another clip. When the provider confirms a terminal failed shot, the owner
+  can authorize a replacement while retaining the original charge estimate.
 - Authorized estimated exposure is enforced transactionally. It is not the
   provider invoice. Ceiling assumptions: $0.10 for Gemini script and each
   Gemini TTS call, and $0.08 per requested second of Grok Imagine Video 1.5 at
@@ -74,3 +75,6 @@ separate acceptance gate for actual provider responses and billing.
 Provider docs: [Gemini speech](https://ai.google.dev/gemini-api/docs/speech-generation),
 [xAI video generation](https://docs.x.ai/developers/model-capabilities/video/generation),
 [xAI pricing](https://docs.x.ai/developers/pricing).
+
+For the private release checklist and multi-worker roadmap, see
+[Launch and operations](docs/launch.md).
