@@ -182,8 +182,62 @@ class State(unittest.TestCase):
             (work/"preflight.mp4").touch()
             Engine(self.store,Adapter()).tick()
         data=self.store.view(rid)
-        self.assertIn("24–36",data["public_error"])
+        self.assertIn("safe pacing limits",data["public_error"])
         self.assertTrue(all("shot" not in s["name"] for s in data["steps"]))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg")
+    def test_saved_long_aoede_narration_is_paced_without_repurchase(self):
+        rid=self.create()
+        root=self.store.root/rid
+        root.mkdir()
+        (root/"preflight.mp4").touch()
+        durations=(9.79,12.16,10.8,10.55)
+        paths=[]
+        for i,seconds in enumerate(durations,1):
+            path=root/f"voice-{i}.wav"
+            media.wav_pcm(path,b"\x01\x00"*int(seconds*24000))
+            paths.append(path)
+        originals=[p.read_bytes() for p in paths]
+        (root/"script.json").write_text(json.dumps(media.FIXTURE))
+        with self.store.tx() as cx:
+            cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
+        for i,name in enumerate(["script"]+[f"narration {n}" for n in range(1,5)]):
+            self.store.step(rid,name,i,"gemini",10)
+            self.store.dispatch(rid,name)
+            self.store.transition(rid,name,"done",artifact="script.json" if not i else f"voice-{i}.wav")
+        self.store.hold(rid,"Earlier timeline rejected the duration.")
+        self.store.resume(rid)
+        probed=[]
+        class Adapter:
+            enabled=True
+            def script(self,*_): raise AssertionError("Saved script must not be bought again.")
+            def narrate(self,*_): raise AssertionError("Saved speech must not be bought again.")
+            def submit(self,shot):
+                probed.append(shot)
+                return "ready_receipt"
+            def poll(self,receipt):
+                return {"status":"completed"}
+            def download(self,p,result):
+                media.fixture_clip(p,probed[-1])
+        self.assertTrue(Engine(self.store,Adapter(),poll_delay=0).tick())
+        view=self.store.view(rid)
+        self.assertEqual(view["state"],"review",view["public_error"])
+        self.assertTrue(all(1<s["pace"]<=1.12 for s in probed))
+        self.assertTrue(36*media.FPS<sum(s["frames"] for s in probed)<=40*media.FPS)
+        self.assertEqual(view["exposure"],50+sum(s["seconds"]*8 for s in probed))
+        self.assertLessEqual(view["exposure"],400)
+        self.assertEqual(originals,[p.read_bytes() for p in paths])
+        self.assertTrue((root/"video.mp4").exists())
+        self.assertEqual((root/"captions.vtt").read_text().count(" --> "),4)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg")
+    def test_short_narration_uses_bounded_slowdown_and_matching_shot_lengths(self):
+        root=self.store.root
+        for i in range(1,5):
+            media.wav_pcm(root/f"voice-{i}.wav",b"\x01\x00"*134400)
+        out=media.edit_manifest(media.FIXTURE,root,flexible=True)
+        self.assertTrue(22*media.FPS<=sum(s["frames"] for s in out)<=25*media.FPS)
+        self.assertTrue(all(.90<=s["pace"]<1 and s["seconds"]==((s["frames"]+29)//30) for s in out))
 
     def test_guarded_http_and_media_ranges(self):
         studio=Studio(self.store,"Long example passphrase, only for this test")

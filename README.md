@@ -84,3 +84,7 @@ For the private release checklist and multi-worker roadmap, see
 
 Existing unfinished runs with receipts from the retired motion provider are kept
 read-only for reconciliation. No migration resubmits those shots or erases costs.
+
+Live timing targets 24–36 seconds. When needed, a bounded local tempo pass
+can fit narration into a 22–40 second edit, preserving the original audio.
+The measured revised timings drive shot lengths, captions and pre-purchase costs.
