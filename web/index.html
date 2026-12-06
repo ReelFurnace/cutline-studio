@@ -4,18 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Cutline Studio</title>
+<title>Create | Cutline Studio</title>
 <link rel="stylesheet" href="/studio.css">
 <script defer src="/studio.js"></script>
 </head>
 <body>
-<header class="mast"><a href="/" class="wordmark"><span class="mark" aria-hidden="true">◩</span> CUTLINE<span class="soft"> STUDIO</span></a><span id="connection" class="badge">Connecting</span></header>
-<main>
-<section class="hero"><div><p class="eyebrow">THE SHORT VIDEO WORKSPACE</p><h1>Make the cut<span>.</span></h1><p>Turn a brief into a narrated, full-motion vertical video. Pick up where you left off, no lost shots.</p></div><div class="filmstrip" aria-hidden="true"><div></div><div></div><div></div></div></section>
+<a href="#main" class="skip">Skip to content</a>
+<header class="mast"><a href="/" class="wordmark"><span class="mark" aria-hidden="true">◩</span> CUTLINE<span class="soft"> STUDIO</span></a>
+<nav aria-label="Studio"><a href="/create" aria-current="page">Create</a><a href="/runs">Runs</a><a href="/library">Library</a><a href="/settings">Settings</a></nav><span id="connection" class="badge" role="status">Connecting</span></header>
+<main id="main">
 <p id="error" role="alert" hidden></p>
-<div class="dashboard">
+<section class="hero"><div><p class="eyebrow">THE SHORT VIDEO WORKSPACE</p><h1>Make the cut<span>.</span></h1><p>Turn a brief into a narrated, full-motion vertical video. Pick up where you left off, no lost shots.</p></div><div class="filmstrip" aria-hidden="true"><div></div><div></div><div></div></div></section>
 <section class="panel create">
-<p class="eyebrow">01 / CREATE</p><h2>New Short</h2>
+<p class="eyebrow">CREATION</p><h2>New Short</h2>
 <form id="new">
 <label for="topic">Creative brief</label>
 <textarea id="topic" name="topic" minlength="4" maxlength="750" required placeholder="A brisk science explainer about why sunsets on Mars look blue…" rows="5"></textarea>
@@ -26,17 +27,6 @@
 <button type="submit" id="queue">Create Short <span aria-hidden="true">↗</span></button>
 </form>
 </section>
-<section class="panel inspect">
-<p class="eyebrow">02 / REVIEW</p><h2 id="run-title">Edit bay</h2>
-<div id="run-detail"><p class="small">Select a Short or start a new one to see saved stages, budget exposure, and the verified export.</p></div>
-</section>
-</div>
-<section class="panel history"><p class="eyebrow">STUDIO LIBRARY</p><h2>Recent Shorts</h2><ul id="runs"></ul></section>
-<dialog id="replacement" aria-labelledby="replace-heading">
-<h2 id="replace-heading">Replace failed step?</h2><p id="replacement-quote"></p>
-<div class="buttons"><button type="button" id="replace-confirm">Confirm replacement</button>
-<button type="button" class="secondary" id="replace-cancel">Cancel</button></div>
-</dialog>
 </main>
 <footer>Cutline Studio <span>Private workspace · vertical video</span></footer>
 </body></html>

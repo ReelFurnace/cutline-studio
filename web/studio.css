@@ -3,3 +3,19 @@
 @media(max-width:720px){.dashboard{grid-template-columns:1fr}.hero{min-height:265px}.filmstrip{position:absolute;bottom:25px;right:0;opacity:.20}.mast .badge{font-size:.7rem}.soft{display:none}}
 
 dialog{color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:1.5rem;max-width:min(520px,calc(100vw - 32px))}dialog::backdrop{background:#111a}
+
+.skip{position:absolute;top:0;left:1rem;transform:translateY(-150%);z-index:5;background:#141a20;color:#fff;padding:.5rem}
+.skip:focus{transform:none}
+.mast nav{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:.375rem}
+.mast nav a{padding:.5rem .75rem;text-decoration:none;border-radius:.5rem;color:inherit}
+.mast nav a:hover,.mast nav a[aria-current="page"]{background:#26313c;color:#fff}
+.history a{overflow-wrap:anywhere}
+.history li{gap:.75rem;flex-wrap:wrap}
+.settings dl{display:grid;grid-template-columns:minmax(8rem,1fr) minmax(0,2fr);gap:1em;margin:1.75em 0 0}
+.settings dd{margin:0}
+.settings dt{font-weight:650}
+@media(max-width:650px){.mast nav{order:3;width:100%;justify-content:flex-start}.mast{flex-wrap:wrap}.mast nav a{padding:.5rem}.settings dl{grid-template-columns:1fr;gap:.35em}.settings dd{margin:0 0 .8em}}
+.panel h1{font-size:clamp(2rem,6vw,3.4rem);letter-spacing:-.055em;line-height:1.05}
+#library{list-style:none;margin:0;padding:0}
+#library li{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:.75rem;padding:.8rem 0;border-top:1px solid var(--line)}
+@media(max-width:500px){#library li{grid-template-columns:minmax(0,1fr) auto}#library li>a:last-child{grid-column:1/-1}}

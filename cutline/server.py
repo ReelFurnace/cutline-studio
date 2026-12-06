@@ -10,13 +10,14 @@ import threading
 from wsgiref.simple_server import make_server, WSGIServer, WSGIRequestHandler
 from socketserver import ThreadingMixIn
 
-from .db import Conflict, Store, VOICES
+from .db import Conflict, Store, VOICES, DAILY_CAP, MONTHLY_CAP
 from .engine import Engine
 from .providers import Live
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-ASSETS = {"/":("index.html","text/html"),"/studio.css":("studio.css","text/css"),
+PAGES = {"/":"index.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html"}
+ASSETS = {"/studio.css":("studio.css","text/css"),
           "/studio.js":("studio.js","text/javascript")}
 
 
@@ -48,6 +49,17 @@ class Studio:
         if self.credential and not hmac.compare_digest(e.get("HTTP_AUTHORIZATION","").encode(),self.credential.encode()):
             return respond("401 Unauthorized",{"error":"Sign in to this private studio."},
                            more=[("WWW-Authenticate",'Basic realm="Cutline Studio", charset="UTF-8"')])
+        if method in ("GET","HEAD"):
+            page=PAGES.get(path)
+            if re.fullmatch(rf"/runs/{RUN}",path):
+                page="run.html"
+            if page:
+                return respond("200 OK",(WEB/page).read_bytes(),"text/html; charset=utf-8")
+        if method=="GET" and path=="/api/settings":
+            return respond("200 OK",{"key_configured":bool(self.live.google),"live":self.live.enabled,
+                                     "daily_cap":DAILY_CAP,"monthly_cap":MONTHLY_CAP})
+        if method=="GET" and path=="/api/library":
+            return respond("200 OK",{"runs":self.store.list(finished=True)})
         if method in ("GET","HEAD") and path in ASSETS:
             file,kind = ASSETS[path]
             return respond("200 OK",(WEB/file).read_bytes(),kind+"; charset=utf-8")

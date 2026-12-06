@@ -4,7 +4,8 @@ const names = { queued:"Queued",running:"Generating",hold:"Needs attention",revi
   ready:"Ready",dispatching:"Submitting",accepted:"Accepted by provider",done:"Saved",uncertain:"Reconciliation needed",
   retryable:"Can retry",rejected:"Failed at provider" };
 let liveEnabled = false;
-let current = null, preview = null, locked = false, polling = false, submission = null;
+const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
+let preview = null, locked = false, polling = false, submission = null;
 const controls = new Set();
 const el = (tag,text,cls) => {
   const x=document.createElement(tag);
@@ -28,9 +29,9 @@ function mode() {
   $("mode-note").textContent=live?"Uses the studio’s configured Gemini key for script, narration and full-motion clips. The timeline is measured from narration before motion clips are purchased.":"The demo uses a built-in science example and locally generated sample visuals. It does not call AI providers.";
   $("voice").disabled=!live;
 }
-$("mode").addEventListener("change",mode);
-mode();
-$("new").addEventListener("submit",async event => {
+$("mode")?.addEventListener("change",mode);
+if ($("mode")) mode();
+$("new")?.addEventListener("submit",async event => {
   event.preventDefault();
   if (locked) return;
   const live=$("mode").value==="live";
@@ -46,19 +47,10 @@ $("new").addEventListener("submit",async event => {
     const r=await req("/api/runs",{...payload,request_id:submission.id});
     submission=null;
     $("confirm").checked=false;
-    select(r.id);
+    location.assign("/runs/"+r.id);
   } catch (err) { error(err.message); }
   finally { locked=false;$("queue").disabled=false; }
 });
-function select(id) {
-  if (current!==id) {
-    current=id;
-    preview=null;
-    $("run-title").textContent="Loading Short";
-    $("run-detail").replaceChildren(el("p","Fetching its saved progress…","small"));
-  }
-  void refresh();
-}
 function action(label,id,verb) {
   const b=el("button",label,"secondary"), key=id+verb;
   b.type="button";b.disabled=controls.has(key);
@@ -72,7 +64,7 @@ function action(label,id,verb) {
   return b;
 }
 const dialog=$("replacement");
-$("replace-cancel").onclick=()=>dialog.close();
+$("replace-cancel")?.addEventListener("click",()=>dialog.close());
 function offerReplacement(data,failed) {
   const button=el("button","Review paid replacement","secondary");
   button.type="button";
@@ -158,31 +150,58 @@ function render(data) {
     }
   } else body.replaceChildren(top,...(preview?[preview]:[]),bottom);
 }
+function listing(list,runs,finished) {
+  if (!runs.length) {
+    const item=el("li",finished?"No verified exports yet.":"No Shorts yet.","small");
+    const start=el("a","Create a Short");start.href="/create";item.append(start);
+    list.replaceChildren(item);
+    return;
+  }
+  list.replaceChildren(...runs.map(run=>{
+    const li=el("li"), name=el("a",run.mode==="fixture"?"Offline science demo":run.topic);
+    name.href="/runs/"+run.id;
+    li.append(name,el("span",names[run.state],"badge"));
+    if (finished) {
+      const link=el("a","Download MP4","small");
+      link.href="/api/runs/"+run.id+"/video";link.download="cutline-"+run.id.slice(0,8)+".mp4";
+      li.append(link);
+    }
+    return li;
+  }));
+}
 async function refresh() {
   if (polling) return;
   polling=true;
   try {
     const data=await req("/api/runs");
     liveEnabled=data.live;
-    if(data.live && $("mode").options.length===1) {
-      const option=el("option","Live AI · paid providers");
-      option.value="live";$("mode").append(option);
+    const picker=$("mode");
+    if(picker) {
+      const option=picker.querySelector('option[value="live"]');
+      if (data.live && !option) {
+        const paid=el("option","Live Gemini · paid generation");
+        paid.value="live";picker.append(paid);
+      } else if (!data.live && option) {
+        option.remove();mode();
+      }
+      const voice=$("voice");
+      if (data.voices.length!==voice.options.length)
+        voice.replaceChildren(...data.voices.map(v=>el("option",v)));
     }
-    if (data.voices.length!==$("voice").options.length)
-      $("voice").replaceChildren(...data.voices.map(v=>el("option",v)));
     $("connection").textContent=data.live?"Private · live enabled":"Private · offline mode";
-    $("runs").replaceChildren(...data.runs.map(r=>{
-      const li=el("li"),button=el("button",r.mode==="fixture"?"Offline science demo":r.topic);
-      button.onclick=()=>select(r.id);
-      li.append(button,el("span",names[r.state],"badge"));return li;
-    }));
-    if (!data.runs.length) $("runs").append(el("li","No Shorts yet.","small"));
-    if (!current&&data.runs.length) current=data.runs[0].id;
+    if ($("runs")) listing($("runs"),data.runs,false);
+    if ($("library")) listing($("library"),(await req("/api/library")).runs,true);
+    if ($("key-status")) {
+      const settings=await req("/api/settings");
+      $("key-status").textContent=settings.key_configured?"Configured":"Not configured";
+      $("live-status").textContent=settings.live?"Enabled · explicit approval per run":"Paused · offline demos available";
+      $("workspace-limits").textContent="$"+(settings.daily_cap/100).toFixed(2)+" per UTC day · $"+(settings.monthly_cap/100).toFixed(2)+" per UTC month (estimated exposure)";
+    }
     if (current) render(await req("/api/runs/"+current));
   } catch (err) {
     $("connection").textContent="Connection interrupted";
-    if (!$("run-detail").querySelector("video")) error(err.message);
+    if (!$("run-detail")?.querySelector("video")) error(err.message);
   }
   finally {polling=false;}
 }
-void refresh();setInterval(refresh,2200);
+void refresh();if (current || $("runs")) setInterval(()=>{if(!document.hidden)void refresh();},2200);

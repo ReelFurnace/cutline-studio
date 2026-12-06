@@ -216,6 +216,38 @@ class State(unittest.TestCase):
         self.assertEqual(body,b"789")
         self.assertIn("416",hit(path,headers={"HTTP_RANGE":"bytes=20-"})[0])
 
+    def test_distinct_pages_and_library_are_private_and_settings_never_echo_key(self):
+        finished=self.create("fixture")
+        queued=self.create("fixture")
+        with self.store.tx() as cx:
+            cx.execute("UPDATE runs SET state='review' WHERE id=?",(finished,))
+        studio=Studio(self.store,"test-password")
+        studio.live.google="not-for-the-browser"
+        auth="Basic "+base64.b64encode(b"owner:test-password").decode()
+        def get(path,login=True):
+            env={"PATH_INFO":path,"REQUEST_METHOD":"GET"}
+            if login:
+                env["HTTP_AUTHORIZATION"]=auth
+            status=[]
+            return b"".join(studio(env,lambda state,_:status.append(state))),status
+        for route, marker in (("/create",b'id="new"'),("/runs",b'id="runs"'),
+                             (f"/runs/{finished}",b'id="run-detail"'),
+                             ("/library",b'id="library"'),("/settings",b'id="key-status"')):
+            with self.subTest(route=route):
+                self.assertEqual(get(route,False)[1],["401 Unauthorized"])
+                body,status=get(route)
+                self.assertEqual(status,["200 OK"])
+                self.assertIn(marker,body)
+                self.assertEqual(body.count(b'aria-current="page"'),1)
+        data=json.loads(get("/api/library")[0])
+        self.assertEqual([x["id"] for x in data["runs"]],[finished])
+        self.assertNotIn(queued,str(data))
+        self.assertEqual(get("/api/settings",False)[1],["401 Unauthorized"])
+        body,status=get("/api/settings")
+        self.assertEqual(status,["200 OK"])
+        self.assertNotIn(b"not-for-the-browser",body)
+        self.assertTrue(json.loads(body)["key_configured"])
+
     def test_paused_live_studio_preserves_previous_hold_when_resume_clicked(self):
         rid=self.create()
         self.running(rid)

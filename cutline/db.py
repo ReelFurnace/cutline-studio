@@ -95,10 +95,12 @@ class Store:
                 "SELECT coalesce(sum(ceiling),0) FROM all_exposure WHERE run_id=?", (rid,)).fetchone()[0]
             return data
 
-    def list(self):
+    def list(self, *, finished=False):
         with self.tx(False) as cx:
             return [dict(x) for x in cx.execute(
-                "SELECT id,topic,state,mode,created FROM runs ORDER BY created DESC,rowid DESC LIMIT 30")]
+                "SELECT id,topic,state,mode,created FROM runs"
+                + (" WHERE state IN ('review','approved')" if finished else "")
+                + " ORDER BY created DESC,rowid DESC LIMIT 30")]
 
     def step(self, rid, name, ordinal, provider, ceiling):
         with self.tx() as cx:
