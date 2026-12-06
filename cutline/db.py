@@ -11,6 +11,7 @@ VOICES = ("Kore", "Aoede", "Puck", "Charon", "Fenrir", "Leda", "Orus", "Zephyr")
 MIN_CAP = 400
 DAILY_CAP = 2000
 MONTHLY_CAP = 18000
+RETIRED_PROVIDER = "This run used a retired video provider. Saved files and charges were kept; it will not be repurchased automatically."
 NARRATION_FORMAT_FAILURE = "Gemini responded, but the narration audio was invalid or unsupported."
 
 
@@ -82,7 +83,10 @@ class Store:
             data.pop("manifest")
             data["steps"] = [dict(x) for x in cx.execute(
                 "SELECT name,state,ceiling,reason FROM steps WHERE run_id=? ORDER BY ordinal", (rid,))]
-            candidate=self.rejected_for_replacement(cx,rid)
+            data["retired_provider"] = self.retired_video(cx,rid)
+            if data["retired_provider"] and data["state"]=="hold":
+                data["public_error"] = RETIRED_PROVIDER
+            candidate=None if data["retired_provider"] else self.rejected_for_replacement(cx,rid)
             if data["state"]=="hold" and candidate is not None:
                 data["replacement"]={"name":candidate["name"],"ceiling":candidate["ceiling"]}
             data["events"] = [dict(x) for x in cx.execute(
@@ -133,11 +137,21 @@ class Store:
                 raise Conflict(f"Not authorized: this step exceeds the {label} spending limit.")
 
     @staticmethod
+    def retired_video(cx, rid):
+        return cx.execute(
+            "SELECT 1 FROM steps WHERE run_id=? AND name GLOB 'shot *' "
+            "AND provider IS NOT NULL AND provider!='gemini_omni' AND state!='done'", (rid,)
+        ).fetchone() is not None or cx.execute(
+            "SELECT 1 FROM steps WHERE run_id=? AND name GLOB 'shot *' "
+            "AND provider IS NOT NULL AND provider!='gemini_omni' GROUP BY run_id HAVING count(*)<4", (rid,)
+        ).fetchone() is not None
+
+    @staticmethod
     def rejected_for_replacement(cx, rid):
         return cx.execute("SELECT s.name,s.request_id,s.provider,s.reason,b.ceiling,b.created FROM steps s "
                           "JOIN budget_records b ON b.run_id=s.run_id AND b.step=s.name "
                           "WHERE s.run_id=? AND s.state='rejected' AND b.disposition='exposure' AND "
-                          "((s.provider='xai' AND s.request_id IS NOT NULL) OR "
+                          "((s.provider='gemini_omni' AND s.request_id IS NOT NULL) OR "
                           "(s.provider='gemini' AND s.name IN ('narration 1','narration 2','narration 3','narration 4') "
                           "AND s.reason=? AND s.artifact IS NULL AND NOT EXISTS (SELECT 1 FROM replaced_narration_attempts a "
                           "WHERE a.run_id=s.run_id AND a.step=s.name))) ORDER BY s.ordinal LIMIT 1",
@@ -150,6 +164,8 @@ class Store:
             run = cx.execute("SELECT state,cap,manifest FROM runs WHERE id=?", (rid,)).fetchone()
             if not run or run["state"]!="hold":
                 raise Conflict("Only a held run can replace a failed step.")
+            if self.retired_video(cx,rid):
+                raise Conflict(RETIRED_PROVIDER)
             if cx.execute("SELECT 1 FROM steps WHERE run_id=? AND state IN ('uncertain','dispatching','accepted')",
                           (rid,)).fetchone():
                 raise Conflict("Reconcile the outstanding provider request before buying a replacement.")
@@ -159,8 +175,8 @@ class Store:
             completed = {x[0] for x in cx.execute("SELECT name FROM steps WHERE run_id=? AND state='done'",(rid,))}
             remaining = sum(s["ceiling"] for s in json.loads(run["manifest"] or "[]")
                             if f"shot {s['beat']}" not in completed)
-            self.check_budget(cx,rid,run["cap"],max(ceiling,remaining))
-            if old["provider"]=="xai":
+            self.check_budget(cx,rid,run["cap"],max(ceiling,remaining) if old["provider"]=="gemini_omni" else ceiling+remaining)
+            if old["provider"]=="gemini_omni":
                 cx.execute("INSERT INTO replaced_attempts(run_id,step,request_id,ceiling,created) VALUES (?,?,?,?,?)",
                            (rid,old["name"],old["request_id"],old["ceiling"],old["created"]))
             else:
@@ -202,6 +218,8 @@ class Store:
             run = cx.execute("SELECT state FROM runs WHERE id=?", (rid,)).fetchone()
             if not run or run["state"] != "hold":
                 raise Conflict("Only a held run can be resumed.")
+            if self.retired_video(cx,rid):
+                raise Conflict(RETIRED_PROVIDER)
             if cx.execute("SELECT 1 FROM steps WHERE run_id=? AND state IN ('uncertain','rejected','dispatching')", (rid,)).fetchone():
                 raise Conflict("This run needs provider reconciliation. Resume will not buy a replacement.")
             cx.execute("UPDATE runs SET state='queued',public_error=NULL,updated=unixepoch() WHERE id=?", (rid,))

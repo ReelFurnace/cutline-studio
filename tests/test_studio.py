@@ -46,10 +46,10 @@ class State(unittest.TestCase):
     def test_budget_denial_writes_no_reservation_and_cannot_override(self):
         rid = self.create()
         self.running(rid)
-        self.store.step(rid,"first",1,"xai",400)
+        self.store.step(rid,"first",1,"gemini_omni",400)
         self.store.dispatch(rid,"first")
         self.store.transition(rid,"first","done")
-        self.store.step(rid,"second",2,"xai",101)
+        self.store.step(rid,"second",2,"gemini_omni",101)
         with self.assertRaisesRegex(Conflict,"run spending"):
             self.store.dispatch(rid,"second")
         self.assertEqual(self.store.view(rid)["exposure"],400)
@@ -59,13 +59,13 @@ class State(unittest.TestCase):
         for _ in range(4):
             rid = self.create()
             self.running(rid)
-            self.store.step(rid,"shot",1,"xai",500)
+            self.store.step(rid,"shot",1,"gemini_omni",500)
             self.store.dispatch(rid,"shot")
         with self.store.tx() as cx:
             cx.execute("UPDATE budget_records SET created=0")
         rid = self.create()
         self.running(rid)
-        self.store.step(rid,"shot",1,"xai",1)
+        self.store.step(rid,"shot",1,"gemini_omni",1)
         with self.assertRaisesRegex(Conflict,"UTC day"):
             self.store.dispatch(rid,"shot")
 
@@ -85,11 +85,11 @@ class State(unittest.TestCase):
     def test_restart_unknown_dispatch_fails_closed(self):
         rid=self.create()
         run,work=self.running(rid)
-        self.store.step(rid,"shot",1,"xai",80)
+        self.store.step(rid,"shot",1,"gemini_omni",80)
         self.store.dispatch(rid,"shot")
         with self.assertRaisesRegex(ProviderError,"avoid charging twice"):
             Engine(self.store).stage(run,work,"shot",1,"shot.mp4",lambda _:self.fail("replayed"),
-                                     provider="xai",ceiling=80,shot={})
+                                     provider="gemini_omni",ceiling=80,shot={})
         self.assertEqual(self.store.view(rid)["steps"][0]["state"],"uncertain")
 
     def test_restart_adopts_atomic_output_without_provider_call(self):
@@ -114,7 +114,7 @@ class State(unittest.TestCase):
                 return "receipt-001"
             def poll(self,receipt):
                 calls.append(receipt)
-                return {"status":"done"}
+                return {"status":"completed"}
             def download(self,p,_):
                 p.write_bytes(b"invalid" if calls.count("receipt-001")==1 else b"valid")
         def validate(p):
@@ -122,13 +122,13 @@ class State(unittest.TestCase):
                 raise media.MediaError("not yet valid")
         with self.assertRaisesRegex(media.MediaError,"not yet"):
             Engine(self.store,Adapter()).stage(run,work,"shot",1,"shot.mp4",None,
-                provider="xai",ceiling=80,shot=shot,validate=validate)
+                provider="gemini_omni",ceiling=80,shot=shot,validate=validate)
         self.assertFalse((work/"shot.mp4").exists())
         self.store.hold(rid,"Try same result URL")
         self.store.resume(rid)
         self.running(rid)
         Engine(self.store,Adapter()).stage(run,work,"shot",1,"shot.mp4",None,
-            provider="xai",ceiling=80,shot=shot,validate=validate)
+            provider="gemini_omni",ceiling=80,shot=shot,validate=validate)
         self.assertEqual(calls,["submit","receipt-001","receipt-001"])
         self.assertEqual(self.store.view(rid)["exposure"],80)
 
@@ -138,7 +138,7 @@ class State(unittest.TestCase):
         manifest=[{"beat":1,"ceiling":180},{"beat":2,"ceiling":80}]
         with self.store.tx() as cx:
             cx.execute("UPDATE runs SET manifest=? WHERE id=?",(json.dumps(manifest),rid))
-        self.store.step(rid,"shot 1",1,"xai",180)
+        self.store.step(rid,"shot 1",1,"gemini_omni",180)
         self.store.dispatch(rid,"shot 1")
         self.store.transition(rid,"shot 1","accepted",receipt="rejected-001")
         self.store.transition(rid,"shot 1","rejected")
@@ -219,7 +219,7 @@ class State(unittest.TestCase):
     def test_paused_live_studio_preserves_previous_hold_when_resume_clicked(self):
         rid=self.create()
         self.running(rid)
-        self.store.hold(rid,"xAI reported an account spending restriction.")
+        self.store.hold(rid,"Gemini billing blocked the request.")
         studio=Studio(self.store,None)
         studio.live=type("Offline",(),{"enabled":False})()
         env={"PATH_INFO":f"/api/runs/{rid}/resume","REQUEST_METHOD":"POST","HTTP_X_CUTLINE_INTENT":"studio",
@@ -228,7 +228,7 @@ class State(unittest.TestCase):
         body=b"".join(studio(env,lambda status,_:observed.append(status)))
         self.assertEqual(observed,["409 Conflict"])
         self.assertIn(b"Live generation is paused",body)
-        self.assertEqual(self.store.view(rid)["public_error"],"xAI reported an account spending restriction.")
+        self.assertEqual(self.store.view(rid)["public_error"],"Gemini billing blocked the request.")
 
     @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg")
     def test_complete_real_local_render_reaches_review_then_approve(self):

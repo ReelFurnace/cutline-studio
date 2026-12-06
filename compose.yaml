@@ -9,7 +9,6 @@ services:
       CUTLINE_OWNER_PASSWORD: "${CUTLINE_OWNER_PASSWORD:?Configure a separate 24-character studio password}"
       CUTLINE_ENABLE_LIVE: "${CUTLINE_ENABLE_LIVE:-0}"
       CUTLINE_GEMINI_KEY: "${CUTLINE_GEMINI_KEY:-}"
-      CUTLINE_XAI_KEY: "${CUTLINE_XAI_KEY:-}"
     read_only: true
     volumes:
       - studio_data:/data

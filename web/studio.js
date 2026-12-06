@@ -25,7 +25,7 @@ async function req(url,data) {
 function mode() {
   const live=$("mode").value==="live";
   $("approval").hidden=!live;
-  $("mode-note").textContent=live?"Uses the studio’s configured Gemini and xAI credentials. The timeline is measured from narration before motion clips are purchased.":"The demo uses a built-in science example and locally generated sample visuals. It does not call AI providers.";
+  $("mode-note").textContent=live?"Uses the studio’s configured Gemini key for script, narration and full-motion clips. The timeline is measured from narration before motion clips are purchased.":"The demo uses a built-in science example and locally generated sample visuals. It does not call AI providers.";
   $("voice").disabled=!live;
 }
 $("mode").addEventListener("change",mode);
@@ -134,7 +134,7 @@ function render(data) {
     if(data.state==="review") buttons.append(action("Approve Short",data.id,"approve"));
   }
   if (data.state==="hold"&&(data.mode!=="live"||liveEnabled)&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
-    buttons.append(action("Resume saved run",data.id,"resume"));
+    if(!data.retired_provider)buttons.append(action("Resume saved run",data.id,"resume"));
   if(data.state==="hold"&&liveEnabled&&!data.steps.some(x=>["uncertain","dispatching","accepted"].includes(x.state))) {
     const failed=data.replacement;
     if(failed) buttons.append(offerReplacement(data,failed));

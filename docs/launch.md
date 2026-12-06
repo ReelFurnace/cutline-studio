@@ -16,7 +16,7 @@ database, storage, provider key store, reverse-proxy route, or Docker network.
    only after confirming that adding the route won't disrupt existing services.
    Validate the proxy config before a graceful reload. Verify that other sites
    still answer and that Cutline keeps the API and artifacts authenticated.
-4. Provision dedicated Gemini and xAI keys securely. Verify pricing and
+4. Provision a dedicated Gemini key securely. Verify pricing and
    supported model access before turning on live mode. Run one 30-second
    science explainer using the approved cap, take note of receipt statuses and
    estimated exposure, and inspect the saved MP4, captions, playback and sound.

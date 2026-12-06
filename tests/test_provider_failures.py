@@ -28,34 +28,68 @@ class ProviderContracts(unittest.TestCase):
             self.assertNotIsInstance(ctx.exception,providers.DefiniteRejection)
             self.assertNotIn("private",str(ctx.exception))
 
-    def test_xai_spending_denial_holds_accepted_receipt_and_redacts_provider_body(self):
+    def test_gemini_motion_uses_one_key_and_a_restartable_720p_receipt(self):
+        live=providers.Live()
+        live.google="fixture-key"
+        receipt="fixture_interaction"
+        output={"id":receipt,"status":"completed","steps":[{"type":"model_output","content":[
+            {"type":"video","mime_type":"video/mp4","data":base64.b64encode(b"fixture mp4 bytes").decode()}
+        ]}]}
+        with patch("cutline.providers.json_body",side_effect=[{"id":receipt},output]) as http, TemporaryDirectory() as d:
+            got=live.submit({"model":providers.VIDEO_MODEL,"prompt":"An ocean wave","seconds":9})
+            self.assertEqual(got,receipt)
+            path=Path(d)/"shot.mp4"
+            live.download(path,live.poll(got))
+            self.assertEqual(path.read_bytes(),b"fixture mp4 bytes")
+            post,get=http.call_args_list
+            self.assertEqual(post.args[0],providers.GOOGLE_INTERACTIONS)
+            self.assertEqual(post.args[1]["response_format"],{"type":"video","duration":"9s","aspect_ratio":"9:16",
+                             "resolution":"720p","delivery":"uri"})
+            self.assertTrue(post.args[1]["background"] and post.args[1]["store"])
+            self.assertEqual(post.args[2],{"x-goog-api-key":"fixture-key"})
+            self.assertEqual(get.args[0],providers.GOOGLE_INTERACTIONS+"/"+receipt)
+            self.assertEqual(get.kwargs["headers"],post.args[2])
+
+    def test_video_file_uses_canonical_google_download_and_refuses_foreign_uri(self):
+        video={"type":"video","mime_type":"video/mp4","uri":"https://not-google.invalid/v1beta/files/abc123:download"}
+        result={"steps":[{"type":"model_output","content":[video]}]}
+        with TemporaryDirectory() as d, patch("cutline.providers.body") as download, \
+             patch("cutline.providers.json_body",return_value={"state":"ACTIVE"}) as metadata:
+            live=providers.Live()
+            path=Path(d)/"clip"
+            with self.assertRaises(providers.InvalidOutput):
+                live.download(path,result)
+            metadata.assert_not_called()
+            download.assert_not_called()
+            video["uri"]="https://generativelanguage.googleapis.com/v1beta/files/abc123:download?alt=media"
+            download.return_value=b"fixture mp4 bytes"
+            live.download(path,result)
+            self.assertEqual(path.read_bytes(),b"fixture mp4 bytes")
+            self.assertEqual(metadata.call_args.args[0],"https://generativelanguage.googleapis.com/v1beta/files/abc123")
+            self.assertEqual(download.call_args.args[0],metadata.call_args.args[0]+":download?alt=media")
+
+    def test_cutover_keeps_legacy_receipt_and_budget_without_contacting_any_provider(self):
         with TemporaryDirectory() as d:
             store=Store(d)
             rid=store.create("Why rainbows are circular","Charon","live",400)
-            work=store.root/rid
-            work.mkdir()
             with store.tx() as cx:
                 cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
             store.step(rid,"shot 4",14,"xai",80)
             store.dispatch(rid,"shot 4")
             store.transition(rid,"shot 4","accepted",receipt="existing-receipt")
-            engine=Engine(store)
-            err=HTTPError("https://api.x.ai/v1/videos/existing-receipt",403,"Forbidden",{},
-                          io.BytesIO(b'{"error":"Team PRIVATE-123 has exceeded its spending limit"}'))
-            with patch("cutline.providers.build_opener") as opener:
-                opener.return_value.open.side_effect=err
-                with self.assertRaises(providers.SpendRestricted) as ctx:
-                    engine.stage({"id":rid},work,"shot 4",14,"shot-4.mp4",None,provider="xai",ceiling=80,shot={})
-                self.assertEqual(opener.return_value.open.call_count,1)
-                self.assertEqual(opener.return_value.open.call_args.args[0].get_method(),"GET")
-            self.assertNotIn("PRIVATE",str(ctx.exception))
-            self.assertIn("spending restriction",str(ctx.exception))
-            store.hold(rid,str(ctx.exception))
-            self.assertEqual(store.view(rid)["steps"][0]["state"],"accepted")
-            self.assertEqual(store.view(rid)["exposure"],80)
-            self.assertNotIn("replacement",store.view(rid))
-            store.resume(rid)
-            self.assertEqual(store.view(rid)["state"],"queued")
+            store.hold(rid,"Legacy provider access restricted.")
+            with patch("cutline.providers.body") as http:
+                with self.assertRaisesRegex(Conflict,"retired video provider"):
+                    store.resume(rid)
+                with self.assertRaisesRegex(Conflict,"retired video provider"):
+                    store.replace_rejected(rid,80)
+                http.assert_not_called()
+            view=store.view(rid)
+            self.assertTrue(view["retired_provider"])
+            self.assertNotIn("replacement",view)
+            self.assertEqual(view["exposure"],80)
+            with store.tx(False) as cx:
+                self.assertEqual(cx.execute("SELECT state,request_id FROM steps").fetchone()[:],("accepted","existing-receipt"))
 
     def test_gemini_structured_response_is_converted_to_render_contract(self):
         text=json.dumps({"beats":[{"narration":n,"visual":v} for n,v in media.FIXTURE]})
@@ -89,7 +123,7 @@ class ProviderContracts(unittest.TestCase):
                     with patch("cutline.providers.json_body",return_value=response) as call:
                         providers.Live().narrate(p,"Fixture narration","Aoede")
                     url,config,_=call.call_args.args
-                    self.assertEqual(url,providers.GOOGLE_SPEECH)
+                    self.assertEqual(url,providers.GOOGLE_INTERACTIONS)
                     spoken=config["input"][0]["content"][0]
                     self.assertEqual(spoken["text"],"Fixture narration")
                     self.assertEqual(spoken["annotations"][0]["type"],"speech_metadata")

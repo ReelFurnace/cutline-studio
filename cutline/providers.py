@@ -14,10 +14,13 @@ from .media import MediaError, read_plan, wav_pcm
 
 TEXT_CEILING = 10
 VOICE_CEILING = 10
-VIDEO_CENTS_PER_SECOND = 8
-XAI = "https://api.x.ai/v1/videos"
+VIDEO_CENTS_PER_SECOND = 8  # $0.07/s at 720p, rounded up with room for prompt tokens
+VIDEO_MODEL = "gemini-omni-1.2-flash"
+VIDEO_PROVIDER = "gemini_omni"
+MAX_VIDEO_BYTES = 32_000_000
+RECEIPT = re.compile(r"[a-zA-Z0-9_-]{8,256}")
 GOOGLE = "https://generativelanguage.googleapis.com/v1beta/models"
-GOOGLE_SPEECH = "https://generativelanguage.googleapis.com/v1beta/interactions"
+GOOGLE_INTERACTIONS = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 
 class ProviderError(Exception):
@@ -28,16 +31,13 @@ class DefiniteRejection(ProviderError):
     """A documented client-error response; this is not billing proof."""
 
 
-class SpendRestricted(DefiniteRejection):
-    """The provider reports an account spending restriction."""
-
-
 class InvalidOutput(ProviderError):
     """A synchronous response contained no usable result; never auto-buy it again."""
 
 
 REJECTION = {
     400:"request was rejected as invalid",
+    402:"Gemini billing or prepaid credits prevented the request",
     401:"provider authentication failed",
     403:"provider denied access",
     404:"the requested provider model or resource was not found",
@@ -74,17 +74,7 @@ def body(url, payload=None, headers=None, limit=8_000_000):
             return data
     except HTTPError as error:
         status=error.code
-        restriction=False
-        try:
-            if status in (402,403) and urlsplit(url).hostname=="api.x.ai":
-                detail=error.read(8192).decode("utf-8",errors="ignore").lower()
-                restriction=bool(re.search(r"spend(?:ing)? limit|insufficient (?:prepaid )?credits|out of credits|credit balance",detail))
-        except (OSError,HTTPException,ValueError):
-            pass
-        finally:
-            error.close()
-        if restriction:
-            raise SpendRestricted("xAI reported an account spending restriction. Check the team’s credits and spending limit. Saved work was kept.") from None
+        error.close()
         if status in REJECTION:
             raise DefiniteRejection(f"HTTP {status}: {REJECTION[status]}.") from None
         raise ProviderError(f"Provider returned HTTP {status}; submission outcome could not be verified.") from None
@@ -134,11 +124,10 @@ def normalize_tts(path, part):
 class Live:
     def __init__(self):
         self.google = os.getenv("CUTLINE_GEMINI_KEY")
-        self.xai = os.getenv("CUTLINE_XAI_KEY")
 
     @property
     def enabled(self):
-        return bool(self.google and self.xai and os.getenv("CUTLINE_ENABLE_LIVE")=="1")
+        return bool(self.google and os.getenv("CUTLINE_ENABLE_LIVE")=="1")
 
     def gemini(self, model, text, config, instruction=None):
         req = {"contents":[{"parts":[{"text":text}]}],"generationConfig":config}
@@ -175,7 +164,7 @@ class Live:
 
     def narrate(self,path,text,voice):
         # Keep performance direction out of the spoken text.
-        response = json_body(GOOGLE_SPEECH,{
+        response = json_body(GOOGLE_INTERACTIONS,{
             "model":"gemini-3.8-flash-tts",
             "input":[{"type":"user_input","content":[{"type":"text","text":text,
                 "annotations":[{"type":"speech_metadata","style":"Warm and curious documentary narration, natural pace, light emphasis on the reveal."}]}]}],
@@ -201,22 +190,50 @@ class Live:
                 raise InvalidOutput("Gemini returned a narration beat outside the 2–14 second window; no later beats or video were requested.")
 
     def submit(self,shot):
-        response = json_body(f"{XAI}/generations",
-            {"model":"grok-imagine-video-1.5","prompt":shot["prompt"],"duration":shot["seconds"],
-             "aspect_ratio":"9:16","resolution":"480p","generate_audio":False},
-            {"Authorization":f"Bearer {self.xai}"})
-        rid = response.get("request_id")
-        if not isinstance(rid,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,128}",rid):
-            raise ProviderError("xAI did not return a usable request ID.")
-        return rid
+        response = json_body(GOOGLE_INTERACTIONS,{
+            "model":shot["model"],
+            "input":shot["prompt"]+" No dialogue, narration, music or on-screen text.",
+            "response_format":{"type":"video","duration":f"{shot['seconds']}s",
+                               "aspect_ratio":"9:16","resolution":"720p","delivery":"uri"},
+            "background":True,
+            "store":True,
+        },{"x-goog-api-key":self.google})
+        receipt = response.get("id")
+        if not isinstance(receipt,str) or not RECEIPT.fullmatch(receipt):
+            raise ProviderError("Gemini did not return a usable interaction ID.")
+        return receipt
 
-    def poll(self,rid):
-        return json_body(f"{XAI}/{rid}",headers={"Authorization":f"Bearer {self.xai}"})
+    def poll(self,receipt):
+        if not isinstance(receipt,str) or not RECEIPT.fullmatch(receipt):
+            raise ProviderError("The saved Gemini interaction ID is invalid.")
+        result=json_body(f"{GOOGLE_INTERACTIONS}/{receipt}",headers={"x-goog-api-key":self.google},
+                         limit=MAX_VIDEO_BYTES*4//3+1_000_000)
+        if result.get("id")!=receipt:
+            raise ProviderError("Gemini did not confirm the saved interaction ID.")
+        return result
 
     def download(self,path,result):
-        video = result.get("video")
-        url = video.get("url") if isinstance(video,dict) else None
-        parsed = urlsplit(url or "")
-        if (parsed.scheme!="https" or parsed.netloc!="vidgen.x.ai" or parsed.username or parsed.password):
-            raise ProviderError("The video is not on the documented xAI asset host.")
-        path.write_bytes(body(url,limit=60_000_000))
+        try:
+            videos=[part for step in result["steps"] if step["type"]=="model_output"
+                    for part in step["content"] if part["type"]=="video"]
+            if len(videos)!=1 or videos[0].get("mime_type")!="video/mp4":
+                raise ValueError
+            video=videos[0]
+            if "data" in video:
+                raw=base64.b64decode(video["data"],validate=True)
+            else:
+                url=urlsplit(video["uri"])
+                match=re.fullmatch(r"/(?:v1beta/)?files/([a-zA-Z0-9_-]{1,128})(?::download)?",url.path)
+                if (url.scheme,url.netloc)!=("https","generativelanguage.googleapis.com") or not match:
+                    raise ValueError
+                canonical=f"https://generativelanguage.googleapis.com/v1beta/files/{match[1]}"
+                headers={"x-goog-api-key":self.google}
+                state=json_body(canonical,headers=headers).get("state")
+                if state!="ACTIVE":
+                    raise ProviderError("Gemini video is not available to download. Resume will check the same interaction.")
+                raw=body(canonical+":download?alt=media",headers=headers,limit=MAX_VIDEO_BYTES)
+            if not 16<=len(raw)<=MAX_VIDEO_BYTES:
+                raise ValueError
+        except (IndexError,KeyError,TypeError,ValueError,AttributeError):
+            raise InvalidOutput("Gemini did not return a usable MP4. Resume will check the same interaction.") from None
+        path.write_bytes(raw)

@@ -6,8 +6,8 @@ import shutil
 import time
 
 from . import media
-from .db import Conflict
-from .providers import DefiniteRejection, InvalidOutput, Live, ProviderError, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VOICE_CEILING
+from .db import Conflict, RETIRED_PROVIDER
+from .providers import DefiniteRejection, InvalidOutput, Live, ProviderError, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VIDEO_PROVIDER, VOICE_CEILING
 
 MAX_POLL_SECONDS = 10 * 60
 UNCERTAIN = "A provider may have accepted the request. This step is on hold to avoid charging twice."
@@ -54,6 +54,8 @@ class Engine:
             if validate:
                 validate(path)
             return path
+        if slot["provider"] != provider:
+            raise Conflict(RETIRED_PROVIDER)
         if state == "rejected":
             raise ProviderError("Provider reported failure; the previous request must be settled before replacing it.")
         if path.is_file():
@@ -104,17 +106,17 @@ class Engine:
             while True:
                 result = self.live.poll(receipt)
                 status = result.get("status")
-                if status == "done":
+                if status == "completed":
                     def download(candidate):
                         self.live.download(candidate,result)
                         if validate:
                             validate(candidate)
                     media.atomic(path,download)
                     break
-                if status == "failed":
+                if status in ("failed","cancelled","canceled"):
                     self.store.transition(rid,name,"rejected",reason="Provider reported failure for the saved request.")
                     raise ProviderError("A shot failed at the provider. Saved shots and narration were kept.")
-                if status not in ("pending","processing","queued","running"):
+                if status not in ("pending","processing","queued","running","in_progress"):
                     raise ProviderError("Unrecognized provider status. Resume will check the same request.")
                 if time.monotonic()>=until:
                     raise ProviderError("The provider is still processing. Resume will check the same request.")
@@ -133,6 +135,10 @@ class Engine:
         directory = self.store.root / rid
         directory.mkdir(mode=0o700,exist_ok=True)
         live = run["mode"] == "live"
+        if live:
+            with self.store.tx(False) as cx:
+                if self.store.retired_video(cx,rid):
+                    raise Conflict(RETIRED_PROVIDER)
         if live and not self.live.enabled:
             raise ProviderError("Live provider credentials aren't configured for this studio.")
         if not (directory/"preflight.mp4").exists():
@@ -154,8 +160,12 @@ class Engine:
         with self.store.tx() as cx:
             pinned = cx.execute("SELECT manifest FROM runs WHERE id=?", (rid,)).fetchone()[0]
             manifest = json.loads(pinned) if pinned else media.edit_manifest(beats,directory)
-            if not pinned:
+            if not pinned or (live and not all("model" in shot for shot in manifest)
+                              and not cx.execute("SELECT 1 FROM steps WHERE run_id=? AND name GLOB 'shot *'",(rid,)).fetchone()):
                 for shot in manifest:
+                    if live:
+                        shot["seconds"] = max(3,shot["seconds"])
+                        shot["model"] = VIDEO_MODEL
                     shot["ceiling"] = shot["seconds"]*VIDEO_CENTS_PER_SECOND if live else 0
                 if live:
                     try:
@@ -167,7 +177,7 @@ class Engine:
         for shot in manifest:
             index = shot["beat"]
             self.stage(run,directory,f"shot {index}",10+index,f"shot-{index}.mp4",lambda p:media.fixture_clip(p,shot),
-                       provider="xai" if live else None,ceiling=shot.get("ceiling",shot["seconds"]*VIDEO_CENTS_PER_SECOND if live else 0),
+                       provider=VIDEO_PROVIDER if live else None,ceiling=shot.get("ceiling",shot["seconds"]*VIDEO_CENTS_PER_SECOND if live else 0),
                        validate=lambda p:media.checked_clip(p,shot),shot=shot if live else None)
         self.stage(run,directory,"export",20,"video.mp4",lambda p:media.render(p,directory,manifest),
                    validate=lambda p:media.verify(p,manifest))
