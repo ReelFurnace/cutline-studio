@@ -161,7 +161,7 @@ class Store:
             "done": ("ready","dispatching","accepted","uncertain","retryable"),
             "accepted": ("dispatching",),
             "uncertain": ("dispatching",),
-            "rejected": ("accepted",),
+            "rejected": ("accepted","dispatching"),
             "retryable": ("ready","retryable"),
         }
         previous = allowed[state]

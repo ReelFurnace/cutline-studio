@@ -2,10 +2,12 @@ import base64
 import json
 import os
 import re
+from http.client import HTTPException
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from .media import wav_pcm
+from .media import MediaError, read_plan, wav_pcm
 
 TEXT_CEILING = 10
 VOICE_CEILING = 10
@@ -16,6 +18,36 @@ GOOGLE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 class ProviderError(Exception):
     pass
+
+
+class DefiniteRejection(ProviderError):
+    """A documented client-error response; this is not billing proof."""
+
+
+class InvalidOutput(ProviderError):
+    """A synchronous response contained no usable result; never auto-buy it again."""
+
+
+REJECTION = {
+    400:"request was rejected as invalid",
+    401:"provider authentication failed",
+    403:"provider denied access",
+    404:"the requested provider model or resource was not found",
+    413:"request exceeded the provider size limit",
+    415:"request format was not supported",
+    422:"request failed provider validation",
+    429:"provider quota or rate limit was reached",
+}
+FINISH_REASONS = {"MAX_TOKENS","SAFETY","RECITATION","BLOCKLIST","PROHIBITED_CONTENT","SPII","OTHER"}
+SCRIPT_SCHEMA = {
+    "type":"object",
+    "properties":{"beats":{"type":"array","minItems":4,"maxItems":4,"items":{
+        "type":"object",
+        "properties":{"narration":{"type":"string"},"visual":{"type":"string"}},
+        "required":["narration","visual"],
+    }}},
+    "required":["beats"],
+}
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -32,7 +64,13 @@ def body(url, payload=None, headers=None, limit=8_000_000):
             if len(data)>limit:
                 raise ProviderError("Provider response exceeded the configured size limit.")
             return data
-    except (OSError, ValueError):
+    except HTTPError as error:
+        status=error.code
+        error.close()
+        if status in REJECTION:
+            raise DefiniteRejection(f"HTTP {status}: {REJECTION[status]}.") from None
+        raise ProviderError(f"Provider returned HTTP {status}; submission outcome could not be verified.") from None
+    except (OSError, ValueError, HTTPException):
         raise ProviderError("The provider request could not be verified.") from None
 
 
@@ -61,24 +99,36 @@ class Live:
             req["systemInstruction"] = {"parts":[{"text":instruction}]}
         response = json_body(f"{GOOGLE}/{model}:generateContent",req,{"x-goog-api-key":self.google})
         try:
-            return response["candidates"][0]["content"]["parts"]
-        except (IndexError,KeyError,TypeError):
-            raise ProviderError("Gemini did not return usable content.") from None
+            candidate=response["candidates"][0]
+            reason=candidate.get("finishReason")
+            if reason in FINISH_REASONS:
+                raise InvalidOutput(f"Gemini did not complete generation ({reason}).")
+            parts=candidate["content"]["parts"]
+            if not isinstance(parts,list) or not parts or not all(isinstance(p,dict) for p in parts):
+                raise ValueError()
+            return parts
+        except (IndexError,KeyError,TypeError,ValueError,AttributeError):
+            raise InvalidOutput("Gemini responded, but did not return usable content.") from None
 
     def script(self,path,topic):
-        parts = self.gemini("gemini-3.8-flash",topic,{"maxOutputTokens":1600,"responseMimeType":"application/json"},
-            'Create a factual 30-second vertical explainer based on the brief. Return exactly four JSON arrays, each ["narration", "visual prompt"]. '
+        parts = self.gemini("gemini-3.8-flash",topic,{"maxOutputTokens":4096,"responseMimeType":"application/json","responseJsonSchema":SCRIPT_SCHEMA},
+            'Create a factual 30-second vertical explainer based on the brief. Produce four consecutive beats in the specified schema. '
             'Use 18 to 20 spoken words per beat, plain punctuation, and no headings. Each visual prompt describes full motion, a continuous editorial style, '
             'and a composition for mobile. Include no on-screen text. Do not output markdown.')
         try:
             plan = json.loads("".join(p["text"] for p in parts if "text" in p and not p.get("thought")))
-        except (TypeError,ValueError):
-            raise ProviderError("Gemini did not return four structured script beats.") from None
-        path.write_text(json.dumps(plan,ensure_ascii=False))
+            beats = [[beat["narration"],beat["visual"]] for beat in plan["beats"]]
+        except (KeyError,TypeError,ValueError):
+            raise InvalidOutput("Gemini responded, but the script was not valid structured JSON.") from None
+        path.write_text(json.dumps(beats,ensure_ascii=False))
+        try:
+            read_plan(path)
+        except (MediaError,ValueError):
+            raise InvalidOutput("Gemini responded, but its script did not meet the four-beat contract.") from None
 
     def narrate(self,path,text,voice):
         parts = self.gemini("gemini-3.8-flash-tts",
-            "Read only the following narration clearly at a natural studio pace:\n"+text,
+            "Read only the narration below. Sound like a curious documentary host talking to one person: warm, conversational, with light emphasis on the surprising detail. Keep a steady natural pace and don’t add words.\n"+text,
             {"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":voice}}}})
         try:
             part = next(p["inlineData"] for p in parts if "inlineData" in p)
@@ -86,8 +136,8 @@ class Live:
             if not mime.startswith(("audio/l16;","audio/pcm;")) or "rate=24000" not in mime:
                 raise ValueError
             wav_pcm(path,base64.b64decode(part["data"],validate=True))
-        except (StopIteration,KeyError,TypeError,ValueError):
-            raise ProviderError("Gemini returned an unsupported narration encoding.") from None
+        except (StopIteration,KeyError,TypeError,ValueError,AttributeError,MediaError):
+            raise InvalidOutput("Gemini responded, but the narration audio was invalid or unsupported.") from None
 
     def submit(self,shot):
         response = json_body(f"{XAI}/generations",

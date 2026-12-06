@@ -7,7 +7,7 @@ import time
 
 from . import media
 from .db import Conflict
-from .providers import Live, ProviderError, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VOICE_CEILING
+from .providers import DefiniteRejection, InvalidOutput, Live, ProviderError, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VOICE_CEILING
 
 MAX_POLL_SECONDS = 10 * 60
 UNCERTAIN = "A provider may have accepted the request. This step is on hold to avoid charging twice."
@@ -79,8 +79,11 @@ class Engine:
         elif shot is None:
             self.store.dispatch(rid,name)
             try:
-                # Save the raw response before validation so a completed call is never repeated on parse/contract error.
+                # Store the completed artifact before marking the paid step done.
                 media.atomic(path,make)
+            except (DefiniteRejection,InvalidOutput) as error:
+                self.store.transition(rid,name,"rejected",reason=str(error))
+                raise
             except (media.MediaError,ProviderError):
                 self.store.transition(rid,name,"uncertain",reason=UNCERTAIN)
                 raise ProviderError(UNCERTAIN) from None
@@ -90,6 +93,9 @@ class Engine:
                 self.store.dispatch(rid,name)
                 try:
                     receipt = self.live.submit(shot)
+                except DefiniteRejection as error:
+                    self.store.transition(rid,name,"rejected",reason=str(error))
+                    raise
                 except ProviderError:
                     self.store.transition(rid,name,"uncertain",reason=UNCERTAIN)
                     raise ProviderError(UNCERTAIN) from None

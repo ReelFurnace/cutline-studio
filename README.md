@@ -49,7 +49,8 @@ FFmpeg export → Checks → Owner review`
   reservations, and events. Each completed artifact is stored independently.
   A restart resumes only the missing work. A known pending request can be polled
   again. Unknown submissions are held for reconciliation rather than buying
-  another clip. When the provider confirms a terminal failed shot, the owner
+  another clip. Provider rejection and an unusable response are reported separately;
+  neither proves the provider did not bill. When the provider confirms a terminal failed shot, the owner
   can authorize a replacement while retaining the original charge estimate.
 - Authorized estimated exposure is enforced transactionally. It is not the
   provider invoice. Ceiling assumptions: $0.10 for Gemini script and each
