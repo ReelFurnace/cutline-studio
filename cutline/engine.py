@@ -7,7 +7,7 @@ import time
 
 from . import media
 from .db import Conflict, RETIRED_PROVIDER
-from .providers import DefiniteRejection, InvalidOutput, Live, ProviderError, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VIDEO_PROVIDER, VOICE_CEILING
+from .providers import AssetPending, DefiniteRejection, InvalidOutput, Live, ProviderError, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VIDEO_PROVIDER, VOICE_CEILING
 
 MAX_POLL_SECONDS = 10 * 60
 UNCERTAIN = "A provider may have accepted the request. This step is on hold to avoid charging twice."
@@ -111,7 +111,13 @@ class Engine:
                         self.live.download(candidate,result)
                         if validate:
                             validate(candidate)
-                    media.atomic(path,download)
+                    try:
+                        media.atomic(path,download)
+                    except AssetPending:
+                        if time.monotonic()>=until:
+                            raise ProviderError("Gemini is still preparing the accepted video. Resume will check the same interaction.") from None
+                        time.sleep(self.poll_delay)
+                        continue
                     break
                 if status in ("failed","cancelled","canceled"):
                     self.store.transition(rid,name,"rejected",reason="Provider reported failure for the saved request.")
