@@ -28,6 +28,10 @@ class DefiniteRejection(ProviderError):
     """A documented client-error response; this is not billing proof."""
 
 
+class SpendRestricted(DefiniteRejection):
+    """The provider reports an account spending restriction."""
+
+
 class InvalidOutput(ProviderError):
     """A synchronous response contained no usable result; never auto-buy it again."""
 
@@ -70,7 +74,17 @@ def body(url, payload=None, headers=None, limit=8_000_000):
             return data
     except HTTPError as error:
         status=error.code
-        error.close()
+        restriction=False
+        try:
+            if status in (402,403) and urlsplit(url).hostname=="api.x.ai":
+                detail=error.read(8192).decode("utf-8",errors="ignore").lower()
+                restriction=bool(re.search(r"spend(?:ing)? limit|insufficient (?:prepaid )?credits|out of credits|credit balance",detail))
+        except (OSError,HTTPException,ValueError):
+            pass
+        finally:
+            error.close()
+        if restriction:
+            raise SpendRestricted("xAI reported an account spending restriction. Check the team’s credits and spending limit. Saved work was kept.") from None
         if status in REJECTION:
             raise DefiniteRejection(f"HTTP {status}: {REJECTION[status]}.") from None
         raise ProviderError(f"Provider returned HTTP {status}; submission outcome could not be verified.") from None

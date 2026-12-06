@@ -28,6 +28,35 @@ class ProviderContracts(unittest.TestCase):
             self.assertNotIsInstance(ctx.exception,providers.DefiniteRejection)
             self.assertNotIn("private",str(ctx.exception))
 
+    def test_xai_spending_denial_holds_accepted_receipt_and_redacts_provider_body(self):
+        with TemporaryDirectory() as d:
+            store=Store(d)
+            rid=store.create("Why rainbows are circular","Charon","live",400)
+            work=store.root/rid
+            work.mkdir()
+            with store.tx() as cx:
+                cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
+            store.step(rid,"shot 4",14,"xai",80)
+            store.dispatch(rid,"shot 4")
+            store.transition(rid,"shot 4","accepted",receipt="existing-receipt")
+            engine=Engine(store)
+            err=HTTPError("https://api.x.ai/v1/videos/existing-receipt",403,"Forbidden",{},
+                          io.BytesIO(b'{"error":"Team PRIVATE-123 has exceeded its spending limit"}'))
+            with patch("cutline.providers.build_opener") as opener:
+                opener.return_value.open.side_effect=err
+                with self.assertRaises(providers.SpendRestricted) as ctx:
+                    engine.stage({"id":rid},work,"shot 4",14,"shot-4.mp4",None,provider="xai",ceiling=80,shot={})
+                self.assertEqual(opener.return_value.open.call_count,1)
+                self.assertEqual(opener.return_value.open.call_args.args[0].get_method(),"GET")
+            self.assertNotIn("PRIVATE",str(ctx.exception))
+            self.assertIn("spending restriction",str(ctx.exception))
+            store.hold(rid,str(ctx.exception))
+            self.assertEqual(store.view(rid)["steps"][0]["state"],"accepted")
+            self.assertEqual(store.view(rid)["exposure"],80)
+            self.assertNotIn("replacement",store.view(rid))
+            store.resume(rid)
+            self.assertEqual(store.view(rid)["state"],"queued")
+
     def test_gemini_structured_response_is_converted_to_render_contract(self):
         text=json.dumps({"beats":[{"narration":n,"visual":v} for n,v in media.FIXTURE]})
         response={"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ignored thought","thought":True},{"text":text}]}}]}

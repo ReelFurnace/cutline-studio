@@ -216,6 +216,20 @@ class State(unittest.TestCase):
         self.assertEqual(body,b"789")
         self.assertIn("416",hit(path,headers={"HTTP_RANGE":"bytes=20-"})[0])
 
+    def test_paused_live_studio_preserves_previous_hold_when_resume_clicked(self):
+        rid=self.create()
+        self.running(rid)
+        self.store.hold(rid,"xAI reported an account spending restriction.")
+        studio=Studio(self.store,None)
+        studio.live=type("Offline",(),{"enabled":False})()
+        env={"PATH_INFO":f"/api/runs/{rid}/resume","REQUEST_METHOD":"POST","HTTP_X_CUTLINE_INTENT":"studio",
+             "CONTENT_TYPE":"application/json","CONTENT_LENGTH":"2","wsgi.input":BytesIO(b"{}")}
+        observed=[]
+        body=b"".join(studio(env,lambda status,_:observed.append(status)))
+        self.assertEqual(observed,["409 Conflict"])
+        self.assertIn(b"Live generation is paused",body)
+        self.assertEqual(self.store.view(rid)["public_error"],"xAI reported an account spending restriction.")
+
     @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg")
     def test_complete_real_local_render_reaches_review_then_approve(self):
         rid=self.create("fixture")

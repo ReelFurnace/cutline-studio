@@ -3,6 +3,7 @@ const $ = id => document.getElementById(id);
 const names = { queued:"Queued",running:"Generating",hold:"Needs attention",review:"Ready to review",approved:"Approved",
   ready:"Ready",dispatching:"Submitting",accepted:"Accepted by provider",done:"Saved",uncertain:"Reconciliation needed",
   retryable:"Can retry",rejected:"Failed at provider" };
+let liveEnabled = false;
 let current = null, preview = null, locked = false, polling = false, submission = null;
 const controls = new Set();
 const el = (tag,text,cls) => {
@@ -132,9 +133,9 @@ function render(data) {
     buttons.append(download);
     if(data.state==="review") buttons.append(action("Approve Short",data.id,"approve"));
   }
-  if (data.state==="hold"&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
+  if (data.state==="hold"&&(data.mode!=="live"||liveEnabled)&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
     buttons.append(action("Resume saved run",data.id,"resume"));
-  if(data.state==="hold"&&!data.steps.some(x=>["uncertain","dispatching","accepted"].includes(x.state))) {
+  if(data.state==="hold"&&liveEnabled&&!data.steps.some(x=>["uncertain","dispatching","accepted"].includes(x.state))) {
     const failed=data.replacement;
     if(failed) buttons.append(offerReplacement(data,failed));
   }
@@ -162,6 +163,7 @@ async function refresh() {
   polling=true;
   try {
     const data=await req("/api/runs");
+    liveEnabled=data.live;
     if(data.live && $("mode").options.length===1) {
       const option=el("option","Live AI · paid providers");
       option.value="live";$("mode").append(option);

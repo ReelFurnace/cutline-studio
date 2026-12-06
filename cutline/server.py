@@ -103,6 +103,9 @@ class Studio:
                 if match:
                     rid,action = match.groups()
                     if action=="resume":
+                        run=self.store.view(rid)
+                        if run and run["mode"]=="live" and not self.live.enabled:
+                            raise Conflict("Live generation is paused. The previous error and saved provider requests have been preserved.")
                         self.store.resume(rid)
                         return respond("200 OK",{"ok":True})
                     if action=="replace":
