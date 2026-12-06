@@ -1,0 +1,209 @@
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+import json
+from pathlib import Path
+import shutil
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+import uuid
+import wave
+from wsgiref.util import setup_testing_defaults
+
+from cutline import media
+from cutline.db import Conflict, Store
+from cutline.engine import Engine
+from cutline.providers import Live, ProviderError, VIDEO_CENTS_PER_SECOND
+from cutline.server import Studio
+
+
+class State(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.store = Store(self.tmp.name)
+
+    def create(self,mode="live"):
+        return self.store.create("Why sunsets are red","Kore",mode,500 if mode=="live" else 0)
+
+    def running(self,rid):
+        with self.store.tx() as cx:
+            cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
+        path = self.store.root/rid
+        path.mkdir(exist_ok=True)
+        return {"id":rid},path
+
+    def test_duplicate_submission_is_atomic(self):
+        request = str(uuid.uuid4())
+        def send(_):
+            return self.store.create("Different planets","Kore","live",500,request)
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            self.assertEqual(1,len(set(workers.map(send,range(16)))))
+        with self.assertRaises(Conflict):
+            self.store.create("Different planets","Puck","live",500,request)
+        self.assertEqual(len(self.store.list()),1)
+
+    def test_budget_denial_writes_no_reservation_and_cannot_override(self):
+        rid = self.create()
+        self.running(rid)
+        self.store.step(rid,"first",1,"xai",400)
+        self.store.dispatch(rid,"first")
+        self.store.transition(rid,"first","done")
+        self.store.step(rid,"second",2,"xai",101)
+        with self.assertRaisesRegex(Conflict,"run spending"):
+            self.store.dispatch(rid,"second")
+        self.assertEqual(self.store.view(rid)["exposure"],400)
+        self.assertEqual(self.store.view(rid)["steps"][1]["state"],"ready")
+
+    def test_workspace_budget_counts_unresolved_past_window(self):
+        for _ in range(4):
+            rid = self.create()
+            self.running(rid)
+            self.store.step(rid,"shot",1,"xai",500)
+            self.store.dispatch(rid,"shot")
+        with self.store.tx() as cx:
+            cx.execute("UPDATE budget_records SET created=0")
+        rid = self.create()
+        self.running(rid)
+        self.store.step(rid,"shot",1,"xai",1)
+        with self.assertRaisesRegex(Conflict,"UTC day"):
+            self.store.dispatch(rid,"shot")
+
+    def test_network_error_never_resubmits(self):
+        rid = self.create()
+        run,work = self.running(rid)
+        def network(_):
+            raise ProviderError("simulated loss")
+        engine = Engine(self.store)
+        with self.assertRaisesRegex(ProviderError,"avoid charging twice"):
+            engine.stage(run,work,"narration",1,"voice.wav",network,provider="gemini",ceiling=10)
+        self.store.hold(rid,"Network loss")
+        with self.assertRaisesRegex(Conflict,"reconciliation"):
+            self.store.resume(rid)
+        self.assertEqual(self.store.view(rid)["exposure"],10)
+
+    def test_restart_unknown_dispatch_fails_closed(self):
+        rid=self.create()
+        run,work=self.running(rid)
+        self.store.step(rid,"shot",1,"xai",80)
+        self.store.dispatch(rid,"shot")
+        with self.assertRaisesRegex(ProviderError,"avoid charging twice"):
+            Engine(self.store).stage(run,work,"shot",1,"shot.mp4",lambda _:self.fail("replayed"),
+                                     provider="xai",ceiling=80,shot={})
+        self.assertEqual(self.store.view(rid)["steps"][0]["state"],"uncertain")
+
+    def test_restart_adopts_atomic_output_without_provider_call(self):
+        rid=self.create()
+        run,work=self.running(rid)
+        self.store.step(rid,"narration",1,"gemini",10)
+        self.store.dispatch(rid,"narration")
+        media.atomic(work/"voice.wav",lambda p:p.write_bytes(b"already durable"))
+        got=Engine(self.store).stage(run,work,"narration",1,"voice.wav",lambda _:self.fail("replayed"),
+                                    provider="gemini",ceiling=10)
+        self.assertEqual(got.read_bytes(),b"already durable")
+        self.assertEqual(self.store.view(rid)["steps"][0]["state"],"done")
+
+    def test_accepted_receipt_survives_download_validation_failure(self):
+        rid=self.create()
+        run,work=self.running(rid)
+        shot={"frames":100}
+        calls=[]
+        class Adapter:
+            def submit(self,_):
+                calls.append("submit")
+                return "receipt-001"
+            def poll(self,receipt):
+                calls.append(receipt)
+                return {"status":"done"}
+            def download(self,p,_):
+                p.write_bytes(b"invalid" if calls.count("receipt-001")==1 else b"valid")
+        def validate(p):
+            if p.read_bytes()!=b"valid":
+                raise media.MediaError("not yet valid")
+        with self.assertRaisesRegex(media.MediaError,"not yet"):
+            Engine(self.store,Adapter()).stage(run,work,"shot",1,"shot.mp4",None,
+                provider="xai",ceiling=80,shot=shot,validate=validate)
+        self.assertFalse((work/"shot.mp4").exists())
+        self.store.hold(rid,"Try same result URL")
+        self.store.resume(rid)
+        self.running(rid)
+        Engine(self.store,Adapter()).stage(run,work,"shot",1,"shot.mp4",None,
+            provider="xai",ceiling=80,shot=shot,validate=validate)
+        self.assertEqual(calls,["submit","receipt-001","receipt-001"])
+        self.assertEqual(self.store.view(rid)["exposure"],80)
+
+    def test_whole_invalid_edit_fails_before_buying_any_shot(self):
+        rid=self.create()
+        with patch("cutline.media.ff"), patch("cutline.media.probe"), patch("cutline.media.shutil",create=True):
+            class Adapter:
+                enabled=True
+                def script(self,p,topic):
+                    p.write_text(json.dumps(media.FIXTURE))
+                def narrate(self,p,text,voice):
+                    media.wav_pcm(p,b"\0"*(3*48000))
+                def submit(self,_):
+                    raise AssertionError("paid shot must not dispatch")
+            work=self.store.root/rid
+            work.mkdir()
+            (work/"preflight.mp4").touch()
+            Engine(self.store,Adapter()).tick()
+        data=self.store.view(rid)
+        self.assertIn("24–36",data["public_error"])
+        self.assertTrue(all("shot" not in s["name"] for s in data["steps"]))
+
+    def test_guarded_http_and_media_ranges(self):
+        studio=Studio(self.store,"Long example passphrase, only for this test")
+        auth="Basic "+base64.b64encode(b"owner:Long example passphrase, only for this test").decode()
+        def hit(path,method="GET",data=None,headers=None,token=auth):
+            env={}
+            setup_testing_defaults(env)
+            payload=json.dumps(data).encode()
+            env.update({"PATH_INFO":path,"REQUEST_METHOD":method,"HTTP_AUTHORIZATION":token,
+                        "CONTENT_TYPE":"application/json","CONTENT_LENGTH":str(len(payload)),"wsgi.input":BytesIO(payload)})
+            env.update(headers or {})
+            meta=[]
+            result=b"".join(studio(env,lambda code,fields:meta.extend([code,dict(fields)])))
+            return *meta,result
+        self.assertIn("401",hit("/api/runs",token="")[0])
+        self.assertIn("403",hit("/api/runs",method="POST",data={})[0])
+        self.assertIn("409",hit("/api/runs",method="POST",data={"mode":"live","confirmed":True},
+                                headers={"HTTP_X_CUTLINE_INTENT":"studio"})[0])
+        rid=self.create("fixture")
+        path = f"/api/runs/{rid}/video"
+        work=self.store.root/rid
+        work.mkdir()
+        (work/"video.mp4").write_bytes(b"123456789")
+        self.assertIn("404",hit(path)[0])
+        with self.store.tx() as cx:
+            cx.execute("UPDATE runs SET state='review' WHERE id=?",(rid,))
+        status,headers,body=hit(path,headers={"HTTP_RANGE":"bytes=-3"})
+        self.assertIn("206",status)
+        self.assertEqual(headers["Content-Range"],"bytes 6-8/9")
+        self.assertEqual(body,b"789")
+        self.assertIn("416",hit(path,headers={"HTTP_RANGE":"bytes=20-"})[0])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg")
+    def test_complete_real_local_render_reaches_review_then_approve(self):
+        rid=self.create("fixture")
+        engine=Engine(self.store)
+        self.assertTrue(engine.tick())
+        view=self.store.view(rid)
+        self.assertEqual(view["state"],"review",view["public_error"])
+        self.assertEqual(view["exposure"],0)
+        self.assertEqual(len(view["steps"]),11)
+        root=self.store.root/rid
+        with self.store.tx(False) as cx:
+            manifest=json.loads(cx.execute("SELECT manifest FROM runs WHERE id=?",(rid,)).fetchone()[0])
+        stream=media.probe(root/"video.mp4")["streams"][0]
+        self.assertEqual(int(stream["nb_frames"]),sum(s["frames"] for s in manifest))
+        self.assertIn("WEBVTT",(root/"captions.vtt").read_text())
+        studio=Studio(self.store,None)
+        env={"PATH_INFO":f"/api/runs/{rid}/approve","REQUEST_METHOD":"POST","HTTP_X_CUTLINE_INTENT":"studio",
+             "CONTENT_TYPE":"application/json","CONTENT_LENGTH":"2","wsgi.input":BytesIO(b"{}")}
+        self.assertEqual(b"".join(studio(env,lambda *_:None)),b'{"ok": true}')
+        self.assertEqual(self.store.view(rid)["state"],"approved")
+
+
+if __name__=="__main__":
+    unittest.main()

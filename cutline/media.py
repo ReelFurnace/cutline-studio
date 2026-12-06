@@ -1,0 +1,169 @@
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import wave
+
+FPS = 30
+MIN_FRAMES, MAX_FRAMES = 24 * FPS, 36 * FPS
+WIDTH, HEIGHT = 720, 1280
+FIXTURE = [
+    ["Light from the Sun takes about eight minutes to reach Earth, traveling almost one hundred and fifty million kilometers.", "A cinematic orbital shot following a ray of light away from the surface of the Sun."],
+    ["Every sunrise shows you the Sun as it was eight minutes before its light arrived at your horizon.", "A serene timelapse of sunrise spreading over the curved horizon of Earth."],
+    ["The farther you look into space, the farther you look back in time, because every photon had to travel to reach you.", "A smooth forward flight through distant stars, nebulae, and galaxies."],
+    ["The night sky is more than a map of places. It is a record of different moments arriving together.", "A slow camera move across a dark mountain landscape beneath the Milky Way."],
+]
+
+
+class MediaError(Exception):
+    pass
+
+
+def tool(name, *args):
+    try:
+        return subprocess.run([name,*map(str,args)], check=True, timeout=150,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+    except (subprocess.SubprocessError, OSError):
+        raise MediaError(f"{name} could not process this artifact. Check the media runtime.") from None
+
+
+def ff(*args):
+    return tool("ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y",*args)
+
+
+def probe(path):
+    try:
+        return json.loads(tool("ffprobe","-v","error","-show_streams","-show_format","-of","json",path))
+    except ValueError:
+        raise MediaError("The media inspection result was invalid.") from None
+
+
+def atomic(dest, make):
+    dest = Path(dest)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as work:
+        candidate = Path(work) / dest.name
+        make(candidate)
+        with candidate.open("rb") as f:
+            if not candidate.stat().st_size:
+                raise MediaError("A generated artifact was empty.")
+            os.fsync(f.fileno())
+        os.replace(candidate,dest)
+        fd = os.open(dest.parent,os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return dest
+
+
+def wav_pcm(path, audio):
+    if len(audio) < 48_000 or len(audio) % 2 or len(audio) > 72 * 48_000:
+        raise MediaError("Narration returned an invalid PCM length.")
+    with wave.open(str(path),"wb") as w:
+        w.setparams((1,2,24000,0,"NONE","not compressed"))
+        w.writeframes(audio)
+
+
+def voice_fixture(path, text):
+    notes = path.with_suffix(".txt")
+    notes.write_text(text)
+    safe_path = str(notes)
+    if any(x in safe_path for x in "'\\:"):
+        raise MediaError("Fixture workspace path is not supported.")
+    ff("-f","lavfi","-i",f"flite=textfile={safe_path}:voice=slt",
+       "-af","atempo=0.82","-ar",24000,"-ac",1,path)
+
+
+def read_plan(path):
+    data = json.loads(path.read_text())
+    if not isinstance(data,list) or len(data) != 4:
+        raise MediaError("The script must contain four narration beats.")
+    for beat in data:
+        if (not isinstance(beat,list) or len(beat)!=2 or
+            not all(isinstance(x,str) and x.strip() and not any(ord(c)<32 for c in x) for x in beat)
+            or not 45<=len(beat[0])<=185 or len(beat[1])>420):
+            raise MediaError("A narration or visual beat did not match the script contract.")
+    return data
+
+
+def edit_manifest(beats, directory):
+    result = []
+    for i,(text,prompt) in enumerate(beats,1):
+        with wave.open(str(directory / f"voice-{i}.wav"),"rb") as audio:
+            if audio.getframerate()!=24000 or audio.getsampwidth()!=2 or audio.getnchannels()!=1:
+                raise MediaError("Narration has an unexpected audio format.")
+            frames = math.ceil(audio.getnframes()/800)
+        if not 2*FPS <= frames <= 14*FPS:
+            raise MediaError(f"Narration beat {i} is outside the supported timing window. No video was purchased.")
+        result.append({"beat":i,"text":text,"prompt":prompt,"frames":frames,
+                       "seconds":math.ceil(frames/FPS)})
+    if not MIN_FRAMES<=sum(s["frames"] for s in result)<=MAX_FRAMES:
+        raise MediaError("Narration is outside the 24–36 second edit window. No video was purchased.")
+    return result
+
+
+def fixture_clip(path, shot):
+    h = ["0x081920","0x291a11","0x14192f","0x252445"][shot["beat"]-1]
+    ff("-f","lavfi","-i",f"color=c={h}:s=360x640:r={FPS}:d={shot['seconds']}",
+       "-vf","geq=lum='lum(X,Y)+30*sin((X+Y)/75+T*3)':cb='cb(X,Y)':cr='cr(X,Y)',format=yuv420p",
+       "-c:v","libx264","-threads",2,"-preset","ultrafast",path)
+
+
+def checked_clip(path, shot):
+    meta = probe(path)
+    video = next((s for s in meta["streams"] if s["codec_type"]=="video" and not s.get("disposition",{}).get("attached_pic")),None)
+    if not video or video.get("width",0)<240 or video.get("height",0)<320:
+        raise MediaError("The provider result isn't a usable video.")
+    try:
+        duration = float(video.get("duration") or meta["format"]["duration"])
+    except (ValueError,KeyError):
+        raise MediaError("The clip did not have a usable duration.") from None
+    if not math.isfinite(duration) or duration + 0.07 < shot["frames"]/FPS or duration > 20:
+        raise MediaError("The saved clip does not cover its narration beat.")
+
+
+def render(path, directory, shots):
+    clips = []
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        work = Path(work)
+        timeline = work / "narration.wav"
+        with wave.open(str(timeline),"wb") as master:
+            master.setparams((1,2,24000,0,"NONE","not compressed"))
+            for shot in shots:
+                i, n = shot["beat"], shot["frames"]
+                source = directory / f"shot-{i}.mp4"
+                checked_clip(source,shot)
+                part = work / f"{i}.mp4"
+                ff("-filter_threads",2,"-i",source,"-map","0:v:0","-an","-vf",
+                   f"fps={FPS},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,crop={WIDTH}:{HEIGHT},setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=0.08",
+                   "-frames:v",n,"-c:v","libx264","-threads",2,"-preset","veryfast","-crf",21,part)
+                video = next(s for s in probe(part)["streams"] if s["codec_type"]=="video")
+                if int(video["nb_frames"])!=n:
+                    raise MediaError("A rendered shot did not contain the expected number of frames.")
+                with wave.open(str(directory / f"voice-{i}.wav"),"rb") as speech:
+                    if (speech.getframerate(),speech.getsampwidth(),speech.getnchannels())!=(24000,2,1):
+                        raise MediaError("The saved narration has an unexpected format.")
+                    data = speech.readframes(speech.getnframes())
+                if len(data)>n*1600 or len(data)<(n-1)*1600:
+                    raise MediaError("Saved narration no longer matches the pinned edit.")
+                master.writeframesraw(data.ljust(n*1600,b"\0"))
+                clips.append(f"file {part.name}")
+        listing = work / "concat.txt"
+        listing.write_text("\n".join(clips)+"\n")
+        ff("-f","concat","-safe",1,"-i",listing,"-i",timeline,"-map","0:v:0","-map","1:a:0",
+           "-c:v","copy","-c:a","aac","-ar",48000,"-ac",1,"-movflags","+faststart",path)
+    verify(path,shots)
+
+
+def verify(path, shots):
+    info = probe(path)
+    video = [s for s in info["streams"] if s["codec_type"]=="video"]
+    audio = [s for s in info["streams"] if s["codec_type"]=="audio"]
+    expected = sum(s["frames"] for s in shots)/FPS
+    if (len(video)!=1 or len(audio)!=1 or (video[0]["width"],video[0]["height"])!=(WIDTH,HEIGHT)
+        or int(video[0].get("nb_frames",0))!=sum(s["frames"] for s in shots)
+        or any(abs(float(s.get("duration",0))-expected)>0.12 for s in (video[0],audio[0]))):
+        raise MediaError("The exported video did not pass duration and stream checks.")
+    ff("-xerror","-threads",2,"-i",path,"-map","0:v:0","-map","0:a:0","-f","null","-")

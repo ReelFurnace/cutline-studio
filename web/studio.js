@@ -1,0 +1,155 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const names = { queued:"Queued",running:"Generating",hold:"Needs attention",review:"Ready to review",approved:"Approved",
+  ready:"Ready",dispatching:"Submitting",accepted:"Accepted by provider",done:"Saved",uncertain:"Reconciliation needed",
+  retryable:"Can retry",rejected:"Failed at provider" };
+let current = null, preview = null, locked = false, polling = false, submission = null;
+const controls = new Set();
+const el = (tag,text,cls) => {
+  const x=document.createElement(tag);
+  if (text != null) x.textContent=text;
+  if (cls) x.className=cls;
+  return x;
+};
+function error(message) {
+  $("error").textContent=message||"";
+  $("error").hidden=!message;
+}
+async function req(url,data) {
+  const result=await fetch(url,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json","X-Cutline-Intent":"studio"},body:JSON.stringify(data)});
+  const response=await result.json();
+  if (!result.ok) throw Error(response.error||"The studio could not complete the request.");
+  return response;
+}
+function mode() {
+  const live=$("mode").value==="live";
+  $("approval").hidden=!live;
+  $("mode-note").textContent=live?"Uses the studio’s configured Gemini and xAI credentials. The timeline is measured from narration before motion clips are purchased.":"The demo uses a built-in science example and locally generated sample visuals. It does not call AI providers.";
+  $("voice").disabled=!live;
+}
+$("mode").addEventListener("change",mode);
+mode();
+$("new").addEventListener("submit",async event => {
+  event.preventDefault();
+  if (locked) return;
+  const live=$("mode").value==="live";
+  if (live&&!$("confirm").checked) { error("Authorize this run’s spend before starting.");return; }
+  locked=true;
+  $("queue").disabled=true;
+  error();
+  try {
+    const payload={topic:$("topic").value,voice:$("voice").value,mode:$("mode").value,
+      cap:live?Math.round(Number($("cap").value)*100):0,confirmed:live&&$("confirm").checked};
+    const signature=JSON.stringify(payload);
+    if(submission?.signature!==signature) submission={signature,id:crypto.randomUUID()};
+    const r=await req("/api/runs",{...payload,request_id:submission.id});
+    submission=null;
+    $("confirm").checked=false;
+    select(r.id);
+  } catch (err) { error(err.message); }
+  finally { locked=false;$("queue").disabled=false; }
+});
+function select(id) {
+  if (current!==id) {
+    current=id;
+    preview=null;
+    $("run-title").textContent="Loading Short";
+    $("run-detail").replaceChildren(el("p","Fetching its saved progress…","small"));
+  }
+  void refresh();
+}
+function action(label,id,verb) {
+  const b=el("button",label,"secondary"), key=id+verb;
+  b.type="button";b.disabled=controls.has(key);
+  b.onclick=async () => {
+    if (controls.has(key)) return;
+    controls.add(key);b.disabled=true;error();
+    try { await req("/api/runs/"+id+"/"+verb,{});await refresh(); }
+    catch (err) { error(err.message); }
+    finally {controls.delete(key);b.disabled=false;}
+  };
+  return b;
+}
+function render(data) {
+  if (data.id!==current) return;
+  $("run-title").textContent=data.mode==="fixture"?"Offline demo":data.topic;
+  const summary=el("div");
+  summary.append(el("span",names[data.state],"badge"));
+  if (data.mode==="live")
+    summary.append(el("p","Reserved or estimated exposure: $"+(data.exposure/100).toFixed(2)+" of $"+(data.cap/100).toFixed(2)+". This is not a provider invoice.","small"));
+  if (data.public_error) summary.append(el("p",data.public_error,"notice"));
+  const steps=el("ul",null,"steps");
+  for (const s of data.steps) {
+    const li=el("li");
+    const name=s.name[0].toUpperCase()+s.name.slice(1);
+    li.append(el("span",name),el("span",names[s.state]||s.state,"small"));
+    steps.append(li);
+  }
+  const ready=["review","approved"].includes(data.state);
+  const top=el("div");
+  top.append(summary);
+  if (ready) {
+    if (!preview) {
+      preview=el("video");preview.controls=true;preview.playsInline=true;preview.preload="metadata";
+      preview.src="/api/runs/"+data.id+"/video";
+      const track=el("track");
+      track.kind="captions";track.label="English";track.srclang="en";track.src="/api/runs/"+data.id+"/captions";
+      preview.append(track);
+    }
+  } else preview=null;
+  const bottom=el("div");
+  const buttons=el("div",null,"buttons");
+  if (ready) {
+    const download=el("a","Download MP4","link-button");
+    download.href="/api/runs/"+data.id+"/video";download.download="cutline-"+data.id.slice(0,8)+".mp4";
+    buttons.append(download);
+    if(data.state==="review") buttons.append(action("Approve Short",data.id,"approve"));
+  }
+  if (data.state==="hold"&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
+    buttons.append(action("Resume saved run",data.id,"resume"));
+  if(buttons.childElementCount) bottom.append(buttons);
+  if(steps.childElementCount) bottom.append(steps);
+  if(data.events.length) {
+    const recent=el("details");
+    recent.append(el("summary","Activity history"));
+    const entries=el("ul",null,"small");
+    for (const e of data.events) entries.append(el("li",new Date(e.created*1000).toLocaleTimeString()+" · "+e.message));
+    recent.append(entries);bottom.append(recent);
+  }
+  const body=$("run-detail");
+  if (preview&&preview.parentNode===body) {
+    if(body.firstElementChild!==preview) body.firstElementChild.replaceWith(top);
+    if(body.lastElementChild!==preview) {
+      const old=body.lastElementChild;
+      if (old.querySelector("details[open]")) bottom.querySelector("details")?.setAttribute("open","");
+      old.replaceWith(bottom);
+    }
+  } else body.replaceChildren(top,...(preview?[preview]:[]),bottom);
+}
+async function refresh() {
+  if (polling) return;
+  polling=true;
+  try {
+    const data=await req("/api/runs");
+    if(data.live && $("mode").options.length===1) {
+      const option=el("option","Live AI · paid providers");
+      option.value="live";$("mode").append(option);
+    }
+    if (data.voices.length!==$("voice").options.length)
+      $("voice").replaceChildren(...data.voices.map(v=>el("option",v)));
+    $("connection").textContent=data.live?"Private · live enabled":"Private · offline mode";
+    $("runs").replaceChildren(...data.runs.map(r=>{
+      const li=el("li"),button=el("button",r.mode==="fixture"?"Offline science demo":r.topic);
+      button.onclick=()=>select(r.id);
+      li.append(button,el("span",names[r.state],"badge"));return li;
+    }));
+    if (!data.runs.length) $("runs").append(el("li","No Shorts yet.","small"));
+    if (!current&&data.runs.length) current=data.runs[0].id;
+    if (current) render(await req("/api/runs/"+current));
+  } catch (err) {
+    $("connection").textContent="Connection interrupted";
+    if (!$("run-detail").querySelector("video")) error(err.message);
+  }
+  finally {polling=false;}
+}
+void refresh();setInterval(refresh,2200);

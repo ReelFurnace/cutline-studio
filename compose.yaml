@@ -1,0 +1,25 @@
+name: cutline-studio
+services:
+  studio:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8078:8078"
+    environment:
+      CUTLINE_OWNER_PASSWORD: "${CUTLINE_OWNER_PASSWORD:?Configure a separate 24-character studio password}"
+      CUTLINE_ENABLE_LIVE: "${CUTLINE_ENABLE_LIVE:-0}"
+      CUTLINE_GEMINI_KEY: "${CUTLINE_GEMINI_KEY:-}"
+      CUTLINE_XAI_KEY: "${CUTLINE_XAI_KEY:-}"
+    read_only: true
+    volumes:
+      - studio_data:/data
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: ["CMD","python","-c","from urllib.request import urlopen;urlopen('http://127.0.0.1:8078/healthz',timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  studio_data:

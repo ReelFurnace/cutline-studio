@@ -1,0 +1,159 @@
+"""The database is the queue and the authorization ledger for a single studio."""
+from contextlib import contextmanager
+from pathlib import Path
+import re
+import sqlite3
+import uuid
+
+ROOT = Path(__file__).resolve().parent
+VOICES = ("Kore", "Aoede", "Puck", "Charon", "Fenrir", "Leda", "Orus", "Zephyr")
+MIN_CAP = 400
+DAILY_CAP = 2000
+MONTHLY_CAP = 18000
+
+
+class Conflict(Exception):
+    """An action cannot change state under its current preconditions."""
+
+
+class Store:
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.db = self.root / "studio.sqlite3"
+        with self.tx(write=False) as cx:
+            cx.execute("PRAGMA journal_mode=WAL")
+            cx.executescript((ROOT / "schema.sql").read_text())
+
+    @contextmanager
+    def tx(self, write=True):
+        cx = sqlite3.connect(self.db, isolation_level=None, timeout=10)
+        cx.row_factory = sqlite3.Row
+        try:
+            cx.execute("PRAGMA foreign_keys=ON")
+            cx.execute("PRAGMA synchronous=FULL")
+            if write:
+                cx.execute("BEGIN IMMEDIATE")
+            yield cx
+            cx.commit()
+        except BaseException:
+            cx.rollback()
+            raise
+        finally:
+            cx.close()
+
+    def create(self, topic, voice, mode, cap, request_id=None):
+        if not isinstance(topic, str) or not 4 <= len(topic.strip()) <= 750:
+            raise ValueError("Enter a brief between 4 and 750 characters.")
+        if voice not in VOICES or mode not in ("fixture", "live"):
+            raise ValueError("Choose a supported voice and generation mode.")
+        if type(cap) is not int or not (MIN_CAP <= cap <= 10000 if mode == "live" else cap == 0):
+            raise ValueError("Live generation requires an approved cap between $4 and $100.")
+        if request_id is not None and (not isinstance(request_id,str) or not re.fullmatch(r"[0-9a-f-]{36}",request_id)):
+            raise ValueError("Invalid submission identifier.")
+        values = (topic.strip(), voice, mode, cap)
+        rid = str(uuid.uuid4())
+        with self.tx() as cx:
+            if request_id is not None:
+                previous = cx.execute("SELECT r.id,r.topic,r.voice,r.mode,r.cap FROM submissions s "
+                                      "JOIN runs r ON r.id=s.run_id WHERE s.request_id=?", (request_id,)).fetchone()
+                if previous:
+                    if tuple(previous)[1:] != values:
+                        raise Conflict("That submission identifier was used for different settings.")
+                    return previous["id"]
+            cx.execute("INSERT INTO runs(id,state,topic,voice,mode,cap) VALUES (?,'queued',?,?,?,?)",
+                       (rid, *values))
+            if request_id is not None:
+                cx.execute("INSERT INTO submissions VALUES (?,?)", (request_id,rid))
+            self.event(cx, rid, "queue", "Short queued")
+        return rid
+
+    def event(self, cx, rid, stage, message):
+        cx.execute("INSERT INTO events(run_id,stage,message) VALUES (?,?,?)", (rid,stage,message))
+
+    def view(self, rid):
+        with self.tx(False) as cx:
+            row = cx.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
+            if not row:
+                return None
+            data = dict(row)
+            data.pop("manifest")
+            data["steps"] = [dict(x) for x in cx.execute(
+                "SELECT name,state,ceiling,reason FROM steps WHERE run_id=? ORDER BY ordinal", (rid,))]
+            data["events"] = [dict(x) for x in cx.execute(
+                "SELECT stage,message,created FROM events WHERE run_id=? ORDER BY id DESC LIMIT 25", (rid,))]
+            data["exposure"] = cx.execute(
+                "SELECT coalesce(sum(ceiling),0) FROM budget_records WHERE run_id=?", (rid,)).fetchone()[0]
+            return data
+
+    def list(self):
+        with self.tx(False) as cx:
+            return [dict(x) for x in cx.execute(
+                "SELECT id,topic,state,mode,created FROM runs ORDER BY created DESC,rowid DESC LIMIT 30")]
+
+    def step(self, rid, name, ordinal, provider, ceiling):
+        with self.tx() as cx:
+            cx.execute("INSERT OR IGNORE INTO steps(run_id,name,ordinal,state,provider,ceiling) "
+                       "VALUES (?,?,?,'ready',?,?)", (rid,name,ordinal,provider,ceiling))
+            return dict(cx.execute("SELECT * FROM steps WHERE run_id=? AND name=?", (rid,name)).fetchone())
+
+    def dispatch(self, rid, name):
+        with self.tx() as cx:
+            run = cx.execute("SELECT state,cap FROM runs WHERE id=?", (rid,)).fetchone()
+            step = cx.execute("SELECT state,ceiling FROM steps WHERE run_id=? AND name=?", (rid,name)).fetchone()
+            if run["state"] != "running" or step["state"] != "ready":
+                raise Conflict("Already started or not eligible to dispatch.")
+            estimate = step["ceiling"]
+            if estimate:
+                checks = (
+                    ("run_id=?", (rid,), run["cap"], "run"),
+                    ("created>=unixepoch(date('now'))", (), DAILY_CAP, "UTC day"),
+                    ("created>=unixepoch(date('now','start of month'))", (), MONTHLY_CAP, "UTC month"),
+                )
+                for where, args, limit, label in checks:
+                    # Never wash unresolved submissions out of a newer calendar window.
+                    total = cx.execute(
+                        f"SELECT coalesce(sum(ceiling),0) FROM budget_records WHERE ({where})"
+                        + (" OR disposition='reserved'" if where.startswith("created") else ""), args
+                    ).fetchone()[0]
+                    if total + estimate > limit:
+                        raise Conflict(f"Not authorized: this step exceeds the {label} spending limit.")
+                cx.execute("INSERT INTO budget_records(run_id,step,ceiling,disposition) VALUES (?,?,?,'reserved')",
+                           (rid,name,estimate))
+            cx.execute("UPDATE steps SET state='dispatching' WHERE run_id=? AND name=?", (rid,name))
+            self.event(cx,rid,name,"Submission recorded before contacting provider")
+
+    def transition(self, rid, name, state, *, receipt=None, artifact=None, reason=None):
+        allowed = {
+            "done": ("ready","dispatching","accepted","uncertain","retryable"),
+            "accepted": ("dispatching",),
+            "uncertain": ("dispatching",),
+            "rejected": ("accepted",),
+            "retryable": ("ready","retryable"),
+        }
+        previous = allowed[state]
+        with self.tx() as cx:
+            mark = ",".join("?" for _ in previous)
+            changed = cx.execute(f"UPDATE steps SET state=?,request_id=coalesce(?,request_id),artifact=?,reason=? "
+                                 f"WHERE run_id=? AND name=? AND state IN ({mark})",
+                                 (state,receipt,artifact,reason,rid,name,*previous)).rowcount
+            if changed != 1:
+                raise Conflict("Stage state changed.")
+            if state in ("done","rejected"):
+                cx.execute("UPDATE budget_records SET disposition='exposure' WHERE run_id=? AND step=?", (rid,name))
+            self.event(cx,rid,name,reason or {"done":"Output saved","accepted":"Provider accepted the request"}.get(state,state))
+
+    def hold(self, rid, reason):
+        with self.tx() as cx:
+            cx.execute("UPDATE runs SET state='hold',public_error=?,updated=unixepoch() WHERE id=? AND state='running'", (reason,rid))
+            self.event(cx,rid,"hold",reason)
+
+    def resume(self, rid):
+        with self.tx() as cx:
+            run = cx.execute("SELECT state FROM runs WHERE id=?", (rid,)).fetchone()
+            if not run or run["state"] != "hold":
+                raise Conflict("Only a held run can be resumed.")
+            if cx.execute("SELECT 1 FROM steps WHERE run_id=? AND state IN ('uncertain','rejected','dispatching')", (rid,)).fetchone():
+                raise Conflict("This run needs provider reconciliation. Resume will not buy a replacement.")
+            cx.execute("UPDATE runs SET state='queued',public_error=NULL,updated=unixepoch() WHERE id=?", (rid,))
+            self.event(cx,rid,"queue","Resume requested; saved steps will be reused")
