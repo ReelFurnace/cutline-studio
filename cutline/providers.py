@@ -31,6 +31,10 @@ class DefiniteRejection(ProviderError):
     """A documented client-error response; this is not billing proof."""
 
 
+class AssetPending(ProviderError):
+    """The accepted interaction finished before its media became downloadable."""
+
+
 class InvalidOutput(ProviderError):
     """A synchronous response contained no usable result; never auto-buy it again."""
 
@@ -229,6 +233,8 @@ class Live:
                 canonical=f"https://generativelanguage.googleapis.com/v1beta/files/{match[1]}"
                 headers={"x-goog-api-key":self.google}
                 state=json_body(canonical,headers=headers).get("state")
+                if state in ("PROCESSING","STATE_UNSPECIFIED",None):
+                    raise AssetPending("Gemini is still preparing the accepted video file.")
                 if state!="ACTIVE":
                     raise ProviderError("Gemini video is not available to download. Resume will check the same interaction.")
                 raw=body(canonical+":download?alt=media",headers=headers,limit=MAX_VIDEO_BYTES)

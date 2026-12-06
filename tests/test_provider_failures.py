@@ -68,6 +68,27 @@ class ProviderContracts(unittest.TestCase):
             self.assertEqual(metadata.call_args.args[0],"https://generativelanguage.googleapis.com/v1beta/files/abc123")
             self.assertEqual(download.call_args.args[0],metadata.call_args.args[0]+":download?alt=media")
 
+    def test_completed_interaction_waits_for_same_processing_file(self):
+        receipt="known_receipt"
+        video={"type":"video","mime_type":"video/mp4","uri":"https://generativelanguage.googleapis.com/v1beta/files/abc123:download"}
+        response={"id":receipt,"status":"completed","steps":[{"type":"model_output","content":[video]}]}
+        with TemporaryDirectory() as d:
+            store=Store(d)
+            rid=store.create("Why rainbows are circular","Charon","live",400)
+            work=store.root/rid
+            work.mkdir()
+            with store.tx() as cx:
+                cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
+            with patch("cutline.providers.json_body",side_effect=[
+               {"id":receipt},response,{"state":"PROCESSING"},response,{"state":"ACTIVE"},
+            ]) as http, patch("cutline.providers.body",return_value=b"fixture mp4 bytes"):
+                Engine(store,poll_delay=0).stage({"id":rid},work,"shot 1",11,"shot-1.mp4",None,
+                    provider=providers.VIDEO_PROVIDER,ceiling=56,
+                    shot={"model":providers.VIDEO_MODEL,"prompt":"A rainbow","seconds":7})
+            self.assertEqual(sum(len(c.args)>1 for c in http.call_args_list),1)
+            self.assertEqual(store.view(rid)["exposure"],56)
+            self.assertEqual(store.view(rid)["steps"][0]["state"],"done")
+
     def test_cutover_keeps_legacy_receipt_and_budget_without_contacting_any_provider(self):
         with TemporaryDirectory() as d:
             store=Store(d)
