@@ -17,6 +17,7 @@ VOICE_CEILING = 10
 VIDEO_CENTS_PER_SECOND = 8
 XAI = "https://api.x.ai/v1/videos"
 GOOGLE = "https://generativelanguage.googleapis.com/v1beta/models"
+GOOGLE_SPEECH = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 
 class ProviderError(Exception):
@@ -159,14 +160,31 @@ class Live:
             raise InvalidOutput("Gemini responded, but its script did not meet the four-beat contract.") from None
 
     def narrate(self,path,text,voice):
-        parts = self.gemini("gemini-3.8-flash-tts",
-            "Read only the narration below. Sound like a curious documentary host talking to one person: warm, conversational, with light emphasis on the surprising detail. Keep a steady natural pace and don’t add words.\n"+text,
-            {"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":voice}}}})
+        # Keep performance direction out of the spoken text.
+        response = json_body(GOOGLE_SPEECH,{
+            "model":"gemini-3.8-flash-tts",
+            "input":[{"type":"user_input","content":[{"type":"text","text":text,
+                "annotations":[{"type":"speech_metadata","style":"Warm and curious documentary narration, natural pace, light emphasis on the reveal."}]}]}],
+            "response_format":{"type":"audio","mime_type":"audio/wav","sample_rate":24000},
+            "generation_config":{"speech_config":[{"voice":voice}]},
+            "store":False,
+        },{"x-goog-api-key":self.google})
+        if response.get("status")!="completed":
+            raise ProviderError("Gemini speech did not confirm a completed response.")
         try:
-            part = next(p["inlineData"] for p in parts if "inlineData" in p)
-            normalize_tts(path,part)
-        except (StopIteration,KeyError,TypeError,ValueError,AttributeError,MediaError,wave.Error,EOFError):
+            parts=[part for step in response["steps"] if step["type"]=="model_output"
+                   for part in step["content"] if part["type"]=="audio"]
+            if len(parts)!=1:
+                raise ValueError("One complete audio block is required.")
+            audio=parts[0]
+            if audio.get("sample_rate",24000)!=24000 or audio.get("channels",1)!=1:
+                raise ValueError("Unsupported speech layout.")
+            normalize_tts(path,{"mimeType":audio["mime_type"],"data":audio["data"]})
+        except (IndexError,KeyError,TypeError,ValueError,AttributeError,MediaError,wave.Error,EOFError):
             raise InvalidOutput(NARRATION_FORMAT_FAILURE) from None
+        with wave.open(str(path),"rb") as speech:
+            if not 2*24000<=speech.getnframes()<=14*24000:
+                raise InvalidOutput("Gemini returned a narration beat outside the 2–14 second window; no later beats or video were requested.")
 
     def submit(self,shot):
         response = json_body(f"{XAI}/generations",

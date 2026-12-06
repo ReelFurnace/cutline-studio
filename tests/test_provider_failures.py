@@ -53,12 +53,19 @@ class ProviderContracts(unittest.TestCase):
             media.wav_pcm(source,pcm)
             for mime,payload in (("audio/wav",source.read_bytes()),("audio/l16;codec=pcm;rate=24000",pcm)):
                 with self.subTest(mime=mime):
-                    response={"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{
-                        "mimeType":mime,"data":base64.b64encode(payload).decode(),
-                    }}]}}]}
+                    response={"status":"completed","steps":[{"type":"model_output","content":[{"type":"audio",
+                        "mime_type":mime,"data":base64.b64encode(payload).decode(),
+                    }]}]}
                     p=Path(d)/"normalized.wav"
-                    with patch("cutline.providers.json_body",return_value=response):
+                    with patch("cutline.providers.json_body",return_value=response) as call:
                         providers.Live().narrate(p,"Fixture narration","Aoede")
+                    url,config,_=call.call_args.args
+                    self.assertEqual(url,providers.GOOGLE_SPEECH)
+                    spoken=config["input"][0]["content"][0]
+                    self.assertEqual(spoken["text"],"Fixture narration")
+                    self.assertEqual(spoken["annotations"][0]["type"],"speech_metadata")
+                    self.assertEqual(config["generation_config"]["speech_config"],[{"voice":"Aoede"}])
+                    self.assertIs(config["store"],False)
                     with wave.open(str(p),"rb") as output:
                         self.assertEqual((output.getframerate(),output.getnchannels(),output.getsampwidth()),(24000,1,2))
                         self.assertEqual(output.readframes(output.getnframes()),pcm)
@@ -75,13 +82,34 @@ class ProviderContracts(unittest.TestCase):
                 ("audio/wav",b"\0"*48000),
             ):
                 with self.subTest(mime=mime):
-                    response={"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{
-                        "mimeType":mime,"data":base64.b64encode(payload).decode(),
-                    }}]}}]}
+                    response={"status":"completed","steps":[{"type":"model_output","content":[{"type":"audio",
+                        "mime_type":mime,"data":base64.b64encode(payload).decode(),
+                    }]}]}
                     target=d/"out.wav"
                     with patch("cutline.providers.json_body",return_value=response), self.assertRaises(providers.InvalidOutput):
                         providers.Live().narrate(target,"Fixture narration","Aoede")
                     self.assertFalse(target.exists())
+
+    def test_long_interaction_audio_is_stopped_before_saving_next_beat(self):
+        pcm=b"\0"*(24_000*2*24)
+        with TemporaryDirectory() as d:
+            d=Path(d)
+            p=d/"source.wav"
+            media.wav_pcm(p,pcm)
+            response={"status":"completed","steps":[{"type":"model_output","content":[{"type":"audio",
+                "data":base64.b64encode(p.read_bytes()).decode(),"mime_type":"audio/wav",
+            }]}]}
+            store=Store(d/"store")
+            rid=store.create("Why snow is quiet","Aoede","live",400)
+            work=store.root/rid
+            work.mkdir()
+            with store.tx() as cx:
+                cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
+            with patch("cutline.providers.json_body",return_value=response), self.assertRaisesRegex(providers.InvalidOutput,"outside"):
+                Engine(store).stage({"id":rid},work,"narration 1",1,"voice-1.wav",lambda path:providers.Live().narrate(path,"Fixture narration","Aoede"),
+                    provider="gemini",ceiling=10)
+            self.assertFalse((work/"voice-1.wav").exists())
+            self.assertEqual(store.view(rid)["steps"][0]["state"],"rejected")
 
     def test_gemini_definite_response_retains_exposure_and_cannot_auto_retry(self):
         for error in (providers.DefiniteRejection("HTTP 429: provider quota or rate limit was reached."),
