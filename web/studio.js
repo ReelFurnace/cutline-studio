@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const names = { queued:"Queued",running:"Generating",hold:"Needs attention",review:"Ready to review",approved:"Approved",
   ready:"Ready",dispatching:"Submitting",accepted:"Accepted by provider",done:"Saved",uncertain:"Reconciliation needed",
   retryable:"Can retry",rejected:"Failed at provider" };
-let liveEnabled = false;
+let liveEnabled = false, defaultsRequested = false;
 const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
 let previewCaptions = false, captionExport = null;
 let preview = null, locked = false, polling = false, submission = null;
@@ -300,6 +300,24 @@ async function refresh() {
       const voice=$("voice");
       if (data.voices.length!==voice.options.length)
         voice.replaceChildren(...data.voices.map(v=>el("option",v)));
+      if (!defaultsRequested) {
+        defaultsRequested=true;
+        // Defaults must not replace input the owner has already entered or restored.
+        const topic=$("topic"), cap=$("cap"), confirm=$("confirm");
+        const before=[topic.value,voice.value,cap.value];
+        const armed=()=>locked||submission||document.activeElement===topic||
+          document.activeElement===voice||document.activeElement===cap||confirm.checked;
+        if (!armed()) {
+          try {
+            const w=(await req("/api/settings")).workspace;
+            if (w&&!armed()&&[topic.value,voice.value,cap.value].every((v,i)=>v===before[i])) {
+              if (!topic.value) topic.value=w.brief;
+              if (data.voices.includes(w.voice)) voice.value=w.voice;
+              cap.value=(w.cap/100).toFixed(2);
+            }
+          } catch (_) { /* Create still works if the defaults cannot load. */ }
+        }
+      }
     }
     $("connection").textContent=data.live?"Private · live enabled":"Private · offline mode";
     if ($("runs")) listing($("runs"),data.runs,false);

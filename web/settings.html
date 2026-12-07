@@ -5,19 +5,76 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>Settings | ReelFurnace</title>
+<link rel="icon" href="/home-mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/studio.css">
-<script defer src="/studio.js"></script>
+<link rel="stylesheet" href="/settings.css">
+<script defer src="/settings.js"></script>
 </head>
 <body>
 <a href="#main" class="skip">Skip to content</a>
-<header class="mast"><a href="/" class="wordmark"><span class="mark" aria-hidden="true">◩</span> REEL<span class="soft">FURNACE</span></a>
-<nav aria-label="Studio"><a href="/create">Create</a><a href="/runs">Runs</a><a href="/library">Library</a><a href="/settings" aria-current="page">Settings</a></nav><span id="connection" class="badge" role="status">Connecting</span></header>
+<header class="mast">
+  <a href="/" class="wordmark"><span class="mark" aria-hidden="true">◩</span> REEL<span class="soft">FURNACE</span></a>
+  <nav aria-label="Studio"><a href="/create">Create</a><a href="/runs">Runs</a><a href="/library">Library</a><a href="/settings" aria-current="page">Settings</a></nav>
+  <span class="badge">Private studio</span>
+</header>
 <main id="main">
-<p id="error" role="alert" hidden></p>
-<section class="panel settings"><p class="eyebrow">STUDIO CONFIGURATION</p><h1>Settings</h1>
-<p class="small">This private studio uses one server-managed Gemini key. The key is never shown or edited here.</p>
-<dl><dt>Gemini key</dt><dd id="key-status">Checking…</dd><dt>Paid generation</dt><dd id="live-status">Checking…</dd><dt>Script</dt><dd>Gemini 3.8 Flash</dd><dt>Narration</dt><dd>Gemini 3.8 Flash TTS</dd><dt>Motion clips</dt><dd>Gemini Omni 1.2 Flash · 720p</dd><dt>Workspace spending limits</dt><dd id="workspace-limits">Checking…</dd></dl>
-</section></main>
+  <div class="settings-title"><p class="eyebrow">STUDIO CONFIGURATION</p><h1>Settings</h1><p class="small">Manage your defaults and connected accounts. Each paid Short still requires explicit approval.</p></div>
+  <p id="error" role="alert" hidden></p>
+  <p id="settings-notice" class="settings-feedback" role="status" hidden></p>
+  <button id="settings-reload" class="secondary" type="button" hidden>Retry loading settings</button>
+  <div class="settings-grid">
+    <section class="panel settings" aria-labelledby="workspace-heading">
+      <p class="eyebrow">01 / DEFAULTS</p>
+      <h2 id="workspace-heading">Workspace</h2>
+      <p class="small">Set the starting values for new Shorts. Existing runs are unchanged.</p>
+      <form id="workspace-form">
+        <fieldset id="workspace-inputs" disabled>
+          <label for="workspace-name">Workspace display name</label>
+          <input id="workspace-name" name="name" type="text" maxlength="80" required autocomplete="off">
+          <label for="workspace-brief">Default creative brief</label>
+          <textarea id="workspace-brief" name="brief" maxlength="750" rows="4" aria-describedby="default-brief-note"></textarea>
+          <p id="default-brief-note" class="field-note small">Optional. Try your format, audience, or the tone you want.</p>
+          <label for="workspace-voice">Default narrator</label>
+          <select id="workspace-voice" name="voice" required></select>
+          <label for="workspace-cap">Default per-Short cap (USD)</label>
+          <input id="workspace-cap" name="cap" type="number" min="4" max="100" step=".01" required aria-describedby="default-cap-note">
+          <p id="default-cap-note" class="field-note small">An estimated maximum, not a quote. You can change it before authorizing a specific Short.</p>
+          <div class="buttons workspace-actions"><button id="workspace-save" type="submit">Save workspace settings</button><button id="workspace-reset" class="secondary" type="button">Discard changes</button></div>
+        </fieldset>
+        <p id="workspace-status" class="settings-feedback" role="status" hidden></p>
+      </form>
+    </section>
+    <div class="settings-column">
+      <section class="panel settings" aria-labelledby="account-heading">
+        <p class="eyebrow">02 / SIGN-IN</p>
+        <h2 id="account-heading">Google account</h2>
+        <p id="google-status" class="small">Checking sign-in status…</p>
+        <div class="buttons"><a id="google-sign-in" class="link-button google-action" href="/auth/google/start" hidden><span class="google-mark" aria-hidden="true">G</span> Continue with Google</a><button id="google-sign-out" class="secondary" type="button" hidden>Sign out of Google session</button></div>
+      </section>
+      <section class="panel settings" aria-labelledby="youtube-heading">
+        <p class="eyebrow">03 / CHANNEL</p>
+        <h2 id="youtube-heading">YouTube channels</h2>
+        <p class="small">Import a read-only snapshot of your channel profiles. Snapshots expire after 24 hours. ReelFurnace does not keep YouTube access tokens or upload, schedule, or publish videos.</p>
+        <ul id="youtube-channels" class="channel-list" aria-label="Discovered YouTube channels" hidden></ul>
+        <p id="youtube-status" class="small">Checking saved channel profiles…</p>
+        <div class="buttons"><button id="youtube-connect" type="button" hidden>Import YouTube channels</button><button id="youtube-disconnect" type="button" class="secondary" hidden>Remove saved channels</button></div>
+        <p class="field-note small">Removing saved channels clears your local snapshot only. To change permissions, visit <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account permissions</a>.</p>
+      </section>
+    </div>
+    <section class="panel settings provider-settings" aria-labelledby="provider-heading">
+      <p class="eyebrow">04 / GENERATION</p>
+      <h2 id="provider-heading">Gemini and spending</h2>
+      <p class="small">The Gemini key is managed on the server. This page shows its status, never the key itself.</p>
+      <dl><dt>Gemini key</dt><dd id="key-status">Checking…</dd><dt>Paid generation</dt><dd id="live-status">Checking…</dd><dt>Script</dt><dd>Gemini 3.8 Flash</dd><dt>Narration</dt><dd>Gemini 3.8 Flash TTS</dd><dt>Motion clips</dt><dd>Gemini Omni 1.2 Flash · 720p</dd><dt>Studio spending limits</dt><dd id="workspace-limits">Checking…</dd></dl>
+    </section>
+  </div>
+  <dialog id="disconnect-dialog" aria-labelledby="disconnect-title">
+    <h2 id="disconnect-title">Remove saved YouTube channels?</h2>
+    <p>This clears the local channel snapshot in ReelFurnace. It does not change permissions in your Google Account or affect your existing Shorts.</p>
+    <p id="disconnect-error" class="notice" role="alert" hidden></p>
+    <div class="buttons"><button id="disconnect-cancel" class="secondary" type="button">Keep connected</button><button id="disconnect-confirm" type="button">Remove saved channels</button></div>
+  </dialog>
+</main>
 <footer>ReelFurnace <span>Private workspace · vertical video</span></footer>
-</body></html>
-
+</body>
+</html>

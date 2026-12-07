@@ -45,6 +45,26 @@ class Store:
         finally:
             cx.close()
 
+    def workspace(self):
+        with self.tx(False) as cx:
+            row = cx.execute("SELECT name,brief,voice,cap FROM workspace_settings WHERE singleton=1").fetchone()
+        return dict(row) if row else {"name":"ReelFurnace", "brief":"", "voice":"Kore", "cap":550}
+
+    def save_workspace(self, data):
+        name, brief, voice, cap = (data.get(k) for k in ("name","brief","voice","cap"))
+        if not isinstance(name,str) or not 1<=len(name.strip())<=80:
+            raise ValueError("Enter a workspace name of up to 80 characters.")
+        if not isinstance(brief,str) or len(brief.strip())>750:
+            raise ValueError("Use up to 750 characters for the default creative brief.")
+        if voice not in VOICES:
+            raise ValueError("Choose a supported default narrator.")
+        if type(cap) is not int or not MIN_CAP<=cap<=10000:
+            raise ValueError("Set a default budget between $4 and $100.")
+        with self.tx() as cx:
+            cx.execute("INSERT INTO workspace_settings(singleton,name,brief,voice,cap) VALUES (1,?,?,?,?) "
+                       "ON CONFLICT(singleton) DO UPDATE SET name=excluded.name,brief=excluded.brief,"
+                       "voice=excluded.voice,cap=excluded.cap",(name.strip(),brief.strip(),voice,cap))
+
     def create(self, topic, voice, mode, cap, request_id=None):
         if not isinstance(topic, str) or not 4 <= len(topic.strip()) <= 750:
             raise ValueError("Enter a brief between 4 and 750 characters.")
@@ -226,3 +246,4 @@ class Store:
                 raise Conflict("This run needs provider reconciliation. Resume will not buy a replacement.")
             cx.execute("UPDATE runs SET state='queued',public_error=NULL,updated=unixepoch() WHERE id=?", (rid,))
             self.event(cx,rid,"queue","Resume requested; saved steps will be reused")
+

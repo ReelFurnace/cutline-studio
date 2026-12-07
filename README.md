@@ -95,3 +95,5 @@ Live timing targets 24–36 seconds. When needed, a bounded local tempo pass
 can fit narration into a 22–40 second edit, preserving the original audio.
 The measured revised timings drive shot lengths, captions and pre-purchase costs.
 
+
+For workspace defaults, Google sign-in, and the optional read-only YouTube channel check, see [Settings and Google setup](docs/google-and-settings.md).

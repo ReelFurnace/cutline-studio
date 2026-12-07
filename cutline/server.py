@@ -5,8 +5,10 @@ import json
 import logging
 import os
 from pathlib import Path
+from http import HTTPStatus
 import re
 import threading
+from urllib.parse import parse_qs
 from wsgiref.simple_server import make_server, WSGIServer, WSGIRequestHandler
 from socketserver import ThreadingMixIn
 
@@ -14,19 +16,22 @@ from .db import Conflict, Store, VOICES, DAILY_CAP, MONTHLY_CAP
 from .engine import Engine
 from .media import MediaError, captioned_export
 from .providers import Live
+from .google_accounts import GoogleAccounts, OAuthError, LOGIN, YOUTUBE
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html"}
 ASSETS = {"/studio.css":("studio.css","text/css"),
           "/studio.js":("studio.js","text/javascript"),
-          "/home.css":("home.css","text/css"),"/home.js":("home.js","text/javascript"),"/home-mark.svg":("home-mark.svg","image/svg+xml")}
+          "/home.css":("home.css","text/css"),"/home.js":("home.js","text/javascript"),"/home-mark.svg":("home-mark.svg","image/svg+xml"),
+          "/settings.js":("settings.js","text/javascript"),"/settings.css":("settings.css","text/css")}
 
 
 class Studio:
     def __init__(self,store,password):
         self.store, self.live = store, Live()
         self.worker = None
+        self.accounts = GoogleAccounts(store)
         self.caption_export_lock = threading.Lock()
         self.credential = ("Basic "+base64.b64encode(("owner:"+password).encode()).decode()) if password else None
 
@@ -49,8 +54,40 @@ class Studio:
             if self.worker is not None and not self.worker.is_alive():
                 return respond("503 Service Unavailable",{"status":"worker unavailable"})
             return respond("200 OK",{"status":"ok"})
-        if self.credential and not hmac.compare_digest(e.get("HTTP_AUTHORIZATION","").encode(),self.credential.encode()):
-            return respond("401 Unauthorized",{"error":"Sign in to this private studio."},
+        def redirect(location,cookies=()):
+            return respond("303 See Other",b"","text/plain; charset=utf-8",
+                           more=[("Location",location),*(("Set-Cookie",v) for v in cookies)])
+
+        cookie=e.get("HTTP_COOKIE","")
+        if method in ("GET","HEAD") and path in ("/sign-in","/studio.css","/settings.css","/settings.js","/home-mark.svg"):
+            if path=="/sign-in":
+                return respond("200 OK",(WEB/"sign-in.html").read_bytes(),"text/html; charset=utf-8")
+            asset,kind=ASSETS[path]
+            return respond("200 OK",(WEB/asset).read_bytes(),kind+"; charset=utf-8")
+        oauth=re.fullmatch(r"/auth/(google|youtube)/(start|callback)",path) if method=="GET" else None
+        if oauth:
+            provider,action=oauth.groups()
+            kind=LOGIN if provider=="google" else YOUTUBE
+            if action=="start":
+                if provider=="youtube":
+                    return respond("405 Method Not Allowed",{"error":"Use the YouTube check in Settings."},more=[("Allow","POST")])
+                try:
+                    url,state_cookie=self.accounts.begin(kind,cookie)
+                    return redirect(url,[state_cookie])
+                except OAuthError:
+                    return redirect("/sign-in?status=google-error")
+            try:
+                query=parse_qs(e.get("QUERY_STRING",""),max_num_fields=20,keep_blank_values=True)
+                _,cookies=self.accounts.finish(kind,cookie,query)
+                return redirect("/settings?status="+("google-connected" if provider=="google" else "youtube-connected"),cookies)
+            except (ValueError,OAuthError):
+                if provider=="youtube" and self.accounts.authenticated(cookie):
+                    return redirect("/settings?status=youtube-error")
+                return redirect("/sign-in?status=google-error")
+        google_session=self.accounts.authenticated(cookie)
+        basic_session=bool(self.credential and hmac.compare_digest(e.get("HTTP_AUTHORIZATION","").encode(),self.credential.encode()))
+        if not (google_session or basic_session) and (self.credential or self.accounts.login_enabled):
+            return respond("401 Unauthorized",{"error":"Sign in to this private studio at /sign-in."},
                            more=[("WWW-Authenticate",'Basic realm="ReelFurnace", charset="UTF-8"')])
         if method in ("GET","HEAD"):
             page=PAGES.get(path)
@@ -59,8 +96,14 @@ class Studio:
             if page:
                 return respond("200 OK",(WEB/page).read_bytes(),"text/html; charset=utf-8")
         if method=="GET" and path=="/api/settings":
+            channels=self.accounts.youtube_channels() if google_session else []
             return respond("200 OK",{"key_configured":bool(self.live.google),"live":self.live.enabled,
-                                     "daily_cap":DAILY_CAP,"monthly_cap":MONTHLY_CAP})
+                                     "daily_cap":DAILY_CAP,"monthly_cap":MONTHLY_CAP,"voices":VOICES,
+                                     "workspace":self.store.workspace(),
+                                     "account":{"google_configured":self.accounts.login_enabled,
+                                                "signed_in_with_google":google_session},
+                                     "youtube":{"configured":self.accounts.youtube_enabled,
+                                                "channels":channels,"channel":channels[0] if channels else None}})
         submission = re.fullmatch(rf"/api/submissions/({RUN})",path)
         if method=="GET" and submission:
             with self.store.tx(False) as cx:
@@ -115,6 +158,21 @@ class Studio:
                 data = json.loads(e["wsgi.input"].read(size))
                 if type(data) is not dict:
                     raise ValueError("Invalid request.")
+                if path=="/api/settings":
+                    self.store.save_workspace(data)
+                    return respond("200 OK",{"workspace":self.store.workspace()})
+                if path in ("/auth/youtube/start","/api/youtube/disconnect","/api/auth/sign-out"):
+                    if not self.accounts.origin or e.get("HTTP_ORIGIN")!=self.accounts.origin:
+                        return respond("403 Forbidden",{"error":"Use this studio’s account controls."})
+                if path=="/auth/youtube/start":
+                    url,state_cookie=self.accounts.begin(YOUTUBE,cookie)
+                    return respond("200 OK",{"url":url},more=[("Set-Cookie",state_cookie)])
+                if path=="/api/auth/sign-out":
+                    expiry=self.accounts.logout(cookie)
+                    return respond("200 OK",{"ok":True},more=[("Set-Cookie",expiry)])
+                if path=="/api/youtube/disconnect":
+                    self.accounts.disconnect_youtube(cookie)
+                    return respond("200 OK",{"ok":True})
                 if path=="/api/runs":
                     mode = data.get("mode")
                     if mode=="live" and (not self.live.enabled or data.get("confirmed") is not True):
@@ -157,6 +215,9 @@ class Studio:
                                 raise Conflict("Only a verified export can be approved.")
                             self.store.event(cx,rid,"review","Approved by studio owner")
                         return respond("200 OK",{"ok":True})
+            except OAuthError as err:
+                status=HTTPStatus(err.status)
+                return respond(f"{status.value} {status.phrase}",{"error":err.public})
             except (json.JSONDecodeError,UnicodeError):
                 return respond("400 Bad Request",{"error":"The request is not valid JSON."})
             except ValueError as err:
@@ -214,7 +275,15 @@ def main():
         thread = threading.Thread(target=supervise,daemon=True)
         studio.worker = thread
         thread.start()
-        print(f"Cutline Studio listening on {options.host}:{options.port}",flush=True)
+        def prune_accounts():
+            while not stop.is_set():
+                try:
+                    studio.accounts.prune()
+                except Exception as error:
+                    logging.warning("Google account maintenance failed (%s)",type(error).__name__)
+                stop.wait(60)
+        threading.Thread(target=prune_accounts,daemon=True).start()
+        print(f"ReelFurnace listening on {options.host}:{options.port}",flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

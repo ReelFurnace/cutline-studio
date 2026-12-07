@@ -84,3 +84,12 @@ CREATE VIEW all_exposure AS
  UNION ALL
  SELECT run_id,step,ceiling,'exposure' AS disposition,created FROM replaced_narration_attempts;
 COMMIT;
+
+
+CREATE TABLE IF NOT EXISTS workspace_settings (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    name TEXT NOT NULL,
+    brief TEXT NOT NULL,
+    voice TEXT NOT NULL,
+    cap INTEGER NOT NULL CHECK(cap BETWEEN 400 AND 10000)
+);
