@@ -15,6 +15,7 @@ with TemporaryDirectory() as data:
         worker=Thread(target=server.serve_forever,daemon=True)
         worker.start()
         try:
+            subprocess.run(["node","tests/choice-refresh.cjs"],check=True)
             subprocess.run(["node","tests/create-recovery.cjs",f"http://127.0.0.1:{server.server_port}"],check=True)
         finally:
             server.shutdown()
