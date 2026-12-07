@@ -8,12 +8,14 @@
 <link rel="icon" href="/home-mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/settings.css">
+<link rel="stylesheet" href="/auth.css">
 <script defer src="/settings.js"></script>
 </head>
 <body>
 <a href="#main" class="skip">Skip to content</a>
-<header class="mast"><a href="/" class="wordmark" aria-label="ReelFurnace home"><img src="/home-mark.svg" alt="" width="28" height="28"><span>Reel<span class="wordmark-accent">Furnace</span></span></a><span class="badge">Individual accounts</span></header>
-<main id="main" class="sign-in-main">
+<header class="mast"><a href="/" class="wordmark" aria-label="ReelFurnace home"><img src="/home-mark.svg" alt="" width="28" height="28"><span>Reel<span class="wordmark-accent">Furnace</span></span></a><a class="auth-back" href="/">Back to home</a></header>
+<main id="main" class="sign-in-main auth-layout">
+  <aside class="auth-story"><p class="eyebrow">THE SHORT VIDEO STUDIO</p><p class="auth-display">Your next Short starts <em>here.</em></p><p>Go from creative brief to a narrated video in your own private workspace.</p></aside>
   <section class="panel sign-in-card" aria-labelledby="sign-in-title">
     <img class="sign-in-mark" src="/home-mark.svg" width="48" height="48" alt="">
     <p class="eyebrow">YOUR OWN WORKSPACE</p>
@@ -21,9 +23,10 @@
     <p class="small">Use Google to create or open your own ReelFurnace account. Your workspace and Shorts are private to you.</p>
     <p id="sign-in-error" class="notice" role="alert" hidden></p>
     <div class="sign-in-actions">
-      <a class="link-button google-action" href="/auth/google/start"><span class="google-mark" aria-hidden="true">G</span> Continue with Google</a>
+      <a class="link-button google-action" href="/auth/google/start"><svg class="google-logo" aria-hidden="true" viewBox="0 0 48 48"><path fill="#4285f4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.4 9.4 0 0 1-4.1 6.2v5h6.6c3.9-3.6 6.1-8.8 6.1-14.9Z"/><path fill="#34a853" d="M24 44c5.5 0 10.1-1.8 13.5-4.9l-6.6-5a12 12 0 0 1-18-6.3H6.1v5.2A20 20 0 0 0 24 44Z"/><path fill="#fbbc05" d="M12.9 27.8a12 12 0 0 1 0-7.6V15H6.1a20 20 0 0 0 0 18Z"/><path fill="#ea4335" d="M24 12c3 0 5.5 1 7.6 3l5.8-5.7A19 19 0 0 0 24 4 20 20 0 0 0 6.1 15l6.8 5.2A12 12 0 0 1 24 12Z"/></svg> Continue with Google</a>
     </div>
     <p class="field-note small">A Gemini API key is optional at sign-up. Add it when you’re ready to generate. <a href="/privacy">Privacy information</a></p>
+  <p class="small">New here? <a href="/sign-up">Create an account</a></p>
   </section>
 </main>
 <footer>ReelFurnace <span>Private workspace · vertical video</span></footer>
