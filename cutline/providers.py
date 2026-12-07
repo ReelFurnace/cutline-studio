@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from .db import NARRATION_FORMAT_FAILURE
+from .db import NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REJECTION
 from .media import MediaError, read_plan, wav_pcm
 
 from .provider_settings import DEFAULT_MODELS, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VOICE_CEILING
@@ -55,7 +55,7 @@ class InvalidOutput(ProviderError):
 
 REJECTION = {
     400:"request was rejected as invalid",
-    402:"Gemini billing or prepaid credits prevented the request",
+    402:SCRIPT_BILLING_REJECTION,
     401:"provider authentication failed",
     403:"provider denied access",
     404:"the requested provider model or resource was not found",

@@ -287,7 +287,7 @@ class Studio:
                     if action=="replace":
                         if data.get("confirmed") is not True or not (workspace_id==DEFAULT and self.live.deployment_enabled):
                             raise Conflict("Replacement requires live credentials and explicit confirmation.")
-                        store.replace_rejected(rid,data.get("ceiling"))
+                        store.replace_rejected(rid,data.get("ceiling"),kind=data.get("kind"))
                         return respond("200 OK",{"ok":True})
                     if action=="approve":
                         with store.tx() as cx:

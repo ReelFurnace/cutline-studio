@@ -139,18 +139,24 @@ function action(label,id,verb) {
 const dialog=$("replacement");
 $("replace-cancel")?.addEventListener("click",()=>dialog.close());
 function offerReplacement(data,failed) {
-  const button=el("button","Review paid replacement","secondary");
+  const billing=failed.kind==="script_billing";
+  const button=el("button",billing?"Retry after fixing Gemini billing":"Review paid replacement","secondary");
   button.type="button";
   button.onclick=()=>{
     const key=data.id+"replace";
     if(controls.has(key)) return;
-    $("replacement-quote").textContent="Up to $"+(failed.ceiling/100).toFixed(2)+" to replace "+failed.name+". Earlier provider charges still count. All other saved outputs are kept.";
+    const quote="$"+(failed.ceiling/100).toFixed(2);
+    $("replace-heading").textContent=billing?"Retry the script?":"Replace failed step?";
+    $("replace-confirm").textContent=billing?"Confirm paid retry":"Confirm replacement";
+    $("replacement-quote").textContent=billing
+      ? "Restore billing or credits for the Gemini project used by this run first. Retrying the script adds up to "+quote+" in estimated exposure. Your original run cap and any earlier exposure still apply."
+      : "Up to "+quote+" to replace "+failed.name+". Earlier provider charges still count. All other saved outputs are kept.";
     $("replace-confirm").onclick=async()=>{
       if(controls.has(key)) return;
       controls.add(key);$("replace-confirm").disabled=true;
       error();
       try {
-        await req("/api/runs/"+data.id+"/replace",{ceiling:failed.ceiling,confirmed:true});
+        await req("/api/runs/"+data.id+"/replace",{ceiling:failed.ceiling,confirmed:true,...(billing?{kind:"script_billing"}:{})});
         dialog.close();
         await refresh();
       } catch(err) {
