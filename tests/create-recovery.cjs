@@ -52,6 +52,35 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
   return {nodes,sent,visited,ready,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
     check:async()=>{await ready();return nodes.get("check-submission").handlers.click()}};
 }
+async function checkRunsView() {
+  function item(tag="native") {return {tag,dataset:{},children:[],handlers:{},textContent:"",
+      setAttribute(){},querySelectorAll(){return[]},
+      append(...children){this.children.push(...children);},
+      replaceChildren(...children){this.children=children;},
+      addEventListener(k,fn){this.handlers[k]=fn;}};}
+  const list=item(), status=item(), filter=item(), error=item();
+  filter.value="all";
+  const data={workspace_id:"default",workspace_scope:"default",live:false,
+    runs:[{id:randomUUID(),mode:"live",topic:"A saved idea",state:"hold"},
+          {id:randomUUID(),mode:"live",topic:"A moving idea",state:"running"}]};
+  let poll;
+  const context={document:{getElementById:id=>({runs:list,"runs-filter":filter,connection:status,error}[id]),createElement:item},
+    location:{pathname:"/runs"},fetch:async()=>Response.json(data),setInterval:fn=>{poll=fn;}};
+  vm.runInNewContext(source,context);
+  for(let i=0;i<30&&!list.children.length;i++) await new Promise(r=>setTimeout(r,5));
+  assert.deepEqual(list.children.map(x=>x.dataset.state),["hold","running"]);
+  filter.value="hold";
+  filter.handlers.change({target:filter});
+  assert.deepEqual(list.children.map(x=>x.dataset.state),["hold"]);
+  const stable=list.children[0];
+  poll();
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(list.children[0],stable,"unchanged polls must not replace a focused row");
+  filter.value="finished";
+  filter.handlers.change({target:filter});
+  assert.match(list.children[0].children[0].textContent,/No runs match/);
+  console.log("PASS: production Runs filters survive polling without replacing unchanged rows.");
+}
 async function checkOnboarding() {
   const js=fs.readFileSync("web/onboarding.js","utf8");
   const scope="fixture-member/default";
@@ -98,6 +127,7 @@ async function checkOnboarding() {
 }
 (async()=>{
   await checkOnboarding();
+  await checkRunsView();
   const base=process.argv[2], api=async path=>(await fetch(base+path)).json();
   const a=page(base,{drop:true});
   await a.submit();

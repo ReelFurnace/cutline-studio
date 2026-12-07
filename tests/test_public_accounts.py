@@ -99,7 +99,8 @@ class PublicAccountsTests(TestCase):
         self.assertIn(b"Create your account",self.call("/sign-up")[2])
         self.assertIn(b'href="/auth/google/start"',self.call("/sign-up")[2])
         self.assertIn(b"Sign in to ReelFurnace",self.call("/sign-in")[2])
-        for asset in ("/auth.css","/shell.css","/shell.js"):
+        self.assertIn(b'href="/create" hidden',self.call("/")[2])
+        for asset in ("/auth.css","/shell.css","/shell.js","/edit-bay.css"):
             self.assertEqual(self.call(asset)[0],200)
         code,headers,_=self.call("/create")
         self.assertEqual((code,dict(headers)["Location"]),(303,"/sign-in"))
@@ -132,6 +133,10 @@ class PublicAccountsTests(TestCase):
             self.assertIn(b'id="studio-sidebar"',html)
             self.assertIn(('href="'+active+'" aria-current="page"').encode(),html)
             self.assertEqual(html.count(b'aria-current="page"'),1)
+            self.assertIn(b'href="/edit-bay.css"',html)
+            if path=="/runs":
+                self.assertIn(b'id="runs-filter"',html)
+                self.assertIn(b'Loading runs',html)
         self.assertEqual(self.call("/api/providers",cookie=alice)[2]["key"]["source"],"missing")
         request={"topic":"A star’s life","mode":"live","voice":"Kore","cap":400,"confirmed":True,"request_id":str(uuid4())}
         self.assertEqual(self.post("/api/runs",request,alice,scope)[0],409)

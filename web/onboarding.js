@@ -8,6 +8,8 @@
     err.hidden=!message;
   }
   function render() {
+    $("tracker-workspace")?.setAttribute("aria-current",step===1 ? "step" : "false");
+    $("tracker-provider")?.setAttribute("aria-current",step===2 ? "step" : "false");
     $("workspace-step").hidden=step!==1;
     $("key-step").hidden=step!==2;
     $("setup-step").textContent="STEP "+step+" OF 2";
