@@ -52,13 +52,43 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
   return {nodes,sent,visited,ready,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
     check:async()=>{await ready();return nodes.get("check-submission").handlers.click()}};
 }
+async function checkRunsView() {
+  function item(tag="native") {return {tag,dataset:{},children:[],handlers:{},textContent:"",
+      setAttribute(){},querySelectorAll(){return[]},
+      append(...children){this.children.push(...children);},
+      replaceChildren(...children){this.children=children;},
+      addEventListener(k,fn){this.handlers[k]=fn;}};}
+  const list=item(), status=item(), filter=item(), error=item();
+  filter.value="all";
+  const data={workspace_id:"default",workspace_scope:"default",live:false,
+    runs:[{id:randomUUID(),mode:"live",topic:"A saved idea",state:"hold"},
+          {id:randomUUID(),mode:"live",topic:"A moving idea",state:"running"}]};
+  let poll;
+  const context={document:{getElementById:id=>({runs:list,"runs-filter":filter,connection:status,error}[id]),createElement:item},
+    location:{pathname:"/runs"},fetch:async()=>Response.json(data),setInterval:fn=>{poll=fn;}};
+  vm.runInNewContext(source,context);
+  for(let i=0;i<30&&!list.children.length;i++) await new Promise(r=>setTimeout(r,5));
+  assert.deepEqual(list.children.map(x=>x.dataset.state),["hold","running"]);
+  filter.value="hold";
+  filter.handlers.change({target:filter});
+  assert.deepEqual(list.children.map(x=>x.dataset.state),["hold"]);
+  const stable=list.children[0];
+  poll();
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(list.children[0],stable,"unchanged polls must not replace a focused row");
+  filter.value="finished";
+  filter.handlers.change({target:filter});
+  assert.match(list.children[0].children[0].textContent,/No runs match/);
+  console.log("PASS: production Runs filters survive polling without replacing unchanged rows.");
+}
 async function checkOnboarding() {
   const js=fs.readFileSync("web/onboarding.js","utf8");
   const scope="fixture-member/default";
   async function run(key,{failKey=false}={}) {
     const els=Object.fromEntries(["setup","setup-fields","setup-error","setup-status","setup-name","setup-brief","setup-key",
-      "setup-back","setup-skip","workspace-step","key-step","setup-step","title"]
-      .map(id=>[id,{value:"",disabled:true,focus(){},addEventListener(_event,fn){this.submit=fn}}]));
+      "setup-back","setup-skip","setup-next","setup-example","setup-reload","workspace-step","brief-step","key-step","setup-step","title",
+      "setup-description","tracker-workspace","tracker-brief","tracker-provider"]
+      .map(id=>[id,{value:"",disabled:true,focus(){},setAttribute(name,value){this[name]=value;},addEventListener(_event,fn){this.submit=fn}}]));
     els["setup-name"].value="Science";
     els["setup-brief"].value="Shorts about the planets";
     els["setup-key"].value=key;
@@ -77,7 +107,19 @@ async function checkOnboarding() {
     assert.equal(els["setup-fields"].disabled,false);
     const event={preventDefault(){}};
     await els.setup.submit(event);
-    assert.equal(els["setup-step"].textContent,"STEP 2 OF 2");
+    assert.equal(els["setup-step"].textContent,"STEP 2 OF 3");
+    assert.equal(els["setup-name"].disabled,true);
+    assert.equal(els["setup-brief"].disabled,false);
+    const brief=els["setup-brief"].value;
+    els["setup-example"].submit();
+    assert.equal(els["setup-brief"].value,brief,"an example must not overwrite the user's brief");
+    els["setup-back"].submit();
+    assert.equal(els["setup-step"].textContent,"STEP 1 OF 3");
+    assert.equal(els["setup-name"].value,"Science");
+    await els.setup.submit(event);
+    await els.setup.submit(event);
+    assert.equal(els["setup-step"].textContent,"STEP 3 OF 3");
+    assert.equal(els["tracker-provider"]["aria-current"],"step");
     assert.equal(sent.length,0);
     if (key) await els.setup.submit(event);
     else await els["setup-skip"].submit();
@@ -98,6 +140,7 @@ async function checkOnboarding() {
 }
 (async()=>{
   await checkOnboarding();
+  await checkRunsView();
   const base=process.argv[2], api=async path=>(await fetch(base+path)).json();
   const a=page(base,{drop:true});
   await a.submit();

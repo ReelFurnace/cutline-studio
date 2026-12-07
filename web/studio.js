@@ -6,7 +6,8 @@ const names = { queued:"Queued",running:"Generating",hold:"Needs attention",revi
 let liveEnabled = false, defaultsRequested = false, pageWorkspace = null, pageScope = null, memberAccount = false;
 const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
 let previewCaptions = false, captionExport = null;
-let preview = null, locked = false, polling = false, submission = null;
+let preview = null, locked = false, polling = false, submission = null, lastRunView = null;
+let latestRuns=[], lastCollectionView=new WeakMap();
 const controls = new Set();
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const submissionKey = () => {
@@ -252,21 +253,26 @@ function offerReplacement(data,failed) {
 }
 function render(data) {
   if (data.id!==current) return;
+  // An unchanged response should not reset playback, focus, or open disclosures.
+  const view=JSON.stringify([data,liveEnabled]);
+  if (view===lastRunView) return;
+  lastRunView=view;
   $("run-title").textContent=data.mode==="fixture"?"Offline demo":data.topic;
-  const summary=el("div");
+  const summary=el("div",null,"run-summary");
   summary.append(el("span",names[data.state],"badge"));
   if (data.mode==="live")
     summary.append(el("p","Reserved or estimated exposure: $"+(data.exposure/100).toFixed(2)+" of $"+(data.cap/100).toFixed(2)+". This is not a provider invoice.","small"));
   if (data.public_error) summary.append(el("p",data.public_error,"notice"));
-  const steps=el("ul",null,"steps");
+  const steps=el("ol",null,"steps");
   for (const s of data.steps) {
     const li=el("li");
-    const name=s.name[0].toUpperCase()+s.name.slice(1);
+    const label=s.name.replaceAll("_"," ").replaceAll("-"," ").trim();
+    const name=label.charAt(0).toUpperCase()+label.slice(1);
     li.append(el("span",name),el("span",names[s.state]||s.state,"small"));
     steps.append(li);
   }
   const ready=["review","approved"].includes(data.state);
-  const top=el("div");
+  const top=el("div",null,"run-overview");
   top.append(summary);
   if (ready) {
     if (!preview) {
@@ -278,7 +284,7 @@ function render(data) {
       if (preview.textTracks[0]) preview.textTracks[0].mode=previewCaptions?"showing":"hidden";
     }
   } else preview=null;
-  const bottom=el("div");
+  const bottom=el("div",null,"run-controls");
   const buttons=el("div",null,"buttons");
   if (ready) {
     const download=el("a","Download MP4","link-button");
@@ -321,7 +327,7 @@ function render(data) {
     const vtt=el("a","Download captions (.vtt)","small");
     vtt.href="/api/runs/"+data.id+"/captions";
     vtt.download="reelfurnace-"+data.id.slice(0,8)+".vtt";
-    buttons.append(toggle,download,captionExport,vtt);
+    buttons.append(download,toggle,captionExport,vtt);
     if(data.state==="review") buttons.append(action("Approve Short",data.id,"approve"));
   }
   if (data.state==="hold"&&(data.mode!=="live"||liveEnabled)&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
@@ -331,7 +337,7 @@ function render(data) {
     if(failed) buttons.append(offerReplacement(data,failed));
   }
   if(buttons.childElementCount) bottom.append(buttons);
-  if(steps.childElementCount) bottom.append(steps);
+  if(steps.childElementCount) bottom.append(el("h2","Generation timeline"),steps);
   if(data.events.length) {
     const recent=el("details");
     recent.append(el("summary","Activity history"));
@@ -349,25 +355,53 @@ function render(data) {
     }
   } else body.replaceChildren(top,...(preview?[preview]:[]),bottom);
 }
-function listing(list,runs,finished) {
-  if (!runs.length) {
-    const item=el("li",finished?"No verified exports yet.":"No Shorts yet.","small");
-    const start=el("a","Create a Short");start.href="/create";item.append(start);
+const groupMatches=(state,filter)=>filter==="all" || (filter==="active" && ["queued","running"].includes(state)) ||
+  (filter==="hold" && state==="hold") || (filter==="finished" && ["review","approved"].includes(state));
+function listing(list,runs,finished,filter="all") {
+  const visible=runs.filter(run=>groupMatches(run.state,filter));
+  const view=JSON.stringify([finished,filter,visible.map(run=>[run.id,run.mode,run.topic,run.state])]);
+  if (lastCollectionView.get(list)===view) return;
+  const active=document.activeElement;
+  const focusURL=active?.closest?.("li")?.parentElement===list ? active.getAttribute("href") : null;
+  lastCollectionView.set(list,view);
+  if (!visible.length) {
+    const selectFilter=filter!=="all";
+    const item=el("li",null,"collection-empty");
+    item.append(el("strong",selectFilter?"No runs match this status.":finished?"No finished Shorts yet.":"Your first Short starts here."),
+      el("span",selectFilter?"Choose another status to see more runs.":finished?"Finished cuts appear here when they’re ready to review.":"Queue a Short to follow its progress here.","small"));
+    if (!selectFilter) {
+      const start=el("a","Create a Short");start.href="/create";item.append(start);
+    }
     list.replaceChildren(item);
     return;
   }
-  list.replaceChildren(...runs.map(run=>{
-    const li=el("li"), name=el("a",run.mode==="fixture"?"Offline science demo":run.topic);
-    name.href="/runs/"+run.id;
-    li.append(name,el("span",names[run.state],"badge"));
+  list.replaceChildren(...visible.map(run=>{
+    const li=el("li",null,finished?"library-item":"run-item");
+    li.dataset.state=run.state;
+    const path="/runs/"+run.id;
     if (finished) {
-      const link=el("a","Download MP4","small");
+      const cover=el("div",null,"library-art");
+      cover.setAttribute("aria-hidden","true");
+      cover.append(el("span","▶"));
+      li.append(cover);
+    }
+    const name=el("a",run.mode==="fixture"?"Offline science demo":run.topic,finished?"library-title":"run-title");
+    name.href=path;
+    li.append(name,el("span",names[run.state]||"Unknown status","badge"));
+    if (finished) {
+      const link=el("a","Download MP4","small download-link");
       link.href="/api/runs/"+run.id+"/video";link.download="reelfurnace-"+run.id.slice(0,8)+".mp4";
+      link.setAttribute("aria-label","Download MP4: "+name.textContent);
       li.append(link);
     }
     return li;
   }));
+  if (focusURL) [...list.querySelectorAll("a")].find(a=>a.getAttribute("href")===focusURL)?.focus();
 }
+$("runs-filter")?.addEventListener("change",event=>{
+  const list=$("runs");
+  if (list && lastCollectionView.has(list)) listing(list,latestRuns,false,event.target.value);
+});
 async function refresh() {
   if (polling) return;
   polling=true;
@@ -406,13 +440,21 @@ async function refresh() {
       if (keyWarning) {
         keyWarning.hidden=!memberAccount||liveEnabled;
         if (memberAccount&&!liveEnabled) {
-          $("generation-warning-text").textContent=data.key_configured
-            ? "Live generation is not enabled for this workspace."
-            : "Add and enable your Gemini key in Settings before creating a Short.";
+          $("generation-warning-text").textContent=!data.generation_available
+            ? "Live generation is not enabled for this workspace yet. You can still set up your Gemini key."
+            : data.key_configured ? "Enable your Gemini key in Settings before creating a Short."
+              : "Add your Gemini key in Settings before creating a Short.";
         }
       }
       if (memberAccount) {
         picker.querySelector('option[value="fixture"]')?.remove();
+        const unavailable=picker.querySelector('option[value="unavailable"]');
+        if (liveEnabled) unavailable?.remove();
+        else if (!unavailable) {
+          const entry=el("option","Live generation unavailable");
+          entry.value="unavailable";
+          picker.append(entry);
+        }
         $("queue").disabled=locked||!liveEnabled;
         picker.disabled=!liveEnabled;
       }
@@ -448,8 +490,11 @@ async function refresh() {
         }
       }
     }
-    $("connection").textContent=data.live?"Private · live enabled":"Private · offline mode";
-    if ($("runs")) listing($("runs"),data.runs,false);
+    $("connection").textContent=data.live?"Generation enabled":memberAccount?"Account connected":"Offline preview";
+    if ($("runs")) {
+      latestRuns=data.runs;
+      listing($("runs"),latestRuns,false,$("runs-filter")?.value||"all");
+    }
     if ($("library")) {
       const data=await req("/api/library");
       if ((data.workspace_scope||data.workspace_id)!==pageScope) throw Error("The active workspace changed. Reload before continuing.");
@@ -464,6 +509,11 @@ async function refresh() {
     if (current) render(await req("/api/runs/"+current));
   } catch (err) {
     $("connection").textContent="Connection interrupted";
+    for (const id of ["runs","library"]) {
+      const list=$(id);
+      if (list && !lastCollectionView.has(list))
+        list.replaceChildren(el("li","Couldn’t load this view. Refresh the page to try again.","collection-empty"));
+    }
     if (!$("run-detail")?.querySelector("video")) error(err.message);
   }
   finally {polling=false;}

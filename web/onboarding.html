@@ -1,36 +1,53 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark"><title>Set up your workspace | ReelFurnace</title>
-<link rel="icon" href="/home-mark.svg" type="image/svg+xml"><link rel="stylesheet" href="/studio.css">
-<link rel="stylesheet" href="/settings.css"><link rel="stylesheet" href="/auth.css"><script defer src="/onboarding.js"></script></head>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark"><title>Set up your studio | ReelFurnace</title>
+  <link rel="icon" href="/home-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/settings.css"><link rel="stylesheet" href="/auth.css">
+  <script defer src="/onboarding.js"></script>
+</head>
 <body>
-<header class="mast"><a href="/" class="wordmark" aria-label="ReelFurnace home"><img src="/home-mark.svg" alt="" width="28" height="28"><span>Reel<span class="wordmark-accent">Furnace</span></span></a><span class="badge">Workspace setup</span></header>
 <a href="#main" class="skip">Skip to content</a>
-<main id="main" class="sign-in-main auth-layout">
-<aside class="auth-story"><p class="eyebrow">FIRST SIGN-IN</p><p class="auth-display">Make it <em>yours.</em></p><p>Give ReelFurnace a brief for the Shorts you want to create.</p></aside>
-<section class="panel sign-in-card" aria-labelledby="title">
-  <p id="setup-step" class="eyebrow">STEP 1 OF 2</p><h1 id="title" tabindex="-1">Set up your workspace</h1>
-  <p class="small">Tell ReelFurnace what kind of Shorts you make. Your work is private to this account.</p>
-  <p class="notice" id="setup-error" role="alert" hidden></p>
-  <form id="setup">
-    <fieldset id="setup-fields" disabled>
-      <section id="workspace-step">
-      <label for="setup-name">Workspace name</label>
-      <input id="setup-name" required maxlength="80" placeholder="e.g. What If? Science">
-      <label for="setup-brief">Channel brief</label>
-      <textarea id="setup-brief" required maxlength="750" rows="4" placeholder="Who’s watching, and what kinds of Shorts should this workspace make?"></textarea>
-      <button id="setup-next" class="auth-primary" type="submit">Continue</button>
-      </section>
-      <section id="key-step" hidden>
-      <label for="setup-key">Gemini API key <span class="small">(optional)</span></label>
-      <input id="setup-key" type="password" autocomplete="off" spellcheck="false" maxlength="180" aria-describedby="setup-key-note">
-      <p id="setup-key-note" class="small">Leave blank to add it later in Settings. Video generation is blocked until your workspace key is enabled.</p>
-      <button id="setup-submit" class="auth-primary" type="submit">Finish setup</button>
-      <div class="buttons"><button id="setup-back" type="button" class="secondary">Back</button><button id="setup-skip" type="button" class="secondary">Skip for now</button></div>
-      </section>
-    </fieldset>
-  </form>
-  <p id="setup-status" class="small" role="status" aria-live="polite"></p>
-</section></main>
+<header class="mast"><a href="/" class="wordmark" aria-label="ReelFurnace home"><img src="/home-mark.svg" alt="" width="28" height="28"><span>Reel<span class="wordmark-accent">Furnace</span></span></a><span class="badge">Workspace setup</span></header>
+<main id="main" class="sign-in-main auth-layout wizard">
+  <aside class="auth-story"><p class="eyebrow">FIRST SIGN-IN</p><p class="auth-display">Make it <em>yours.</em></p><p>Your workspace keeps your briefs, runs, and settings together. You can edit this setup later.</p></aside>
+  <section class="panel sign-in-card" aria-labelledby="title">
+    <div class="setup-tracker" aria-label="Setup progress">
+      <span id="tracker-workspace" aria-current="step">01 / Workspace</span><span id="tracker-brief">02 / Brief</span><span id="tracker-provider">03 / Gemini</span>
+    </div>
+    <p id="setup-step" class="eyebrow">STEP 1 OF 3</p>
+    <h1 id="title" tabindex="-1">Name your workspace</h1>
+    <p id="setup-description" class="small">Use a name you’ll recognize when switching between channels or projects.</p>
+    <p class="notice" id="setup-error" role="alert" hidden></p>
+    <button id="setup-reload" type="button" class="secondary" hidden>Retry loading setup</button>
+    <form id="setup">
+      <fieldset id="setup-fields" disabled aria-label="Workspace setup">
+        <div id="workspace-step">
+          <label for="setup-name">Workspace name</label>
+          <input id="setup-name" required maxlength="80" placeholder="e.g. What If? Science" autocomplete="off">
+        </div>
+        <div id="brief-step" hidden>
+          <label for="setup-brief">Channel brief</label>
+          <textarea id="setup-brief" required disabled maxlength="750" rows="5" aria-describedby="brief-note" placeholder="e.g. Make curious, friendly science Shorts for beginners. Open with a surprising question and finish with one memorable fact."></textarea>
+          <p id="brief-note" class="field-note small">A sentence or two is enough. Include your audience and the kind of story you want to tell.</p>
+          <button type="button" class="wizard-example" id="setup-example">Use an example brief</button>
+        </div>
+        <div id="key-step" hidden>
+          <label for="setup-key">Gemini API key <span class="small">(optional)</span></label>
+          <input id="setup-key" type="password" disabled autocomplete="off" spellcheck="false" maxlength="256" aria-describedby="setup-key-note">
+          <p id="setup-key-note" class="field-note small">The key is saved securely and won’t be shown again. You can add or change it later in Settings.</p>
+        </div>
+        <div class="wizard-actions">
+          <button id="setup-back" type="button" class="secondary" hidden>Back</button>
+          <button id="setup-skip" type="button" class="secondary" hidden>Skip for now</button>
+          <button id="setup-next" type="submit">Continue <span aria-hidden="true">→</span></button>
+        </div>
+      </fieldset>
+    </form>
+    <p id="setup-status" class="small" role="status" aria-live="polite">Loading your workspace setup…</p>
+  </section>
+</main>
 <footer>ReelFurnace <a href="/privacy">Privacy information</a></footer>
-</body></html>
+</body>
+</html>

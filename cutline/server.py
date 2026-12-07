@@ -27,7 +27,7 @@ from .public_accounts import Tenants
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html","/publishing":"publishing.html"}
-ASSETS = {"/shell.css":("shell.css","text/css"),"/shell.js":("shell.js","text/javascript"),
+ASSETS = {"/edit-bay.css":("edit-bay.css","text/css"),"/shell.css":("shell.css","text/css"),"/shell.js":("shell.js","text/javascript"),
           "/auth.css":("auth.css","text/css"),"/studio.css":("studio.css","text/css"),
           "/onboarding.js":("onboarding.js","text/javascript"),
           "/studio.js":("studio.js","text/javascript"),
@@ -228,6 +228,7 @@ class Studio:
             return respond("200 OK",{"runs":store.list(),"voices":VOICES,"live":workspace_live(),"workspace_id":workspace_id,
                                      "workspace_scope":scope,"member_account":bool(member),
                                      "key_configured":provider["configured"],"onboarding_required":needs_setup,
+                                     "generation_available":paid_workspace(),
                                      "topic_suggestions_enabled":show_suggest,"topic_suggestions":can_suggest})
         match = re.fullmatch(rf"/api/runs/({RUN})(?:/(video|captions|video-captioned|resume|replace|approve))?",path)
         if match and method in ("GET","HEAD"):
