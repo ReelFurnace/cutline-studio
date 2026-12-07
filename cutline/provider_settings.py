@@ -131,6 +131,24 @@ def account_public_settings(cx, *, include_key_mask=False):
             "configured":snapshot is not None,"ready":ready,"encryption_available":_encryption_available()}
 
 
+def preserve_original_account_key(cx):
+    """Import the original private studio's configured server key once.
+
+    Only call with the original account root after verifying public login and
+    encrypted storage are configured. Never call this for a created tenant or
+    overwrite an explicit workspace policy or account-key removal.
+    """
+    if _row(cx) is not None or cx.execute(
+        "SELECT 1 FROM cutline_account_provider_settings WHERE singleton=1"
+    ).fetchone() is not None:
+        return False
+    key = os.getenv("CUTLINE_GEMINI_KEY")
+    if not key:
+        return False
+    save_account_key(cx, {"key": key})
+    return True
+
+
 def _validated_key(key):
     if not isinstance(key, str) or not _KEY.fullmatch(key):
         raise ProviderSettingsError("Enter a valid Gemini API key or leave the key unchanged.")

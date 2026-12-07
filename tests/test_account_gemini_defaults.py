@@ -17,6 +17,7 @@ from cutline.provider_settings import (
     account_public_settings,
     load_for_run,
     pin_for_run,
+    preserve_original_account_key,
     public_settings,
     resolve_for_request,
     save_account_key,
@@ -38,6 +39,19 @@ class AccountGeminiTests(unittest.TestCase):
         self.first="fake-first-account-key-3456"
         self.second="fake-second-account-key-7890"
         self.override="fake-workspace-override-2468"
+
+    def test_preserve_original_server_key_once_and_respect_removal(self):
+        with self.account.tx() as cx:
+            self.assertTrue(preserve_original_account_key(cx))
+            saved=account_public_settings(cx,include_key_mask=True)
+            self.assertEqual(saved["masked_key"],"****unts")
+            self.assertNotIn(self.environment["CUTLINE_GEMINI_KEY"],json.dumps(saved))
+            save_account_key(cx,{"remove":True})
+            self.assertFalse(preserve_original_account_key(cx))
+        with self.other.tx() as cx:
+            self.assertFalse(account_public_settings(cx)["configured"])
+            save_settings(cx,{"enabled":False,"remove":True})
+            self.assertFalse(preserve_original_account_key(cx))
 
     def set_default(self, key):
         with self.account.tx() as cx:

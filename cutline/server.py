@@ -20,7 +20,7 @@ from .engine import Engine
 from .media import MediaError, captioned_export
 from .providers import Live
 from .provider_settings import (ProviderSettingsError, account_key_snapshot, account_public_settings,
-                                public_settings, save_account_key, save_settings)
+                                preserve_original_account_key, public_settings, save_account_key, save_settings)
 from .workspaces import Workspaces, DEFAULT
 from . import suggestions
 from .google_accounts import GoogleAccounts, OAuthError, LOGIN, YOUTUBE
@@ -521,6 +521,12 @@ def main():
         pass
     if public and (not studio.accounts.login_enabled or not studio.accounts.storage_ready):
         p.error("Public signup requires HTTPS, Google OIDC, a pinned owner subject and the storage encryption key.")
+    if public:
+        try:
+            with db.tx() as cx:
+                preserve_original_account_key(cx)
+        except ProviderSettingsError:
+            logging.warning("The original account must save a Gemini key in Settings.")
     with make_server(options.host,options.port,studio,server_class=Server,handler_class=Quiet) as server:
         def supervise():
             try:
