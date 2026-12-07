@@ -6,8 +6,7 @@ import threading
 from .db import Conflict, Store
 from .workspaces import DEFAULT, Workspaces
 
-MAX_MEMBER_WORKSPACES = 3
-MAX_MEMBER_RUNS = 24
+MAX_ACCOUNT_RUNS = 24
 MAX_HOSTED_PENDING = 6
 
 
@@ -26,7 +25,7 @@ class Tenants:
         with self._cache_lock:
             if member not in self._catalogs:
                 root=Store(self.root.root/"members"/member,allow_legacy_key=False)
-                self._catalogs[member]=Workspaces(root,max_workspaces=MAX_MEMBER_WORKSPACES)
+                self._catalogs[member]=Workspaces(root)
             return self._catalogs[member]
 
     def worklist(self, members):
@@ -65,6 +64,6 @@ class Tenants:
                 raise Conflict("Finish your active Short before queueing another.")
             if queued>=MAX_HOSTED_PENDING:
                 raise Conflict("The studio is at its generation limit. Try again later.")
-            if new_run and own_total>=MAX_MEMBER_RUNS:
+            if new_run and own_total>=MAX_ACCOUNT_RUNS:
                 raise Conflict("This account has reached its saved-run limit.")
             yield

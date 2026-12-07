@@ -13,7 +13,7 @@ from cryptography.fernet import Fernet
 from cutline.db import Store
 from cutline.google_accounts import CHANNELS_URL, LOGIN, SESSION_COOKIE, TOKEN_URL, YOUTUBE_SCOPE, GoogleAccounts
 from cutline.provider_settings import ProviderSettingsError, load_for_run
-from cutline.public_accounts import MAX_MEMBER_RUNS
+from cutline.public_accounts import MAX_ACCOUNT_RUNS
 from cutline.server import Studio
 
 ORIGIN = "https://studio.example.test"
@@ -198,6 +198,8 @@ class PublicAccountsTests(TestCase):
             defaults[cookie]=key
             self.assertEqual(self.call("/api/providers",cookie=cookie)[2]["key"]["masked"],"****"+key[-4:])
         scope=self.settings(alice)["workspace_scope"]
+        for j in range(3):
+            self.assertEqual(self.post("/api/workspaces",{"name":f"Other {j}"},alice,scope)[0],200)
         code,headers,created=self.post("/api/workspaces",{"name":"History"},alice,scope)
         self.assertEqual(code,200)
         second=alice+"; "+dict(headers)["Set-Cookie"].split(";",1)[0]
@@ -320,7 +322,7 @@ class PublicAccountsTests(TestCase):
         self.assertEqual(self.post("/api/settings",self.setup,alice,scope)[0],200)
         self.assertEqual(self.post("/api/providers/key",{"key":"unused-alice-key-fixture"},alice,scope)[0],200)
         store=self.studio.tenants.workspaces(self.studio.accounts.member(alice)).store("default")
-        for i in range(MAX_MEMBER_RUNS):
+        for i in range(MAX_ACCOUNT_RUNS):
             store.create("Saved fixture "+str(i),"Kore","fixture",0)
         with store.tx() as db: db.execute("UPDATE runs SET state='approved'")
         payload={"topic":"A star’s life","mode":"live","voice":"Kore","cap":400,"confirmed":True,"request_id":str(uuid4())}
