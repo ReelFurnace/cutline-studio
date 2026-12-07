@@ -100,7 +100,9 @@ class PublicAccountsTests(TestCase):
         self.assertIn(b'href="/auth/google/start"',self.call("/sign-up")[2])
         self.assertIn(b"Sign in to ReelFurnace",self.call("/sign-in")[2])
         self.assertIn(b'href="/create" hidden',self.call("/")[2])
-        for asset in ("/auth.css","/shell.css","/shell.js","/edit-bay.css"):
+        self.assertIn(b'id="top" class="home-start"',self.call("/")[2])
+        self.assertIn(b'class="back-to-top" href="#top"',self.call("/")[2])
+        for asset in ("/auth.css","/shell.css","/shell.js","/edit-bay.css","/controls.css","/controls.js"):
             self.assertEqual(self.call(asset)[0],200)
         code,headers,_=self.call("/create")
         self.assertEqual((code,dict(headers)["Location"]),(303,"/sign-in"))
@@ -135,6 +137,9 @@ class PublicAccountsTests(TestCase):
             self.assertIn(('href="'+active+'" aria-current="page"').encode(),html)
             self.assertEqual(html.count(b'aria-current="page"'),1)
             self.assertIn(b'href="/edit-bay.css"',html)
+            self.assertIn(b'src="/controls.js"',html)
+            self.assertIn(b'id="sidebar-collapse"',html)
+            self.assertNotIn(b'id="sidebar-menu"',html)
             if path=="/runs":
                 self.assertIn(b'id="runs-filter"',html)
                 self.assertIn(b'Loading runs',html)

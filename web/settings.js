@@ -53,6 +53,7 @@
     $("workspace-brief").value=workspace.brief;
     for(const name of ["audience","language","tone","guardrails"]) $("workspace-"+name).value=workspace[name]||"";
     $("workspace-voice").value=workspace.voice;
+    $("workspace-voice").dispatchEvent?.(new Event("reelfurnace:choice-sync"));
     $("workspace-cap").value=(workspace.cap/100).toFixed(2);
   }
 

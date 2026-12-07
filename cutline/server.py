@@ -27,7 +27,7 @@ from .public_accounts import Tenants
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html","/publishing":"publishing.html"}
-ASSETS = {"/edit-bay.css":("edit-bay.css","text/css"),"/shell.css":("shell.css","text/css"),"/shell.js":("shell.js","text/javascript"),
+ASSETS = {"/controls.css":("controls.css","text/css"),"/controls.js":("controls.js","text/javascript"),"/edit-bay.css":("edit-bay.css","text/css"),"/shell.css":("shell.css","text/css"),"/shell.js":("shell.js","text/javascript"),
           "/auth.css":("auth.css","text/css"),"/studio.css":("studio.css","text/css"),
           "/onboarding.js":("onboarding.js","text/javascript"),
           "/studio.js":("studio.js","text/javascript"),
@@ -99,7 +99,7 @@ class Studio:
                          .replace(b'<!-- public-auth -->',b'<a class="pill secondary" href="/sign-in">Sign in</a><a class="pill" href="/sign-up">Create account</a>')
                          .replace(b' data-legacy-open',b' hidden'))
                 return respond("200 OK",raw,"text/html; charset=utf-8")
-            if path in ("/studio.css","/settings.css","/settings.js","/home-mark.svg","/auth.css") or (public and path in ASSETS):
+            if path in ("/studio.css","/settings.css","/settings.js","/home-mark.svg","/auth.css","/controls.css","/controls.js") or (public and path in ASSETS):
                 asset,kind=ASSETS[path]
                 return respond("200 OK",(WEB/asset).read_bytes(),kind+"; charset=utf-8")
         oauth=re.fullmatch(r"/auth/(google|youtube)/(start|callback)",path) if method=="GET" else None

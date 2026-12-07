@@ -579,3 +579,9 @@ details p{margin:.45rem 0 0}
   .topbar .brand {font-size:.9rem}
   .topbar .brand img {width:25px;height:25px}
 }
+.home-start {position:absolute;top:0;left:0;inline-size:1px;block-size:1px;scroll-margin-top:0}
+.footer {align-items:center}
+.footer .back-to-top {display:inline-flex;align-items:center;justify-content:center;gap:.45rem;min-height:44px;padding:.45rem .78rem;color:#ffe3c3;background:#2b2119;border:1px solid #69513d;border-radius:8px;white-space:nowrap;font-weight:700}
+.footer .back-to-top svg {width:16px;height:16px}
+.footer .back-to-top:hover {background:#493222;color:#fff4e7;text-decoration:none}
+@media(max-width:365px){.footer {gap:.5rem;flex-wrap:wrap}}

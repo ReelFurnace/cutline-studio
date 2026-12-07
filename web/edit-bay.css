@@ -10,8 +10,6 @@
 .studio-shell .wordmark img {width:31px;height:31px}
 .studio-shell>.mast>.badge {border-radius:6px;background:var(--surface);color:var(--muted);font-size:.75rem}
 .studio-sidebar {background:#181a16;border-color:var(--line);padding:19px 10px 12px;gap:9px}
-.rail-heading {margin:0 0 0 12px;min-height:1.2rem;font:750 .62rem/1.25 ui-monospace,monospace;letter-spacing:.17em;color:var(--muted);white-space:nowrap}
-.nav-compact .rail-heading {visibility:hidden}
 .studio-shell .studio-sidebar a {font-size:.88rem;color:var(--muted);border:1px solid transparent}
 .studio-shell .studio-sidebar a:hover,.studio-sidebar button:hover {background:var(--surface);color:var(--text)}
 .studio-shell .studio-sidebar a[aria-current="page"] {color:var(--accent);background:#2d251d;border-color:#493828}
@@ -83,8 +81,6 @@
   .studio-shell,.studio-shell.nav-compact {--bar:56px;--rail:var(--mini);--mini:55px}
   .studio-shell>.mast {padding-inline:9px}
   .studio-sidebar {padding-inline:5px}
-  .studio-sidebar .rail-heading {visibility:hidden}
-  .studio-shell.nav-open .rail-heading {visibility:visible}
   .studio-shell>main,.studio-shell>footer {padding-inline:12px}
   .page-heading {align-items:start;flex-direction:column;gap:12px;padding:25px 0 19px}
   .production-guide ol {grid-template-columns:1fr}
