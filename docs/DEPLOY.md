@@ -13,3 +13,29 @@ A successful **Verify ReelFurnace Studio** run from a push to main builds a Linu
 
 The workflow uses only GitHub’s short-lived token for the private registry. The host stores no long-lived GitHub registry token. The app holds a shared lock while accepting a new/resumed/replacement Short or executing worker work. Deployment takes that same lock exclusively before inspecting the workspace queues and holds it through replacement and rollback. If a request or worker is active, or any Short is queued or running, deployment stops without restarting Cutline. New admissions receive a retryable 503 during rollout. If the new container fails readiness or the sign-in boundary check, the helper restores the prior image. Verify the health probe and the public hostname after the first deploy; publishing alone is not production deployment. No changes to the older ReelForge stack are required.
 
+
+## First release with account-wide spending limits
+
+Install the reviewed deployment helper on node404 before rolling out an image
+with account-wide budgets. The GitHub deploy step requires its
+`--require-account-budget-v1` protocol. An older helper refuses the request
+before pulling or switching images. For the first transition, an administrator
+must pause Cutline intake, drain queued/running work and in-flight requests,
+start the previous release with video generation and topic suggestions disabled,
+and verify it is paused before using the v1 helper. The helper refuses a paid
+incompatible predecessor. Never run both old and new paid workers against the
+data volume. The production override requires
+the existing SQLite database and fails closed if it is missing.
+
+Once account-level budgeting has been activated, an incompatible rollback must
+keep paid video generation and topic suggestions paused. The rollback still
+restores sign-in, review and export access; it is not a spending-policy
+downgrade. Preserve account and workspace SQLite data (including WAL state),
+the rollout marker, and the previous known-good image. Restore service from
+that compatible baseline before turning paid calls back on. Never bypass the
+paused fallback by restarting an older manual Compose configuration. Release
+requires a full offline rollback drill and separately authorized host helper
+installation. The feature-tier change gives all signed-in accounts the same
+rules, but does not turn on the independent deployment master switches or start
+a provider request.
+

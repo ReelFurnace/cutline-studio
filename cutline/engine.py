@@ -23,7 +23,7 @@ def script_preferences(run):
     if not isinstance(values, dict):
         return {}
     return {name: value[:length] for name, length in (
-        ("audience", 180), ("tone", 120), ("guardrails", 350),
+        ("genre", 100), ("audience", 180), ("tone", 120), ("guardrails", 350),
     ) if isinstance(value := values.get(name), str) and value.strip()}
 
 

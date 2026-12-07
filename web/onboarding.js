@@ -6,7 +6,7 @@
   const steps=[
     ["workspace","setup-name","Name your workspace","Use a name you’ll recognize when switching between channels or projects."],
     ["brief","setup-brief","Describe your Shorts","Tell ReelFurnace who you’re making Shorts for and what kind of stories you want to tell."],
-    ["key","setup-key","Connect Gemini","You can finish setup without a key. Video generation requires an enabled workspace key."],
+    ["key","setup-key","Connect Gemini","You can finish setup without a key. This optional key is the default for your account. Add a workspace override later in Settings."],
   ];
   function fail(message) {
     err.textContent=message;err.hidden=!message;
@@ -70,7 +70,7 @@
         await request("/api/settings",{name,brief,voice:"Kore",cap:550});
         workspaceSaved=true;
       }
-      if (key) await request("/api/providers/key",{key});
+      if (key) await request("/api/providers/account-key",{key});
       $("setup-key").value="";
       location.replace("/create");
     } catch (error) {

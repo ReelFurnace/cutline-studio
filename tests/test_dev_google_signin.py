@@ -115,7 +115,8 @@ class LocalGoogleSignIn(unittest.TestCase):
                     self.assertEqual(get("/create", cookie=owner)[0], 200)
                     settings = json.loads(get("/api/settings", cookie=owner)[2])
                     self.assertTrue(settings["account"]["signed_in_with_google"])
-                    self.assertFalse(settings["member_account"])
+                    self.assertTrue(settings["account_connected"])
+                    self.assertNotIn("member_account",settings)
                     self.assertFalse(settings["live"])
                     self.assertFalse(settings["key_configured"])
                     status, _, _, cookies = login("member-sub", "member@example.test")
@@ -125,6 +126,9 @@ class LocalGoogleSignIn(unittest.TestCase):
                     self.assertEqual(get("/onboarding", cookie=member)[0], 200)
                     member_settings = json.loads(get("/api/settings", cookie=member)[2])
                     self.assertTrue(member_settings["onboarding_required"])
+                    self.assertTrue(member_settings["account_connected"])
+                    self.assertNotIn("member_account",member_settings)
+                    self.assertNotEqual(member_settings["workspace_scope"],settings["workspace_scope"])
                     scope = member_settings["workspace_scope"]
                     status, _, _, _ = get("/api/settings", cookie=member, scope=scope, data={
                         "name": "Local workspace", "brief": "Shorts about curious chemistry.",

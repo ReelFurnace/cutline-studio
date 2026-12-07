@@ -9,7 +9,7 @@ from xml.etree import ElementTree
 
 from .db import Conflict
 from .providers import Live, ProviderError, body
-from .provider_settings import load_for_run, pin_for_run, public_settings
+from .provider_settings import TEXT_CEILING, public_settings, resolve_for_request
 
 MAX_DAILY = 6
 MAX_WORKSPACE_DAILY = 3
@@ -122,7 +122,7 @@ def history(store, *, recent_only=False):
         return [row[0] for row in cx.execute(sql)]
 
 
-def draft(root, store, workspace, *, allow_legacy=False, fetch=body, live=Live):
+def draft(root, store, workspace, *, allow_legacy=False, inherited_key=None, account=None, fetch=body, live=Live):
     profile = store.workspace()
     if not profile["brief"].strip():
         raise Conflict("Add a channel brief in Settings before asking for a topic.")
@@ -130,10 +130,9 @@ def draft(root, store, workspace, *, allow_legacy=False, fetch=body, live=Live):
     if not re.fullmatch(r"[A-Z]{2}", region):
         raise SuggestionUnavailable("The trend region is not configured correctly.")
     with store.tx(False) as cx:
-        if not public_settings(cx,allow_legacy=allow_legacy)["ready"]:
+        if not public_settings(cx,allow_legacy=allow_legacy,inherited_key=inherited_key)["ready"]:
             raise Conflict("Save and enable a Gemini API key for this workspace in Settings.")
-        version, models = pin_for_run(cx,allow_legacy=allow_legacy)
-        key, models = load_for_run(cx, {"provider_key_version":version,"provider_models":models},allow_legacy=allow_legacy)
+        key, models = resolve_for_request(cx,inherited_key=inherited_key,allow_legacy=allow_legacy)
     reserve(root, workspace)
     try:
         raw = fetch(f"{RSS}?geo={region}", limit=500_000, timeout=6)
@@ -143,15 +142,20 @@ def draft(root, store, workspace, *, allow_legacy=False, fetch=body, live=Live):
     if not signals:
         return None
     prompt = json.dumps({
-        "workspace": {key:profile[key] for key in ("name","brief","audience","language","tone","guardrails")},
+        "workspace": {key:profile[key] for key in ("name","brief","genre","audience","language","tone","guardrails")},
         "recent_run_topics": [row[:320] for row in history(store, recent_only=True)],
         "signals": {str(i): label for i, label in enumerate(signals, 1)},
     }, ensure_ascii=False)
+    spend=account if account is not None else store
+    attempt=spend.reserve_topic_suggestion(TEXT_CEILING)
     try:
         parts = live(key=key, models=models).gemini(
             models["text"], prompt,
             {"maxOutputTokens": 768, "responseMimeType": "application/json", "responseJsonSchema": SCHEMA},
             DIRECTION, timeout=22)
+        # Any returned response has estimated exposure even if its content is unusable.
+        # Provider/transport errors without proof remain reserved across UTC windows.
+        spend.settle_topic_suggestion(attempt)
         data = json.loads("".join(p["text"] for p in parts if "text" in p and not p.get("thought")))
         index, title, description = data["signal"], data["title"], data["description"]
         if type(index) is not int or not 0 <= index <= len(signals):
@@ -164,7 +168,9 @@ def draft(root, store, workspace, *, allow_legacy=False, fetch=body, live=Live):
         result = f"{title}\n\n{description}"
         if not 4 <= len(title) <= 120 or len(description) < 25 or len(result.encode("utf-16-le")) // 2 > 750:
             raise ValueError()
-    except (ProviderError, KeyError, ValueError, TypeError, UnicodeError):
+    except ProviderError:
+        raise SuggestionUnavailable("Gemini couldn’t confirm the suggestion. Your brief was not changed, and its estimated cost remains reserved.") from None
+    except (KeyError, ValueError, TypeError, UnicodeError):
         raise SuggestionUnavailable("Gemini couldn’t prepare a topic right now. Your brief was not changed.") from None
     if any(overlaps(prior, title) or overlaps(prior, result) for prior in history(store)):
         return None
@@ -174,3 +180,4 @@ def draft(root, store, workspace, *, allow_legacy=False, fetch=body, live=Live):
         # An index alone is not evidence that the model used the supplied trend.
         return None
     return {"description":result,"signal":signal,"source":f"{ATTRIBUTION}?geo={region}"}
+

@@ -22,7 +22,7 @@ class WorkspaceSettingsTests(unittest.TestCase):
                 return headers[0],headers[1],body
             code,_,body=call("GET","/api/settings")
             self.assertEqual(code,"200 OK")
-            self.assertEqual(json.loads(body)["workspace"],{"name":"ReelFurnace","brief":"","voice":"Kore","cap":550,"audience":"","language":"","tone":"","guardrails":""})
+            self.assertEqual(json.loads(body)["workspace"],{"name":"ReelFurnace","brief":"","voice":"Kore","cap":550,"audience":"","language":"","tone":"","guardrails":"","genre":""})
             write={"name":" Science ","brief":" Space facts ","voice":"Charon","cap":650}
             self.assertEqual(call("POST","/api/settings",write)[0],"403 Forbidden")
             headers={"HTTP_X_CUTLINE_INTENT":"studio"}

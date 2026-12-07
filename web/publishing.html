@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/settings.css">
 <link rel="stylesheet" href="/publishing.css">
-<script defer src="/publishing.js"></script>
+
 <link rel="stylesheet" href="/shell.css">
 <link rel="stylesheet" href="/edit-bay.css">
 <script defer src="/shell.js"></script>
@@ -24,26 +24,9 @@
   <span class="badge">Private studio</span>
 </header>
 <main id="main">
-<div class="page-heading"><div><p class="eyebrow">STUDIO / EXPORT & SCHEDULE</p><h1>Publishing</h1><p class="page-deck">Plan when to share a Short. Rehearsals only; nothing is uploaded to YouTube.</p></div></div><p class="dry-label">DRY RUN MODE</p>
+<div class="page-heading"><div><p class="eyebrow">STUDIO / EXPORT</p><h1>Publishing</h1><p class="page-deck">Export a finished Short and upload it to YouTube when you’re ready.</p></div></div>
   <p id="error" role="alert" hidden></p>
   <div class="settings-grid publishing-grid">
-    <section class="panel settings publishing-scheduler" aria-labelledby="scheduler-heading">
-      <p class="eyebrow">DRY RUN ONLY</p>
-      <h2 id="scheduler-heading">Schedule a rehearsal</h2>
-      <p class="small">Choose an approved Short and time. When the schedule runs, it only records a simulation. It cannot publish the Short.</p>
-      <p id="publishing-workspace" class="small" role="status"></p>
-      <form id="publishing-form">
-        <fieldset id="publishing-controls" disabled>
-          <label for="publishing-run">Approved Short</label><select id="publishing-run" required></select>
-          <label for="publishing-date">Schedule for</label><input id="publishing-date" type="datetime-local" aria-describedby="publishing-timezone" required>
-          <p id="publishing-timezone" class="small field-note"></p>
-          <div class="buttons"><button type="submit">Schedule dry run</button><button id="publishing-reload" class="secondary" type="button">Check schedule</button><button id="publishing-retry" class="secondary" type="button" hidden>Retry pending request</button></div>
-        </fieldset>
-        <p id="publishing-notice" role="status" class="settings-feedback" hidden></p>
-      </form>
-      <p id="publishing-empty" class="small" role="status" hidden></p>
-      <ul id="publishing-schedules" class="channel-list" aria-label="Dry-run schedules"></ul>
-    </section>
     <section class="panel settings" aria-labelledby="export-heading">
       <p class="eyebrow">01 / MANUAL EXPORT</p>
       <h2 id="export-heading">Share your finished Short</h2>
@@ -57,7 +40,7 @@
     <section class="panel settings" aria-labelledby="readiness-heading">
       <p class="eyebrow">02 / CONNECTION</p>
       <h2 id="readiness-heading">YouTube status</h2>
-      <p id="publishing-status" class="small" role="status">Checking for a read-only connection…</p>
+      <p id="publishing-status" class="small" role="status">You can link a different YouTube account in each workspace.</p>
       <p class="small">A connection lets the studio read the channel profile. It doesn’t grant uploads, scheduling, or automatic publishing.</p>
       <div class="buttons"><a href="/settings#youtube-heading">Manage YouTube in Settings</a></div>
     </section>

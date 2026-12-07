@@ -51,7 +51,7 @@
     savedWorkspace={...workspace};
     $("workspace-name").value=workspace.name;
     $("workspace-brief").value=workspace.brief;
-    for(const name of ["audience","language","tone","guardrails"]) $("workspace-"+name).value=workspace[name]||"";
+    for(const name of ["audience","language","tone","guardrails","genre"]) $("workspace-"+name).value=workspace[name]||"";
     $("workspace-voice").value=workspace.voice;
     $("workspace-voice").dispatchEvent?.(new Event("reelfurnace:choice-sync"));
     $("workspace-cap").value=(workspace.cap/100).toFixed(2);
@@ -59,7 +59,7 @@
 
   function readWorkspace() {
     const values={};
-    for(const name of ["name","brief","voice","audience","language","tone","guardrails"]) {
+    for(const name of ["name","brief","voice","audience","language","tone","guardrails","genre"]) {
       values[name]=$("workspace-"+name).value.trim();
     }
     values.cap=Math.round(Number($("workspace-cap").value)*100);
@@ -121,6 +121,13 @@
   }
 
   function renderConnections(settings) {
+    if ((settings.workspace_scope||settings.workspace_id)!==workspaceScope) {
+      $("youtube-channels").replaceChildren();
+      $("youtube-channels").hidden=true;
+      for (const id of ["youtube-connect","youtube-check","youtube-disconnect"]) $(id).hidden=true;
+      show("youtube-status","The active workspace changed. Reload Settings to continue.");
+      throw Error("The active workspace changed. Reload Settings to continue.");
+    }
     const account=settings.account || {};
     const youtube=settings.youtube || {};
     const signedIn=account.signed_in_with_google===true;
@@ -176,8 +183,7 @@
   function renderProvider(settings) {
     show("key-status",settings.key_configured ? "Configured" : "Not configured");
     show("live-status",settings.live ? "Enabled · explicit approval per run"
-      : settings.member_account ? "Live generation is unavailable for this workspace."
-        : "Disabled for this workspace");
+      : "Unavailable for this workspace");
     const limits=Number.isInteger(settings.daily_cap)&&Number.isInteger(settings.monthly_cap)
       ? dollars(settings.daily_cap)+" per UTC day · "+dollars(settings.monthly_cap)+" per UTC month (estimated exposure)"
       : "Not available";
@@ -185,11 +191,19 @@
   }
 
   function renderModels(data) {
-    const {key,models,options}=data||{};
-    const sources={stored:"Configured · studio-managed",environment:"Configured · server environment",missing:"Not configured"};
+    const {key,account_key:accountKey,models,options}=data||{};
+    const validMask=mask=>typeof mask==="string"&&/^\*{4}[A-Za-z0-9._-]{4}$/.test(mask);
+    if (accountKey) {
+      show("account-key-value",validMask(accountKey.masked)?accountKey.masked:accountKey.configured?"Saved · unavailable":"No account default saved");
+      $("account-key-controls").disabled=!accountKey.editable;
+      $("account-key-remove").hidden=!accountKey.editable||!accountKey.configured;
+    }
+    const sources={stored:"Configured · workspace override",account:"Configured · account default",environment:"Configured · server environment",missing:"Not configured"};
     if (key) {
-      const mask=key.configured&&key.source==="stored"&&typeof key.masked==="string"&&/^\*{4}[A-Za-z0-9._-]{4}$/.test(key.masked)?key.masked:null;
-      show("key-status",mask || sources[key.source] || (key.configured?"Configured":"Not configured"));
+      const mask=key.configured&&["stored","account"].includes(key.source)&&validMask(key.masked)?key.masked:null;
+      show("key-status",mask ? mask+(key.source==="account"?" · Account default":" · Workspace override")
+        : sources[key.source] || (key.configured?"Configured":"Not configured"));
+      $("provider-key-inherit").hidden=!key.editable||!accountKey?.ready||key.policy==="inherit";
       $("provider-key-controls").disabled=!key.editable;
       $("provider-key-note").textContent=key.editable
         ? "Only the last four characters of a saved workspace key are shown."
@@ -218,7 +232,7 @@
     if (loading||saving) return;
     loading=true;
     show("key-status","Checking…");
-    for(const id of ["settings-reload","workspace-picker-controls","workspace-inputs","provider-key-controls","provider-model-controls"]) $(id).disabled=true;
+    for(const id of ["settings-reload","workspace-picker-controls","workspace-inputs","account-key-controls","provider-key-controls","provider-model-controls"]) $(id).disabled=true;
     show("error");
     try {
       const [settings,workspaces]=await Promise.all([request("/api/settings"),request("/api/workspaces")]);
@@ -312,7 +326,7 @@
     $("workspace-dialog-title").textContent=creating?"New workspace":"Switch workspace?";
     $("workspace-dialog-note").textContent=workspaceDirty()
       ? "Your unsaved edits in the current workspace will be discarded."
-      : creating ? "New workspaces use the offline demo until paid generation is enabled for them."
+      : creating ? "New workspaces use your account Gemini key unless you set a workspace override."
       : "This changes the active workspace in the studio.";
     $("workspace-dialog-confirm").textContent=creating?"Create workspace":"Switch workspace";
     show("workspace-dialog-error");
@@ -349,17 +363,19 @@
   async function updateProvider(kind,payload,statusId) {
     if(providerBusy)return;
     providerBusy=true;
-    const fieldset=$(kind==="key"?"provider-key-controls":"provider-model-controls");
+    const fieldset=$(kind==="account"?"account-key-controls":kind==="key"?"provider-key-controls":"provider-model-controls");
     fieldset.disabled=true;
     show(statusId,kind==="key"?"Updating Gemini key…":"Saving models…");
     let rendered=false;
     try {
-      await request(kind==="key"?"/api/providers/key":"/api/providers",payload);
+      await request(kind==="account"?"/api/providers/account-key":kind==="key"?"/api/providers/key":"/api/providers",payload);
+      if(kind==="account") show("account-key-value",payload.remove?"No account default saved":"Saved");
       if(kind==="key") show("key-status",payload.remove?"Not configured":"Configured");
-      show(statusId,kind==="key"? (payload.remove?"Stored key removed.":"Gemini key saved."):"Model settings saved.");
+      show(statusId,kind==="models"?"Model settings saved.":payload.inherit?"Using the account default.":payload.remove?"Gemini key removed.":"Gemini key saved.");
       try {
         const [settings,provider]=await Promise.all([request("/api/settings"),request("/api/providers")]);
         if((settings.workspace_scope||settings.workspace_id)!==workspaceScope||(provider.workspace_id && (provider.workspace_scope||provider.workspace_id)!==workspaceScope)) {
+          $("account-key-controls").disabled=true;
           $("provider-key-controls").disabled=true;
           $("provider-model-controls").disabled=true;
           $("workspace-inputs").disabled=true;
@@ -376,7 +392,7 @@
       }
     } catch (err) {
       // Never reflect raw errors from a key submission back into the browser.
-      show(statusId,kind==="key"?"Could not update the key. Check the value and studio settings, then try again.":err.message);
+      show(statusId,kind!=="models"?"Could not update the key. Check the value and studio settings, then try again.":err.message);
     } finally {
       providerBusy=false;
       if(!rendered)fieldset.disabled=false;
@@ -391,12 +407,34 @@
     if(!key){show("provider-key-status","Enter a Gemini API key.");return;}
     void updateProvider("key",{key},"provider-key-status");
   });
+  $("account-key-form").addEventListener("submit",event=>{
+    event.preventDefault();
+    if(providerBusy)return;
+    const input=$("account-key");
+    const key=input.value.trim();
+    input.value="";
+    if(!key)return;
+    void updateProvider("account",{key},"account-key-status");
+  });
+  $("provider-key-inherit").addEventListener("click",()=>{
+    void updateProvider("key",{inherit:true},"provider-key-status");
+  });
   const keyDialog=$("provider-key-dialog");
-  $("provider-key-remove").addEventListener("click",()=>keyDialog.showModal());
+  let keyToRemove="key";
+  function confirmKeyRemoval(kind) {
+    keyToRemove=kind;
+    $("provider-key-dialog-title").textContent=kind==="account"?"Remove the account default?":"Remove this workspace override?";
+    $("provider-key-dialog-note").textContent=kind==="account"
+      ?"Workspaces using this default won’t be able to start new Shorts. Workspace overrides and existing runs are unchanged."
+      :"This workspace won’t be able to start new Shorts until you save a key or choose the account default. Existing runs are unchanged.";
+    keyDialog.showModal();
+  }
+  $("provider-key-remove").addEventListener("click",()=>confirmKeyRemoval("key"));
+  $("account-key-remove").addEventListener("click",()=>confirmKeyRemoval("account"));
   $("provider-key-cancel").addEventListener("click",()=>keyDialog.close());
   $("provider-key-confirm").addEventListener("click",()=>{
-    $("provider-key").value="";
-    keyDialog.close();void updateProvider("key",{remove:true},"provider-key-status");
+    keyDialog.close();
+    void updateProvider(keyToRemove,{remove:true},keyToRemove==="account"?"account-key-status":"provider-key-status");
   });
   $("provider-model-form").addEventListener("submit",event=>{
     event.preventDefault();

@@ -1,5 +1,5 @@
 """The database is the queue and the authorization ledger for a single studio."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import json
 import re
@@ -22,12 +22,26 @@ class Conflict(Exception):
 
 
 class Store:
-    def __init__(self, root, *, allow_legacy_key=True):
+    def __init__(self, root, *, allow_legacy_key=True, require_existing=False):
         self.allow_legacy_key=allow_legacy_key
+        self.account_budget=None
         self.root = Path(root).resolve()
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not require_existing:
+            self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = self.root / "studio.sqlite3"
+        self._allow_create = not require_existing
         with self.tx(write=False) as cx:
+            self._allow_create = False
+            if require_existing:
+                tables={row[0] for row in cx.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runs','workspace_settings')"
+                )}
+                if tables != {"runs","workspace_settings"}:
+                    raise Conflict("The saved workspace database needs to be restored.")
+                try:
+                    cx.execute("SELECT ceiling,created,disposition FROM all_exposure LIMIT 0")
+                except sqlite3.Error:
+                    raise Conflict("The saved spending history needs to be restored.") from None
             cx.execute("PRAGMA journal_mode=WAL")
             cx.executescript((ROOT / "schema.sql").read_text())
         with self.tx() as cx:
@@ -39,12 +53,35 @@ class Store:
             for col in ("provider_key_version","provider_models","creative_context"):
                 if col not in run_columns:
                     cx.execute(f"ALTER TABLE runs ADD COLUMN {col} TEXT")
+            cx.execute("CREATE TABLE IF NOT EXISTS workspace_genre ("
+                       "singleton INTEGER PRIMARY KEY CHECK(singleton=1), genre TEXT NOT NULL)")
+            cx.execute("CREATE TABLE IF NOT EXISTS suggestion_ledger_version "
+                       "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL)")
+            known=cx.execute("SELECT version FROM suggestion_ledger_version WHERE singleton=1").fetchone()
+            if known:
+                try:
+                    cx.execute("SELECT ceiling,created,disposition FROM account_suggestion_spend LIMIT 0")
+                except sqlite3.Error:
+                    raise Conflict("The saved Gemini suggestion ledger needs to be restored.") from None
+            cx.execute("""CREATE TABLE IF NOT EXISTS account_suggestion_spend (
+                id TEXT PRIMARY KEY,
+                ceiling INTEGER NOT NULL CHECK(ceiling>0),
+                created INTEGER NOT NULL DEFAULT (unixepoch()),
+                disposition TEXT NOT NULL CHECK(disposition IN ('reserved','exposure'))
+            )""")
+            cx.execute("INSERT OR IGNORE INTO suggestion_ledger_version VALUES (1,1)")
             from .provider_settings import install
             install(cx)
 
     @contextmanager
     def tx(self, write=True):
-        cx = sqlite3.connect(self.db, isolation_level=None, timeout=10)
+        if self.db.is_symlink():
+            raise Conflict("The saved workspace database needs to be restored.")
+        mode = "rwc" if self._allow_create else "rw"
+        try:
+            cx = sqlite3.connect(self.db.as_uri()+"?mode="+mode, uri=True, isolation_level=None, timeout=10)
+        except sqlite3.OperationalError:
+            raise Conflict("The saved workspace database is unavailable. Restore it before continuing.") from None
         cx.row_factory = sqlite3.Row
         try:
             cx.execute("PRAGMA foreign_keys=ON")
@@ -61,10 +98,11 @@ class Store:
 
     def workspace(self):
         with self.tx(False) as cx:
-            row = cx.execute("SELECT name,brief,voice,cap,audience,language,tone,guardrails "
+            row = cx.execute("SELECT name,brief,voice,cap,audience,language,tone,guardrails,"
+                             "coalesce((SELECT genre FROM workspace_genre WHERE singleton=1),'') AS genre "
                              "FROM workspace_settings WHERE singleton=1").fetchone()
         return dict(row) if row else {"name":"ReelFurnace","brief":"","voice":"Kore","cap":550,
-                                      "audience":"","language":"","tone":"","guardrails":""}
+                                      "audience":"","language":"","tone":"","guardrails":"","genre":""}
 
     def save_workspace(self, data):
         name, brief, voice, cap = (data.get(k) for k in ("name","brief","voice","cap"))
@@ -82,14 +120,21 @@ class Store:
             if not isinstance(v,str) or len(v.strip())>max_length:
                 raise ValueError(f"Enter up to {max_length} characters for {k}.")
             fields.append(v.strip())
+        genre=data.get("genre","")
+        if not isinstance(genre,str) or len(genre.strip())>100:
+            raise ValueError("Enter up to 100 characters for the genre.")
         with self.tx() as cx:
             cx.execute("INSERT INTO workspace_settings VALUES (1,?,?,?,?,?,?,?,?) "
                        "ON CONFLICT(singleton) DO UPDATE SET name=excluded.name,brief=excluded.brief,"
                        "voice=excluded.voice,cap=excluded.cap,audience=excluded.audience,"
                        "language=excluded.language,tone=excluded.tone,guardrails=excluded.guardrails",
                        (name.strip(),brief.strip(),voice,cap,*fields))
+            if "genre" in data:
+                cx.execute("INSERT INTO workspace_genre VALUES (1,?) ON CONFLICT(singleton) "
+                           "DO UPDATE SET genre=excluded.genre",(genre.strip(),))
 
-    def create(self, topic, voice, mode, cap, request_id=None, *, pin_provider=False):
+    def create(self, topic, voice, mode, cap, request_id=None, *, pin_provider=False,
+               account=None, allow_legacy_key=None, allow_new=True):
         if not isinstance(topic, str) or not 4 <= len(topic.strip()) <= 750:
             raise ValueError("Enter a brief between 4 and 750 characters.")
         if voice not in VOICES or mode not in ("fixture", "live"):
@@ -100,6 +145,17 @@ class Store:
             raise ValueError("Invalid submission identifier.")
         values = (topic.strip(), voice, mode, cap)
         rid = str(uuid.uuid4())
+        inherited_key = None
+        if mode=="live" and pin_provider and account is not None:
+            # Only this root or one of its workspace databases can inherit its account default.
+            if self.root != account.root and self.root.parent != account.root/"owner-workspaces":
+                raise Conflict("This workspace does not belong to the active account.")
+            if self.root != account.root:
+                # Take one immutable snapshot before the workspace write transaction. No account
+                # connection remains open while the workspace write lock is held.
+                from .provider_settings import account_key_snapshot
+                with account.tx(False) as account_cx:
+                    inherited_key = account_key_snapshot(account_cx)
         with self.tx() as cx:
             if request_id is not None:
                 previous = cx.execute("SELECT r.id,r.topic,r.voice,r.mode,r.cap FROM submissions s "
@@ -108,11 +164,18 @@ class Store:
                     if tuple(previous)[1:] != values:
                         raise Conflict("That submission identifier was used for different settings.")
                     return previous["id"]
+            if not allow_new:
+                raise Conflict("Live mode requires configured providers and explicit authorization.")
             key_version, models = None, None
             if mode=="live" and pin_provider:
-                from .provider_settings import pin_for_run
-                key_version, models = pin_for_run(cx, allow_legacy=self.allow_legacy_key)
-            style=cx.execute("SELECT audience,language,tone,guardrails FROM workspace_settings WHERE singleton=1").fetchone()
+                from .provider_settings import account_key_snapshot, pin_for_run
+                if account is not None and self.root == account.root:
+                    inherited_key = account_key_snapshot(cx)
+                key_version, models = pin_for_run(cx, inherited_key=inherited_key,
+                    allow_legacy=self.allow_legacy_key and allow_legacy_key is not False)
+            style=cx.execute("SELECT audience,language,tone,guardrails,"
+                             "coalesce((SELECT genre FROM workspace_genre WHERE singleton=1),'') AS genre "
+                             "FROM workspace_settings WHERE singleton=1").fetchone()
             creative_context=json.dumps({k:v for k,v in dict(style).items() if v and k!="language"}) if style else None
             cx.execute("INSERT INTO runs(id,state,topic,voice,mode,cap,provider_key_version,provider_models,creative_context) "
                        "VALUES (?,'queued',?,?,?,?,?,?,?)",(rid,*values,key_version,models,creative_context))
@@ -161,8 +224,11 @@ class Store:
                        "VALUES (?,?,?,'ready',?,?)", (rid,name,ordinal,provider,ceiling))
             return dict(cx.execute("SELECT * FROM steps WHERE run_id=? AND name=?", (rid,name)).fetchone())
 
+    def _budget_guard(self):
+        return self.account_budget.guard() if self.account_budget is not None else nullcontext()
+
     def dispatch(self, rid, name):
-        with self.tx() as cx:
+        with self._budget_guard(), self.tx() as cx:
             run = cx.execute("SELECT state,cap FROM runs WHERE id=?", (rid,)).fetchone()
             step = cx.execute("SELECT state,ceiling FROM steps WHERE run_id=? AND name=?", (rid,name)).fetchone()
             if run["state"] != "running" or step["state"] != "ready":
@@ -175,21 +241,46 @@ class Store:
             cx.execute("UPDATE steps SET state='dispatching' WHERE run_id=? AND name=?", (rid,name))
             self.event(cx,rid,name,"Submission recorded before contacting provider")
 
-    @staticmethod
-    def check_budget(cx, rid, cap, estimate):
-        checks = (
-            ("run_id=?", (rid,), cap, "run"),
-            ("created>=unixepoch(date('now'))", (), DAILY_CAP, "UTC day"),
-            ("created>=unixepoch(date('now','start of month'))", (), MONTHLY_CAP, "UTC month"),
-        )
-        for where, args, limit, label in checks:
-            # Never wash unresolved submissions out of a newer calendar window.
-            total = cx.execute(
-                f"SELECT coalesce(sum(ceiling),0) FROM all_exposure WHERE ({where})"
-                + (" OR disposition='reserved'" if where.startswith("created") else ""), args
-            ).fetchone()[0]
+    def check_budget(self, cx, rid, cap, estimate):
+        total = cx.execute("SELECT coalesce(sum(ceiling),0) FROM all_exposure WHERE run_id=?", (rid,)).fetchone()[0]
+        if total + estimate > cap:
+            raise Conflict("Not authorized: this step exceeds the run spending limit.")
+        self.check_account_budget(cx, estimate)
+
+    def check_account_budget(self, cx, estimate):
+        for start, limit, label in (("date('now')",DAILY_CAP,"UTC day"),
+                                    ("date('now','start of month')",MONTHLY_CAP,"UTC month")):
+            window=cx.execute("SELECT unixepoch("+start+")").fetchone()[0]
+            total=cx.execute("SELECT coalesce(sum(ceiling),0) FROM all_exposure "
+                             "WHERE created>=? OR disposition='reserved'",(window,)).fetchone()[0]
+            if self.account_budget is not None:
+                total+=self.account_budget.other_exposure(self.db,cx,window)
+                total+=self.account_budget.suggestion_exposure(self.db,cx,window)
+            else:
+                total+=cx.execute("SELECT coalesce(sum(ceiling),0) FROM account_suggestion_spend "
+                                  "WHERE created>=? OR disposition='reserved'",(window,)).fetchone()[0]
             if total + estimate > limit:
                 raise Conflict(f"Not authorized: this step exceeds the {label} spending limit.")
+
+    def reserve_topic_suggestion(self, estimate):
+        """Durably reserve the bounded text request before contacting Gemini."""
+        if self.account_budget is not None and self.root != self.account_budget.root:
+            raise Conflict("Topic suggestions require the account’s budget store.")
+        if type(estimate) is not int or estimate <= 0:
+            raise ValueError("A positive suggestion estimate is required.")
+        attempt=str(uuid.uuid4())
+        with self._budget_guard(), self.tx() as cx:
+            self.check_account_budget(cx,estimate)
+            cx.execute("INSERT INTO account_suggestion_spend(id,ceiling,disposition) VALUES (?,?,'reserved')",
+                       (attempt,estimate))
+        return attempt
+
+    def settle_topic_suggestion(self, attempt):
+        with self._budget_guard(), self.tx() as cx:
+            count=cx.execute("UPDATE account_suggestion_spend SET disposition='exposure' "
+                             "WHERE id=? AND disposition='reserved'",(attempt,)).rowcount
+            if count!=1:
+                raise Conflict("The Gemini suggestion’s spending record is unavailable.")
 
     @staticmethod
     def retired_video(cx, rid):
@@ -218,7 +309,7 @@ class Store:
     def replace_rejected(self,rid,ceiling,*,kind=None):
         if type(ceiling) is not int:
             raise ValueError("Confirm the quoted replacement amount.")
-        with self.tx() as cx:
+        with self._budget_guard(), self.tx() as cx:
             run = cx.execute("SELECT state,cap,manifest FROM runs WHERE id=?", (rid,)).fetchone()
             if not run or run["state"]!="hold":
                 raise Conflict("Only a held run can replace a failed step.")
@@ -288,4 +379,6 @@ class Store:
                 raise Conflict("This run needs provider reconciliation. Resume will not buy a replacement.")
             cx.execute("UPDATE runs SET state='queued',public_error=NULL,updated=unixepoch() WHERE id=?", (rid,))
             self.event(cx,rid,"queue","Resume requested; saved steps will be reused")
+
+
 

@@ -24,6 +24,14 @@ VOLUME = "cutline-studio_studio_data"
 ORIGIN = "http://127.0.0.1:8078"
 GATE_TARGET = "/run/cutline-admission.lock"
 GATE_LABEL = "io.reelfurnace.cutline.admission-lock"
+ACCOUNT_BUDGET_LABEL = "io.reelfurnace.cutline.account-budget"
+ACCOUNT_BUDGET_PROTOCOL = "--require-account-budget-v1"
+ACCOUNT_BUDGET_MARKER = "account-budget-v1"
+PAID_OFF = {
+    "CUTLINE_ENABLE_LIVE": "0",
+    "CUTLINE_PUBLIC_LIVE": "0",
+    "CUTLINE_ENABLE_TOPIC_SUGGESTIONS": "0",
+}
 ENV = {"PATH": "/usr/bin:/bin", "HOME": "/root", "LANG": "C.UTF-8"}
 SHA = re.compile(r"[a-f0-9]{40}")
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
@@ -61,25 +69,48 @@ def runtime_config():
     return cfg
 
 
+def write_production_file(path, contents):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        tmp = Path(file.name)
+        try:
+            file.write(contents)
+            file.flush()
+            os.fsync(file.fileno())
+            os.replace(tmp, path)
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def account_budget_activated():
+    marker = CONFIG / ACCOUNT_BUDGET_MARKER
+    if not os.path.lexists(marker):
+        return False
+    if not protected(marker).is_file() or marker.read_text() != "1\n":
+        raise RuntimeError("Invalid account-wide budget activation marker.")
+    return True
+
+
 def write_override(path, image, runtime):
     if not image_allowed(image):
         raise RuntimeError("Unexpected image namespace.")
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
-        settings = dict(runtime, CUTLINE_ADMISSION_LOCK=GATE_TARGET)
-        mount = {"type": "bind", "source": str(CONFIG / "admission.lock"),
-                 "target": GATE_TARGET, "read_only": True, "bind": {"create_host_path": False}}
-        json.dump({"services": {"studio": {"image": image, "environment": settings,
-                                          "volumes": [mount]}}}, file)
-        file.flush()
-        os.fsync(file.fileno())
-    os.replace(file.name, path)
+    settings = dict(runtime, CUTLINE_ADMISSION_LOCK=GATE_TARGET, CUTLINE_REQUIRE_EXISTING_DATA="1")
+    mount = {"type": "bind", "source": str(CONFIG / "admission.lock"),
+             "target": GATE_TARGET, "read_only": True, "bind": {"create_host_path": False}}
+    write_production_file(path, json.dumps({"services": {"studio": {
+        "image": image, "environment": settings, "volumes": [mount],
+    }}}))
 
 
 def compose(override, *args):
     return (DOCKER, "compose", "--project-name", "cutline-studio",
             "--env-file", str(protected(BASE / ".env")),
-            "-f", str(protected(CONFIG / "compose.yaml")), "-f", str(override),
-            "-f", str(protected(CONFIG / "private-edge.yaml")), *args)
+            "-f", str(protected(CONFIG / "compose.yaml")),
+            "-f", str(protected(CONFIG / "private-edge.yaml")), "-f", str(override), *args)
 
 
 def assert_gate_mounted():
@@ -97,11 +128,24 @@ def assert_gate_mounted():
         raise RuntimeError("Current container did not enable the admission fence.")
 
 
+def image_label(image, label):
+    return output(DOCKER, "image", "inspect", "--format",
+                  '{{index .Config.Labels "' + label + '"}}', image)
+
+
 def assert_gate_image(image):
-    label = output(DOCKER, "image", "inspect", "--format",
-                   '{{index .Config.Labels "' + GATE_LABEL + '"}}', image)
-    if label != "1":
+    if image_label(image, GATE_LABEL) != "1":
         raise RuntimeError("The image does not implement the admission fence.")
+
+
+def assert_paid_off():
+    for flag, value in PAID_OFF.items():
+        # Only report an exact fixed non-secret match, never enumerate the
+        # container environment or print provider credential values.
+        pattern = ('{{range .Config.Env}}{{if eq . "' + flag + '=' + value +
+                   '"}}yes{{end}}{{end}}')
+        if output(DOCKER, "inspect", "--format", pattern, CONTAINER) != "yes":
+            raise RuntimeError("The fallback image did not disable paid features.")
 
 
 @contextmanager
@@ -158,22 +202,47 @@ def verify(runtime):
         raise RuntimeError("Enabled public sign-up is unavailable.")
 
 
-def switch(image, previous, runtime):
+def switch(image, previous, runtime, *, prior_budget_compatible, budget_activated):
+    """Switch under the exclusive admission lock, with no active or queued work."""
+    fallback_runtime = runtime if prior_budget_compatible else dict(runtime, **PAID_OFF)
+    current = CONFIG / "current.image.json"
     with tempfile.TemporaryDirectory(prefix="cutline-rollout-", dir=CONFIG) as temp:
         incoming, rollback = Path(temp) / "incoming.json", Path(temp) / "rollback.json"
         write_override(incoming, image, runtime)
-        write_override(rollback, previous, runtime)
+        write_override(rollback, previous, fallback_runtime)
         invoke(*compose(incoming, "config", "--quiet"))
+        invoke(*compose(rollback, "config", "--quiet"))
         try:
+            if not budget_activated:
+                if not prior_budget_compatible:
+                    # A SIGKILL releases the fence. Retire the legacy paid
+                    # container before recording the new accounting epoch and
+                    # persist a safe fallback before bringing a new one up.
+                    write_override(current, previous, fallback_runtime)
+                    invoke(*compose(rollback, "stop", "studio"))
+                write_production_file(CONFIG / ACCOUNT_BUDGET_MARKER, "1\n")
             invoke(*compose(incoming, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
             assert_gate_mounted()
             verify(runtime)
-            write_override(CONFIG / "current.image.json", image, runtime)
+            write_override(current, image, runtime)
         except (RuntimeError, OSError, subprocess.SubprocessError):
-            invoke(*compose(rollback, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
-            assert_gate_mounted()
-            verify(runtime)
-            print("Readiness failed; restored the previous Cutline image.", file=sys.stderr)
+            # Persist the safe fallback first so a later operator using the
+            # durable compose override cannot accidentally re-enable old spend.
+            write_override(current, previous, fallback_runtime)
+            try:
+                invoke(*compose(rollback, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
+                assert_gate_mounted()
+                if not prior_budget_compatible:
+                    assert_paid_off()
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                invoke(*compose(rollback, "stop", "studio"))
+                raise
+            verify(fallback_runtime)
+            if not prior_budget_compatible:
+                print("Readiness failed; restored sign-in and reads using the previous Cutline image "
+                      "with all paid generation and topic suggestions disabled.", file=sys.stderr)
+            else:
+                print("Readiness failed; restored the previous budget-compatible Cutline image.", file=sys.stderr)
             raise
 
 
@@ -189,9 +258,24 @@ def deploy(sha, digest, username, token):
         previous = output(DOCKER, "inspect", "--format", "{{.Config.Image}}", CONTAINER)
         if not image_allowed(previous):
             raise RuntimeError("Current image is outside Cutline’s release namespace.")
+        running_id = output(DOCKER, "inspect", "--format", "{{.Image}}", CONTAINER)
+        fallback_id = output(DOCKER, "image", "inspect", "--format", "{{.Id}}", previous)
+        if not running_id or running_id != fallback_id:
+            raise RuntimeError("The previous release reference no longer resolves to the running image.")
         assert_gate_image(previous)
+        prior_budget_compatible = image_label(previous, ACCOUNT_BUDGET_LABEL) == "1"
+        budget_activated = account_budget_activated()
         assert_gate_mounted()
+        if not prior_budget_compatible:
+            # Older releases did not fence paid topic suggestions. First
+            # activation requires a controlled ingress pause/drain and a
+            # legacy restart with all paid features already disabled.
+            assert_paid_off()
         if image == previous:
+            if not prior_budget_compatible:
+                raise RuntimeError("The current image does not enforce account-wide budgets.")
+            if not budget_activated:
+                write_production_file(CONFIG / ACCOUNT_BUDGET_MARKER, "1\n")
             verify(runtime)
             print("Cutline is already at the requested immutable image.")
             return
@@ -206,16 +290,19 @@ def deploy(sha, digest, username, token):
             raise RuntimeError("The image revision does not match the verified commit.")
         mount = Path(output(DOCKER, "volume", "inspect", "--format", "{{.Mountpoint}}", VOLUME))
         assert_gate_image(image)
+        if image_label(image, ACCOUNT_BUDGET_LABEL) != "1":
+            raise RuntimeError("The image does not enforce account-wide budgets; refusing downgrade.")
         with exclusive_admission(CONFIG / "admission.lock"):
             assert_idle(mount)
-            switch(image, previous, runtime)
+            switch(image, previous, runtime, prior_budget_compatible=prior_budget_compatible,
+                   budget_activated=budget_activated)
         print("Cutline deployed: " + sha)
 
 
 def main():
-    if len(sys.argv) != 4:
-        raise RuntimeError("Expected commit SHA, registry digest and registry user.")
-    _, sha, digest, user = sys.argv
+    if len(sys.argv) != 5 or sys.argv[1] != ACCOUNT_BUDGET_PROTOCOL:
+        raise RuntimeError("Expected account-budget-v1 protocol, commit SHA, registry digest and registry user.")
+    _, _, sha, digest, user = sys.argv
     if not SHA.fullmatch(sha) or not DIGEST.fullmatch(digest) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,79}", user):
         raise RuntimeError("Invalid commit, digest or registry username.")
     token = sys.stdin.readline(2049).rstrip("\n")
