@@ -46,10 +46,10 @@ class WorkspaceBoundaries(TestCase):
                  "request_id":str(uuid4())}
         self.assertEqual(self.request("/api/runs","POST",request,cookie=cookie,scope="default")[0],409)
         self.assertEqual(self.request("/api/runs","POST",request,cookie=cookie)[0],409)
-        status,_,data=self.request("/api/runs","POST",request,cookie=cookie,scope=scope)
-        self.assertEqual(status,201)
+        self.assertEqual(self.request("/api/runs","POST",request,cookie=cookie,scope=scope)[0],409)
+        secondary_run=self.studio.workspaces.store(scope).create("Separate workspace","Aoede","fixture",0)
         self.assertEqual(self.request("/api/runs")[2]["runs"][0]["id"],main_run)
-        self.assertEqual(self.request("/api/runs",cookie=cookie)[2]["runs"][0]["id"],data["id"])
+        self.assertEqual(self.request("/api/runs",cookie=cookie)[2]["runs"][0]["id"],secondary_run)
         self.assertEqual(self.request("/api/runs",cookie=cookie)[2]["workspace_id"],scope)
         self.assertEqual(self.request("/api/workspaces",cookie=cookie)[2]["active"],scope)
 

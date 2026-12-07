@@ -168,6 +168,38 @@ class PublicAccountsTests(TestCase):
             with self.assertRaises(ProviderSettingsError):
                 load_for_run(db,{},allow_legacy=False)
 
+    def test_provider_mask_is_authenticated_and_workspace_scoped(self):
+        me=self.login("alice-sub")
+        other=self.login("bob-sub")
+        owner=self.login(SUB_OWNER)
+        scope=self.settings(me)["workspace_scope"]
+        self.assertEqual(self.post("/api/settings",self.setup,me,scope)[0],200)
+        fixture="test-only-workspace-key-example-3456"
+        self.assertEqual(self.post("/api/providers/key",{"key":fixture},me,scope)[0],200)
+        code,headers,payload=self.call("/api/providers",cookie=me)
+        self.assertEqual(code,200)
+        self.assertEqual(dict(headers)["Cache-Control"],"no-store")
+        self.assertEqual(payload["key"]["masked"],"****3456")
+        self.assertNotIn(fixture,json.dumps(payload))
+        self.assertEqual(self.call("/api/providers")[0],401)
+        self.assertIsNone(self.call("/api/providers",cookie=other)[2]["key"]["masked"])
+        self.assertIsNone(self.call("/api/providers",cookie=owner)[2]["key"]["masked"])
+        self.assertNotIn("****3456",json.dumps(self.call("/api/settings",cookie=me)[2]))
+        self.assertEqual(self.post("/api/providers/key",{"remove":True},me,scope)[0],200)
+        self.assertIsNone(self.call("/api/providers",cookie=me)[2]["key"]["masked"])
+
+    def test_production_owner_cannot_queue_or_resume_offline_demo(self):
+        owner=self.login(SUB_OWNER)
+        scope=self.settings(owner)["workspace_scope"]
+        demo=dict(topic="An old demo",voice="Kore",mode="fixture",cap=0,
+                  confirmed=True,request_id=str(uuid4()))
+        self.assertEqual(self.post("/api/runs",demo,owner,scope)[0],409)
+        with self.root.tx() as cx:
+            cx.execute("UPDATE runs SET state='hold' WHERE id=?",(self.owner_run,))
+        self.assertEqual(self.post("/api/runs/"+self.owner_run+"/resume",{},owner,scope)[0],409)
+        self.assertEqual(self.post("/api/runs/"+self.owner_run+"/replace",{"confirmed":True},owner,scope)[0],409)
+        self.assertEqual(self.root.view(self.owner_run)["state"],"hold")
+
     def test_separate_subjects_same_email_and_workspace_ids_never_share_private_data(self):
         owner=self.login(SUB_OWNER)
         alice=self.login("alice-sub")

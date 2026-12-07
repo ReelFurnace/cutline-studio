@@ -18,7 +18,8 @@ class ReleaseAdmissionTests(unittest.TestCase):
     def test_deploy_first_blocks_create_resume_replace_without_blocking_readiness(self):
         from cutline.db import Store
         from cutline.server import Studio
-        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,{"CUTLINE_PUBLIC_SIGNUP":"0"}):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,{"CUTLINE_PUBLIC_SIGNUP":"0",
+                "CUTLINE_ENABLE_LIVE":"1","CUTLINE_GEMINI_KEY":"local-fake-transport-test-key"}):
             root=Path(temp)
             (root/"gate").touch()
             store=Store(root)
@@ -35,7 +36,7 @@ class ReleaseAdmissionTests(unittest.TestCase):
                 result=[]
                 content=b"".join(studio(env,lambda status,headers:result.append((status,dict(headers)))))
                 return *result[0],content
-            body=dict(topic="Why rain smells fresh",voice="Kore",mode="fixture",cap=0,request_id=str(uuid.uuid4()))
+            body=dict(topic="Why rain smells fresh",voice="Kore",mode="live",cap=550,confirmed=True,request_id=str(uuid.uuid4()))
             run_id="a"*8+"-"+"a"*4+"-"+"a"*4+"-"+"a"*4+"-"+"a"*12
             with app.exclusive_admission(root/"gate"):
                 for path in ("/api/runs",f"/api/runs/{run_id}/resume",f"/api/runs/{run_id}/replace"):

@@ -73,6 +73,20 @@ class ProviderSettingsTest(unittest.TestCase):
         self.assertEqual(load_for_run(self.cx, old)[0], self.key)
         self.assertEqual(load_for_run(self.cx, new)[0], self.other)
 
+    def test_only_saved_workspace_key_gets_explicit_mask(self):
+        self.assertIsNone(public_settings(self.cx,include_key_mask=True)["masked_key"])
+        self.assertNotIn("masked_key",save_settings(self.cx,{"enabled":True,"key":self.key}))
+        self.assertEqual(public_settings(self.cx,include_key_mask=True)["masked_key"],"****4567")
+        self.assertNotIn("masked_key",public_settings(self.cx))
+        save_settings(self.cx,{"enabled":False})
+        self.assertEqual(public_settings(self.cx,include_key_mask=True)["masked_key"],"****4567")
+        save_settings(self.cx,{"enabled":True,"key":self.other})
+        self.assertEqual(public_settings(self.cx,include_key_mask=True)["masked_key"],"****1234")
+        with patch.dict(os.environ,{"CUTLINE_STORAGE_ENCRYPTION_KEY":Fernet.generate_key().decode()}):
+            self.assertIsNone(public_settings(self.cx,include_key_mask=True)["masked_key"])
+        save_settings(self.cx,{"enabled":False,"remove":True})
+        self.assertIsNone(public_settings(self.cx,include_key_mask=True)["masked_key"])
+
     def test_matching_env_pin_can_recover_after_workspace_key_cutover(self):
         legacy = self.pins()
         self.assertEqual(load_for_run(self.cx, legacy)[0], self.env["CUTLINE_GEMINI_KEY"])
