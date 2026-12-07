@@ -1,11 +1,19 @@
 "use strict";
 (() => {
   const $ = id => document.getElementById(id);
-  let scope=null, saving=false;
+  let scope=null, saving=false, workspaceSaved=false, step=1;
   const form=$("setup"), fields=$("setup-fields"), err=$("setup-error"), status=$("setup-status");
   function fail(message) {
     err.textContent=message;
     err.hidden=!message;
+  }
+  function render() {
+    $("workspace-step").hidden=step!==1;
+    $("key-step").hidden=step!==2;
+    $("setup-step").textContent="STEP "+step+" OF 2";
+    $("title").textContent=step===1 ? "Set up your workspace" : "Connect Gemini";
+    $("setup-back").hidden=workspaceSaved;
+    $("title").focus();
   }
   async function request(path, values) {
     const opts=values===undefined ? {} : {method:"POST",headers:{"Content-Type":"application/json",
@@ -21,25 +29,33 @@
     if (typeof value.workspace_scope!=="string") throw Error("Reload to verify your account.");
     scope=value.workspace_scope;fields.disabled=false;
   }).catch(error=>fail(error.message));
-  form.addEventListener("submit",async event => {
-    event.preventDefault();
-    if (!scope||saving) return;
+  $("setup-back").addEventListener("click",()=>{if (!saving && !workspaceSaved) {step=1;fail("");render();}});
+  async function finish(skip) {
+    if (!scope||saving||step!==2) return;
     const name=$("setup-name").value.trim(),brief=$("setup-brief").value.trim();
-    const key=event.submitter?.id==="setup-skip" ? "" : $("setup-key").value.trim();
-    if (!name||!brief) {fail("Enter a workspace name and a channel brief.");return;}
-    saving=true;fields.disabled=true;fail("");status.textContent="Saving your workspace…";
+    const key=skip ? "" : $("setup-key").value.trim();
+    saving=true;fields.disabled=true;fail("");status.textContent="Saving your setup…";
     try {
-      await request("/api/settings",{name,brief,voice:"Kore",cap:550});
-      if (key) {
-        try { await request("/api/providers/key",{key}); }
-        catch (error) {
-          fail("Workspace saved. The Gemini key wasn’t saved: "+error.message+" Fix it or clear the field to continue.");
-          return;
-        }
+      if (!workspaceSaved) {
+        await request("/api/settings",{name,brief,voice:"Kore",cap:550});
+        workspaceSaved=true;
       }
+      if (key) await request("/api/providers/key",{key});
       $("setup-key").value="";
       location.replace("/create");
-    } catch (error) {fail(error.message);}
-    finally {saving=false;fields.disabled=false;status.textContent="";}
+    } catch (error) {
+      $("setup-back").hidden=workspaceSaved;
+      fail(workspaceSaved ? "Workspace saved. Gemini key not saved: "+error.message+" Try again or skip for now." : error.message);
+    } finally {saving=false;fields.disabled=false;status.textContent="";}
+  }
+  $("setup-skip").addEventListener("click",()=>finish(true));
+  form.addEventListener("submit",event => {
+    event.preventDefault();
+    if (!scope||saving) return;
+    if (step===2) return finish(false);
+    if (!$("setup-name").value.trim()||!$("setup-brief").value.trim()) {
+      fail("Enter a workspace name and a channel brief.");return;
+    }
+    step=2;fail("");render();
   });
 })();

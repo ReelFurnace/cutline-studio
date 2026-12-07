@@ -9,7 +9,12 @@ let previewCaptions = false, captionExport = null;
 let preview = null, locked = false, polling = false, submission = null;
 const controls = new Set();
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const submissionKey = () => "cutline.pending-create.v1"+(pageScope&&pageScope!=="default" ? ":"+pageScope : "");
+const submissionKey = () => {
+  // Public signup changes the owner request scope, not the owner workspace.
+  // Keep old owner drafts recoverable without exposing them to member scopes.
+  const scope=pageScope==="owner/"+pageWorkspace ? pageWorkspace : pageScope;
+  return "cutline.pending-create.v1"+(scope&&scope!=="default" ? ":"+scope : "");
+};
 let recoveryAvailable = true;
 const suggestionScope = data => data.workspace_scope || data.active || data.workspace_id;
 let suggestionReady=false, suggesting=false, suggestedBrief=null, loadedBrief=null;

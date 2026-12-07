@@ -27,7 +27,8 @@ from .public_accounts import Tenants
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html","/publishing":"publishing.html"}
-ASSETS = {"/studio.css":("studio.css","text/css"),
+ASSETS = {"/shell.css":("shell.css","text/css"),"/shell.js":("shell.js","text/javascript"),
+          "/auth.css":("auth.css","text/css"),"/studio.css":("studio.css","text/css"),
           "/onboarding.js":("onboarding.js","text/javascript"),
           "/studio.js":("studio.js","text/javascript"),
           "/home.css":("home.css","text/css"),"/home.js":("home.js","text/javascript"),"/home-mark.svg":("home-mark.svg","image/svg+xml"),
@@ -72,9 +73,15 @@ class Studio:
         cookie=e.get("HTTP_COOKIE","")
         public=self.accounts.public_signup
         if method in ("GET","HEAD"):
-            if path=="/sign-in":
+            if path=="/sign-up" and not public:
+                return redirect("/sign-in")
+            if path in ("/sign-in","/sign-up"):
                 page="public-sign-in.html" if public else "sign-in.html"
                 raw=(WEB/page).read_bytes()
+                if path=="/sign-up":
+                    raw=(raw.replace(b"<title>Sign in |",b"<title>Create an account |")
+                         .replace(b"Sign in to ReelFurnace",b"Create your account")
+                         .replace(b'New here? <a href="/sign-up">Create an account</a>',b'Already registered? <a href="/sign-in">Sign in</a>'))
                 if not public and self.accounts.login_enabled:
                     raw=(raw.replace(b"<!-- google-sign-in -->",
                                      b'<a class="link-button google-action" href="/auth/google/start">'
@@ -88,9 +95,11 @@ class Studio:
                 if path=="/":
                     raw=(raw.replace(b"the private AI edit bay",b"an AI edit bay")
                          .replace(b"PRIVATE STUDIO",b"YOUR OWN WORKSPACE")
-                         .replace(b"Private preview</span>",b'Public beta</span><a href="/privacy">Privacy</a>'))
+                         .replace(b"Private preview</span>",b'Public beta</span><a href="/privacy">Privacy</a>')
+                         .replace(b'<!-- public-auth -->',b'<a class="pill secondary" href="/sign-in">Sign in</a><a class="pill" href="/sign-up">Create account</a>')
+                         .replace(b' data-legacy-open',b' hidden'))
                 return respond("200 OK",raw,"text/html; charset=utf-8")
-            if path in ("/studio.css","/settings.css","/settings.js","/home-mark.svg") or (public and path in ASSETS):
+            if path in ("/studio.css","/settings.css","/settings.js","/home-mark.svg","/auth.css") or (public and path in ASSETS):
                 asset,kind=ASSETS[path]
                 return respond("200 OK",(WEB/asset).read_bytes(),kind+"; charset=utf-8")
         oauth=re.fullmatch(r"/auth/(google|youtube)/(start|callback)",path) if method=="GET" else None
@@ -111,7 +120,9 @@ class Studio:
                 return redirect("/sign-in")
             try:
                 query=parse_qs(e.get("QUERY_STRING",""),max_num_fields=20,keep_blank_values=True)
-                _,cookies=self.accounts.finish(kind,cookie,query)
+                destination,cookies=self.accounts.finish(kind,cookie,query)
+                if public and kind==LOGIN:
+                    return redirect(destination,cookies)
                 return redirect("/settings?status="+("google-connected" if provider=="google" else "youtube-connected"),cookies)
             except (ValueError,OAuthError):
                 if provider=="youtube" and self.accounts.authenticated(cookie):

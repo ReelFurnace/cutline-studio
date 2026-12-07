@@ -78,6 +78,8 @@ class PublicAccountsTests(TestCase):
             status, headers, _=self.call("/auth/google/callback?state="+state+"&code=stub",
                                            cookie=hh["Set-Cookie"].split(";",1)[0]+prior)
         self.assertEqual(status,expected)
+        if verified:
+            self.assertEqual(dict(headers)["Location"],"/create")
         return next((v.split(";",1)[0] for k,v in headers if k=="Set-Cookie" and v.startswith(SESSION_COOKIE+"=")),"")
 
     def settings(self,cookie):
@@ -93,6 +95,12 @@ class PublicAccountsTests(TestCase):
         self.assertEqual(self.call("/home.css")[0],200)
         self.assertEqual(self.call("/privacy")[0],200)
         self.assertNotIn(b"owner password",self.call("/sign-in")[2])
+        self.assertIn(b'href="/sign-up"',self.call("/")[2])
+        self.assertIn(b"Create your account",self.call("/sign-up")[2])
+        self.assertIn(b'href="/auth/google/start"',self.call("/sign-up")[2])
+        self.assertIn(b"Sign in to ReelFurnace",self.call("/sign-in")[2])
+        for asset in ("/auth.css","/shell.css","/shell.js"):
+            self.assertEqual(self.call(asset)[0],200)
         code,headers,_=self.call("/create")
         self.assertEqual((code,dict(headers)["Location"]),(303,"/sign-in"))
         self.assertEqual(self.call("/api/runs")[0],401)
@@ -106,14 +114,24 @@ class PublicAccountsTests(TestCase):
         self.assertTrue(profile["onboarding_required"])
         code,headers,_=self.call("/create",cookie=alice)
         self.assertEqual((code,dict(headers)["Location"]),(303,"/onboarding"))
-        self.assertEqual(self.call("/onboarding",cookie=alice)[0],200)
+        code, _, page=self.call("/onboarding",cookie=alice)
+        self.assertEqual(code,200)
+        self.assertIn(b"STEP 1 OF 2",page)
+        self.assertIn(b'id="key-step" hidden',page)
+        self.assertIn(b"Skip for now",page)
         self.assertEqual(self.post("/api/providers/key",{"key":"local-not-real-key"},alice,scope)[0],409)
         self.assertEqual(self.post("/api/settings",{**self.setup,"brief":""},alice,scope)[0],400)
         self.assertEqual(self.post("/api/settings",self.setup,alice,scope,origin="https://example.invalid")[0],403)
         self.assertEqual(self.post("/api/settings",self.setup,alice,"default")[0],409)
         self.assertEqual(self.post("/api/settings",self.setup,alice,scope)[0],200)
         self.assertFalse(self.settings(alice)["onboarding_required"])
-        self.assertEqual(self.call("/create",cookie=alice)[0],200)
+        for path,active in (("/create","/create"),("/runs","/runs"),("/library","/library"),
+                            ("/settings","/settings"),("/publishing","/publishing")):
+            code,_,html=self.call(path,cookie=alice)
+            self.assertEqual(code,200)
+            self.assertIn(b'id="studio-sidebar"',html)
+            self.assertIn(('href="'+active+'" aria-current="page"').encode(),html)
+            self.assertEqual(html.count(b'aria-current="page"'),1)
         self.assertEqual(self.call("/api/providers",cookie=alice)[2]["key"]["source"],"missing")
         request={"topic":"A star’s life","mode":"live","voice":"Kore","cap":400,"confirmed":True,"request_id":str(uuid4())}
         self.assertEqual(self.post("/api/runs",request,alice,scope)[0],409)

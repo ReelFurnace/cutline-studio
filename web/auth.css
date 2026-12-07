@@ -1,0 +1,12 @@
+.auth-layout.sign-in-main{display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.05fr);align-items:center;gap:clamp(22px,5vw,70px);min-height:calc(100svh - 140px);padding-block:40px}
+.auth-layout>.sign-in-card{width:100%;max-width:560px;margin:0;border-color:#54404b;box-shadow:0 24px 76px #0a070d88}
+.auth-story{border-radius:20px;padding:clamp(18px,4vw,48px);background:radial-gradient(ellipse at 95% 10%,#522c32 0,#231b28 62%);border:1px solid var(--line)}
+.auth-story p:last-child{color:var(--muted);max-width:34ch}
+.auth-display{font-size:clamp(2.3rem,5vw,4.5rem);font-weight:850;line-height:1;letter-spacing:-.065em;margin:.15em 0 .35em}
+.auth-display em{color:var(--accent);font-style:normal}
+.auth-layout .google-action,.auth-layout .auth-primary{display:flex;align-items:center;justify-content:center;width:100%;margin-block:.9rem .5rem;min-height:46px}
+.auth-layout .google-action{background:#fff;color:#202124;border:1px solid #dadce0;gap:.65rem}
+.auth-layout .google-action:hover{background:#f2f6ff}
+.google-logo{width:21px;height:21px;flex:none}
+.auth-back{font-size:.9rem;color:var(--muted)}
+@media(max-width:730px){.auth-layout.sign-in-main{grid-template-columns:1fr;gap:16px;padding-block:22px;min-height:0}.auth-story{display:none}.auth-layout>.sign-in-card{justify-self:center}}

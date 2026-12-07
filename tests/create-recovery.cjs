@@ -31,7 +31,7 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
       }
       if (suggestion && path==="/api/workspaces") return Response.json({active,workspace_scope:activeScope});
       const response=await fetch(base+path,options);
-      if (suggestion && path==="/api/runs" && options.method!=="POST") {
+      if ((suggestion || currentScope!=="default") && path==="/api/runs" && options.method!=="POST") {
         const data=await response.json();
         return Response.json({...data,workspace_scope:currentScope,topic_suggestions_enabled:true,topic_suggestions:true});
       }
@@ -56,8 +56,9 @@ async function checkOnboarding() {
   const js=fs.readFileSync("web/onboarding.js","utf8");
   const scope="fixture-member/default";
   async function run(key,{failKey=false}={}) {
-    const els=Object.fromEntries(["setup","setup-fields","setup-error","setup-status","setup-name","setup-brief","setup-key"]
-      .map(id=>[id,{value:"",disabled:true,addEventListener(_event,fn){this.submit=fn}}]));
+    const els=Object.fromEntries(["setup","setup-fields","setup-error","setup-status","setup-name","setup-brief","setup-key",
+      "setup-back","setup-skip","workspace-step","key-step","setup-step","title"]
+      .map(id=>[id,{value:"",disabled:true,focus(){},addEventListener(_event,fn){this.submit=fn}}]));
     els["setup-name"].value="Science";
     els["setup-brief"].value="Shorts about the planets";
     els["setup-key"].value=key;
@@ -74,7 +75,12 @@ async function checkOnboarding() {
       }});
     for(let i=0;els["setup-fields"].disabled&&i<30;i++) await new Promise(r=>setTimeout(r,5));
     assert.equal(els["setup-fields"].disabled,false);
-    await els.setup.submit({preventDefault(){}});
+    const event={preventDefault(){}};
+    await els.setup.submit(event);
+    assert.equal(els["setup-step"].textContent,"STEP 2 OF 2");
+    assert.equal(sent.length,0);
+    if (key) await els.setup.submit(event);
+    else await els["setup-skip"].submit();
     return {els,sent,visited};
   }
   const skip=await run("");
@@ -86,7 +92,7 @@ async function checkOnboarding() {
   assert.deepEqual(valid.visited,["/create"]);
   const invalid=await run("local-test-only-invalid",{failKey:true});
   assert.deepEqual(invalid.visited,[]);
-  assert.match(invalid.els["setup-error"].textContent,/Workspace saved.*key wasn’t saved/);
+  assert.match(invalid.els["setup-error"].textContent,/Workspace saved.*Gemini key not saved/);
   assert.equal(invalid.els["setup-fields"].disabled,false);
   console.log("PASS: Google account onboarding saves workspace first, key is optional, and key errors stay recoverable.");
 }
@@ -113,7 +119,12 @@ async function checkOnboarding() {
   const c=page(base,{drop:true});
   await c.submit();
   assert.notEqual(c.sent[0].request_id,a.sent[0].request_id);
-  const d=page(base);
+  const differentAccount=page(base,{currentScope:"abc123/default"});
+  await differentAccount.ready();
+  assert(!differentAccount.nodes.get("submission-status").textContent);
+  const d=page(base,{currentScope:"owner/default"});
+  await d.ready();
+  assert(!d.nodes.get("submission-recovery").hidden);
   await d.check();
   assert.equal(d.sent.length,0);
   assert.equal((await api("/api/runs")).runs.length,2);
