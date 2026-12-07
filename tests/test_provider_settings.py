@@ -138,7 +138,10 @@ class ProviderSettingsTest(unittest.TestCase):
         directory = store.root / rid
         directory.mkdir()
         (directory / "preflight.mp4").touch()
-        script = {"beats": [{"narration": voice, "visual": shot} for voice, shot in media.FIXTURE]}
+        script = {
+            "continuity": {"subject": "Sunlight", "world": "Our solar system", "style": "Cinematic documentary"},
+            "beats": [{"narration": voice, "action": shot, "end_state": "Visible sunlight"} for voice, shot in media.FIXTURE],
+        }
         response = {"candidates": [{"content": {"parts": [{"text": json.dumps(script)}]}}]}
         with patch("cutline.engine.shutil.which", return_value="/fixture"), patch(
             "cutline.providers.json_body",

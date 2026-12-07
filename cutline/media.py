@@ -10,6 +10,7 @@ import wave
 FPS = 30
 MIN_FRAMES, MAX_FRAMES = 24 * FPS, 36 * FPS
 WIDTH, HEIGHT = 720, 1280
+MAX_VISUAL_PROMPT_CHARS = 1500
 FIXTURE = [
     ["Light from the Sun takes about eight minutes to reach Earth, traveling almost one hundred and fifty million kilometers.", "A cinematic orbital shot following a ray of light away from the surface of the Sun."],
     ["Every sunrise shows you the Sun as it was eight minutes before its light arrived at your horizon.", "A serene timelapse of sunrise spreading over the curved horizon of Earth."],
@@ -78,13 +79,16 @@ def voice_fixture(path, text):
 
 
 def read_plan(path):
-    data = json.loads(path.read_text())
+    return validate_plan(json.loads(path.read_text(encoding="utf-8")))
+
+
+def validate_plan(data):
     if not isinstance(data,list) or len(data) != 4:
         raise MediaError("The script must contain four narration beats.")
     for beat in data:
         if (not isinstance(beat,list) or len(beat)!=2 or
             not all(isinstance(x,str) and x.strip() and not any(ord(c)<32 for c in x) for x in beat)
-            or not 45<=len(beat[0])<=185 or len(beat[1])>420):
+            or not 45<=len(beat[0])<=185 or len(beat[1])>MAX_VISUAL_PROMPT_CHARS):
             raise MediaError("A narration or visual beat did not match the script contract.")
     return data
 
