@@ -3,6 +3,10 @@
 A clean-slate, private studio for making full-motion vertical shorts. Independent
 code, storage, database and runtime; not a migration of an existing application.
 
+ReelFurnace is the product name. Existing deployments keep their hostname,
+Compose project, database volume, and `CUTLINE_*` configuration keys so the
+rebrand does not interrupt access or disconnect saved runs.
+
 ## Run it
 
 Python 3.12+, dependencies from `requirements.txt`, FFmpeg with H.264 and the flite filter, and FFprobe:

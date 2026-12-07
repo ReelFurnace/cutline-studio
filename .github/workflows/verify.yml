@@ -1,4 +1,4 @@
-name: Verify Cutline Studio
+name: Verify ReelFurnace Studio
 on:
   push:
   pull_request:
