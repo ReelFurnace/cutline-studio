@@ -75,6 +75,16 @@ CREATE TABLE IF NOT EXISTS replaced_narration_attempts (
  PRIMARY KEY(run_id,step),
  FOREIGN KEY(run_id,step) REFERENCES steps(run_id,name)
 );
+CREATE TABLE IF NOT EXISTS replaced_script_attempts (
+ run_id TEXT NOT NULL,
+ step TEXT NOT NULL CHECK(step = 'script'),
+ reason TEXT NOT NULL,
+ ceiling INTEGER NOT NULL CHECK(ceiling > 0),
+ created INTEGER NOT NULL,
+ replaced INTEGER NOT NULL DEFAULT (unixepoch()),
+ PRIMARY KEY(run_id,step),
+ FOREIGN KEY(run_id,step) REFERENCES steps(run_id,name)
+);
 BEGIN IMMEDIATE;
 DROP VIEW IF EXISTS all_exposure;
 CREATE VIEW all_exposure AS
@@ -82,7 +92,9 @@ CREATE VIEW all_exposure AS
  UNION ALL
  SELECT run_id,step,ceiling,'exposure' AS disposition,created FROM replaced_attempts
  UNION ALL
- SELECT run_id,step,ceiling,'exposure' AS disposition,created FROM replaced_narration_attempts;
+ SELECT run_id,step,ceiling,'exposure' AS disposition,created FROM replaced_narration_attempts
+ UNION ALL
+ SELECT run_id,step,ceiling,'exposure' AS disposition,created FROM replaced_script_attempts;
 COMMIT;
 
 
