@@ -140,6 +140,8 @@ class Studio:
                 asset,kind=ASSETS[path]
                 return respond("200 OK",(WEB/asset).read_bytes(),kind+"; charset=utf-8")
         oauth=re.fullmatch(r"/auth/(google|youtube)/(start|callback)",path) if method=="GET" else None
+        if oauth and oauth.groups()==("youtube","start"):
+            return respond("405 Method Not Allowed",{"error":"Connect YouTube in Settings."},more=[("Allow","POST")])
         if oauth and oauth.group(1)=="google":
             action=oauth.group(2)
             kind=LOGIN
@@ -158,7 +160,7 @@ class Studio:
                 destination,cookies=self.accounts.finish(kind,cookie,query)
                 if public and kind==LOGIN:
                     return redirect(destination,cookies)
-                return redirect("/settings?status="+("google-connected" if provider=="google" else "youtube-connected"),cookies)
+                return redirect("/settings?status=google-connected",cookies)
             except (ValueError,OAuthError):
                 return redirect("/sign-in?status=google-error")
         google_session=self.accounts.authenticated(cookie)
@@ -180,8 +182,6 @@ class Studio:
         def youtube():
             return self.accounts.youtube_for_workspace(store,member=member,workspace_id=workspace_id)
         if oauth and oauth.group(1)=="youtube":
-            if oauth.group(2)=="start":
-                return respond("405 Method Not Allowed",{"error":"Connect YouTube in Settings."},more=[("Allow","POST")])
             if not google_signed_in:
                 return redirect("/sign-in")
             try:
