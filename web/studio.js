@@ -206,8 +206,8 @@ $("new")?.addEventListener("submit",async event => {
     } else recovery(maybeQueued);
   } finally { createBusy(false); }
 });
-function action(label,id,verb) {
-  const b=el("button",label,"secondary"), key=id+verb;
+function action(label,id,verb,style="secondary") {
+  const b=el("button",label,style), key=id+verb;
   b.type="button";b.disabled=controls.has(key);
   b.onclick=async () => {
     if (controls.has(key)) return;
@@ -287,31 +287,30 @@ function render(data) {
   const bottom=el("div",null,"run-controls");
   const buttons=el("div",null,"buttons");
   if (ready) {
-    const download=el("a","Download MP4","link-button");
+    const download=el("a","Download MP4","link-button "+(data.state==="review"?"run-tool secondary":"run-tool"));
     download.href="/api/runs/"+data.id+"/video";download.download="reelfurnace-"+data.id.slice(0,8)+".mp4";
-    const toggle=el("button",previewCaptions?"Hide preview captions":"Show preview captions","secondary");
+    const toggle=el("button","Preview captions","secondary run-tool caption-toggle");
     toggle.type="button";
     toggle.setAttribute("aria-pressed",String(previewCaptions));
     toggle.onclick=()=>{
       previewCaptions=!previewCaptions;
       if (preview?.textTracks[0]) preview.textTracks[0].mode=previewCaptions?"showing":"hidden";
-      toggle.textContent=previewCaptions?"Hide preview captions":"Show preview captions";
       toggle.setAttribute("aria-pressed",String(previewCaptions));
     };
     if (!captionExport) {
-      const slot=el("span",null,"buttons");
-      const burn=el("button","Prepare MP4 with captions","secondary");
+      const slot=el("div",null,"caption-export");
+      const burn=el("button","MP4 with captions","secondary run-tool");
       burn.type="button";
-      const status=el("span",null,"small");
+      const status=el("p",null,"small caption-export-status");
       status.setAttribute("role","status");
       burn.onclick=async()=>{
         burn.disabled=true;
-        status.textContent="Adding captions locally. No AI calls.";
+        status.textContent="Preparing captioned MP4…";
         try {
           const out=await req("/api/runs/"+data.id+"/video-captioned",{});
           const url="/api/runs/"+data.id+"/video-captioned";
           if(out.url!==url) throw Error("Captioned export unavailable.");
-          const link=el("a","Download MP4 with captions","link-button");
+          const link=el("a","Download captioned MP4","link-button secondary run-tool");
           link.href=url;
           link.download="reelfurnace-"+data.id.slice(0,8)+"-captions.mp4";
           slot.replaceChildren(link);
@@ -324,11 +323,21 @@ function render(data) {
       slot.append(burn,status);
       captionExport=slot;
     }
-    const vtt=el("a","Download captions (.vtt)","small");
+    const vtt=el("a","Captions (.vtt)","link-button secondary run-tool");
     vtt.href="/api/runs/"+data.id+"/captions";
     vtt.download="reelfurnace-"+data.id.slice(0,8)+".vtt";
-    buttons.append(download,toggle,captionExport,vtt);
-    if(data.state==="review") buttons.append(action("Approve Short",data.id,"approve"));
+    const toolbar=el("div",null,"review-toolbar");
+    const review=el("section",null,"review-action-group"), exports=el("section",null,"review-action-group");
+    review.setAttribute("aria-label","Review");
+    exports.setAttribute("aria-label","Export");
+    const reviewTools=el("div",null,"review-action-list");
+    if(data.state==="review") reviewTools.append(action("Approve Short",data.id,"approve","run-tool"));
+    reviewTools.append(toggle);
+    review.append(el("h2","Review","review-action-label"),reviewTools);
+    const exportTools=el("div",null,"review-action-list");
+    exportTools.append(download,captionExport,vtt);
+    exports.append(el("h2","Export","review-action-label"),exportTools);
+    toolbar.append(review,exports);bottom.append(toolbar);
   }
   if (data.state==="hold"&&(data.mode!=="live"||liveEnabled)&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
     if(!data.retired_provider)buttons.append(action("Resume saved run",data.id,"resume"));
