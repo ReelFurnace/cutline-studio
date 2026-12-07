@@ -89,3 +89,24 @@
   #runs .run-item {grid-template-columns:1fr;gap:5px}
   #runs .run-item .badge {justify-self:start}
 }
+
+/* Review decisions and file exports are different actions. Keep them separate. */
+.review-toolbar {display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.35fr);gap:12px;margin:0 0 24px}
+.review-action-group {min-width:0;background:var(--well);border:1px solid var(--line);border-radius:10px;padding:12px}
+.studio-shell .review-action-label {font:750 .69rem/1.3 ui-monospace,monospace;letter-spacing:.13em;text-transform:uppercase;color:var(--muted);margin:0 0 10px}
+.review-action-list {display:flex;flex-wrap:wrap;gap:7px;align-items:flex-start}
+.studio-shell .run-tool {display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:.52rem .72rem;max-width:100%;text-align:center;line-height:1.22}
+.studio-shell a.run-tool.secondary:hover {color:var(--accent);border-color:var(--accent);filter:none}
+.caption-export {min-width:0;max-width:100%}
+.caption-export-status {margin:5px 0 0;line-height:1.3}
+.caption-export-status:empty {display:none}
+.caption-toggle[aria-pressed="true"] {border-color:var(--accent);color:var(--accent);background:#32261d}
+@media(max-width:720px) {
+  .review-toolbar {grid-template-columns:minmax(0,1fr)}
+  .review-action-list {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .review-action-list .run-tool {width:100%;min-height:44px}
+  .review-action-list .caption-export {display:grid}
+}
+@media(max-width:365px) {
+  .review-action-list {grid-template-columns:minmax(0,1fr)}
+}
