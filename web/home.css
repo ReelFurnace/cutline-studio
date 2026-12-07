@@ -585,3 +585,11 @@ details p{margin:.45rem 0 0}
 .footer .back-to-top svg {width:16px;height:16px}
 .footer .back-to-top:hover {background:#493222;color:#fff4e7;text-decoration:none}
 @media(max-width:365px){.footer {gap:.5rem;flex-wrap:wrap}}
+.footer .back-to-top[data-floating] {
+  position:fixed;z-index:8;
+  inset:auto max(14px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) auto;
+  box-shadow:0 6px 20px #0e0a08a0;
+}
+.footer .back-to-top[data-floating][hidden] {display:none}
+.footer .back-to-top:focus-visible {outline:2px solid #ffcca2;outline-offset:3px}
+.home-start:focus {outline:none}
