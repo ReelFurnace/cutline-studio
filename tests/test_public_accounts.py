@@ -117,7 +117,8 @@ class PublicAccountsTests(TestCase):
         self.assertEqual((code,dict(headers)["Location"]),(303,"/onboarding"))
         code, _, page=self.call("/onboarding",cookie=alice)
         self.assertEqual(code,200)
-        self.assertIn(b"STEP 1 OF 2",page)
+        self.assertIn(b"STEP 1 OF 3",page)
+        self.assertIn(b'id="brief-step" hidden',page)
         self.assertIn(b'id="key-step" hidden',page)
         self.assertIn(b"Skip for now",page)
         self.assertEqual(self.post("/api/providers/key",{"key":"local-not-real-key"},alice,scope)[0],409)
@@ -138,6 +139,12 @@ class PublicAccountsTests(TestCase):
                 self.assertIn(b'id="runs-filter"',html)
                 self.assertIn(b'Loading runs',html)
         self.assertEqual(self.call("/api/providers",cookie=alice)[2]["key"]["source"],"missing")
+        runs=self.call("/api/runs",cookie=alice)[2]
+        self.assertTrue(runs["generation_available"])
+        self.assertFalse(runs["live"])
+        self.studio.member_live=False
+        self.assertFalse(self.call("/api/runs",cookie=alice)[2]["generation_available"])
+        self.studio.member_live=True
         request={"topic":"A star’s life","mode":"live","voice":"Kore","cap":400,"confirmed":True,"request_id":str(uuid4())}
         self.assertEqual(self.post("/api/runs",request,alice,scope)[0],409)
         self.assertEqual(self.post("/api/runs",{**request,"mode":"fixture","cap":0},alice,scope)[0],409)

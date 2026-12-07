@@ -24,3 +24,9 @@
 .auth-layout .setup-tracker span[aria-current="step"] {border-color:var(--accent);color:var(--accent)}
 .privacy-sheet {max-width:760px;margin:24px auto}
 @media(max-width:730px) {.auth-layout.sign-in-main{grid-template-columns:1fr}.auth-story{display:none}.privacy-sheet{margin:20px 12px}}
+.wizard .setup-tracker {grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.wizard .sign-in-card h1 {font-size:clamp(1.85rem,4.5vw,3rem)}
+.wizard .wizard-actions {display:flex;gap:8px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--line);margin-top:20px;padding-top:14px}
+.wizard #setup-next {margin-left:auto}
+.wizard .wizard-example {padding:0;background:transparent;color:var(--accent);text-decoration:underline;font-weight:650;font-size:.84rem}
+.wizard .setup-tracker span {overflow-wrap:anywhere}

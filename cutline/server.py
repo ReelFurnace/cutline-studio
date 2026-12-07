@@ -228,6 +228,7 @@ class Studio:
             return respond("200 OK",{"runs":store.list(),"voices":VOICES,"live":workspace_live(),"workspace_id":workspace_id,
                                      "workspace_scope":scope,"member_account":bool(member),
                                      "key_configured":provider["configured"],"onboarding_required":needs_setup,
+                                     "generation_available":paid_workspace(),
                                      "topic_suggestions_enabled":show_suggest,"topic_suggestions":can_suggest})
         match = re.fullmatch(rf"/api/runs/({RUN})(?:/(video|captions|video-captioned|resume|replace|approve))?",path)
         if match and method in ("GET","HEAD"):

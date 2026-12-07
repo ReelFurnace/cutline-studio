@@ -440,13 +440,21 @@ async function refresh() {
       if (keyWarning) {
         keyWarning.hidden=!memberAccount||liveEnabled;
         if (memberAccount&&!liveEnabled) {
-          $("generation-warning-text").textContent=data.key_configured
-            ? "Live generation is not enabled for this workspace."
-            : "Add and enable your Gemini key in Settings before creating a Short.";
+          $("generation-warning-text").textContent=!data.generation_available
+            ? "Live generation is not enabled for this workspace yet. You can still set up your Gemini key."
+            : data.key_configured ? "Enable your Gemini key in Settings before creating a Short."
+              : "Add your Gemini key in Settings before creating a Short.";
         }
       }
       if (memberAccount) {
         picker.querySelector('option[value="fixture"]')?.remove();
+        const unavailable=picker.querySelector('option[value="unavailable"]');
+        if (liveEnabled) unavailable?.remove();
+        else if (!unavailable) {
+          const entry=el("option","Live generation unavailable");
+          entry.value="unavailable";
+          picker.append(entry);
+        }
         $("queue").disabled=locked||!liveEnabled;
         picker.disabled=!liveEnabled;
       }

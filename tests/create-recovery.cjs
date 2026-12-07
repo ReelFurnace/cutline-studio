@@ -86,8 +86,9 @@ async function checkOnboarding() {
   const scope="fixture-member/default";
   async function run(key,{failKey=false}={}) {
     const els=Object.fromEntries(["setup","setup-fields","setup-error","setup-status","setup-name","setup-brief","setup-key",
-      "setup-back","setup-skip","workspace-step","key-step","setup-step","title"]
-      .map(id=>[id,{value:"",disabled:true,focus(){},addEventListener(_event,fn){this.submit=fn}}]));
+      "setup-back","setup-skip","setup-next","setup-example","setup-reload","workspace-step","brief-step","key-step","setup-step","title",
+      "setup-description","tracker-workspace","tracker-brief","tracker-provider"]
+      .map(id=>[id,{value:"",disabled:true,focus(){},setAttribute(name,value){this[name]=value;},addEventListener(_event,fn){this.submit=fn}}]));
     els["setup-name"].value="Science";
     els["setup-brief"].value="Shorts about the planets";
     els["setup-key"].value=key;
@@ -106,7 +107,19 @@ async function checkOnboarding() {
     assert.equal(els["setup-fields"].disabled,false);
     const event={preventDefault(){}};
     await els.setup.submit(event);
-    assert.equal(els["setup-step"].textContent,"STEP 2 OF 2");
+    assert.equal(els["setup-step"].textContent,"STEP 2 OF 3");
+    assert.equal(els["setup-name"].disabled,true);
+    assert.equal(els["setup-brief"].disabled,false);
+    const brief=els["setup-brief"].value;
+    els["setup-example"].submit();
+    assert.equal(els["setup-brief"].value,brief,"an example must not overwrite the user's brief");
+    els["setup-back"].submit();
+    assert.equal(els["setup-step"].textContent,"STEP 1 OF 3");
+    assert.equal(els["setup-name"].value,"Science");
+    await els.setup.submit(event);
+    await els.setup.submit(event);
+    assert.equal(els["setup-step"].textContent,"STEP 3 OF 3");
+    assert.equal(els["tracker-provider"]["aria-current"],"step");
     assert.equal(sent.length,0);
     if (key) await els.setup.submit(event);
     else await els["setup-skip"].submit();
