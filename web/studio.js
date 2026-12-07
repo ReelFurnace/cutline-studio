@@ -140,17 +140,6 @@ async function req(url,data) {
   }
   return response;
 }
-function mode() {
-  const live=$("mode").value==="live";
-  $("approval").hidden=!live;
-  $("mode-note").textContent=live?"Uses the studio’s configured Gemini key for script, narration and full-motion clips. The timeline is measured from narration before motion clips are purchased.":"The demo uses a built-in science example and locally generated sample visuals. It does not call AI providers.";
-  $("voice").disabled=!live;
-}
-$("mode")?.addEventListener("change",mode);
-if ($("mode")) {
-  mode();
-  $("queue").disabled=true;
-}
 function acknowledged(id) {
   if (!validId.test(id)) throw Error("The studio did not return a valid run ID.");
   rememberSubmission(null);
@@ -160,7 +149,7 @@ function acknowledged(id) {
 }
 function createBusy(value) {
   locked=value;
-  $("queue").disabled=value||(memberAccount&&!liveEnabled);
+  $("queue").disabled=value||!liveEnabled;
   $("check-submission").disabled=value;
   suggestionControls();
 }
@@ -176,19 +165,18 @@ $("check-submission")?.addEventListener("click",async () => {
 });
 $("new")?.addEventListener("submit",async event => {
   event.preventDefault();
-  if (locked||!pageWorkspace||(memberAccount&&!liveEnabled)) return;
-  const live=$("mode").value==="live";
-  if (live&&!$("confirm").checked) { error("Authorize this run’s spend before starting.");return; }
+  if (locked||!pageWorkspace||!liveEnabled) return;
+  if (!$("confirm").checked) { error("Authorize this run’s spend before starting.");return; }
   createBusy(true);
   error();
   let fresh=false, sent=false;
   try {
-    const payload={topic:$("topic").value.trim(),voice:$("voice").value,mode:$("mode").value,
-      cap:live?Math.round(Number($("cap").value)*100):0,confirmed:live&&$("confirm").checked};
+    const payload={topic:$("topic").value.trim(),voice:$("voice").value,mode:"live",
+      cap:Math.round(Number($("cap").value)*100),confirmed:$("confirm").checked};
     if (!recoveryAvailable) throw Error("This tab can’t safely remember a submission. Check Runs, then open Create in a new tab.");
     const signature=await signatureFor(payload);
     if (submission&&submission.signature!==signature) {
-      recovery("Check your previous submission before starting another Short. To retry it, use the same brief, voice, mode and budget.");
+      recovery("Check your previous submission before starting another Short. To retry it, use the same brief, voice and budget.");
       return;
     }
     if(!submission) {
@@ -257,7 +245,7 @@ function render(data) {
   const view=JSON.stringify([data,liveEnabled]);
   if (view===lastRunView) return;
   lastRunView=view;
-  $("run-title").textContent=data.mode==="fixture"?"Offline demo":data.topic;
+  $("run-title").textContent=data.topic;
   const summary=el("div",null,"run-summary");
   summary.append(el("span",names[data.state],"badge"));
   if (data.mode==="live")
@@ -339,9 +327,9 @@ function render(data) {
     exports.append(el("h2","Export","review-action-label"),exportTools);
     toolbar.append(review,exports);bottom.append(toolbar);
   }
-  if (data.state==="hold"&&(data.mode!=="live"||liveEnabled)&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
+  if (data.state==="hold"&&(data.mode==="live"&&liveEnabled)&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
     if(!data.retired_provider)buttons.append(action("Resume saved run",data.id,"resume"));
-  if(data.state==="hold"&&liveEnabled&&!data.steps.some(x=>["uncertain","dispatching","accepted"].includes(x.state))) {
+  if(data.state==="hold"&&data.mode==="live"&&liveEnabled&&!data.steps.some(x=>["uncertain","dispatching","accepted"].includes(x.state))) {
     const failed=data.replacement;
     if(failed) buttons.append(offerReplacement(data,failed));
   }
@@ -394,7 +382,7 @@ function listing(list,runs,finished,filter="all") {
       cover.append(el("span","▶"));
       li.append(cover);
     }
-    const name=el("a",run.mode==="fixture"?"Offline science demo":run.topic,finished?"library-title":"run-title");
+    const name=el("a",run.topic,finished?"library-title":"run-title");
     name.href=path;
     li.append(name,el("span",names[run.state]||"Unknown status","badge"));
     if (finished) {
@@ -427,10 +415,9 @@ async function refresh() {
     if (!pageWorkspace) {
       pageWorkspace=workspace;
       pageScope=scope;
-      if ($("mode")) {
+      if ($("new")) {
         restoreSubmission();
         if (submission) recovery(maybeQueued);
-        $("queue").disabled=false;
       }
     }
     liveEnabled=data.live;
@@ -443,39 +430,17 @@ async function refresh() {
         : "Save a channel brief and enable Gemini for this workspace in Settings.";
       suggestionControls();
     }
-    const picker=$("mode");
-    if(picker) {
+    if ($("new")) {
+      $("queue").disabled=locked||!liveEnabled;
+      $("approval").hidden=!liveEnabled;
       const keyWarning=$("generation-warning");
-      if (keyWarning) {
-        keyWarning.hidden=!memberAccount||liveEnabled;
-        if (memberAccount&&!liveEnabled) {
-          $("generation-warning-text").textContent=!data.generation_available
-            ? "Live generation is not enabled for this workspace yet. You can still set up your Gemini key."
-            : data.key_configured ? "Enable your Gemini key in Settings before creating a Short."
-              : "Add your Gemini key in Settings before creating a Short.";
-        }
+      keyWarning.hidden=liveEnabled;
+      if (!liveEnabled) {
+        $("generation-warning-text").textContent=!data.generation_available
+          ? "Live generation is not enabled for this workspace yet."
+          : data.key_configured ? "Enable your Gemini key in Settings before creating a Short."
+            : "Add your Gemini key in Settings before creating a Short.";
       }
-      if (memberAccount) {
-        picker.querySelector('option[value="fixture"]')?.remove();
-        const unavailable=picker.querySelector('option[value="unavailable"]');
-        if (liveEnabled) unavailable?.remove();
-        else if (!unavailable) {
-          const entry=el("option","Live generation unavailable");
-          entry.value="unavailable";
-          picker.append(entry);
-        }
-        $("queue").disabled=locked||!liveEnabled;
-        picker.disabled=!liveEnabled;
-      }
-      const option=picker.querySelector('option[value="live"]');
-      if (data.live && !option) {
-        const paid=el("option","Live Gemini · paid generation");
-        paid.value="live";picker.append(paid);
-        if (memberAccount) {picker.value="live";mode();}
-      } else if (!data.live && option) {
-        option.remove();mode();
-      }
-      if (memberAccount&&!liveEnabled) $("mode-note").textContent="This workspace does not use a shared API key.";
       const voice=$("voice");
       if (data.voices.length!==voice.options.length)
         voice.replaceChildren(...data.voices.map(v=>el("option",v)));
@@ -500,7 +465,7 @@ async function refresh() {
         }
       }
     }
-    $("connection").textContent=data.live?"Generation enabled":memberAccount?"Account connected":"Offline preview";
+    $("connection").textContent=data.live?"Generation enabled":memberAccount?"Account connected":"Generation disabled";
     if ($("runs")) {
       latestRuns=data.runs;
       listing($("runs"),latestRuns,false,$("runs-filter")?.value||"all");
@@ -513,7 +478,7 @@ async function refresh() {
     if ($("key-status")) {
       const settings=await req("/api/settings");
       $("key-status").textContent=settings.key_configured?"Configured":"Not configured";
-      $("live-status").textContent=settings.live?"Enabled · explicit approval per run":"Paused · offline demos available";
+      $("live-status").textContent=settings.live?"Enabled · explicit approval per run":"Disabled for this workspace";
       $("workspace-limits").textContent="$"+(settings.daily_cap/100).toFixed(2)+" per UTC day · $"+(settings.monthly_cap/100).toFixed(2)+" per UTC month (estimated exposure)";
     }
     if (current) render(await req("/api/runs/"+current));

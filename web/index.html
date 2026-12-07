@@ -39,11 +39,9 @@
 <button type="button" id="apply-suggestion" class="secondary" hidden>Use suggested brief</button>
 <p id="suggest-evidence" class="small" hidden>Trend signal: <span id="suggest-signal"></span> · <a id="suggest-source" href="https://trends.google.com/trending" target="_blank" rel="noopener noreferrer">Google Trends</a></p>
 </div>
-<div class="composer-options"><div><label for="voice">Narrator</label><select name="voice" id="voice"><option>Kore</option></select>
-</div><div><label for="mode">Generation mode</label><select name="mode" id="mode"><option value="fixture">Offline demo · no spend</option></select></div></div>
-<p id="mode-note" class="small">The demo uses a built-in science example and locally generated sample visuals. It does not call AI providers.</p>
+<label for="voice">Narrator</label><select name="voice" id="voice"><option>Kore</option></select>
 <div id="approval" hidden><label for="cap">Maximum authorized cost (USD)</label><input id="cap" type="number" min="4" max="100" step=".01" value="5.50"><label class="check"><input type="checkbox" id="confirm"> I authorize paid provider calls for this run up to this estimated limit.</label></div>
-<div class="composer-submit"><button type="submit" id="queue">Create Short <span aria-hidden="true">→</span></button><a href="/runs">View runs</a></div>
+<div class="composer-submit"><button type="submit" id="queue" disabled>Create Short <span aria-hidden="true">→</span></button><a href="/runs">View runs</a></div>
 </form>
 </section>
 <aside class="production-guide" aria-labelledby="guide-title"><p class="eyebrow">THE EDIT BAY</p><h2 id="guide-title">What happens next</h2>

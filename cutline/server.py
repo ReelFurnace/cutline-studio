@@ -185,9 +185,9 @@ class Studio:
             marked=e.get("HTTP_X_CUTLINE_WORKSPACE")
             if marked!=scope and (public or marked or workspace_id!=DEFAULT):
                 raise Conflict("This tab’s account or workspace changed. Reload, then try again.")
-        def provider_status():
+        def provider_status(*, include_key_mask=False):
             with store.tx(False) as cx:
-                return public_settings(cx,allow_legacy=store.allow_legacy_key)
+                return public_settings(cx,allow_legacy=store.allow_legacy_key,include_key_mask=include_key_mask)
         def paid_workspace():
             return workspace_id==DEFAULT and self.live.deployment_enabled and (not member or self.member_live)
         def workspace_live():
@@ -236,12 +236,13 @@ class Studio:
         if method=="GET" and path=="/api/workspaces":
             return respond("200 OK",{"active":workspace_id,"workspace_scope":scope,"workspaces":catalog.list()})
         if method=="GET" and path=="/api/providers":
-            p=provider_status()
+            p=provider_status(include_key_mask=bool(owner_session or member))
             names={"text":"text","tts":"narration","video":"video"}
             return respond("200 OK",{
                 "workspace_id":workspace_id,"workspace_scope":scope,
                 "key":{"configured":p["configured"],"editable":bool(p["encryption_available"] and (owner_session or member)),
-                       "source":{"workspace":"stored","legacy":"environment","missing":"missing"}[p["source"]]},
+                       "source":{"workspace":"stored","legacy":"environment","missing":"missing"}[p["source"]],
+                       "masked":p.get("masked_key")},
                 "models":{k:p["models"][v] for k,v in names.items()},
                 "options":{k:[{"id":id_,"label":id_} for id_ in p["options"][v]] for k,v in names.items()}})
         if method=="GET" and path=="/api/publishing":
@@ -390,9 +391,9 @@ class Studio:
                     return respond("200 OK",{"ok":True})
                 if path=="/api/runs":
                     mode = data.get("mode")
-                    if member and mode!="live":
-                        raise Conflict("Add a workspace Gemini key and authorize live generation.")
-                    if mode=="live" and (not workspace_live() or data.get("confirmed") is not True):
+                    if mode!="live":
+                        raise Conflict("Only live Gemini generation is available.")
+                    if not workspace_live() or data.get("confirmed") is not True:
                         raise Conflict("Live mode requires configured providers and explicit authorization.")
                     if not data.get("request_id"):
                         raise ValueError("Missing submission identifier.")
@@ -416,12 +417,17 @@ class Studio:
                         return respond("200 OK",{"url":f"/api/runs/{rid}/video-captioned"})
                     if action=="resume":
                         run=store.view(rid)
-                        if run and run["mode"]=="live" and not paid_workspace():
+                        if run and run["mode"]!="live":
+                            raise Conflict("This older demo can’t be resumed. Its finished exports are still available.")
+                        if run and not paid_workspace():
                             raise Conflict("Live generation is paused. The previous error and saved provider requests have been preserved.")
                         with member_admission():
                             store.resume(rid)
                         return respond("200 OK",{"ok":True})
                     if action=="replace":
+                        run=store.view(rid)
+                        if run and run["mode"]!="live":
+                            raise Conflict("Only live Shorts can replace a failed step.")
                         if data.get("confirmed") is not True or not paid_workspace():
                             raise Conflict("Replacement requires live credentials and explicit confirmation.")
                         with member_admission():

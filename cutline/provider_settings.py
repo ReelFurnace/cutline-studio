@@ -80,7 +80,7 @@ def _fingerprint(key):
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-def public_settings(cx, *, allow_legacy=True):
+def public_settings(cx, *, allow_legacy=True, include_key_mask=False):
     row = _row(cx)
     configured = bool(row["key_version"] if row else (allow_legacy and os.getenv("CUTLINE_GEMINI_KEY")))
     enabled = bool(row["enabled"]) if row else configured
@@ -90,12 +90,15 @@ def public_settings(cx, *, allow_legacy=True):
     except ProviderSettingsError:
         encryption_available = False
     ready = enabled and configured
-    if ready and row:
+    mask = None
+    if row and row["key_version"] and (ready or include_key_mask):
         try:
-            _secret(cx, row["key_version"])
+            key = _secret(cx, row["key_version"])
+            if include_key_mask and _KEY.fullmatch(key):
+                mask = "****" + key[-4:]
         except ProviderSettingsError:
             ready = False
-    return {"managed": row is not None, "enabled": enabled, "configured": configured,
+    return {**({"masked_key": mask} if include_key_mask else {}), "managed": row is not None, "enabled": enabled, "configured": configured,
             "ready": ready, "encryption_available": encryption_available,
             "source": "workspace" if row else ("legacy" if configured else "missing"),
             "models": _models(_decode(row["models"])) if row else dict(DEFAULT_MODELS),

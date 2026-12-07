@@ -16,11 +16,10 @@ python -m pip install -r requirements.txt
 python -m cutline.server
 ```
 
-Open http://127.0.0.1:8078/create, choose **Offline demo**, and enter any brief.
-This mode ignores the brief and voice selection: it uses a built-in science
-script, local narration, and animated test patterns. It produces an actual
-reviewable MP4 without provider traffic. It is not a substitute for live AI
-video. Use a disposable data folder with `--data` for tests.
+Open http://127.0.0.1:8078/create. Creating a Short requires an enabled Gemini
+key and explicit spend authorization. The production web app cannot start or
+resume offline demo runs. Use the offline test suite and a disposable data
+folder for development checks that must not contact Gemini.
 
 For a private hosted deployment set a separate, randomly generated
 `CUTLINE_OWNER_PASSWORD` (24 characters or more), then run
@@ -39,7 +38,7 @@ test restoring a copy before accepting regular traffic.
 Provision **new, separately scoped** server-side Gemini credentials as
 `CUTLINE_GEMINI_KEY` and opt in with
 `CUTLINE_ENABLE_LIVE=1`. The UI confirms the run's authorization before starting.
-No provider calls are made by CI, startup, or the demo mode.
+CI uses fake providers and never contacts Gemini or YouTube.
 
 `Brief → Script → Narrated beats → Pinned frame timeline → Motion shots →
 FFmpeg export → Checks → Owner review`

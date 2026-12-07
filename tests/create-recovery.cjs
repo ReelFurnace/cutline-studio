@@ -4,6 +4,7 @@ const fs=require("node:fs");
 const vm=require("node:vm");
 const {randomUUID,webcrypto}=require("node:crypto");
 const source=fs.readFileSync("web/studio.js","utf8");
+const ownerAuth="Basic "+Buffer.from("owner:offline-recovery-harness-only").toString("base64");
 const drafts=new Map(), storage={
   getItem:k=>drafts.get(k)??null,
   setItem:(k,v)=>drafts.set(k,v),
@@ -16,8 +17,10 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
       addEventListener(k,cb){this.handlers[k]=cb},replaceChildren(...items){this.options=items},
       append(){},focus(){},querySelector(){return null}};
   }
-  for(const id of ["mode","confirm","new","queue","connection","approval","mode-note","cap","topic","voice","error","submission-recovery","submission-status","check-submission","topic-suggestions","suggest-topic","suggest-note","suggest-status","suggest-preview","apply-suggestion","suggest-evidence","suggest-source","suggest-signal"]) nodes.set(id,element());
-  nodes.get("mode").value="fixture";
+  for(const id of ["confirm","new","queue","connection","approval","cap","generation-warning","generation-warning-text","topic","voice","error","submission-recovery","submission-status","check-submission","topic-suggestions","suggest-topic","suggest-note","suggest-status","suggest-preview","apply-suggestion","suggest-evidence","suggest-source","suggest-signal"]) nodes.set(id,element());
+  nodes.get("confirm").checked=true;
+  nodes.get("cap").value="5.50";
+  nodes.get("queue").disabled=true;
   nodes.get("voice").value="Charon";
   nodes.get("topic").value="Which kind of light reaches the Moon?";
   const context={document:{getElementById:id=>nodes.get(id),createElement:element,activeElement:nodes.get("topic")}, location:{pathname:"/create",assign:id=>visited.push(id)},
@@ -30,7 +33,7 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
         return Response.json({workspace_id:"default",workspace_scope:currentScope,suggestion});
       }
       if (suggestion && path==="/api/workspaces") return Response.json({active,workspace_scope:activeScope});
-      const response=await fetch(base+path,options);
+      const response=await fetch(base+path,{...options,headers:{...options.headers,Authorization:ownerAuth}});
       if ((suggestion || currentScope!=="default") && path==="/api/runs" && options.method!=="POST") {
         const data=await response.json();
         return Response.json({...data,workspace_scope:currentScope,topic_suggestions_enabled:true,topic_suggestions:true});
@@ -141,7 +144,7 @@ async function checkOnboarding() {
 (async()=>{
   await checkOnboarding();
   await checkRunsView();
-  const base=process.argv[2], api=async path=>(await fetch(base+path)).json();
+  const base=process.argv[2], api=async path=>(await fetch(base+path,{headers:{Authorization:ownerAuth}})).json();
   const a=page(base,{drop:true});
   await a.submit();
   assert.equal(a.sent.length,1);

@@ -177,7 +177,7 @@
     show("key-status",settings.key_configured ? "Configured" : "Not configured");
     show("live-status",settings.live ? "Enabled · explicit approval per run"
       : settings.member_account ? "Live generation is unavailable for this workspace."
-        : "Disabled for this workspace · offline demos available");
+        : "Disabled for this workspace");
     const limits=Number.isInteger(settings.daily_cap)&&Number.isInteger(settings.monthly_cap)
       ? dollars(settings.daily_cap)+" per UTC day · "+dollars(settings.monthly_cap)+" per UTC month (estimated exposure)"
       : "Not available";
@@ -188,10 +188,11 @@
     const {key,models,options}=data||{};
     const sources={stored:"Configured · studio-managed",environment:"Configured · server environment",missing:"Not configured"};
     if (key) {
-      show("key-status",sources[key.source] || (key.configured?"Configured":"Not configured"));
+      const mask=key.configured&&key.source==="stored"&&typeof key.masked==="string"&&/^\*{4}[A-Za-z0-9._-]{4}$/.test(key.masked)?key.masked:null;
+      show("key-status",mask || sources[key.source] || (key.configured?"Configured":"Not configured"));
       $("provider-key-controls").disabled=!key.editable;
       $("provider-key-note").textContent=key.editable
-        ? "Write-only. The saved key is never sent back to this page."
+        ? "Only the last four characters of a saved workspace key are shown."
         : "The server does not allow this key to be edited here.";
       $("provider-key-remove").hidden=!key.editable||key.source!=="stored";
     }
@@ -216,6 +217,7 @@
   async function load() {
     if (loading||saving) return;
     loading=true;
+    show("key-status","Checking…");
     for(const id of ["settings-reload","workspace-picker-controls","workspace-inputs","provider-key-controls","provider-model-controls"]) $(id).disabled=true;
     show("error");
     try {
@@ -353,6 +355,7 @@
     let rendered=false;
     try {
       await request(kind==="key"?"/api/providers/key":"/api/providers",payload);
+      if(kind==="key") show("key-status",payload.remove?"Not configured":"Configured");
       show(statusId,kind==="key"? (payload.remove?"Stored key removed.":"Gemini key saved."):"Model settings saved.");
       try {
         const [settings,provider]=await Promise.all([request("/api/settings"),request("/api/providers")]);
