@@ -22,7 +22,8 @@ class Conflict(Exception):
 
 
 class Store:
-    def __init__(self, root):
+    def __init__(self, root, *, allow_legacy_key=True):
+        self.allow_legacy_key=allow_legacy_key
         self.root = Path(root).resolve()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = self.root / "studio.sqlite3"
@@ -110,7 +111,7 @@ class Store:
             key_version, models = None, None
             if mode=="live" and pin_provider:
                 from .provider_settings import pin_for_run
-                key_version, models = pin_for_run(cx)
+                key_version, models = pin_for_run(cx, allow_legacy=self.allow_legacy_key)
             style=cx.execute("SELECT audience,language,tone,guardrails FROM workspace_settings WHERE singleton=1").fetchone()
             creative_context=json.dumps({k:v for k,v in dict(style).items() if v and k!="language"}) if style else None
             cx.execute("INSERT INTO runs(id,state,topic,voice,mode,cap,provider_key_version,provider_models,creative_context) "

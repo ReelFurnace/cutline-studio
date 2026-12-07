@@ -43,7 +43,46 @@ function page(base,{drop=false,failStorage=false}={}) {
   return {nodes,sent,visited,ready,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
     check:async()=>{await ready();return nodes.get("check-submission").handlers.click()}};
 }
+async function checkOnboarding() {
+  const js=fs.readFileSync("web/onboarding.js","utf8");
+  const scope="fixture-member/default";
+  async function run(key,{failKey=false}={}) {
+    const els=Object.fromEntries(["setup","setup-fields","setup-error","setup-status","setup-name","setup-brief","setup-key"]
+      .map(id=>[id,{value:"",disabled:true,addEventListener(_event,fn){this.submit=fn}}]));
+    els["setup-name"].value="Science";
+    els["setup-brief"].value="Shorts about the planets";
+    els["setup-key"].value=key;
+    const sent=[],visited=[];
+    vm.runInNewContext(js,{
+      document:{getElementById:id=>els[id]},location:{replace:path=>visited.push(path)},
+      fetch:async(path,opts)=>{
+        if (opts.method==="POST") {
+          assert.equal(opts.headers["X-Cutline-Workspace"],scope);
+          sent.push([path,JSON.parse(opts.body)]);
+          if (path==="/api/providers/key"&&failKey) return Response.json({error:"Key format invalid."},{status:400});
+        }
+        return Response.json({onboarding_required:true,workspace_scope:scope});
+      }});
+    for(let i=0;els["setup-fields"].disabled&&i<30;i++) await new Promise(r=>setTimeout(r,5));
+    assert.equal(els["setup-fields"].disabled,false);
+    await els.setup.submit({preventDefault(){}});
+    return {els,sent,visited};
+  }
+  const skip=await run("");
+  assert.deepEqual(skip.sent.map(([path])=>path),["/api/settings"]);
+  assert.deepEqual(skip.visited,["/create"]);
+  const valid=await run("local-test-only-key");
+  assert.deepEqual(valid.sent.map(([path])=>path),["/api/settings","/api/providers/key"]);
+  assert.equal(valid.els["setup-key"].value,"");
+  assert.deepEqual(valid.visited,["/create"]);
+  const invalid=await run("local-test-only-invalid",{failKey:true});
+  assert.deepEqual(invalid.visited,[]);
+  assert.match(invalid.els["setup-error"].textContent,/Workspace saved.*key wasn’t saved/);
+  assert.equal(invalid.els["setup-fields"].disabled,false);
+  console.log("PASS: Google account onboarding saves workspace first, key is optional, and key errors stay recoverable.");
+}
 (async()=>{
+  await checkOnboarding();
   const base=process.argv[2], api=async path=>(await fetch(base+path)).json();
   const a=page(base,{drop:true});
   await a.submit();

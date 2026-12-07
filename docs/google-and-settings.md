@@ -67,3 +67,38 @@ no subscriber notifications, omit any publish time, and verify the remote
 video remains private. Preserve legacy app, data, and credentials until the
 new flow is staged and verified. See
 [YouTube upload API](https://developers.google.com/youtube/data/reference/rest/v3/videos/insert).
+
+## Individual accounts (public beta)
+
+Default operation is still the private single-owner studio. In a staging deployment,
+set `CUTLINE_PUBLIC_SIGNUP=1` only after configuring the HTTPS origin, external
+Google OAuth Web client, immutable `CUTLINE_GOOGLE_OWNER_SUB`, and the existing
+32-byte `CUTLINE_STORAGE_ENCRYPTION_KEY`. Add the exact
+`https://YOUR_DOMAIN/auth/google/callback` redirect URI to the Web client. Use
+`openid email` for sign-in and verify Google’s external consent requirements for
+the chosen domain. Test with the verified existing owner and an unrelated account
+before public rollout. Do not point the staging app at the production data volume.
+When public signup is enabled, the shared Basic password is ignored; the pinned
+owner's Google subject alone retains access to the existing owner studio. An email
+address match never grants owner access. Require a separate backup and verify
+public HTTPS plus unauthenticated API denial before removing the password.
+
+New individual accounts must save a workspace name and non-empty channel brief
+on the first sign-in. A user can skip the Gemini key and add it later in Settings;
+Create shows a warning and does not enqueue a Short while their key is missing.
+A member’s first workspace has a separate on-disk account root. Workspaces,
+provider keys, usage ledgers, submissions, work queues, media, and rehearsed
+schedules are restricted to the signed-in account. The old owner’s environment
+key is never eligible for member work, even when their stored key is missing or
+invalid. YouTube linking is owner-only during this beta; publishing stays simulated.
+
+`CUTLINE_PUBLIC_LIVE=1` separately enables member live jobs when
+`CUTLINE_ENABLE_LIVE=1`; member live mode is BYOK and available only on the
+member’s default workspace until cross-workspace billing is implemented. Local
+offline-demo generation is not exposed to member accounts. The preview caps this
+instance at 25 member accounts, 3 workspaces per member, 24 retained runs per
+member, one active run per member and six active member runs per host. There is no
+automatic deletion of user videos. Before increasing those limits or opening
+signup, provide user support/deletion processes, HTTPS edge rate limiting, and
+monitor disk usage and queue latency. Use a privacy notice and contact appropriate
+to the public beta.

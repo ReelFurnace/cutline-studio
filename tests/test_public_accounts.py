@@ -1,0 +1,189 @@
+import base64
+import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
+
+from cryptography.fernet import Fernet
+
+from cutline.db import Store
+from cutline.google_accounts import LOGIN, SESSION_COOKIE, TOKEN_URL, GoogleAccounts
+from cutline.provider_settings import ProviderSettingsError, load_for_run
+from cutline.public_accounts import MAX_MEMBER_RUNS
+from cutline.server import Studio
+
+ORIGIN = "https://studio.example.test"
+SUB_OWNER = "studio-admin-sub"
+CLIENT = "studio-login.apps.googleusercontent.com"
+
+
+def signed_fixture(claims):
+    def pack(o):
+        return base64.urlsafe_b64encode(json.dumps(o).encode()).decode().rstrip("=")
+    return pack({"alg":"RS256"})+"."+pack(claims)+".Zml4dHVyZQ"
+
+
+class PublicAccountsTests(TestCase):
+    def setUp(self):
+        tmp=TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Store(tmp.name)
+        fixture={"CUTLINE_PUBLIC_SIGNUP":"1","CUTLINE_PUBLIC_LIVE":"1","CUTLINE_ENABLE_LIVE":"1",
+                 "CUTLINE_PUBLIC_ORIGIN":ORIGIN,"CUTLINE_GOOGLE_CLIENT_ID":CLIENT,
+                 "CUTLINE_GOOGLE_CLIENT_SECRET":"local-client-fixture","CUTLINE_GOOGLE_OWNER_SUB":SUB_OWNER,
+                 "CUTLINE_GOOGLE_OWNER_EMAIL":"same@example.test","CUTLINE_GEMINI_KEY":"private-owner-fixture-key",
+                 "CUTLINE_STORAGE_ENCRYPTION_KEY":Fernet.generate_key().decode()}
+        env=patch.dict("os.environ",fixture,clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        self.studio=Studio(self.root,"must-not-be-accepted-in-public")
+        self.assertTrue(self.studio.accounts.login_enabled and self.studio.accounts.storage_ready)
+        self.owner_run=self.root.create("Private owner upload","Kore","fixture",0)
+        self.setup={"name":"Science","brief":"Astronomy Shorts for beginners","voice":"Kore","cap":400}
+
+    def call(self, path, *, method="GET", data=None, cookie="", scope=None, origin=ORIGIN, extra=None):
+        url=urlparse(path)
+        raw=json.dumps({} if data is None else data).encode()
+        e={"PATH_INFO":url.path,"QUERY_STRING":url.query,"REQUEST_METHOD":method,
+           "HTTP_COOKIE":cookie,"CONTENT_TYPE":"application/json","CONTENT_LENGTH":str(len(raw)),
+           "HTTP_X_CUTLINE_INTENT":"studio","HTTP_ORIGIN":origin,"wsgi.input":io.BytesIO(raw)}
+        if scope is not None:
+            e["HTTP_X_CUTLINE_WORKSPACE"]=scope
+        e.update(extra or {})
+        meta=[]
+        body=b"".join(self.studio(e,lambda status,headers:meta.extend([status,headers])))
+        if ("Content-Type","application/json") in meta[1]:
+            body=json.loads(body)
+        return int(meta[0].split()[0]),meta[1],body
+
+    def login(self,subject,email="same@example.test", verified=True, prior="", *, expected=303):
+        status, headers, _=self.call("/auth/google/start",cookie=prior)
+        self.assertEqual(status,303)
+        hh=dict(headers)
+        arguments=parse_qs(urlparse(hh["Location"]).query)
+        state,nonce=(arguments[k][0] for k in ("state","nonce"))
+        now=self.studio.accounts._now()
+        claims={"iss":"https://accounts.google.com","aud":CLIENT,"sub":subject,"nonce":nonce,
+                "exp":now+500,"iat":now,"email":email,"email_verified":verified}
+        def transport(url,*,post):
+            self.assertEqual(url,TOKEN_URL)
+            self.assertEqual(post["redirect_uri"],ORIGIN+"/auth/google/callback")
+            return {"id_token":signed_fixture(claims)}
+        prior=("; "+prior) if prior else ""
+        with patch.object(self.studio.accounts,"_transport",side_effect=transport):
+            status, headers, _=self.call("/auth/google/callback?state="+state+"&code=stub",
+                                           cookie=hh["Set-Cookie"].split(";",1)[0]+prior)
+        self.assertEqual(status,expected)
+        return next((v.split(";",1)[0] for k,v in headers if k=="Set-Cookie" and v.startswith(SESSION_COOKIE+"=")),"")
+
+    def settings(self,cookie):
+        status,_,data=self.call("/api/settings",cookie=cookie)
+        self.assertEqual(status,200)
+        return data
+
+    def post(self, path, data, cookie, scope, **opts):
+        return self.call(path,method="POST",data=data,cookie=cookie,scope=scope,**opts)
+
+    def test_public_landing_is_read_only_and_owner_password_cannot_sign_in(self):
+        self.assertEqual(self.call("/")[0],200)
+        self.assertEqual(self.call("/home.css")[0],200)
+        self.assertEqual(self.call("/privacy")[0],200)
+        self.assertNotIn(b"owner password",self.call("/sign-in")[2])
+        code,headers,_=self.call("/create")
+        self.assertEqual((code,dict(headers)["Location"]),(303,"/sign-in"))
+        self.assertEqual(self.call("/api/runs")[0],401)
+        forged="Basic "+base64.b64encode(b"owner:must-not-be-accepted-in-public").decode()
+        self.assertEqual(self.call("/api/runs",extra={"HTTP_AUTHORIZATION":forged})[0],401)
+        self.assertEqual(self.call("/api/runs/"+self.owner_run+"/video")[0],401)
+
+    def test_onboarding_required_key_optional_no_legacy_funding(self):
+        alice=self.login("alice-sub")
+        profile=self.settings(alice);scope=profile["workspace_scope"]
+        self.assertTrue(profile["onboarding_required"])
+        code,headers,_=self.call("/create",cookie=alice)
+        self.assertEqual((code,dict(headers)["Location"]),(303,"/onboarding"))
+        self.assertEqual(self.call("/onboarding",cookie=alice)[0],200)
+        self.assertEqual(self.post("/api/providers/key",{"key":"local-not-real-key"},alice,scope)[0],409)
+        self.assertEqual(self.post("/api/settings",{**self.setup,"brief":""},alice,scope)[0],400)
+        self.assertEqual(self.post("/api/settings",self.setup,alice,scope,origin="https://example.invalid")[0],403)
+        self.assertEqual(self.post("/api/settings",self.setup,alice,"default")[0],409)
+        self.assertEqual(self.post("/api/settings",self.setup,alice,scope)[0],200)
+        self.assertFalse(self.settings(alice)["onboarding_required"])
+        self.assertEqual(self.call("/create",cookie=alice)[0],200)
+        self.assertEqual(self.call("/api/providers",cookie=alice)[2]["key"]["source"],"missing")
+        request={"topic":"A star’s life","mode":"live","voice":"Kore","cap":400,"confirmed":True,"request_id":str(uuid4())}
+        self.assertEqual(self.post("/api/runs",request,alice,scope)[0],409)
+        self.assertEqual(self.post("/api/runs",{**request,"mode":"fixture","cap":0},alice,scope)[0],409)
+        private="unused-alice-api-key-fixture"
+        self.assertEqual(self.post("/api/providers/key",{"key":private},alice,scope)[0],200)
+        code,_,data=self.post("/api/runs",request,alice,scope)
+        self.assertEqual(code,201)
+        self.assertEqual(self.post("/api/runs",request,alice,scope)[2]["id"],data["id"])
+        self.assertEqual(self.post("/api/runs",{**request,"request_id":str(uuid4())},alice,scope)[0],409)
+        self.assertNotIn(private,json.dumps(self.call("/api/providers",cookie=alice)[2]))
+        member=self.studio.accounts.member(alice)
+        store=self.studio.tenants.workspaces(member).store("default")
+        with store.tx(False) as db:
+            pinned=dict(db.execute("SELECT * FROM runs WHERE id=?",(data["id"],)).fetchone())
+            self.assertEqual(load_for_run(db,pinned,allow_legacy=False)[0],private)
+            with self.assertRaises(ProviderSettingsError):
+                load_for_run(db,{},allow_legacy=False)
+
+    def test_separate_subjects_same_email_and_workspace_ids_never_share_private_data(self):
+        owner=self.login(SUB_OWNER)
+        alice=self.login("alice-sub")
+        bob=self.login("bob-sub")
+        scope_a=self.settings(alice)["workspace_scope"]
+        scope_b=self.settings(bob)["workspace_scope"]
+        self.assertNotEqual(scope_a,scope_b)
+        for cookie,scope in ((alice,scope_a),(bob,scope_b)):
+            self.assertEqual(self.post("/api/settings",self.setup,cookie,scope)[0],200)
+            self.assertEqual(self.call("/api/runs/"+self.owner_run,cookie=cookie)[0],404)
+            self.assertEqual(self.call("/api/runs/"+self.owner_run+"/video",cookie=cookie)[0],404)
+            self.assertEqual(self.post("/auth/youtube/start",{},cookie,scope)[0],403)
+        self.assertEqual(self.call("/api/runs/"+self.owner_run,cookie=owner)[0],200)
+        member=self.studio.accounts.member(alice)
+        store=self.studio.tenants.workspaces(member).store("default")
+        r=store.create("Secret fixture from Alice","Kore","fixture",0)
+        with store.tx() as db:
+            db.execute("UPDATE runs SET state='review' WHERE id=?",(r,))
+        (store.root/r).mkdir()
+        (store.root/r/"video.mp4").write_bytes(b"Alice private video")
+        self.assertEqual(self.call("/api/runs/"+r+"/video",cookie=bob)[0],404)
+        self.assertEqual(self.call("/api/runs/"+r+"/video",cookie=owner)[0],404)
+        self.assertEqual(self.call("/api/runs/"+r+"/video",cookie=alice)[2],b"Alice private video")
+        self.assertEqual(self.post("/api/settings",{**self.setup,"name":"Wrong tab"},bob,scope_a)[0],409)
+        self.assertEqual(self.settings(bob)["workspace"]["name"],"Science")
+        self.assertEqual(self.call("/api/library",cookie=bob)[2]["runs"],[])
+        self.assertEqual(self.post("/api/runs/"+r+"/approve",{},bob,scope_b)[0],409)
+
+    def test_session_rotation_and_sign_out_do_not_change_another_account(self):
+        alice=self.login("alice-sub")
+        bob=self.login("bob-sub")
+        scope=self.settings(alice)["workspace_scope"]
+        self.login("unverified",verified=False)
+        self.assertEqual(len(self.studio.accounts.members()),2)
+        fresh=self.login("alice-sub",email="new-address@example.test",prior=alice)
+        self.assertEqual(self.call("/api/runs",cookie=alice)[0],401)
+        self.assertEqual(self.settings(fresh)["workspace_scope"],scope)
+        self.assertEqual(self.post("/api/auth/sign-out",{},fresh,scope)[0],200)
+        self.assertEqual(self.call("/api/runs",cookie=fresh)[0],401)
+        self.assertEqual(self.call("/api/runs",cookie=bob)[0],200)
+
+    def test_hosted_run_limit_blocks_new_admission_but_idempotent_lookup_survives(self):
+        alice=self.login("alice-sub")
+        scope=self.settings(alice)["workspace_scope"]
+        self.assertEqual(self.post("/api/settings",self.setup,alice,scope)[0],200)
+        self.assertEqual(self.post("/api/providers/key",{"key":"unused-alice-key-fixture"},alice,scope)[0],200)
+        store=self.studio.tenants.workspaces(self.studio.accounts.member(alice)).store("default")
+        for i in range(MAX_MEMBER_RUNS):
+            store.create("Saved fixture "+str(i),"Kore","fixture",0)
+        with store.tx() as db: db.execute("UPDATE runs SET state='approved'")
+        payload={"topic":"A star’s life","mode":"live","voice":"Kore","cap":400,"confirmed":True,"request_id":str(uuid4())}
+        self.assertEqual(self.post("/api/runs",payload,alice,scope)[0],409)
+        rid=store.create(payload["topic"],"Kore","live",400,payload["request_id"],pin_provider=True)
+        self.assertEqual(self.post("/api/runs",payload,alice,scope)[2]["id"],rid)

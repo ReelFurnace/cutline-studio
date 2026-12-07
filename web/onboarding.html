@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark"><title>Set up your workspace | ReelFurnace</title>
+<link rel="icon" href="/home-mark.svg"><link rel="stylesheet" href="/studio.css">
+<link rel="stylesheet" href="/settings.css"><script defer src="/onboarding.js"></script></head>
+<body>
+<header class="mast"><a href="/" class="wordmark">REEL<span class="soft">FURNACE</span></a><span class="badge">Workspace setup</span></header>
+<main class="sign-in-main">
+<section class="panel sign-in-card" aria-labelledby="title">
+  <p class="eyebrow">FIRST SIGN-IN</p><h1 id="title">Set up your workspace</h1>
+  <p class="small">Tell ReelFurnace what kind of Shorts you make. Your work is private to this account.</p>
+  <p class="notice" id="setup-error" role="alert" hidden></p>
+  <form id="setup">
+    <fieldset id="setup-fields" disabled>
+      <label for="setup-name">Workspace name</label>
+      <input id="setup-name" required maxlength="80" placeholder="e.g. What If? Science">
+      <label for="setup-brief">Channel brief</label>
+      <textarea id="setup-brief" required maxlength="750" rows="4" placeholder="Who’s watching, and what kinds of Shorts should this workspace make?"></textarea>
+      <label for="setup-key">Gemini API key <span class="small">(optional)</span></label>
+      <input id="setup-key" type="password" autocomplete="off" spellcheck="false" maxlength="180" aria-describedby="setup-key-note">
+      <p id="setup-key-note" class="small">Leave blank to add it later in Settings. Video generation is blocked until your workspace key is enabled.</p>
+      <button id="setup-submit" type="submit">Save workspace and continue</button>
+      <button id="setup-skip" type="submit" class="secondary">Skip Gemini for now</button>
+    </fieldset>
+  </form>
+  <p id="setup-status" class="small" role="status" aria-live="polite"></p>
+</section></main>
+<footer>ReelFurnace <a href="/privacy">Privacy information</a></footer>
+</body></html>

@@ -4,7 +4,7 @@
   const statusNames={scheduled:"Scheduled for dry run",simulated:"Simulated · not published",
     cancelled:"Cancelled",blocked:"Blocked · no video uploaded"};
   const validId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-  let workspaceId=null;
+  let workspaceId=null, workspaceScope=null;
   let pending=null;
   let storageKey=null;
   let busy=false;
@@ -27,7 +27,7 @@
 
   async function request(path, payload) {
     const headers={};
-    if (workspaceId) headers["X-Cutline-Workspace"]=workspaceId;
+    if (workspaceScope) headers["X-Cutline-Workspace"]=workspaceScope;
     if (payload!==undefined) Object.assign(headers,{"Content-Type":"application/json","X-Cutline-Intent":"studio"});
     const response=await fetch(path,payload===undefined ? {headers} : {method:"POST",headers,body:JSON.stringify(payload)});
     let data;
@@ -42,7 +42,7 @@
   }
 
   function restorePending() {
-    storageKey="reelfurnace.publishing.v1:"+workspaceId;
+    storageKey="reelfurnace.publishing.v1:"+workspaceScope;
     const raw=sessionStorage.getItem(storageKey);
     if (!raw) return;
     const value=JSON.parse(raw);
@@ -112,7 +112,7 @@
 
   async function refreshSchedules() {
     const response=await request("/api/publishing");
-    if (response.workspace_id!==workspaceId) {
+    if ((response.workspace_scope||response.workspace_id)!==workspaceScope) {
       mode=null;
       loaded=false;
       $("publishing-controls").disabled=true;
@@ -196,10 +196,11 @@
       const workspaces=await request("/api/workspaces");
       if(typeof workspaces.active!=="string")throw Error("Could not load the active workspace.");
       workspaceId=workspaces.active;
+      workspaceScope=workspaces.workspace_scope||workspaceId;
       const workspace=workspaces.workspaces?.find(item=>item.id===workspaceId);
       show("publishing-workspace",workspace?.name?"Workspace: "+workspace.name:"");
       const [settings,library]=await Promise.all([request("/api/settings"),request("/api/library")]);
-      if(settings.workspace_id!==workspaceId||library.workspace_id!==workspaceId) {
+      if((settings.workspace_scope||settings.workspace_id)!==workspaceScope||(library.workspace_scope||library.workspace_id)!==workspaceScope) {
         throw Error("Workspace changed in another tab. Reload before scheduling anything.");
       }
       const approved=(Array.isArray(library?.runs)?library.runs:[]).filter(run=>run.state==="approved"&&validId.test(run.id));

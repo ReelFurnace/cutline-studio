@@ -80,9 +80,9 @@ def _fingerprint(key):
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-def public_settings(cx):
+def public_settings(cx, *, allow_legacy=True):
     row = _row(cx)
-    configured = bool(row["key_version"] if row else os.getenv("CUTLINE_GEMINI_KEY"))
+    configured = bool(row["key_version"] if row else (allow_legacy and os.getenv("CUTLINE_GEMINI_KEY")))
     enabled = bool(row["enabled"]) if row else configured
     try:
         _vault()
@@ -130,7 +130,7 @@ def save_settings(cx, data):
     return public_settings(cx)
 
 
-def pin_for_run(cx):
+def pin_for_run(cx, *, allow_legacy=True):
     """Return the credential/model pins while the run admission lock is held."""
     row = _row(cx)
     if row is not None:
@@ -138,17 +138,19 @@ def pin_for_run(cx):
             raise ProviderSettingsError("Enable Gemini and save an API key in Settings before starting a live run.")
         _secret(cx, row["key_version"])
         return row["key_version"], json.dumps(_models(_decode(row["models"])))
-    legacy_key = os.getenv("CUTLINE_GEMINI_KEY")
+    legacy_key = os.getenv("CUTLINE_GEMINI_KEY") if allow_legacy else None
     if not legacy_key:
         raise ProviderSettingsError("Save a Gemini API key in Settings before starting a live run.")
     return None, json.dumps({**DEFAULT_MODELS, _FINGERPRINT: _fingerprint(legacy_key)})
 
 
-def load_for_run(cx, run):
+def load_for_run(cx, run, *, allow_legacy=True):
     """An admitted run can poll and collect only with the credential it pinned."""
     version, models_json = run.get("provider_key_version"), run.get("provider_models")
     if version:
         return _secret(cx, version), _models(_decode(models_json))
+    if not allow_legacy:
+        raise ProviderSettingsError("This run requires its own pinned workspace Gemini key.")
     # Unpinned historical runs cannot prove which key accepted their work.
     # Fingerprint-pinned runs can still use that exact key after Settings cutover.
     if not models_json and _row(cx) is not None:

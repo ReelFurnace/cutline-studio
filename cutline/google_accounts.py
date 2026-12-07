@@ -1,4 +1,4 @@
-"""Single-owner Google sign-in and durable, read-only YouTube authorization.
+"""Google sign-in for isolated accounts and read-only owner YouTube authorization.
 
 Codes are exchanged over direct, certificate-verified HTTPS. Access and Google
 sign-in tokens are never retained; only the YouTube refresh token is persisted,
@@ -41,6 +41,7 @@ SESSION_TTL = 12*60*60
 CHANNEL_TTL = 24*60*60
 MAX_PENDING = 64
 MAX_SESSIONS = 16
+MAX_MEMBERS = 25
 MAX_REPLY = 512*1024
 OPAQUE = re.compile(r"[A-Za-z0-9_-]{43}")
 SUBJECT = re.compile(r"[!-~]{1,255}")
@@ -61,6 +62,15 @@ TABLES = (
        token_hash TEXT PRIMARY KEY, identity TEXT NOT NULL,
        created INTEGER NOT NULL, expires INTEGER NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS account_member (
+       id TEXT PRIMARY KEY, subject TEXT NOT NULL UNIQUE, created INTEGER NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS account_member_session (
+       token_hash TEXT PRIMARY KEY, member_id TEXT NOT NULL REFERENCES account_member(id),
+       identity TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL
+    )""",
+    """CREATE INDEX IF NOT EXISTS account_member_session_owner
+       ON account_member_session(member_id,identity,expires)""",
     """CREATE TABLE IF NOT EXISTS account_youtube_revision (
        identity TEXT PRIMARY KEY, revision INTEGER NOT NULL
     )""",
@@ -234,6 +244,7 @@ class GoogleAccounts:
         self._credentials={LOGIN:_credentials(env,"CUTLINE_GOOGLE"),YOUTUBE:_credentials(env,"CUTLINE_YOUTUBE")}
         login,youtube=self._credentials[LOGIN],self._credentials[YOUTUBE]
         self.login_enabled=bool(self.origin and login and SUBJECT.fullmatch(self.owner_sub))
+        self.public_signup=env.get("CUTLINE_PUBLIC_SIGNUP")=="1"
         self._vault=None
         if Fernet is not None:
             try:
@@ -253,12 +264,16 @@ class GoogleAccounts:
                 cx.execute(sql)
             self._prune(cx,self._now())
 
+    @property
+    def storage_ready(self):
+        return self._vault is not None
+
     def _now(self):
         return int(self.clock())
 
     @staticmethod
     def _prune(cx, now):
-        for table in ("account_oauth_pending","account_owner_session","account_youtube_snapshot"):
+        for table in ("account_oauth_pending","account_owner_session","account_member_session","account_youtube_snapshot"):
             cx.execute(f"DELETE FROM {table} WHERE expires<=?",(now,))
 
     def prune(self):
@@ -282,6 +297,48 @@ class GoogleAccounts:
             return False
         with self.store.tx(False) as cx:
             return self._session(cx,cookie_header,self._now()) is not None
+
+    def _member_session(self, cx, cookie_header, now):
+        token=_cookie_value(cookie_header,SESSION_COOKIE)
+        if not (self.public_signup and self.login_enabled and token):
+            return None
+        return cx.execute("""SELECT token_hash,member_id FROM account_member_session
+            WHERE token_hash=? AND identity=? AND expires>?""",(_sha(token),self._identity,now)).fetchone()
+
+    def member(self, cookie_header):
+        if not self.public_signup or not _cookie_value(cookie_header,SESSION_COOKIE):
+            return None
+        with self.store.tx(False) as cx:
+            row=self._member_session(cx,cookie_header,self._now())
+            return row["member_id"] if row else None
+
+    def members(self):
+        if not self.public_signup:
+            return ()
+        with self.store.tx(False) as cx:
+            return tuple(row[0] for row in cx.execute("SELECT id FROM account_member ORDER BY rowid"))
+
+    def member_sessions(self,cookie_header):
+        now=self._now()
+        with self.store.tx(False) as cx:
+            current=self._member_session(cx,cookie_header,now)
+            if current is None:
+                raise OAuthError(401,"Sign in with Google before viewing sessions.")
+            rows=[{"created_at":row["created"],"expires_at":row["expires"],
+                   "current":row["token_hash"]==current["token_hash"]}
+                  for row in cx.execute("""SELECT token_hash,created,expires FROM account_member_session
+                    WHERE member_id=? AND identity=? AND expires>? ORDER BY created DESC,rowid DESC""",
+                    (current["member_id"],self._identity,now))]
+            return {"count":len(rows),"sessions":rows}
+
+    def member_logout_other_sessions(self,cookie_header):
+        with self.store.tx() as cx:
+            current=self._member_session(cx,cookie_header,self._now())
+            if current is None:
+                raise OAuthError(401,"Sign in with Google before changing sessions.")
+            return cx.execute("""DELETE FROM account_member_session
+                WHERE member_id=? AND identity=? AND token_hash!=?""",
+                (current["member_id"],self._identity,current["token_hash"])).rowcount
 
     def _configured(self, kind):
         enabled = self.login_enabled if kind==LOGIN else self.youtube_enabled if kind==YOUTUBE else False
@@ -479,9 +536,13 @@ class GoogleAccounts:
                 type(expiry) is not int or type(issued) is not int or
                 expiry<=now or issued>now+60 or issued<row["started"]-60 or expiry<=issued):
             raise OAuthError(403,"Google couldn’t verify this sign-in for the studio.")
-        if claims.get("sub")!=self.owner_sub:
-            raise OAuthError(403,"This Google account isn’t the studio owner.")
+        subject=claims.get("sub")
         email,verified=claims.get("email"),claims.get("email_verified")
+        if subject!=self.owner_sub:
+            if not (self.public_signup and isinstance(subject,str) and SUBJECT.fullmatch(subject)
+                    and isinstance(email,str) and email and (verified is True or verified=="true")):
+                raise OAuthError(403,"This Google account can’t sign in to the studio.")
+            return self._create_member_session(subject,cookie_header,row["expires"],expiry)
         if (email is not None or self.owner_email) and (
              not isinstance(email,str) or not email or (verified is not True and verified!="true") or
              (self.owner_email and email.casefold()!=self.owner_email)):
@@ -492,9 +553,7 @@ class GoogleAccounts:
             if now>=row["expires"] or now>=expiry:
                 raise OAuthError(400,"This authorization expired. Start again.")
             self._prune(cx,now)
-            old=self._session(cx,cookie_header,now)
-            if old:
-                cx.execute("DELETE FROM account_owner_session WHERE token_hash=?",(old,))
+            self._remove_current_session(cx,cookie_header)
             cx.execute("INSERT INTO account_owner_session VALUES (?,?,?,?)",
                        (_sha(new),self._identity,now,now+SESSION_TTL))
             cx.execute("""DELETE FROM account_owner_session WHERE identity=? AND token_hash IN
@@ -503,14 +562,46 @@ class GoogleAccounts:
                 (self._identity,self._identity,_sha(new),MAX_SESSIONS-1))
         return new
 
+    def _create_member_session(self,subject,cookie_header,state_expiry,token_expiry):
+        new=secrets.token_urlsafe(32)
+        with self.store.tx() as cx:
+            now=self._now()
+            if now>=min(state_expiry,token_expiry):
+                raise OAuthError(400,"This authorization expired. Start again.")
+            self._prune(cx,now)
+            row=cx.execute("SELECT id FROM account_member WHERE subject=?",(subject,)).fetchone()
+            if row:
+                member_id=row["id"]
+            else:
+                if cx.execute("SELECT count(*) FROM account_member").fetchone()[0]>=MAX_MEMBERS:
+                    raise OAuthError(429,"New accounts are temporarily full.")
+                member_id=secrets.token_hex(16)
+                cx.execute("INSERT INTO account_member VALUES (?,?,?)",(member_id,subject,now))
+            self._remove_current_session(cx,cookie_header)
+            cx.execute("INSERT INTO account_member_session VALUES (?,?,?,?,?)",
+                       (_sha(new),member_id,self._identity,now,now+SESSION_TTL))
+            cx.execute("""DELETE FROM account_member_session WHERE member_id=? AND identity=? AND token_hash IN
+                 (SELECT token_hash FROM account_member_session WHERE member_id=? AND identity=? AND token_hash!=?
+                  ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET ?)""",
+                 (member_id,self._identity,member_id,self._identity,_sha(new),MAX_SESSIONS-1))
+        return new
+
+    @staticmethod
+    def _remove_current_session(cx,cookie_header):
+        token=_cookie_value(cookie_header,SESSION_COOKIE)
+        if token:
+            digest=_sha(token)
+            cx.execute("DELETE FROM account_owner_session WHERE token_hash=?",(digest,))
+            cx.execute("DELETE FROM account_member_session WHERE token_hash=?",(digest,))
+            cx.execute("DELETE FROM account_oauth_pending WHERE session_hash=?",(digest,))
+
     def logout(self,cookie_header):
         session=_cookie_value(cookie_header,SESSION_COOKIE)
         login_browser=_cookie_value(cookie_header,OAUTH_COOKIE[LOGIN])
         if session or login_browser:
             with self.store.tx() as cx:
                 if session:
-                    cx.execute("DELETE FROM account_owner_session WHERE token_hash=?",(_sha(session),))
-                    cx.execute("DELETE FROM account_oauth_pending WHERE session_hash=?",(_sha(session),))
+                    self._remove_current_session(cx,cookie_header)
                 if login_browser:
                     cx.execute("DELETE FROM account_oauth_pending WHERE browser_hash=? AND kind=?",
                                (_sha(login_browser),LOGIN))
