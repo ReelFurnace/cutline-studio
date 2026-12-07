@@ -1,0 +1,181 @@
+#!/usr/bin/python3 -I
+"""Root-owned Cutline-only deployment entrypoint; never executes repository code on node404."""
+import fcntl
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, build_opener
+
+DOCKER = "/usr/bin/docker"
+BASE = Path("/opt/cutline-studio")
+CONFIG = BASE / "production"
+REGISTRY = "ghcr.io/reelfurnace/cutline-studio"
+CONTAINER = "cutline-studio-studio-1"
+VOLUME = "cutline-studio_studio_data"
+ORIGIN = "http://127.0.0.1:8078"
+ENV = {"PATH": "/usr/bin:/bin", "HOME": "/root", "LANG": "C.UTF-8"}
+SHA = re.compile(r"[a-f0-9]{40}")
+DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
+LOCAL = re.compile(r"cutline-studio-studio:release-[a-f0-9]{7,40}")
+FLAGS = {"CUTLINE_PUBLIC_SIGNUP", "CUTLINE_PUBLIC_LIVE", "CUTLINE_ENABLE_TOPIC_SUGGESTIONS"}
+
+
+def invoke(*args, **kwargs):
+    return subprocess.run(args, check=True, timeout=kwargs.pop("timeout", 90), env=ENV, **kwargs)
+
+
+def output(*args):
+    return invoke(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def protected(path):
+    if path.is_symlink():
+        raise RuntimeError("Production configuration cannot be a symlink.")
+    st = path.stat()
+    if st.st_uid != 0 or st.st_mode & 0o022:
+        raise RuntimeError("Production configuration must be root-owned and not group/world-writable.")
+    return path
+
+
+def image_allowed(image):
+    return bool(LOCAL.fullmatch(image) or (
+        image.startswith(REGISTRY + "@") and DIGEST.fullmatch(image[len(REGISTRY) + 1:])
+    ))
+
+
+def runtime_config():
+    cfg = json.loads(protected(CONFIG / "runtime.json").read_text())
+    if not isinstance(cfg, dict) or set(cfg) != FLAGS or any(v not in ("0", "1") for v in cfg.values()):
+        raise RuntimeError("Pin the three rollout flags in production/runtime.json.")
+    return cfg
+
+
+def write_override(path, image, runtime):
+    if not image_allowed(image):
+        raise RuntimeError("Unexpected image namespace.")
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        json.dump({"services": {"studio": {"image": image, "environment": runtime}}}, file)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(file.name, path)
+
+
+def compose(override, *args):
+    return (DOCKER, "compose", "--project-name", "cutline-studio",
+            "--env-file", str(protected(BASE / ".env")),
+            "-f", str(protected(CONFIG / "compose.yaml")), "-f", str(override),
+            "-f", str(protected(CONFIG / "private-edge.yaml")), *args)
+
+
+def assert_idle(mount):
+    if not (mount / "studio.sqlite3").is_file():
+        raise RuntimeError("Production database not found; refusing replacement.")
+    for file in mount.rglob("studio.sqlite3"):
+        with sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=4) as db:
+            if db.execute("SELECT EXISTS(SELECT 1 FROM runs WHERE state IN ('queued','running'))").fetchone()[0]:
+                raise RuntimeError("A Short is queued or running; retry after it settles.")
+
+
+class StopRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def probe(route):
+    try:
+        with build_opener(StopRedirect).open(ORIGIN + route, timeout=4) as response:
+            return response.status
+    except HTTPError as error:
+        return error.code
+
+
+def verify(runtime):
+    for _ in range(36):
+        try:
+            if probe("/healthz") == 200:
+                break
+        except URLError:
+            pass
+        time.sleep(1)
+    else:
+        raise RuntimeError("Worker/web health check failed.")
+    if probe("/sign-in") != 200 or probe("/api/runs") != 401:
+        raise RuntimeError("Sign-in or anonymous data boundary failed.")
+    if runtime["CUTLINE_PUBLIC_SIGNUP"] == "1" and probe("/sign-up") != 200:
+        raise RuntimeError("Enabled public sign-up is unavailable.")
+
+
+def switch(image, previous, runtime):
+    with tempfile.TemporaryDirectory(prefix="cutline-rollout-", dir=CONFIG) as temp:
+        incoming, rollback = Path(temp) / "incoming.json", Path(temp) / "rollback.json"
+        write_override(incoming, image, runtime)
+        write_override(rollback, previous, runtime)
+        invoke(*compose(incoming, "config", "--quiet"))
+        try:
+            invoke(*compose(incoming, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
+            verify(runtime)
+            write_override(CONFIG / "current.image.json", image, runtime)
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            invoke(*compose(rollback, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
+            verify(runtime)
+            print("Readiness failed; restored the previous Cutline image.", file=sys.stderr)
+            raise
+
+
+def deploy(sha, digest, username, token):
+    if os.geteuid() != 0:
+        raise RuntimeError("Run only as the installed root-owned deployment helper.")
+    protected(BASE)
+    protected(CONFIG)
+    runtime = runtime_config()
+    image = REGISTRY + "@" + digest
+    with (CONFIG / "release.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        previous = output(DOCKER, "inspect", "--format", "{{.Config.Image}}", CONTAINER)
+        if not image_allowed(previous):
+            raise RuntimeError("Current image is outside Cutline’s release namespace.")
+        if image == previous:
+            verify(runtime)
+            print("Cutline is already at the requested immutable image.")
+            return
+        with tempfile.TemporaryDirectory(prefix="cutline-ghcr-") as auth:
+            invoke(DOCKER, "--config", auth, "login", "ghcr.io", "--username", username,
+                   "--password-stdin", input=token + "\n", text=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            invoke(DOCKER, "--config", auth, "pull", "--platform", "linux/arm64", image, timeout=240)
+        revision = output(DOCKER, "image", "inspect", "--format",
+                          '{{index .Config.Labels "org.opencontainers.image.revision"}}', image)
+        if revision != sha:
+            raise RuntimeError("The image revision does not match the verified commit.")
+        mount = Path(output(DOCKER, "volume", "inspect", "--format", "{{.Mountpoint}}", VOLUME))
+        assert_idle(mount)
+        switch(image, previous, runtime)
+        print("Cutline deployed: " + sha)
+
+
+def main():
+    if len(sys.argv) != 4:
+        raise RuntimeError("Expected commit SHA, registry digest and registry user.")
+    _, sha, digest, user = sys.argv
+    if not SHA.fullmatch(sha) or not DIGEST.fullmatch(digest) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,79}", user):
+        raise RuntimeError("Invalid commit, digest or registry username.")
+    token = sys.stdin.readline(2049).rstrip("\n")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{32,2048}", token):
+        raise RuntimeError("Missing short-lived registry token.")
+    os.umask(0o077)
+    deploy(sha, digest, user, token)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+        print("Cutline deploy failed: " + str(error), file=sys.stderr)
+        sys.exit(1)
