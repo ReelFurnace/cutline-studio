@@ -27,6 +27,17 @@ class Store:
         with self.tx(write=False) as cx:
             cx.execute("PRAGMA journal_mode=WAL")
             cx.executescript((ROOT / "schema.sql").read_text())
+        with self.tx() as cx:
+            columns={row["name"] for row in cx.execute("PRAGMA table_info(workspace_settings)")}
+            for col in ("audience","language","tone","guardrails"):
+                if col not in columns:
+                    cx.execute(f"ALTER TABLE workspace_settings ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            run_columns={row["name"] for row in cx.execute("PRAGMA table_info(runs)")}
+            for col in ("provider_key_version","provider_models","creative_context"):
+                if col not in run_columns:
+                    cx.execute(f"ALTER TABLE runs ADD COLUMN {col} TEXT")
+            from .provider_settings import install
+            install(cx)
 
     @contextmanager
     def tx(self, write=True):
@@ -47,8 +58,10 @@ class Store:
 
     def workspace(self):
         with self.tx(False) as cx:
-            row = cx.execute("SELECT name,brief,voice,cap FROM workspace_settings WHERE singleton=1").fetchone()
-        return dict(row) if row else {"name":"ReelFurnace", "brief":"", "voice":"Kore", "cap":550}
+            row = cx.execute("SELECT name,brief,voice,cap,audience,language,tone,guardrails "
+                             "FROM workspace_settings WHERE singleton=1").fetchone()
+        return dict(row) if row else {"name":"ReelFurnace","brief":"","voice":"Kore","cap":550,
+                                      "audience":"","language":"","tone":"","guardrails":""}
 
     def save_workspace(self, data):
         name, brief, voice, cap = (data.get(k) for k in ("name","brief","voice","cap"))
@@ -60,12 +73,20 @@ class Store:
             raise ValueError("Choose a supported default narrator.")
         if type(cap) is not int or not MIN_CAP<=cap<=10000:
             raise ValueError("Set a default budget between $4 and $100.")
+        fields=[]
+        for k,max_length in (("audience",180),("language",40),("tone",120),("guardrails",350)):
+            v=data.get(k,"")
+            if not isinstance(v,str) or len(v.strip())>max_length:
+                raise ValueError(f"Enter up to {max_length} characters for {k}.")
+            fields.append(v.strip())
         with self.tx() as cx:
-            cx.execute("INSERT INTO workspace_settings(singleton,name,brief,voice,cap) VALUES (1,?,?,?,?) "
+            cx.execute("INSERT INTO workspace_settings VALUES (1,?,?,?,?,?,?,?,?) "
                        "ON CONFLICT(singleton) DO UPDATE SET name=excluded.name,brief=excluded.brief,"
-                       "voice=excluded.voice,cap=excluded.cap",(name.strip(),brief.strip(),voice,cap))
+                       "voice=excluded.voice,cap=excluded.cap,audience=excluded.audience,"
+                       "language=excluded.language,tone=excluded.tone,guardrails=excluded.guardrails",
+                       (name.strip(),brief.strip(),voice,cap,*fields))
 
-    def create(self, topic, voice, mode, cap, request_id=None):
+    def create(self, topic, voice, mode, cap, request_id=None, *, pin_provider=False):
         if not isinstance(topic, str) or not 4 <= len(topic.strip()) <= 750:
             raise ValueError("Enter a brief between 4 and 750 characters.")
         if voice not in VOICES or mode not in ("fixture", "live"):
@@ -84,8 +105,14 @@ class Store:
                     if tuple(previous)[1:] != values:
                         raise Conflict("That submission identifier was used for different settings.")
                     return previous["id"]
-            cx.execute("INSERT INTO runs(id,state,topic,voice,mode,cap) VALUES (?,'queued',?,?,?,?)",
-                       (rid, *values))
+            key_version, models = None, None
+            if mode=="live" and pin_provider:
+                from .provider_settings import pin_for_run
+                key_version, models = pin_for_run(cx)
+            style=cx.execute("SELECT audience,language,tone,guardrails FROM workspace_settings WHERE singleton=1").fetchone()
+            creative_context=json.dumps({k:v for k,v in dict(style).items() if v and k!="language"}) if style else None
+            cx.execute("INSERT INTO runs(id,state,topic,voice,mode,cap,provider_key_version,provider_models,creative_context) "
+                       "VALUES (?,'queued',?,?,?,?,?,?,?)",(rid,*values,key_version,models,creative_context))
             if request_id is not None:
                 cx.execute("INSERT INTO submissions VALUES (?,?)", (request_id,rid))
             self.event(cx, rid, "queue", "Short queued")
@@ -100,7 +127,8 @@ class Store:
             if not row:
                 return None
             data = dict(row)
-            data.pop("manifest")
+            for private in ("manifest","provider_key_version","provider_models","creative_context"):
+                data.pop(private,None)
             data["steps"] = [dict(x) for x in cx.execute(
                 "SELECT name,state,ceiling,reason FROM steps WHERE run_id=? ORDER BY ordinal", (rid,))]
             data["retired_provider"] = self.retired_video(cx,rid)

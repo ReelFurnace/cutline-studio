@@ -1,0 +1,162 @@
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from cryptography.fernet import Fernet
+
+from cutline.provider_settings import (
+    DEFAULT_MODELS,
+    ProviderSettingsError,
+    install,
+    load_for_run,
+    pin_for_run,
+    public_settings,
+    save_settings,
+)
+from cutline import media
+from cutline.db import Store
+from cutline.engine import Engine
+from cutline.providers import DefiniteRejection, Live, ProviderError, VIDEO_PROVIDER
+
+
+class ProviderSettingsTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        self.path = Path(self.root.name) / "test.sqlite3"
+        self.cx = sqlite3.connect(self.path)
+        self.addCleanup(self.cx.close)
+        self.cx.row_factory = sqlite3.Row
+        self.cx.execute("PRAGMA foreign_keys=ON")
+        install(self.cx)
+        self.env = {
+            "CUTLINE_STORAGE_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+            "CUTLINE_GEMINI_KEY": "fake-Legacy-test-Key-Only-1234",
+            "CUTLINE_ENABLE_LIVE": "1",
+        }
+        self.enterContext(patch.dict(os.environ, self.env, clear=True))
+        self.key = "fake-New-test-Key-Only-1234567"
+        self.other = "fake-Another-test-Key-Only-1234"
+
+    def pins(self):
+        version, models = pin_for_run(self.cx)
+        return {"provider_key_version": version, "provider_models": models}
+
+    def test_write_only_rotation_and_removal_keep_old_run_pins(self):
+        self.assertEqual(public_settings(self.cx)["source"], "legacy")
+        response = save_settings(self.cx, {"enabled": True, "key": self.key})
+        self.assertTrue(response["configured"])
+        self.assertTrue(response["ready"])
+        self.assertEqual(response["models"], DEFAULT_MODELS)
+        self.cx.commit()
+        self.assertNotIn(self.key.encode(), self.path.read_bytes())
+        self.assertNotIn(self.key, json.dumps(response))
+        old = self.pins()
+        save_settings(self.cx, {"enabled": True, "key": self.other})
+        new = self.pins()
+        self.assertNotEqual(old["provider_key_version"], new["provider_key_version"])
+        self.assertEqual(load_for_run(self.cx, old), (self.key, DEFAULT_MODELS))
+        self.assertEqual(load_for_run(self.cx, new), (self.other, DEFAULT_MODELS))
+        state = save_settings(self.cx, {"enabled": False, "remove": True})
+        self.assertFalse(state["configured"])
+        self.assertFalse(state["ready"])
+        self.assertEqual(state["source"], "workspace")
+        with self.assertRaisesRegex(ProviderSettingsError, "Enable Gemini"):
+            self.pins()
+        self.assertEqual(load_for_run(self.cx, old)[0], self.key)
+        self.assertEqual(load_for_run(self.cx, new)[0], self.other)
+
+    def test_legacy_pin_excludes_rotated_env_and_cannot_fall_back_after_migration(self):
+        legacy = self.pins()
+        self.assertEqual(load_for_run(self.cx, legacy)[0], self.env["CUTLINE_GEMINI_KEY"])
+        with patch.dict(os.environ, {"CUTLINE_GEMINI_KEY": self.other}):
+            with self.assertRaisesRegex(ProviderSettingsError, "original key"):
+                load_for_run(self.cx, legacy)
+        save_settings(self.cx, {"enabled": False})
+        for unpinned in (legacy, {}):
+            with self.assertRaisesRegex(ProviderSettingsError, "no saved Gemini key"):
+                load_for_run(self.cx, unpinned)
+
+    def test_rejects_unpriced_models_and_unusable_storage_without_writing_state(self):
+        with self.assertRaisesRegex(ProviderSettingsError, "supported Gemini models"):
+            save_settings(self.cx, {"enabled": True, "key": self.key,
+                                    "models": {**DEFAULT_MODELS, "video": "unpriced"}})
+        self.assertIsNone(self.cx.execute("SELECT id FROM cutline_provider_versions").fetchone())
+        with patch.dict(os.environ, {"CUTLINE_STORAGE_ENCRYPTION_KEY": "invalid"}):
+            self.assertFalse(public_settings(self.cx)["encryption_available"])
+            with self.assertRaisesRegex(ProviderSettingsError, "storage isn't configured"):
+                save_settings(self.cx, {"enabled": True, "key": self.key})
+        save_settings(self.cx, {"enabled": True, "key": self.key})
+        run = self.pins()
+        with patch.dict(os.environ, {"CUTLINE_STORAGE_ENCRYPTION_KEY": Fernet.generate_key().decode()}):
+            self.assertFalse(public_settings(self.cx)["ready"])
+            with self.assertRaisesRegex(ProviderSettingsError, "Restore its original storage key"):
+                load_for_run(self.cx, run)
+        self.assertFalse(Live(key=None).enabled)
+
+    def test_real_worker_uses_pinned_creative_preferences_and_original_key(self):
+        store = Store(Path(self.root.name) / "worker")
+        workspace = {**store.workspace(), "audience": "Curious students", "tone": "Upbeat",
+                     "language": "Spanish", "guardrails": "Avoid made-up dates"}
+        store.save_workspace(workspace)
+        with store.tx() as cx:
+            save_settings(cx, {"enabled": True, "key": self.key})
+        rid = store.create("Stars and the passage of time", "Aoede", "live", 550, pin_provider=True)
+        store.save_workspace({**workspace, "tone": "Different tone"})
+        with store.tx() as cx:
+            save_settings(cx, {"enabled": True, "key": self.other})
+        directory = store.root / rid
+        directory.mkdir()
+        (directory / "preflight.mp4").touch()
+        script = {"beats": [{"narration": voice, "visual": shot} for voice, shot in media.FIXTURE]}
+        response = {"candidates": [{"content": {"parts": [{"text": json.dumps(script)}]}}]}
+        with patch("cutline.engine.shutil.which", return_value="/fixture"), patch(
+            "cutline.providers.json_body",
+            side_effect=[response, DefiniteRejection("Offline test stopped at narration.")],
+        ) as call:
+            self.assertTrue(Engine(store).tick())
+        self.assertEqual(call.call_count, 2)
+        endpoint, request, headers = call.call_args_list[0].args
+        self.assertIn(DEFAULT_MODELS["text"], endpoint)
+        self.assertEqual(headers, {"x-goog-api-key": self.key})
+        prompt = json.loads(request["contents"][0]["parts"][0]["text"])
+        self.assertEqual(prompt["creative_preferences"], {
+            "audience": "Curious students", "tone": "Upbeat", "guardrails": "Avoid made-up dates"
+        })
+        self.assertIn("in English", request["systemInstruction"]["parts"][0]["text"])
+        _, narration, headers = call.call_args_list[1].args
+        self.assertEqual(narration["model"], DEFAULT_MODELS["narration"])
+        self.assertEqual(headers, {"x-goog-api-key": self.key})
+
+    def test_real_worker_polls_accepted_receipt_with_original_key_after_removal(self):
+        store = Store(Path(self.root.name) / "worker")
+        with store.tx() as cx:
+            save_settings(cx, {"enabled": True, "key": self.key})
+        rid = store.create("Stars and the passage of time", "Aoede", "live", 550, pin_provider=True)
+        directory = store.root / rid
+        directory.mkdir()
+        (directory / "preflight.mp4").touch()
+        (directory / "script.json").write_text(json.dumps(media.FIXTURE))
+        for ordinal in range(1, 5):
+            (directory / f"voice-{ordinal}.wav").touch()
+        with store.tx() as cx:
+            manifest = [{"beat": 1, "model": DEFAULT_MODELS["video"], "seconds": 8, "ceiling": 64}]
+            cx.execute("UPDATE runs SET state='running',manifest=? WHERE id=?", (json.dumps(manifest),rid))
+        store.step(rid, "shot 1", 11, VIDEO_PROVIDER, 64)
+        store.dispatch(rid, "shot 1")
+        store.transition(rid, "shot 1", "accepted", receipt="fixture-id-123")
+        with store.tx() as cx:
+            cx.execute("UPDATE runs SET state='queued' WHERE id=?", (rid,))
+            save_settings(cx, {"enabled": False, "remove": True})
+        with patch("cutline.engine.shutil.which", return_value="/fixture"), patch(
+            "cutline.providers.json_body", side_effect=ProviderError("Offline test stopped at poll.")
+        ) as call:
+            self.assertTrue(Engine(store).tick())
+        call.assert_called_once()
+        self.assertTrue(call.call_args.args[0].endswith("/fixture-id-123"))
+        self.assertEqual(call.call_args.kwargs["headers"], {"x-goog-api-key": self.key})
+        self.assertEqual(store.view(rid)["exposure"], 64)

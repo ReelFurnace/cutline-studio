@@ -19,7 +19,13 @@
   let loading = false;
   let saving = false;
   let signingOut = false;
+  let signingOutOthers = false;
   let disconnecting = false;
+  let checking = false;
+  let workspaceId = null;
+  let workspaceList = [];
+  let changingWorkspace = false;
+  let providerBusy = false;
   let importing = false;
 
   function show(id, text) {
@@ -32,6 +38,7 @@
       method:"POST",headers:{"Content-Type":"application/json","X-Cutline-Intent":"studio"},
       body:JSON.stringify(payload),
     };
+    if (payload!==undefined && workspaceId) options.headers["X-Cutline-Workspace"]=workspaceId;
     const response=await fetch(path,options);
     let data;
     try { data=await response.json(); }
@@ -44,8 +51,38 @@
     savedWorkspace={...workspace};
     $("workspace-name").value=workspace.name;
     $("workspace-brief").value=workspace.brief;
+    for(const name of ["audience","language","tone","guardrails"]) $("workspace-"+name).value=workspace[name]||"";
     $("workspace-voice").value=workspace.voice;
     $("workspace-cap").value=(workspace.cap/100).toFixed(2);
+  }
+
+  function readWorkspace() {
+    const values={};
+    for(const name of ["name","brief","voice","audience","language","tone","guardrails"]) {
+      values[name]=$("workspace-"+name).value.trim();
+    }
+    values.cap=Math.round(Number($("workspace-cap").value)*100);
+    return values;
+  }
+
+  function workspaceDirty() {
+    if (!savedWorkspace) return false;
+    const values=readWorkspace();
+    return Object.keys(values).some(k=>values[k]!== (savedWorkspace[k]??""));
+  }
+
+  function renderPicker(data) {
+    if (typeof data?.active!=="string" || !Array.isArray(data.workspaces)) throw Error("The active workspace could not be loaded.");
+    workspaceId=data.active;
+    workspaceList=data.workspaces;
+    const picker=$("workspace-picker");
+    picker.replaceChildren(...workspaceList.map(({id,name})=>{
+      const option=document.createElement("option");option.value=id;option.textContent=name;return option;
+    }));
+    picker.value=workspaceId;
+    $("workspace-picker-controls").disabled=false;
+    $("workspace-switch").disabled=true;
+    show("workspace-picker-status",workspaceList.length===1 ? "1 workspace" : workspaceList.length+" workspaces");
   }
 
   function renderWorkspace(settings) {
@@ -60,6 +97,27 @@
     applyWorkspace(workspace);
   }
 
+  function formatDate(value) {
+    const date=typeof value==="string"?new Date(value):Number.isInteger(value)?new Date(value*1000):null;
+    return date&&!Number.isNaN(date.getTime())?date.toLocaleString():null;
+  }
+
+  function renderSessions(data) {
+    const sessions=Array.isArray(data?.sessions)?data.sessions:[];
+    $("google-sessions").hidden=!sessions.length;
+    $("google-sign-out-others").hidden=!sessions.some(session=>!session.current);
+    $("google-sessions-summary").textContent=sessions.length===1?"1 Google session":sessions.length+" Google sessions";
+    $("google-sessions-list").replaceChildren(...sessions.map(session=>{
+      const item=document.createElement("li");
+      item.className="small";
+      const created=formatDate(session.created_at);
+      const expires=formatDate(session.expires_at);
+      item.textContent=(session.current?"Current session":"Other session")
+        +(created?" · Started "+created:"")+(expires?" · Expires "+expires:"");
+      return item;
+    }));
+  }
+
   function renderConnections(settings) {
     const account=settings.account || {};
     const youtube=settings.youtube || {};
@@ -69,6 +127,7 @@
       : "Google sign-in is not configured on this studio.");
     $("google-sign-in").hidden=!account.google_configured||signedIn;
     $("google-sign-out").hidden=!signedIn;
+    renderSessions(signedIn?account.sessions:null);
 
     const channels=(Array.isArray(youtube.channels) ? youtube.channels : youtube.channel ? [youtube.channel] : [])
       .filter(channel=>channel && typeof channel.id==="string" && typeof channel.title==="string");
@@ -91,37 +150,86 @@
       return item;
     }));
     list.hidden=!channels.length;
-    const signInHint=signedIn ? "" : " Sign in with Google to manage saved channels.";
-    show("youtube-status",channels.length
-      ? (channels.length===1 ? "1 channel profile saved." : channels.length+" channel profiles saved.")+signInHint
-      : youtube.configured
-        ? "No channel profiles saved."+(signedIn ? "" : " Sign in with Google before importing channel profiles.")
-        : "YouTube channel import is not configured on this studio.");
-    $("youtube-connect").hidden=!youtube.configured||!signedIn;
-    $("youtube-connect").textContent=channels.length ? "Check YouTube channels again" : "Import YouTube channels";
-    $("youtube-disconnect").hidden=!channels.length||!signedIn;
+    const signInHint=signedIn ? "" : " Sign in with Google to manage this connection.";
+    const statuses={
+      not_connected:"No read-only connection.",
+      snapshot_only:"Channel profiles saved. Connect again to enable health checks.",
+      connected:"Read-only connection available.",
+      needs_reconnect:"Reconnect YouTube to restore the connection.",
+      disconnect_pending:"Google did not confirm revocation yet. Select Disconnect YouTube to retry.",
+    };
+    const state=youtube.status || (channels.length?"snapshot_only":"not_connected");
+    const checked=formatDate(youtube.checked_at);
+    let status=(statuses[state]||statuses.not_connected)+signInHint;
+    if (!youtube.configured && state==="not_connected") status="YouTube channel access is not configured on this studio.";
+    if (checked) status+=" Last checked: "+checked+".";
+    show("youtube-status",status);
+    $("youtube-connect").hidden=!youtube.configured||!signedIn||state==="disconnect_pending";
+    $("youtube-connect").textContent=state==="not_connected"?"Connect YouTube":"Reconnect YouTube";
+    $("youtube-check").hidden=!signedIn||state!=="connected";
+    $("youtube-disconnect").hidden=!signedIn||(state==="not_connected"&&!channels.length);
   }
 
   function renderProvider(settings) {
     show("key-status",settings.key_configured ? "Configured" : "Not configured");
-    show("live-status",settings.live ? "Enabled · explicit approval per run" : "Paused · offline demos available");
+    show("live-status",settings.live ? "Enabled · explicit approval per run" : "Disabled for this workspace · offline demos available");
     const limits=Number.isInteger(settings.daily_cap)&&Number.isInteger(settings.monthly_cap)
       ? dollars(settings.daily_cap)+" per UTC day · "+dollars(settings.monthly_cap)+" per UTC month (estimated exposure)"
       : "Not available";
     show("workspace-limits",limits);
   }
 
+  function renderModels(data) {
+    const {key,models,options}=data||{};
+    const sources={stored:"Configured · studio-managed",environment:"Configured · server environment",missing:"Not configured"};
+    if (key) {
+      show("key-status",sources[key.source] || (key.configured?"Configured":"Not configured"));
+      $("provider-key-controls").disabled=!key.editable;
+      $("provider-key-note").textContent=key.editable
+        ? "Write-only. The saved key is never sent back to this page."
+        : "The server does not allow this key to be edited here.";
+      $("provider-key-remove").hidden=!key.editable||key.source!=="stored";
+    }
+    let complete=true;
+    for(const role of ["text","tts","video"]) {
+      const select=$("provider-"+role);
+      const choices=Array.isArray(options?.[role])?options[role]:[];
+      select.replaceChildren(...choices
+        .filter(choice=>typeof choice==="string" || typeof choice?.id==="string")
+        .map(choice=>{
+          const option=document.createElement("option");
+          option.value=typeof choice==="string"?choice:choice.id;
+          option.textContent=typeof choice==="string"?choice:choice.label||choice.id;
+          return option;
+        }));
+      if(typeof models?.[role]==="string")select.value=models[role];
+      if (!select.value) complete=false;
+    }
+    $("provider-model-controls").disabled=!complete;
+  }
+
   async function load() {
     if (loading||saving) return;
     loading=true;
-    $("settings-reload").disabled=true;
+    for(const id of ["settings-reload","workspace-picker-controls","workspace-inputs","provider-key-controls","provider-model-controls"]) $(id).disabled=true;
     show("error");
     try {
-      const settings=await request("/api/settings");
+      const [settings,workspaces]=await Promise.all([request("/api/settings"),request("/api/workspaces")]);
+      if (settings.workspace_id!==workspaces.active) throw Error("The workspace changed in another tab. Reload settings to continue.");
       renderWorkspace(settings);
+      renderPicker(workspaces);
       renderConnections(settings);
       renderProvider(settings);
       $("settings-reload").hidden=true;
+      try {
+        const data=await request("/api/providers");
+        if(data.workspace_id && data.workspace_id!==workspaceId) throw Error();
+        renderModels(data);
+        show("provider-model-status");
+      } catch (_) {
+        show("provider-model-status","Provider configuration could not be loaded. Reload settings to try again.");
+        $("settings-reload").hidden=false;
+      }
       $("workspace-inputs").disabled=false;
     } catch (err) {
       show("error",err.message);
@@ -159,8 +267,7 @@
     if (!savedWorkspace||saving||loading) return;
     const capInput=$("workspace-cap");
     const cap=Math.round(Number(capInput.value)*100);
-    const payload={name:$("workspace-name").value.trim(),brief:$("workspace-brief").value.trim(),
-      voice:$("workspace-voice").value,cap};
+    const payload=readWorkspace();
     if (!payload.name||!payload.voice||!capInput.checkValidity()||!Number.isInteger(cap)||cap<400||cap>10000) {
       show("error","Enter a workspace name, choose a voice, and set a cap from $4 to $100.");
       return;
@@ -172,6 +279,8 @@
     try {
       const saved=await request("/api/settings",payload);
       applyWorkspace(validWorkspace(saved?.workspace) ? saved.workspace : payload);
+      const current=[...$("workspace-picker").options].find(option=>option.value===workspaceId);
+      if(current) current.textContent=savedWorkspace.name;
       show("workspace-status","Workspace settings saved.");
     } catch (err) {
       show("workspace-status");
@@ -180,6 +289,110 @@
       saving=false;
       $("workspace-inputs").disabled=false;
     }
+  });
+
+  const switcher=$("workspace-picker");
+  const workspaceDialog=$("workspace-dialog");
+  let workspaceAction=null;
+  switcher.addEventListener("change",()=>{$("workspace-switch").disabled=switcher.value===workspaceId;});
+  function openWorkspaceDialog(action,id=null) {
+    if (changingWorkspace||saving||loading) return;
+    workspaceAction={action,id};
+    const creating=action==="create";
+    $("workspace-new-field").hidden=!creating;
+    $("workspace-new-name").value="";
+    $("workspace-new-name").required=creating;
+    $("workspace-dialog-title").textContent=creating?"New workspace":"Switch workspace?";
+    $("workspace-dialog-note").textContent=workspaceDirty()
+      ? "Your unsaved edits in the current workspace will be discarded."
+      : creating ? "New workspaces use the offline demo until paid generation is enabled for them."
+      : "This changes the active workspace in the studio.";
+    $("workspace-dialog-confirm").textContent=creating?"Create workspace":"Switch workspace";
+    show("workspace-dialog-error");
+    workspaceDialog.showModal();
+  }
+  $("workspace-create").addEventListener("click",()=>openWorkspaceDialog("create"));
+  $("workspace-switch").addEventListener("click",()=>{
+    if (switcher.value && switcher.value!==workspaceId) openWorkspaceDialog("switch",switcher.value);
+  });
+  $("workspace-dialog-cancel").addEventListener("click",()=>workspaceDialog.close());
+  workspaceDialog.addEventListener("cancel",event=>{if(changingWorkspace)event.preventDefault();});
+  $("workspace-dialog-form").addEventListener("submit",async event=>{
+    event.preventDefault();
+    if(changingWorkspace||!workspaceAction)return;
+    changingWorkspace=true;
+    $("workspace-dialog-controls").disabled=true;
+    show("workspace-dialog-error");
+    try {
+      const {action,id}=workspaceAction;
+      if(action==="create") {
+        const name=$("workspace-new-name").value.trim();
+        if(!name)throw Error("Enter a workspace display name.");
+        const created=await request("/api/workspaces",{name});
+        const createdId=created.id??created.workspace?.id;
+        if(created.active!==createdId&&typeof createdId==="string"){
+          await request("/api/workspaces/switch",{id:createdId});
+        }
+      } else await request("/api/workspaces/switch",{id});
+      location.assign("/settings");
+    } catch(err){show("workspace-dialog-error",err.message);}
+    finally{changingWorkspace=false;$("workspace-dialog-controls").disabled=false;}
+  });
+
+  async function updateProvider(kind,payload,statusId) {
+    if(providerBusy)return;
+    providerBusy=true;
+    const fieldset=$(kind==="key"?"provider-key-controls":"provider-model-controls");
+    fieldset.disabled=true;
+    show(statusId,kind==="key"?"Updating Gemini key…":"Saving models…");
+    let rendered=false;
+    try {
+      await request(kind==="key"?"/api/providers/key":"/api/providers",payload);
+      show(statusId,kind==="key"? (payload.remove?"Stored key removed.":"Gemini key saved."):"Model settings saved.");
+      try {
+        const [settings,provider]=await Promise.all([request("/api/settings"),request("/api/providers")]);
+        if(settings.workspace_id!==workspaceId||(provider.workspace_id && provider.workspace_id!==workspaceId)) {
+          $("provider-key-controls").disabled=true;
+          $("provider-model-controls").disabled=true;
+          $("workspace-inputs").disabled=true;
+          $("workspace-picker-controls").disabled=true;
+          rendered=true;
+          throw Error();
+        }
+        renderProvider(settings);
+        renderModels(provider);
+        rendered=true;
+      } catch (_) {
+        show(statusId,"Saved. Reload Settings to refresh the displayed status.");
+        $("settings-reload").hidden=false;
+      }
+    } catch (err) {
+      // Never reflect raw errors from a key submission back into the browser.
+      show(statusId,kind==="key"?"Could not update the key. Check the value and studio settings, then try again.":err.message);
+    } finally {
+      providerBusy=false;
+      if(!rendered)fieldset.disabled=false;
+    }
+  }
+  $("provider-key-form").addEventListener("submit",event=>{
+    event.preventDefault();
+    if(providerBusy)return;
+    const input=$("provider-key");
+    const key=input.value.trim();
+    input.value="";
+    if(!key){show("provider-key-status","Enter a Gemini API key.");return;}
+    void updateProvider("key",{key},"provider-key-status");
+  });
+  const keyDialog=$("provider-key-dialog");
+  $("provider-key-remove").addEventListener("click",()=>keyDialog.showModal());
+  $("provider-key-cancel").addEventListener("click",()=>keyDialog.close());
+  $("provider-key-confirm").addEventListener("click",()=>{
+    $("provider-key").value="";
+    keyDialog.close();void updateProvider("key",{remove:true},"provider-key-status");
+  });
+  $("provider-model-form").addEventListener("submit",event=>{
+    event.preventDefault();
+    void updateProvider("models",Object.fromEntries(["text","tts","video"].map(role=>[role,$("provider-"+role).value])),"provider-model-status");
   });
 
   $("google-sign-out").addEventListener("click",async()=>{
@@ -192,6 +405,27 @@
       location.assign("/sign-in");
     } catch (err) { show("error",err.message); }
     finally { signingOut=false;$("google-sign-out").disabled=false; }
+  });
+
+  const sessionDialog=$("session-dialog");
+  $("google-sign-out-others").addEventListener("click",()=>{
+    show("session-dialog-error");sessionDialog.showModal();
+  });
+  $("session-dialog-cancel").addEventListener("click",()=>sessionDialog.close());
+  sessionDialog.addEventListener("cancel",event=>{if(signingOutOthers)event.preventDefault();});
+  $("session-dialog-confirm").addEventListener("click",async()=>{
+    if(signingOutOthers)return;
+    signingOutOthers=true;$("session-dialog-confirm").disabled=true;$("session-dialog-cancel").disabled=true;
+    show("session-dialog-error");
+    try {
+      const result=await request("/api/auth/sign-out-others",{});
+      sessionDialog.close();
+      show("settings-notice",result.revoked===0?"No other Google sessions were active."
+        : result.revoked===1?"Signed out one other Google session."
+        :"Signed out other Google sessions.");
+      try { renderConnections(await request("/api/settings")); } catch (_) { $("settings-reload").hidden=false; }
+    } catch(err) { show("session-dialog-error",err.message); }
+    finally { signingOutOthers=false;$("session-dialog-confirm").disabled=false;$("session-dialog-cancel").disabled=false; }
   });
 
   $("youtube-connect").addEventListener("click",async()=>{
@@ -214,6 +448,25 @@
     finally { importing=false;button.disabled=false;button.textContent=label; }
   });
 
+  $("youtube-check").addEventListener("click",async()=>{
+    if(checking)return;
+    checking=true;
+    $("youtube-check").disabled=true;
+    show("error");
+    show("settings-notice","Checking YouTube channel access…");
+    try {
+      await request("/api/youtube/check",{});
+      const settings=await request("/api/settings");
+      renderConnections(settings);
+      show("settings-notice",settings.youtube?.status==="connected"
+        ?"YouTube connection checked.":"Connection status updated. See YouTube settings below.");
+    } catch(err){
+      show("settings-notice");show("error",err.message);
+      try { renderConnections(await request("/api/settings")); } catch (_) {}
+    }
+    finally{checking=false;$("youtube-check").disabled=false;}
+  });
+
   const dialog=$("disconnect-dialog");
   $("youtube-disconnect").addEventListener("click",()=>{
     show("disconnect-error");
@@ -231,6 +484,7 @@
       await request("/api/youtube/disconnect",{});
     } catch (err) {
       show("disconnect-error",err.message);
+      try { renderConnections(await request("/api/settings")); } catch (_) {}
       return;
     } finally {
       disconnecting=false;
@@ -238,14 +492,17 @@
       $("disconnect-cancel").disabled=false;
     }
     dialog.close();
-    $("youtube-channels").replaceChildren();
-    $("youtube-channels").hidden=true;
-    $("youtube-disconnect").hidden=true;
-    $("youtube-connect").textContent="Import YouTube channels";
-    show("youtube-status","No channel profiles saved.");
-    show("settings-notice","Saved channel profiles removed. Your Google permissions and existing Shorts were not changed.");
+    try {
+      const settings=await request("/api/settings");
+      renderConnections(settings);
+      show("settings-notice",settings.youtube?.status==="disconnect_pending"
+        ?"Revocation could not be confirmed by Google. Retry Disconnect YouTube."
+        :"YouTube disconnected. Your existing Shorts were not changed.");
+    } catch (_) {
+      show("settings-notice","Reload Settings to see the latest YouTube connection state.");
+      $("settings-reload").hidden=false;
+    }
     if (!$("youtube-connect").hidden) $("youtube-connect").focus();
-    else $("youtube-status").scrollIntoView({block:"nearest"});
   });
   void load();
 })();

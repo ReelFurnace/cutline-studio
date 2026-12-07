@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from cutline.db import Store
 from cutline.google_accounts import (
     CHANNELS_URL, CHANNEL_TTL, LOGIN, MAX_PENDING, OAUTH_TTL, SESSION_TTL,
-    TOKEN_URL, YOUTUBE, YOUTUBE_SCOPE, GoogleAccounts, OAuthError,
+    REVOKE_URL, TOKEN_URL, YOUTUBE, YOUTUBE_SCOPE, GoogleAccounts, OAuthError,
 )
 
 ORIGIN = "https://studio.invalid"
@@ -24,6 +24,7 @@ ENV = {
     "CUTLINE_GOOGLE_OWNER_EMAIL":"owner@example.test",
     "CUTLINE_YOUTUBE_CLIENT_ID":YOUTUBE_ID,
     "CUTLINE_YOUTUBE_CLIENT_SECRET":"fake-youtube-secret",
+    "CUTLINE_STORAGE_ENCRYPTION_KEY":base64.urlsafe_b64encode(b"f"*32).decode(),
 }
 
 
@@ -169,12 +170,13 @@ class GoogleAccountsTests(unittest.TestCase):
             {"items":[{"id":EXAMPLE_CHANNEL,"snippet":{"title":"Demo channel","customUrl":"@channel"}}]},
         ])
 
-    def test_readonly_import_requires_owner_and_stores_only_expiring_metadata(self):
+    def test_readonly_link_requires_owner_and_stores_encrypted_refresh_and_metadata(self):
         self.assert_status(401,self.accounts.begin,YOUTUBE,"")
         owner,_=self.sign_in()
         params,browser=self.begin(YOUTUBE,owner)
         self.assertEqual(params["scope"],[YOUTUBE_SCOPE])
-        self.assertEqual(params["access_type"],["online"])
+        self.assertEqual(params["access_type"],["offline"])
+        self.assertEqual(set(params["prompt"][0].split()),{"consent","select_account"})
         self.assertEqual(params["client_id"],[YOUTUBE_ID])
         self.assertNotIn("nonce",params)
         self.assert_status(400,self.complete,LOGIN,owner+"; "+browser,params)
@@ -196,8 +198,11 @@ class GoogleAccountsTests(unittest.TestCase):
         self.assertNotIn("fixture-unexpected-refresh",dump)
         self.assertNotIn("login-token-never-persisted",dump)
         self.assert_status(401,self.accounts.disconnect_youtube,"")
+        self.replies.append({})
         self.accounts.disconnect_youtube(owner)
+        self.assertEqual(self.calls[-1],(REVOKE_URL,{"post":{"token":"fixture-unexpected-refresh"}}))
         self.assertEqual(self.accounts.youtube_channels(),[])
+        self.assertEqual(self.accounts.youtube_connection()["status"],"not_connected")
 
     def test_foreign_scope_and_late_response_after_disconnect_never_saved(self):
         owner,_=self.sign_in()
@@ -207,14 +212,140 @@ class GoogleAccountsTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][0],TOKEN_URL)
         self.replies.clear()
         params,browser=self.begin(YOUTUBE,owner)
-        self.stub_youtube()
-        channel=self.replies.pop()
-        def disconnect_during_fetch():
-            self.accounts.disconnect_youtube(owner)
-            return channel
-        self.replies.append(disconnect_during_fetch)
-        self.assert_status(409,self.complete,YOUTUBE,owner+"; "+browser,params)
+        self.accounts.disconnect_youtube(owner)
+        self.assert_status(400,self.complete,YOUTUBE,owner+"; "+browser,params)
         self.assertEqual(self.accounts.youtube_channels(),[])
+        self.assertEqual(self.calls[-1][0],TOKEN_URL)
+
+    def link(self,owner):
+        params,browser=self.begin(YOUTUBE,owner)
+        self.stub_youtube()
+        self.complete(YOUTUBE,owner+"; "+browser,params)
+        return {"items":[{"id":EXAMPLE_CHANNEL,"snippet":{"title":"Updated"}}]}
+
+    def test_durable_connection_disabled_without_a_usable_storage_key(self):
+        for key in ("","not-a-key"):
+            a=self.fresh(CUTLINE_STORAGE_ENCRYPTION_KEY=key)
+            self.assertTrue(a.login_enabled)
+            self.assertFalse(a.youtube_enabled)
+            self.assert_status(503,a.begin,YOUTUBE,"")
+
+    def test_restart_refresh_rotation_and_no_plaintext(self):
+        owner,_=self.sign_in()
+        refreshed=self.link(owner)
+        self.accounts=self.fresh()
+        self.now+=29
+        self.replies.extend([{"token_type":"Bearer","access_token":"Rotated-Access",
+                              "refresh_token":"Rotated-Refresh"},refreshed])
+        self.assertEqual(self.accounts.check_youtube(owner),{"status":"connected","checked_at":self.now})
+        self.assertEqual(self.accounts.youtube_channels()[0]["title"],"Updated")
+        self.assertEqual(self.calls[-2][1]["post"]["refresh_token"],"fixture-unexpected-refresh")
+        with self.store.tx(False) as cx:
+            row=cx.execute("SELECT * FROM account_youtube_connection").fetchone()
+            dump="".join(cx.iterdump())
+        self.assertTrue(row["refresh_cipher"].startswith("gAAAA"))
+        self.assertNotIn("Rotated-Refresh",dump)
+        self.assertNotIn("Rotated-Access",dump)
+        self.replies.append({})
+        self.accounts.disconnect_youtube(owner)
+        self.assertEqual(self.calls[-1],(REVOKE_URL,{"post":{"token":"Rotated-Refresh"}}))
+
+    def test_failed_channel_fetch_preserves_accepted_grant_and_check_recovers(self):
+        owner,_=self.sign_in()
+        params,browser=self.begin(YOUTUBE,owner)
+        self.stub_youtube()
+        channels=self.replies.pop()
+        def unavailable():
+            raise OAuthError(502,"Temporary provider outage.")
+        self.replies.append(unavailable)
+        self.assert_status(502,self.complete,YOUTUBE,owner+"; "+browser,params)
+        self.assertEqual(self.accounts.youtube_connection(),{"status":"connected","checked_at":None})
+        self.assertEqual(self.accounts.youtube_channels(),[])
+        self.replies.extend([{"token_type":"Bearer","access_token":"Available"},channels])
+        self.accounts.check_youtube(owner)
+        self.assertEqual(self.accounts.youtube_channels()[0]["title"],"Demo channel")
+
+    def test_refresh_confirmed_invalid_grant_requires_reconnect(self):
+        owner,_=self.sign_in()
+        self.link(owner)
+        def provider_error():
+            raise OAuthError(502,"Temporary provider outage.")
+        self.replies.append(provider_error)
+        self.assert_status(502,self.accounts.check_youtube,owner)
+        self.assertEqual(self.accounts.youtube_connection()["status"],"connected")
+        self.assertEqual(len(self.accounts.youtube_channels()),1)
+        def invalid_grant():
+            raise OAuthError(502,"Google rejected a refresh.",invalid_grant=True)
+        self.replies.append(invalid_grant)
+        self.assert_status(409,self.accounts.check_youtube,owner)
+        self.assertEqual(self.accounts.youtube_connection()["status"],"needs_reconnect")
+        self.assertEqual(self.accounts.youtube_channels(),[])
+        self.link(owner)
+
+    def test_failed_revoke_hides_metadata_and_halts_refresh_and_reconnect_until_retry(self):
+        owner,_=self.sign_in()
+        self.link(owner)
+        def unknown():
+            raise OAuthError(502,"Temporary provider outage.")
+        self.replies.append(unknown)
+        self.assert_status(502,self.accounts.disconnect_youtube,owner)
+        self.assertEqual(self.accounts.youtube_connection()["status"],"disconnect_pending")
+        self.assertEqual(self.accounts.youtube_channels(),[])
+        self.assert_status(409,self.accounts.check_youtube,owner)
+        self.assert_status(409,self.accounts.begin,YOUTUBE,owner)
+        self.accounts=self.fresh()
+        self.replies.append({})
+        self.accounts.disconnect_youtube(owner)
+        self.assertEqual(self.calls[-1],(REVOKE_URL,{"post":{"token":"fixture-unexpected-refresh"}}))
+        self.assertEqual(self.accounts.youtube_connection(),{"status":"not_connected","checked_at":None})
+
+    def test_state_and_lock_prevent_concurrent_account_actions(self):
+        owner,_=self.sign_in()
+        self.link(owner)
+        self.assert_status(409,self.accounts.begin,YOUTUBE,owner)
+        another_server=self.fresh()
+        with self.accounts._youtube_operation():
+            self.assert_status(409,another_server.disconnect_youtube,owner)
+            self.assert_status(409,another_server.check_youtube,owner)
+        self.assertEqual(self.accounts.youtube_connection()["status"],"connected")
+
+    def test_owner_isolation_and_key_rotation_do_not_expose_or_replace_grant(self):
+        owner,_=self.sign_in()
+        self.link(owner)
+        other=self.fresh(CUTLINE_GOOGLE_OWNER_SUB="other")
+        self.assertEqual(other.youtube_connection()["status"],"not_connected")
+        self.assertEqual(other.youtube_channels(),[])
+        self.assert_status(401,other.disconnect_youtube,owner)
+        rotated=self.fresh(CUTLINE_STORAGE_ENCRYPTION_KEY=base64.urlsafe_b64encode(b"x"*32).decode())
+        self.assert_status(503,rotated.check_youtube,owner)
+        self.assertFalse(any("grant_type" in kwargs.get("post",{}) and
+            kwargs["post"]["grant_type"]=="refresh_token" for _,kwargs in self.calls))
+        self.assert_status(409,rotated.begin,YOUTUBE,owner)
+
+    def test_legacy_channel_snapshot_does_not_become_durable_authorization(self):
+        owner,_=self.sign_in()
+        with self.store.tx() as cx:
+            cx.execute("INSERT INTO account_youtube_snapshot VALUES (?,?,?,?,?)",
+                (self.accounts._identity,EXAMPLE_CHANNEL,"Legacy","@old",self.now+CHANNEL_TTL))
+        self.assertEqual(self.accounts.youtube_connection()["status"],"snapshot_only")
+        self.assertEqual(self.accounts.youtube_channels()[0]["title"],"Legacy")
+        self.assert_status(409,self.accounts.check_youtube,owner)
+        before=len(self.calls)
+        self.accounts.disconnect_youtube(owner)
+        self.assertEqual(len(self.calls),before)
+        self.assertEqual(self.accounts.youtube_channels(),[])
+
+    def test_other_session_revocation_keeps_only_current_session(self):
+        current,_=self.sign_in()
+        other,_=self.sign_in()
+        details=self.accounts.account_sessions(current)
+        self.assertEqual(details["count"],2)
+        self.assertEqual(sum(row["current"] for row in details["sessions"]),1)
+        self.assertFalse(any("token" in row or "id" in row for row in details["sessions"]))
+        self.assertEqual(self.accounts.logout_other_sessions(current),1)
+        self.assertFalse(self.accounts.authenticated(other))
+        self.assertTrue(self.accounts.authenticated(current))
+        self.assert_status(401,self.accounts.logout_other_sessions,other)
 
     def test_expired_session_and_youtube_snapshot_are_not_served_and_pruned(self):
         owner,_=self.sign_in()

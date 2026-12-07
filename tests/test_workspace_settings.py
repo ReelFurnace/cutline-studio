@@ -22,7 +22,7 @@ class WorkspaceSettingsTests(unittest.TestCase):
                 return headers[0],headers[1],body
             code,_,body=call("GET","/api/settings")
             self.assertEqual(code,"200 OK")
-            self.assertEqual(json.loads(body)["workspace"],{"name":"ReelFurnace","brief":"","voice":"Kore","cap":550})
+            self.assertEqual(json.loads(body)["workspace"],{"name":"ReelFurnace","brief":"","voice":"Kore","cap":550,"audience":"","language":"","tone":"","guardrails":""})
             write={"name":" Science ","brief":" Space facts ","voice":"Charon","cap":650}
             self.assertEqual(call("POST","/api/settings",write)[0],"403 Forbidden")
             headers={"HTTP_X_CUTLINE_INTENT":"studio"}
@@ -50,7 +50,8 @@ class WorkspaceSettingsTests(unittest.TestCase):
     def test_google_and_youtube_flows_are_separate_through_wsgi(self):
         import base64
         from urllib.parse import parse_qs, urlencode, urlsplit
-        from cutline.google_accounts import GoogleAccounts, TOKEN_URL, CHANNELS_URL, YOUTUBE_SCOPE
+        from cutline.google_accounts import GoogleAccounts, TOKEN_URL, CHANNELS_URL, REVOKE_URL, YOUTUBE_SCOPE
+        from cryptography.fernet import Fernet
 
         origin="https://studio.example.test"
         now=1800010000
@@ -59,7 +60,8 @@ class WorkspaceSettingsTests(unittest.TestCase):
                   "CUTLINE_GOOGLE_CLIENT_SECRET":"test-login",
                   "CUTLINE_GOOGLE_OWNER_SUB":"test-only-owner",
                   "CUTLINE_YOUTUBE_CLIENT_ID":"test-channel.apps.googleusercontent.com",
-                  "CUTLINE_YOUTUBE_CLIENT_SECRET":"test-channel"}
+                  "CUTLINE_YOUTUBE_CLIENT_SECRET":"test-channel",
+                  "CUTLINE_STORAGE_ENCRYPTION_KEY":Fernet.generate_key().decode()}
         claims={}
         def signed_field(data):
             return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")
@@ -68,7 +70,11 @@ class WorkspaceSettingsTests(unittest.TestCase):
                 return {"id_token":signed_field({"alg":"RS256"})+"."+signed_field(claims)+".fixture"}
             if url==TOKEN_URL:
                 self.assertEqual(post["client_id"],settings["CUTLINE_YOUTUBE_CLIENT_ID"])
-                return {"access_token":"test-not-retained","token_type":"Bearer","scope":YOUTUBE_SCOPE}
+                return {"access_token":"test-not-retained","token_type":"Bearer","scope":YOUTUBE_SCOPE,
+                        "refresh_token":"test-refresh-do-not-print"}
+            if url==REVOKE_URL:
+                self.assertEqual(post["token"],"test-refresh-do-not-print")
+                return {}
             self.assertTrue(url.startswith(CHANNELS_URL+"?"))
             self.assertEqual(parse_qs(urlsplit(url).query)["mine"],["true"])
             self.assertEqual(bearer,"test-not-retained")
@@ -108,6 +114,7 @@ class WorkspaceSettingsTests(unittest.TestCase):
                 cookie=owner+"; "+youtube_state["__Host-cutline-youtube"])
             body=json.loads(hit("/api/settings",cookie=owner)[3])
             self.assertEqual(body["youtube"]["channels"][0]["title"],"My test channel")
+            self.assertEqual(body["youtube"]["status"],"connected")
             self.assertNotIn("test-not-retained",json.dumps(body))
             self.assertEqual(hit("/api/youtube/disconnect","POST",cookie=owner)[0],200)
             self.assertFalse(json.loads(hit("/api/settings",cookie=owner)[3])["youtube"]["channels"])

@@ -3,18 +3,18 @@ const $ = id => document.getElementById(id);
 const names = { queued:"Queued",running:"Generating",hold:"Needs attention",review:"Ready to review",approved:"Approved",
   ready:"Ready",dispatching:"Submitting",accepted:"Accepted by provider",done:"Saved",uncertain:"Reconciliation needed",
   retryable:"Can retry",rejected:"Failed at provider" };
-let liveEnabled = false, defaultsRequested = false;
+let liveEnabled = false, defaultsRequested = false, pageWorkspace = null;
 const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
 let previewCaptions = false, captionExport = null;
 let preview = null, locked = false, polling = false, submission = null;
 const controls = new Set();
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const submissionKey = "cutline.pending-create.v1";
+const submissionKey = () => "cutline.pending-create.v1"+(pageWorkspace&&pageWorkspace!=="default" ? ":"+pageWorkspace : "");
 let recoveryAvailable = true;
 
 function restoreSubmission() {
   try {
-    const raw=sessionStorage.getItem(submissionKey);
+    const raw=sessionStorage.getItem(submissionKey());
     if (raw===null) return;
     const entry=JSON.parse(raw);
     if (!validId.test(entry.id)||!/^[0-9a-f]{64}$/.test(entry.signature)) throw Error();
@@ -23,8 +23,8 @@ function restoreSubmission() {
 }
 
 function rememberSubmission(entry) {
-  if (entry) sessionStorage.setItem(submissionKey,JSON.stringify(entry));
-  else sessionStorage.removeItem(submissionKey);
+  if (entry) sessionStorage.setItem(submissionKey(),JSON.stringify(entry));
+  else sessionStorage.removeItem(submissionKey());
   submission=entry;
 }
 
@@ -50,7 +50,7 @@ function error(message) {
   $("error").hidden=!message;
 }
 async function req(url,data) {
-  const result=await fetch(url,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json","X-Cutline-Intent":"studio"},body:JSON.stringify(data)});
+  const result=await fetch(url,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json","X-Cutline-Intent":"studio","X-Cutline-Workspace":pageWorkspace||"default"},body:JSON.stringify(data)});
   const response=await result.json();
   if (!result.ok) {
     const failure=Error(response.error||"The studio could not complete the request.");
@@ -68,8 +68,7 @@ function mode() {
 $("mode")?.addEventListener("change",mode);
 if ($("mode")) {
   mode();
-  restoreSubmission();
-  if (submission) recovery(maybeQueued);
+  $("queue").disabled=true;
 }
 function acknowledged(id) {
   if (!validId.test(id)) throw Error("The studio did not return a valid run ID.");
@@ -95,7 +94,7 @@ $("check-submission")?.addEventListener("click",async () => {
 });
 $("new")?.addEventListener("submit",async event => {
   event.preventDefault();
-  if (locked) return;
+  if (locked||!pageWorkspace) return;
   const live=$("mode").value==="live";
   if (live&&!$("confirm").checked) { error("Authorize this run’s spend before starting.");return; }
   createBusy(true);
@@ -287,6 +286,19 @@ async function refresh() {
   polling=true;
   try {
     const data=await req("/api/runs");
+    const workspace=data.workspace_id||"default";
+    if (pageWorkspace&&pageWorkspace!==workspace) {
+      error("The active workspace changed in another tab. Reload this page to continue.");
+      return;
+    }
+    if (!pageWorkspace) {
+      pageWorkspace=workspace;
+      if ($("mode")) {
+        restoreSubmission();
+        if (submission) recovery(maybeQueued);
+        $("queue").disabled=false;
+      }
+    }
     liveEnabled=data.live;
     const picker=$("mode");
     if(picker) {
@@ -309,8 +321,9 @@ async function refresh() {
           document.activeElement===voice||document.activeElement===cap||confirm.checked;
         if (!armed()) {
           try {
-            const w=(await req("/api/settings")).workspace;
-            if (w&&!armed()&&[topic.value,voice.value,cap.value].every((v,i)=>v===before[i])) {
+            const settings=await req("/api/settings");
+            const w=settings.workspace;
+            if (settings.workspace_id===pageWorkspace&&w&&!armed()&&[topic.value,voice.value,cap.value].every((v,i)=>v===before[i])) {
               if (!topic.value) topic.value=w.brief;
               if (data.voices.includes(w.voice)) voice.value=w.voice;
               cap.value=(w.cap/100).toFixed(2);

@@ -20,7 +20,7 @@ function page(base,{drop=false,failStorage=false}={}) {
   nodes.get("mode").value="fixture";
   nodes.get("voice").value="Charon";
   nodes.get("topic").value="Which kind of light reaches the Moon?";
-  const context={document:{getElementById:id=>nodes.get(id),createElement:element}, location:{pathname:"/create",assign:id=>visited.push(id)},
+  const context={document:{getElementById:id=>nodes.get(id),createElement:element,activeElement:nodes.get("topic")}, location:{pathname:"/create",assign:id=>visited.push(id)},
     crypto:{randomUUID,subtle:webcrypto.subtle}, TextEncoder,
     sessionStorage:failStorage?{getItem(){throw Error("disabled");}}:storage,
     fetch:async(path,options)=>{
@@ -33,8 +33,15 @@ function page(base,{drop=false,failStorage=false}={}) {
       return response;
     }};
   vm.runInNewContext(source,context);
-  return {nodes,sent,visited,submit:()=>nodes.get("new").handlers.submit({preventDefault(){}}),
-    check:()=>nodes.get("check-submission").handlers.click()};
+  async function ready() {
+    for(let i=0;i<100;i++){
+      if(!nodes.get("queue").disabled) return;
+      await new Promise(r=>setTimeout(r,10));
+    }
+    throw Error("Create did not load the workspace.");
+  }
+  return {nodes,sent,visited,ready,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
+    check:async()=>{await ready();return nodes.get("check-submission").handlers.click()}};
 }
 (async()=>{
   const base=process.argv[2], api=async path=>(await fetch(base+path)).json();
@@ -45,6 +52,7 @@ function page(base,{drop=false,failStorage=false}={}) {
   assert(!a.nodes.get("submission-recovery").hidden);
   assert(![...drafts.values()][0].includes("Moon"));
   const b=page(base);
+  await b.ready();
   assert(!b.nodes.get("submission-recovery").hidden);
   b.nodes.get("topic").value="Another topic entirely";
   await b.submit();

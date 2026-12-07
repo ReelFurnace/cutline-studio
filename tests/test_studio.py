@@ -276,7 +276,6 @@ class State(unittest.TestCase):
         with self.store.tx() as cx:
             cx.execute("UPDATE runs SET state='review' WHERE id=?",(finished,))
         studio=Studio(self.store,"test-password")
-        studio.live.google="not-for-the-browser"
         auth="Basic "+base64.b64encode(b"owner:test-password").decode()
         def get(path,login=True):
             env={"PATH_INFO":path,"REQUEST_METHOD":"GET"}
@@ -297,7 +296,8 @@ class State(unittest.TestCase):
         self.assertEqual([x["id"] for x in data["runs"]],[finished])
         self.assertNotIn(queued,str(data))
         self.assertEqual(get("/api/settings",False)[1],["401 Unauthorized"])
-        body,status=get("/api/settings")
+        with patch.dict("os.environ",{"CUTLINE_GEMINI_KEY":"not-for-the-browser"}):
+            body,status=get("/api/settings")
         self.assertEqual(status,["200 OK"])
         self.assertNotIn(b"not-for-the-browser",body)
         self.assertTrue(json.loads(body)["key_configured"])
@@ -307,7 +307,7 @@ class State(unittest.TestCase):
         self.running(rid)
         self.store.hold(rid,"Gemini billing blocked the request.")
         studio=Studio(self.store,None)
-        studio.live=type("Offline",(),{"enabled":False})()
+        studio.live=type("Offline",(),{"enabled":False,"deployment_enabled":False})()
         env={"PATH_INFO":f"/api/runs/{rid}/resume","REQUEST_METHOD":"POST","HTTP_X_CUTLINE_INTENT":"studio",
              "CONTENT_TYPE":"application/json","CONTENT_LENGTH":"2","wsgi.input":BytesIO(b"{}")}
         observed=[]

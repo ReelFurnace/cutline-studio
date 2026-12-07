@@ -1,68 +1,69 @@
-# Private settings and Google integration
+# Private studio settings, sign-in and publishing rehearsal
 
-The Settings page saves the private studio's name, default brief, narrator, and
-per-Short budget in SQLite. Create uses them as editable defaults. They do not
-authorize any spend. Live mode still requires explicit confirmation and the
-worker's existing daily/monthly limits. The Gemini key remains server-managed
-and is never returned in settings.
+## Workspace and Gemini
 
-## Google sign-in, independent from YouTube
+A single owner can create or switch between isolated workspaces. Runs, media,
+settings and scheduling each use that workspace's storage. The original data
+directory stays the default workspace without moving files. Only the default
+workspace can generate with live Gemini until studio-wide spend accounting is
+shared across workspaces. Others can run offline demos and rehearsals.
 
-The private studio is still single-owner. A Google session lets the allowed
-owner sign in; it does not create users, approve uploads, or change API spend.
-Existing Basic access remains an operator fallback. Protect the host with TLS,
-request rate limits, and backups. Prefer an HTTPS domain you control for the
-OAuth staging origin and verify it in Google Cloud when required. Bring the Google client secret to the hosting
-secret store, not the repo, logs, browser, or chat.
+Save a name, default brief, audience, tone, guardrails, voice and default budget.
+The English Short pipeline pins creative preferences on each new run and still
+requires explicit spend approval. Changing defaults does not change queued or
+completed runs. The current model picker lists only Gemini models with a tested
+request format and reservation price; arbitrary or unpriced models are rejected.
 
-1. For this deployment, create a **Web application** OAuth client for Google
-   identity. Register `<studio HTTPS origin>/auth/google/callback` exactly.
-2. Set `CUTLINE_PUBLIC_ORIGIN` to that HTTPS origin, without a path;
-   `CUTLINE_GOOGLE_CLIENT_ID` and `CUTLINE_GOOGLE_CLIENT_SECRET` to this
-   client's values; and `CUTLINE_GOOGLE_OWNER_SUB` to the intended owner's
-   verified Google account subject from a trusted OpenID claims source. An
-   optional `CUTLINE_GOOGLE_OWNER_EMAIL` adds an email check, not a replacement
-   for the subject. Add the owner as a test user if your consent app is in testing.
-3. With no credentials configured, the legacy operator sign-in still works and
-   Google access stays off. Test on an isolated origin before production.
+Set `CUTLINE_STORAGE_ENCRYPTION_KEY` to a stable Fernet key in the hosting
+secret store, never in Git, logs, or chat. Back it up independently of the
+database. The Settings form writes the Gemini key once, never returns it, and
+creates an immutable version for admitted runs. Removing the active key stops
+new admissions; earlier encrypted versions remain only for pinned runs. A
+never-managed installation can still use the original environment key. Once
+the owner manages/removes a key in Settings, no fallback is attempted.
+Legacy unpinned jobs may not be safely resumed after cutover; settle them first
+without rotating the original provider key. The deployment-wide live switch
+and run/day/month caps remain in force.
 
-## YouTube read-only channel check
+## Separate Google sign-in and YouTube connection
 
-A separate consent screen requests only `youtube.readonly` for the signed-in
-owner to identify their channel. Use a separate Google Cloud project/client
-and register `<studio HTTPS origin>/auth/youtube/callback`. Enable YouTube
-Data API v3 in that project. Configure the independent
-`CUTLINE_YOUTUBE_CLIENT_ID` and `CUTLINE_YOUTUBE_CLIENT_SECRET` only after
-checking the project's privacy and consent setup.
+Configure the trusted HTTPS `CUTLINE_PUBLIC_ORIGIN`, a web application OAuth
+client for Google identity, and a separate client/project for YouTube Data API
+v3. Register each exact callback path on the approved staging hostname:
 
-This first settings release shows a short-lived channel metadata snapshot, not
-a durable connection. It does not retain a Google access/refresh token, modify
-channel data, schedule, or publish. Removing saved channels deletes local metadata;
-manage Google permissions at <https://myaccount.google.com/permissions>. Before
-enabling a beta integration, finish and review the privacy policy, consent,
-revoke, and authorized-data deletion flow against
-[YouTube Developer Policies](https://developers.google.com/youtube/terms/developer-policies).
-Do not claim the read-only check is production publishing support.
+- Google sign-in: `/auth/google/callback`. Set `CUTLINE_GOOGLE_CLIENT_ID`,
+  `CUTLINE_GOOGLE_CLIENT_SECRET` and the intended owner's verified
+  `CUTLINE_GOOGLE_OWNER_SUB`. `CUTLINE_GOOGLE_OWNER_EMAIL` is an optional
+  additional check. Existing owner-password access remains a fallback.
+- YouTube: `/auth/youtube/callback`. Set `CUTLINE_YOUTUBE_CLIENT_ID` and
+  `CUTLINE_YOUTUBE_CLIENT_SECRET`. OAuth consent requests only
+  `youtube.readonly` and is separate from sign-in. Use the same stable
+  database encryption key configured above. Encrypted refresh credentials let
+  the owner check the connection; access tokens are not stored. Disconnect
+  hides metadata and revokes at Google. An uncertain revocation stays pending
+  for owner retry; it never appears connected. Connections are owner-wide,
+  while runs and rehearsals are workspace-scoped.
 
-## Remaining parity
+Manage Google access at <https://myaccount.google.com/permissions>. Review the
+privacy, test-user, consent and verified-origin requirements before enabling
+OAuth for real accounts. See [Google OAuth](https://developers.google.com/identity/protocols/oauth2/web-server)
+and [YouTube Developer Policies](https://developers.google.com/youtube/terms/developer-policies).
+These features have offline tests; a live callback with the intended owner is
+a separate staging gate. The app can list the owner's Google sessions, revoke
+other sessions and sign out. Team invitations, member roles and tenant account
+isolation are not implemented.
 
-- Invite-only signup, separate accounts, workspace membership/isolation, theme,
-  assets and channel brief management beyond Create defaults.
-- Encrypted, write-only per-workspace Gemini credentials with version pins and
-  safe rotation; keep current environment-hosted configuration separate.
-- Durable YouTube connection with revocation, refresh/reconnect, account and
-  channel selection, dry-run scheduling, and authorized private test upload
-  after staging review.
-- Discovery, automated editorial and performance feedback, configurable retry
-  backlog and notifications; plan and validate independently.
-- Leave the legacy data, videos, Google client and deployed services intact.
-  Cutover and any future retirement are separate, reversible rollout decisions.
+## Publishing
 
-### Legacy settings checklist
+Approved saved MP4s can be scheduled, cancelled and rehearsed locally.
+The database prevents duplicate schedules and records a simulation separately
+from an actual publish. A channel is optional in simulation; if selected it
+must be present in currently verified owner metadata. No upload grant,
+outbound upload, or public posting is implemented here.
 
-| Old ReelFurnace section | New ReelFurnace in this branch | Still needed |
-| --- | --- | --- |
-| Provider keys and model settings | Read-only Gemini availability; no xAI | Encrypted key entry and rotation; validated Gemini model choices |
-| Channel Brief | A saved workspace name and editable defaults for voice, brief and cap | Full channel brief, version history, references, guardrails, and per-workspace hard limits |
-| YouTube connection | Separate read-only channel lookup and local snapshot removal | Durable OAuth grant, channel choice, reconnect, programmatic revocation and staging upload |
-| Account | One invited owner via Google subject allowlist; password fallback for operator access | Multi-user accounts, profiles, invitations, workspace permissions, themes and account controls |
+Do not reuse read-only consent as approval to upload. Future live acceptance:
+explicitly authorize one test upload, explicitly set private visibility and
+no subscriber notifications, omit any publish time, and verify the remote
+video remains private. Preserve legacy app, data, and credentials until the
+new flow is staged and verified. See
+[YouTube upload API](https://developers.google.com/youtube/data/reference/rest/v3/videos/insert).

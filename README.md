@@ -5,9 +5,10 @@ code, storage, database and runtime; not a migration of an existing application.
 
 ## Run it
 
-Python 3.12+, FFmpeg with H.264 and the flite filter, and FFprobe:
+Python 3.12+, dependencies from `requirements.txt`, FFmpeg with H.264 and the flite filter, and FFprobe:
 
 ```sh
+python -m pip install -r requirements.txt
 python -m cutline.server
 ```
 
@@ -65,7 +66,7 @@ FFmpeg export → Checks → Owner review`
   result in charges for the script and narration generated before that check.
 - Only one worker may open a studio data volume. This is a single-owner,
   single-host beta, with an authenticated review studio and downloads, not a
-  multi-user production service. No publishing or legacy account migration.
+  multi-user production service. Publishing is a local dry-run rehearsal; there is no live upload or legacy account migration.
 
 ## Verify
 
@@ -96,4 +97,4 @@ can fit narration into a 22–40 second edit, preserving the original audio.
 The measured revised timings drive shot lengths, captions and pre-purchase costs.
 
 
-For workspace defaults, Google sign-in, and the optional read-only YouTube channel check, see [Settings and Google setup](docs/google-and-settings.md).
+For workspace defaults, Google sign-in, and the read-only YouTube connection and publishing rehearsal, see [Settings and Google setup](docs/google-and-settings.md).
