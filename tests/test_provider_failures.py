@@ -114,14 +114,23 @@ class ProviderContracts(unittest.TestCase):
                 self.assertEqual(cx.execute("SELECT state,request_id FROM steps").fetchone()[:],("accepted","existing-receipt"))
 
     def test_gemini_structured_response_is_converted_to_render_contract(self):
-        text=json.dumps({"beats":[{"narration":n,"visual":v} for n,v in media.FIXTURE]})
+        text=json.dumps({
+            "continuity":{"subject":"A ribbon of sunlight","world":"The solar system","style":"Orbital documentary"},
+            "beats":[{"narration":n,"action":v,"end_state":f"Sunlight reaches mark {i}"}
+                     for i,(n,v) in enumerate(media.FIXTURE,1)],
+        })
         response={"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ignored thought","thought":True},{"text":text}]}}]}
         with TemporaryDirectory() as d, patch("cutline.providers.json_body",return_value=response) as call:
             p=Path(d)/"script.json"
             providers.Live().script(p,"test brief")
-            self.assertEqual(media.read_plan(p),media.FIXTURE)
+            beats=media.read_plan(p)
+            self.assertEqual([n for n,_ in beats],[n for n,_ in media.FIXTURE])
+            self.assertTrue(all("Subject: A ribbon of sunlight" in prompt for _,prompt in beats))
             config=call.call_args.args[1]["generationConfig"]
-            self.assertEqual(config["responseJsonSchema"]["properties"]["beats"]["minItems"],4)
+            schema=config["responseJsonSchema"]
+            self.assertEqual(schema["properties"]["beats"]["minItems"],4)
+            self.assertIn("continuity",schema["required"])
+            call.assert_called_once()
 
     def test_truncated_gemini_output_reports_provider_finish_reason(self):
         response={"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"partial private output"}]}}]}
