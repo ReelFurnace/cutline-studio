@@ -92,7 +92,8 @@ class Studio:
                 return redirect("/sign-in?status=google-error")
         google_session=self.accounts.authenticated(cookie)
         basic_session=bool(self.credential and hmac.compare_digest(e.get("HTTP_AUTHORIZATION","").encode(),self.credential.encode()))
-        if not (google_session or basic_session) and (self.credential or self.accounts.login_enabled):
+        owner_session=google_session or basic_session
+        if not owner_session and (self.credential or self.accounts.login_enabled or self.live.deployment_enabled):
             return respond("401 Unauthorized",{"error":"Sign in to this private studio at /sign-in."},
                            more=[("WWW-Authenticate",'Basic realm="ReelFurnace", charset="UTF-8"')])
         workspace_id=self.workspaces.active(cookie)
@@ -114,6 +115,14 @@ class Studio:
             if page:
                 return respond("200 OK",(WEB/page).read_bytes(),"text/html; charset=utf-8")
         if method=="GET" and path=="/api/settings":
+            sessions={"count":0,"sessions":[]}
+            if google_session:
+                try:
+                    sessions=self.accounts.account_sessions(cookie)
+                except OAuthError as error:
+                    if not basic_session:
+                        return respond("401 Unauthorized",{"error":error.public})
+                    google_session=False
             channels=self.accounts.youtube_channels() if google_session else []
             connection=self.accounts.youtube_connection() if google_session else {"status":"not_connected","checked_at":None}
             return respond("200 OK",{"key_configured":provider_status()["configured"],"live":workspace_live(),
@@ -121,7 +130,7 @@ class Studio:
                                      "workspace":store.workspace(),"workspace_id":workspace_id,
                                      "account":{"google_configured":self.accounts.login_enabled,
                                                 "signed_in_with_google":google_session,
-                                                "sessions":self.accounts.account_sessions(cookie) if google_session else {"count":0,"sessions":[]}},
+                                                "sessions":sessions},
                                      "youtube":{"configured":self.accounts.youtube_enabled,
                                                 "channels":channels,"channel":channels[0] if channels else None,**connection}})
         if method=="GET" and path=="/api/workspaces":
@@ -220,10 +229,9 @@ class Studio:
                         save_settings(cx,change)
                     return respond("200 OK",{"ok":True})
                 if path=="/api/publishing":
-                    metadata=self.accounts.youtube_channels() if google_session else []
-                    channel_ready=google_session and self.accounts.youtube_connection()["status"]=="connected"
-                    row=Publishing(store).create(data.get("run_id"),data.get("scheduled_at"),data.get("request_id"),
-                                data.get("channel_id"),connected_channel_ids=[c["id"] for c in metadata] if channel_ready else ())
+                    if data.get("channel_id") is not None:
+                        raise ValueError("A local rehearsal does not use a YouTube channel.")
+                    row=Publishing(store).create(data.get("run_id"),data.get("scheduled_at"),data.get("request_id"))
                     return respond("201 Created",{"schedule":row})
                 cancel = re.fullmatch(rf"/api/publishing/({RUN})/cancel",path)
                 if cancel:
@@ -336,7 +344,7 @@ def main():
     p.add_argument("--data",default="data")
     options = p.parse_args()
     password = os.getenv("CUTLINE_OWNER_PASSWORD")
-    if (options.host not in ("127.0.0.1","::1","localhost") or Live().enabled) and (not password or len(password)<24):
+    if (options.host not in ("127.0.0.1","::1","localhost") or Live().deployment_enabled) and (not password or len(password)<24):
         p.error("Set CUTLINE_OWNER_PASSWORD (24+ characters) before binding publicly or enabling paid providers.")
     db = Store(options.data)
     stop = threading.Event()

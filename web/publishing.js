@@ -48,18 +48,22 @@
     const value=JSON.parse(raw);
     if (!validId.test(value?.request_id)||!validId.test(value?.run_id)||typeof value.scheduled_at!=="string"
       || Number.isNaN(new Date(value.scheduled_at).getTime())
-      || (value.channel_id!==undefined&&typeof value.channel_id!=="string")) {
+ ) {
       sessionStorage.removeItem(storageKey);
       return;
     }
-    pending=value;
+    const {channel_id: unused,...clean}=value;
+    if (unused!==undefined) sessionStorage.setItem(storageKey,JSON.stringify(clean));
+    pending=clean;
     $("publishing-retry").hidden=!pending;
   }
 
   function storePending(value) {
     if (value) sessionStorage.setItem(storageKey,JSON.stringify(value));
     else sessionStorage.removeItem(storageKey);
-    pending=value;
+    const {channel_id: unused,...clean}=value;
+    if (unused!==undefined) sessionStorage.setItem(storageKey,JSON.stringify(clean));
+    pending=clean;
     $("publishing-retry").hidden=!pending;
   }
 
@@ -74,9 +78,7 @@
         : youtube.status==="connected"||channels.length
           ? name?"Read-only channel: "+name+".":"A read-only channel profile is available."
           : "No read-only YouTube connection found.");
-    $("publishing-channel").replaceChildren(option("","No channel"),
-      ...(youtube.status==="connected" ? channels : []).filter(channel=>typeof channel?.id==="string"&&typeof channel.title==="string")
-        .map(channel=>option(channel.id,channel.title)));
+
   }
 
   function renderSchedules(schedules) {
@@ -147,16 +149,15 @@
     event.preventDefault();
     if(busy||!loaded||mode!=="dry_run")return;
     const run_id=$("publishing-run").value;
-    const channel=$("publishing-channel").value;
     const value=$("publishing-date").value;
     const date=new Date(value);
     show("error");
     if(!validId.test(run_id)||Number.isNaN(date.getTime())||localValue(date)!==value){
       show("error","Choose an approved Short and a valid local time.");return;
     }
-    const payload={run_id,scheduled_at:date.toISOString(),...(channel?{channel_id:channel}:{})};
-    if(pending&&(pending.run_id!==payload.run_id||pending.scheduled_at!==payload.scheduled_at||pending.channel_id!==payload.channel_id)){
-      show("error","Check the previous schedule, or retry it with the same Short, channel, and time.");return;
+    const payload={run_id,scheduled_at:date.toISOString()};
+    if(pending&&(pending.run_id!==payload.run_id||pending.scheduled_at!==payload.scheduled_at)){
+      show("error","Check the previous schedule, or retry it with the same Short and time.");return;
     }
     if(date.getTime()<=Date.now()&&!pending){
       show("error","Choose a time in the future.");return;
@@ -209,7 +210,6 @@
       catch (_) { show("error","This tab could not recover a pending schedule. Check the schedule before submitting again."); }
       if (pending) {
         $("publishing-run").value=pending.run_id;
-        $("publishing-channel").value=pending.channel_id||"";
         $("publishing-date").value=localValue(new Date(pending.scheduled_at));
         show("publishing-notice","A previous request may already be scheduled. Check the schedule or retry the same details.");
       }

@@ -7,7 +7,6 @@ from types import MappingProxyType
 from uuid import UUID, uuid4
 
 from .db import Conflict
-from .google_accounts import CHANNEL_ID
 
 # A separate, explicitly authorized uploader may adopt this contract later. The
 # existing read-only channel snapshot is not an upload grant. A future adapter
@@ -29,7 +28,7 @@ RFC3339 = re.compile(
 TABLES = (
     """CREATE TABLE IF NOT EXISTS publishing_schedules (
        id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE,
-       run_id TEXT NOT NULL REFERENCES runs(id), channel_id TEXT,
+       run_id TEXT NOT NULL REFERENCES runs(id),
        scheduled_at INTEGER NOT NULL, created_at INTEGER NOT NULL,
        state TEXT NOT NULL CHECK(state IN ('scheduled','simulated','cancelled','blocked')),
        finished_at INTEGER, reason TEXT,
@@ -82,6 +81,8 @@ class Publishing:
         with store.tx() as cx:
             for sql in TABLES:
                 cx.execute(sql)
+            if any(row["name"]=="channel_id" for row in cx.execute("PRAGMA table_info(publishing_schedules)")):
+                cx.execute("ALTER TABLE publishing_schedules DROP COLUMN channel_id")
 
     def _now(self):
         return int(self.clock() * 1_000_000)
@@ -105,34 +106,30 @@ class Publishing:
             pass
         return "The approved MP4 is not available. Check the saved export before scheduling again."
 
-    def create(self, run_id, scheduled_at, request_id, channel_id=None, *, connected_channel_ids=()):
+    def create(self, run_id, scheduled_at, request_id):
         run_id = _uuid(run_id,"run identifier")
         request_id = _uuid(request_id,"submission identifier")
         due = _scheduled_micros(scheduled_at)
-        if channel_id is not None and (not isinstance(channel_id,str) or not CHANNEL_ID.fullmatch(channel_id)):
-            raise ValueError("Choose a valid YouTube channel.")
         with self.store.tx() as cx:
             previous = cx.execute(
                 "SELECT * FROM publishing_schedules WHERE request_id=?", (request_id,)
             ).fetchone()
             if previous:
-                saved = (previous["run_id"],previous["scheduled_at"],previous["channel_id"])
-                if saved != (run_id,due,channel_id):
+                saved = (previous["run_id"],previous["scheduled_at"])
+                if saved != (run_id,due):
                     raise Conflict("That submission identifier was used for a different schedule.")
                 return _present(previous)
             now = self._now()
             if not 0 < due-now <= MAX_AHEAD.days*86400*1_000_000:
                 raise ValueError("Choose a future publishing time within the next 365 days.")
-            if channel_id is not None and not any(channel_id == saved_id for saved_id in connected_channel_ids):
-                raise Conflict("Choose a connected YouTube channel, or rehearse without a channel.")
             if error := self._export_error(cx,run_id):
                 raise Conflict(error)
             if cx.execute("SELECT 1 FROM publishing_schedules WHERE run_id=? AND state='scheduled'", (run_id,)).fetchone():
                 raise Conflict("This Short already has a pending rehearsal. Cancel it before scheduling another.")
             schedule_id = str(uuid4())
             cx.execute(
-                "INSERT INTO publishing_schedules(id,request_id,run_id,channel_id,scheduled_at,created_at,state)"
-                " VALUES (?,?,?,?,?,?,'scheduled')", (schedule_id,request_id,run_id,channel_id,due,now),
+                "INSERT INTO publishing_schedules(id,request_id,run_id,scheduled_at,created_at,state)"
+                " VALUES (?,?,?,?,?,'scheduled')", (schedule_id,request_id,run_id,due,now),
             )
             self.store.event(cx,run_id,"publish","Publishing rehearsal scheduled; no upload will be sent")
             return _present(cx.execute("SELECT * FROM publishing_schedules WHERE id=?", (schedule_id,)).fetchone())

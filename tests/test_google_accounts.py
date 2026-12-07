@@ -347,6 +347,47 @@ class GoogleAccountsTests(unittest.TestCase):
         self.assertTrue(self.accounts.authenticated(current))
         self.assert_status(401,self.accounts.logout_other_sessions,other)
 
+    def test_late_google_grant_after_session_loss_can_only_be_revoked(self):
+        owner,_=self.sign_in()
+        params,browser=self.begin(YOUTUBE,owner)
+        def grant_after_sign_out():
+            self.accounts.logout(owner)
+            return {"scope":YOUTUBE_SCOPE,"token_type":"Bearer","access_token":"Late-Access",
+                    "refresh_token":"Late-Refresh"}
+        self.replies.append(grant_after_sign_out)
+        self.assert_status(401,self.complete,YOUTUBE,owner+"; "+browser,params)
+        self.assertEqual(self.calls[-1][0],TOKEN_URL)
+        self.assertEqual(self.accounts.youtube_connection()["status"],"disconnect_pending")
+        self.assertEqual(self.accounts.youtube_channels(),[])
+        with self.store.tx(False) as cx:
+            self.assertNotIn("Late-Refresh","".join(cx.iterdump()))
+        new_owner,_=self.sign_in()
+        self.assert_status(409,self.accounts.check_youtube,new_owner)
+        self.assert_status(409,self.accounts.begin,YOUTUBE,new_owner)
+        self.replies.append({})
+        self.accounts.disconnect_youtube(new_owner)
+        self.assertEqual(self.calls[-1],(REVOKE_URL,{"post":{"token":"Late-Refresh"}}))
+        self.assertEqual(self.accounts.youtube_connection()["status"],"not_connected")
+
+    def test_settings_returns_401_if_google_session_expires_before_read(self):
+        from unittest.mock import patch
+        from cutline.server import Studio
+
+        owner,_=self.sign_in()
+        studio=Studio(self.store,None)
+        studio.accounts=self.accounts
+        original=self.accounts.authenticated
+        def expire_after_outer_check(cookie):
+            result=original(cookie)
+            self.now+=SESSION_TTL
+            return result
+        seen=[]
+        with patch.object(self.accounts,"authenticated",side_effect=expire_after_outer_check):
+            body=studio({"REQUEST_METHOD":"GET","PATH_INFO":"/api/settings","HTTP_COOKIE":owner},
+                        lambda status,headers:seen.append(status))
+        self.assertEqual(seen,["401 Unauthorized"])
+        self.assertIn("Sign in with Google",json.loads(b"".join(body))["error"])
+
     def test_expired_session_and_youtube_snapshot_are_not_served_and_pruned(self):
         owner,_=self.sign_in()
         params,browser=self.begin(YOUTUBE,owner)

@@ -67,7 +67,7 @@ class PublishingTests(unittest.TestCase):
         self.assertEqual(first["scheduled_at"],self.DUE)
         self.assertEqual(first["mode"],"dry_run")
         self.assertNotIn("request_id",first)
-        self.assertIsNone(first["channel_id"])
+        self.assertNotIn("channel_id",first)
         self.assertEqual(first,self.create())
         self.assertEqual(self.publisher.list(run_id=self.run_id),[first])
         with self.assertRaisesRegex(Conflict,"different schedule"):
@@ -90,18 +90,14 @@ class PublishingTests(unittest.TestCase):
             "2027-12-07T00:00:00Z",
         )
 
-    def test_channel_is_optional_but_must_be_in_verified_snapshot_when_used(self):
-        with self.assertRaisesRegex(ValueError,"valid YouTube channel"):
-            self.create(channel_id="invalid")
-        with self.assertRaisesRegex(Conflict,"Choose a connected"):
-            self.create(channel_id=self.CHANNEL)
-        with self.assertRaisesRegex(Conflict,"Choose a connected"):
-            self.create(channel_id=self.CHANNEL,connected_channel_ids=self.CHANNEL)
-        first = self.create(channel_id=self.CHANNEL,connected_channel_ids=(self.CHANNEL,))
-        self.assertEqual(first["channel_id"],self.CHANNEL)
-        self.assertEqual(self.create(channel_id=self.CHANNEL),first)  # idempotent read after expiry
-        self.assertEqual(dict(FUTURE_YOUTUBE_INSERT),
-                         {"privacyStatus":"private","notifySubscribers":False})
+    def test_migrates_branch_preview_schedules_without_retaining_channel_identity(self):
+        first = self.create()
+        with self.store.tx() as cx:
+            cx.execute("ALTER TABLE publishing_schedules ADD COLUMN channel_id TEXT")
+            cx.execute("UPDATE publishing_schedules SET channel_id=?", (self.CHANNEL,))
+        self.assertEqual(Publishing(self.store).list(),[first])
+        with self.store.tx(False) as cx:
+            self.assertNotIn("channel_id",[row["name"] for row in cx.execute("PRAGMA table_info(publishing_schedules)")])
 
     def test_restart_and_concurrent_due_ticks_simulate_once_without_provider_or_media_changes(self):
         first = self.create()

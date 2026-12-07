@@ -57,8 +57,8 @@ isolation are not implemented.
 
 Approved saved MP4s can be scheduled, cancelled and rehearsed locally.
 The database prevents duplicate schedules and records a simulation separately
-from an actual publish. A channel is optional in simulation; if selected it
-must be present in currently verified owner metadata. No upload grant,
+from an actual publish. A rehearsal has no channel and never copies connected
+YouTube account data into schedule history. No upload grant,
 outbound upload, or public posting is implemented here.
 
 Do not reuse read-only consent as approval to upload. Future live acceptance:

@@ -435,17 +435,28 @@ class GoogleAccounts:
             reply=self._transport(TOKEN_URL,post=post)
             access=self._youtube_access(reply)
             refresh=self._seal(reply.get("refresh_token"),cred.client_id)
+            abandoned=None
             with self.store.tx() as cx:
-                self._verify_youtube_callback(cx,row,cookie_header)
+                # Check for overwrite independently of the session. Under the
+                # operation lock, this can replace only a revoked/invalid
+                # credential for the same client, never another active grant.
                 self._check_connection_can_start(cx,cred)
-                # Save the refresh credential before reading channel metadata.
-                # Provider availability cannot make an accepted grant untrackable.
+                try:
+                    self._verify_youtube_callback(cx,row,cookie_header)
+                except OAuthError as error:
+                    # Google already issued an exact readonly grant, but a
+                    # sign-out or timeout invalidated the local handoff. Retain
+                    # its encrypted token solely for owner-confirmed revoke.
+                    abandoned=error
+                status="disconnect_pending" if abandoned else "connected"
                 self._clear_channels(cx)
                 cx.execute("""INSERT INTO account_youtube_connection
-                    (identity,client_id,refresh_cipher,status,checked_at) VALUES (?,?,?,'connected',NULL)
+                    (identity,client_id,refresh_cipher,status,checked_at) VALUES (?,?,?,?,NULL)
                     ON CONFLICT(identity) DO UPDATE SET client_id=excluded.client_id,
-                       refresh_cipher=excluded.refresh_cipher,status='connected',checked_at=NULL""",
-                       (self._youtube_identity,cred.client_id,refresh))
+                       refresh_cipher=excluded.refresh_cipher,status=excluded.status,checked_at=NULL""",
+                       (self._youtube_identity,cred.client_id,refresh,status))
+            if abandoned:
+                raise abandoned
             channels=self._read_channels(access)
             with self.store.tx() as cx:
                 self._verify_youtube_callback(cx,row,cookie_header)

@@ -30,7 +30,6 @@
       <form id="publishing-form">
         <fieldset id="publishing-controls" disabled>
           <label for="publishing-run">Approved Short</label><select id="publishing-run" required></select>
-          <label for="publishing-channel">Read-only channel <span class="small">(optional)</span></label><select id="publishing-channel"></select>
           <label for="publishing-date">Schedule for</label><input id="publishing-date" type="datetime-local" aria-describedby="publishing-timezone" required>
           <p id="publishing-timezone" class="small field-note"></p>
           <div class="buttons"><button type="submit">Schedule dry run</button><button id="publishing-reload" class="secondary" type="button">Check schedule</button><button id="publishing-retry" class="secondary" type="button" hidden>Retry pending request</button></div>

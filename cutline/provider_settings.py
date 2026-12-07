@@ -149,7 +149,9 @@ def load_for_run(cx, run):
     version, models_json = run.get("provider_key_version"), run.get("provider_models")
     if version:
         return _secret(cx, version), _models(_decode(models_json))
-    if _row(cx) is not None:
+    # Unpinned historical runs cannot prove which key accepted their work.
+    # Fingerprint-pinned runs can still use that exact key after Settings cutover.
+    if not models_json and _row(cx) is not None:
         raise ProviderSettingsError("This older run has no saved Gemini key version. It was not retried with a different key.")
     key = os.getenv("CUTLINE_GEMINI_KEY")
     if not key:

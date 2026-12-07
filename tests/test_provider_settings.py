@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -21,6 +23,7 @@ from cutline import media
 from cutline.db import Store
 from cutline.engine import Engine
 from cutline.providers import DefiniteRejection, Live, ProviderError, VIDEO_PROVIDER
+from cutline.server import Studio, main
 
 
 class ProviderSettingsTest(unittest.TestCase):
@@ -70,16 +73,39 @@ class ProviderSettingsTest(unittest.TestCase):
         self.assertEqual(load_for_run(self.cx, old)[0], self.key)
         self.assertEqual(load_for_run(self.cx, new)[0], self.other)
 
-    def test_legacy_pin_excludes_rotated_env_and_cannot_fall_back_after_migration(self):
+    def test_matching_env_pin_can_recover_after_workspace_key_cutover(self):
         legacy = self.pins()
+        self.assertEqual(load_for_run(self.cx, legacy)[0], self.env["CUTLINE_GEMINI_KEY"])
+        save_settings(self.cx, {"enabled": True, "key": self.key})
+        self.assertEqual(load_for_run(self.cx, self.pins())[0], self.key)
         self.assertEqual(load_for_run(self.cx, legacy)[0], self.env["CUTLINE_GEMINI_KEY"])
         with patch.dict(os.environ, {"CUTLINE_GEMINI_KEY": self.other}):
             with self.assertRaisesRegex(ProviderSettingsError, "original key"):
                 load_for_run(self.cx, legacy)
-        save_settings(self.cx, {"enabled": False})
-        for unpinned in (legacy, {}):
-            with self.assertRaisesRegex(ProviderSettingsError, "no saved Gemini key"):
-                load_for_run(self.cx, unpinned)
+        with patch.dict(os.environ, {"CUTLINE_GEMINI_KEY": ""}):
+            with self.assertRaisesRegex(ProviderSettingsError, "isn't available"):
+                load_for_run(self.cx, legacy)
+        with self.assertRaisesRegex(ProviderSettingsError, "no saved Gemini key"):
+            load_for_run(self.cx, {})
+
+    def test_paid_deployment_requires_owner_even_without_environment_key(self):
+        os.environ.pop("CUTLINE_GEMINI_KEY")
+        with patch("sys.argv", ["cutline"]), patch("cutline.server.os.umask"), patch(
+            "cutline.server.Store", side_effect=AssertionError("do not open storage before validating auth"),
+        ), redirect_stderr(StringIO()) as stderr:
+            with self.assertRaises(SystemExit) as exit_info:
+                main()
+        self.assertEqual(exit_info.exception.code, 2)
+        self.assertIn("CUTLINE_OWNER_PASSWORD", stderr.getvalue())
+
+        store = Store(Path(self.root.name) / "owner")
+        with store.tx() as cx:
+            save_settings(cx, {"enabled": True, "key": self.key})
+        studio = Studio(store, None)
+        statuses = []
+        studio({"REQUEST_METHOD":"GET","PATH_INFO":"/api/runs","wsgi.input":BytesIO()},
+               lambda status, headers: statuses.append(status))
+        self.assertEqual(statuses, ["401 Unauthorized"])
 
     def test_rejects_unpriced_models_and_unusable_storage_without_writing_state(self):
         with self.assertRaisesRegex(ProviderSettingsError, "supported Gemini models"):
@@ -133,9 +159,16 @@ class ProviderSettingsTest(unittest.TestCase):
         self.assertEqual(headers, {"x-goog-api-key": self.key})
 
     def test_real_worker_polls_accepted_receipt_with_original_key_after_removal(self):
+        self.assert_original_poll_after_settings_change(self.key, stored=True)
+
+    def test_real_worker_polls_env_receipt_after_settings_cutover(self):
+        self.assert_original_poll_after_settings_change(self.env["CUTLINE_GEMINI_KEY"], stored=False)
+
+    def assert_original_poll_after_settings_change(self, original, *, stored):
         store = Store(Path(self.root.name) / "worker")
-        with store.tx() as cx:
-            save_settings(cx, {"enabled": True, "key": self.key})
+        if stored:
+            with store.tx() as cx:
+                save_settings(cx, {"enabled": True, "key": original})
         rid = store.create("Stars and the passage of time", "Aoede", "live", 550, pin_provider=True)
         directory = store.root / rid
         directory.mkdir()
@@ -151,12 +184,13 @@ class ProviderSettingsTest(unittest.TestCase):
         store.transition(rid, "shot 1", "accepted", receipt="fixture-id-123")
         with store.tx() as cx:
             cx.execute("UPDATE runs SET state='queued' WHERE id=?", (rid,))
-            save_settings(cx, {"enabled": False, "remove": True})
+            change = {"enabled":False,"remove":True} if stored else {"enabled":True,"key":self.key}
+            save_settings(cx, change)
         with patch("cutline.engine.shutil.which", return_value="/fixture"), patch(
             "cutline.providers.json_body", side_effect=ProviderError("Offline test stopped at poll.")
         ) as call:
             self.assertTrue(Engine(store).tick())
         call.assert_called_once()
         self.assertTrue(call.call_args.args[0].endswith("/fixture-id-123"))
-        self.assertEqual(call.call_args.kwargs["headers"], {"x-goog-api-key": self.key})
+        self.assertEqual(call.call_args.kwargs["headers"], {"x-goog-api-key": original})
         self.assertEqual(store.view(rid)["exposure"], 64)

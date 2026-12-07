@@ -162,10 +162,11 @@
     const checked=formatDate(youtube.checked_at);
     let status=(statuses[state]||statuses.not_connected)+signInHint;
     if (!youtube.configured && state==="not_connected") status="YouTube channel access is not configured on this studio.";
+    if (state==="connected" && !channels.length) status+=" Choose Check YouTube to load the channel details.";
     if (checked) status+=" Last checked: "+checked+".";
     show("youtube-status",status);
-    $("youtube-connect").hidden=!youtube.configured||!signedIn||state==="disconnect_pending";
-    $("youtube-connect").textContent=state==="not_connected"?"Connect YouTube":"Reconnect YouTube";
+    $("youtube-connect").hidden=!youtube.configured||!signedIn||state==="disconnect_pending"||state==="connected";
+    $("youtube-connect").textContent=state==="needs_reconnect"?"Reconnect YouTube":"Connect YouTube";
     $("youtube-check").hidden=!signedIn||state!=="connected";
     $("youtube-disconnect").hidden=!signedIn||(state==="not_connected"&&!channels.length);
   }
@@ -245,7 +246,7 @@
     ["google-connected","Signed in with Google."],
     ["google-error","Google sign-in was not completed. Try again if you want to use Google."],
     ["youtube-connected","YouTube channel profiles updated."],
-    ["youtube-error","YouTube channel profiles were not updated. Check the permissions you granted and try again."],
+    ["youtube-error","YouTube channel details weren’t updated. If a connection is already saved, choose Check YouTube."],
   ]);
   if (callbackNotices.has(oauthStatus)) {
     show("settings-notice",callbackNotices.get(oauthStatus));
