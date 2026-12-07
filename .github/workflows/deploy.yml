@@ -195,7 +195,28 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
-            head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            head=$(python3 - <<'PY'
+          import json
+          import os
+          import re
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          request = Request(
+              "https://api.github.com/repos/ReelFurnace/cutline-studio/commits/main",
+              headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                       "Accept": "application/vnd.github+json"},
+          )
+          with build_opener(NoRedirect()).open(request, timeout=10) as response:
+              head = json.load(response)["sha"]
+          if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
+              raise SystemExit("GitHub returned an invalid main revision.")
+          print(head)
+          PY
+            )
             if [[ "$head" != "$SHA" ]]; then
               echo "::notice::Skipping a release superseded by newer main."
               exit 0
