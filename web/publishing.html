@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Publishing | ReelFurnace</title>
+<link rel="icon" href="/home-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/studio.css">
+<link rel="stylesheet" href="/settings.css">
+<link rel="stylesheet" href="/publishing.css">
+<script defer src="/publishing.js"></script>
+</head>
+<body>
+<a href="#main" class="skip">Skip to content</a>
+<header class="mast">
+  <a href="/" class="wordmark"><span class="mark" aria-hidden="true">◩</span> REEL<span class="soft">FURNACE</span></a>
+  <nav aria-label="Studio"><a href="/create">Create</a><a href="/runs">Runs</a><a href="/library">Library</a><a href="/publishing" aria-current="page">Publishing</a><a href="/settings">Settings</a></nav>
+  <span class="badge">Private studio</span>
+</header>
+<main id="main">
+  <div class="settings-title"><p class="eyebrow">THE FINAL CUT</p><h1>Publishing</h1><p class="small">Rehearse a publishing schedule without uploading a video. Dry-run entries are never sent to YouTube.</p></div>
+  <p id="error" role="alert" hidden></p>
+  <div class="settings-grid publishing-grid">
+    <section class="panel settings publishing-scheduler" aria-labelledby="scheduler-heading">
+      <p class="eyebrow">DRY RUN ONLY</p>
+      <h2 id="scheduler-heading">Schedule a rehearsal</h2>
+      <p class="small">Choose an approved Short and time. When the schedule runs, it only records a simulation. It cannot publish the Short.</p>
+      <p id="publishing-workspace" class="small" role="status"></p>
+      <form id="publishing-form">
+        <fieldset id="publishing-controls" disabled>
+          <label for="publishing-run">Approved Short</label><select id="publishing-run" required></select>
+          <label for="publishing-date">Schedule for</label><input id="publishing-date" type="datetime-local" aria-describedby="publishing-timezone" required>
+          <p id="publishing-timezone" class="small field-note"></p>
+          <div class="buttons"><button type="submit">Schedule dry run</button><button id="publishing-reload" class="secondary" type="button">Check schedule</button><button id="publishing-retry" class="secondary" type="button" hidden>Retry pending request</button></div>
+        </fieldset>
+        <p id="publishing-notice" role="status" class="settings-feedback" hidden></p>
+      </form>
+      <p id="publishing-empty" class="small" role="status" hidden></p>
+      <ul id="publishing-schedules" class="channel-list" aria-label="Dry-run schedules"></ul>
+    </section>
+    <section class="panel settings" aria-labelledby="export-heading">
+      <p class="eyebrow">01 / MANUAL EXPORT</p>
+      <h2 id="export-heading">Share your finished Short</h2>
+      <ol>
+        <li>Open a completed run and review the cut.</li>
+        <li>Download the MP4, with or without captions.</li>
+        <li>Upload it yourself in YouTube Studio.</li>
+      </ol>
+      <div class="buttons"><a class="link-button" href="/library">Open Library</a></div>
+    </section>
+    <section class="panel settings" aria-labelledby="readiness-heading">
+      <p class="eyebrow">02 / CONNECTION</p>
+      <h2 id="readiness-heading">YouTube status</h2>
+      <p id="publishing-status" class="small" role="status">Checking for a read-only connection…</p>
+      <p class="small">A connection lets the studio read the channel profile. It doesn’t grant uploads, scheduling, or automatic publishing.</p>
+      <div class="buttons"><a href="/settings#youtube-heading">Manage YouTube in Settings</a></div>
+    </section>
+  </div>
+</main>
+<footer>ReelFurnace <span>Private workspace · vertical video</span></footer>
+</body>
+</html>

@@ -4,19 +4,140 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Settings | Cutline Studio</title>
+<title>Settings | ReelFurnace</title>
+<link rel="icon" href="/home-mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/studio.css">
-<script defer src="/studio.js"></script>
+<link rel="stylesheet" href="/settings.css">
+<script defer src="/settings.js"></script>
 </head>
 <body>
 <a href="#main" class="skip">Skip to content</a>
-<header class="mast"><a href="/" class="wordmark"><span class="mark" aria-hidden="true">◩</span> CUTLINE<span class="soft"> STUDIO</span></a>
-<nav aria-label="Studio"><a href="/create">Create</a><a href="/runs">Runs</a><a href="/library">Library</a><a href="/settings" aria-current="page">Settings</a></nav><span id="connection" class="badge" role="status">Connecting</span></header>
+<header class="mast">
+  <a href="/" class="wordmark"><span class="mark" aria-hidden="true">◩</span> REEL<span class="soft">FURNACE</span></a>
+  <nav aria-label="Studio"><a href="/create">Create</a><a href="/runs">Runs</a><a href="/library">Library</a><a href="/publishing">Publishing</a><a href="/settings" aria-current="page">Settings</a></nav>
+  <span class="badge">Private studio</span>
+</header>
 <main id="main">
-<p id="error" role="alert" hidden></p>
-<section class="panel settings"><p class="eyebrow">STUDIO CONFIGURATION</p><h1>Settings</h1>
-<p class="small">This private studio uses one server-managed Gemini key. The key is never shown or edited here.</p>
-<dl><dt>Gemini key</dt><dd id="key-status">Checking…</dd><dt>Paid generation</dt><dd id="live-status">Checking…</dd><dt>Script</dt><dd>Gemini 3.8 Flash</dd><dt>Narration</dt><dd>Gemini 3.8 Flash TTS</dd><dt>Motion clips</dt><dd>Gemini Omni 1.2 Flash · 720p</dd><dt>Workspace spending limits</dt><dd id="workspace-limits">Checking…</dd></dl>
-</section></main>
-<footer>Cutline Studio <span>Private workspace · vertical video</span></footer>
-</body></html>
+  <div class="settings-title"><p class="eyebrow">STUDIO CONFIGURATION</p><h1>Settings</h1><p class="small">Manage your defaults and connected accounts. Each paid Short still requires explicit approval.</p></div>
+  <p id="error" role="alert" hidden></p>
+  <p id="settings-notice" class="settings-feedback" role="status" hidden></p>
+  <button id="settings-reload" class="secondary" type="button" hidden>Retry loading settings</button>
+  <div class="settings-grid">
+    <section class="panel settings" aria-labelledby="workspace-heading">
+      <p class="eyebrow">01 / DEFAULTS</p>
+      <h2 id="workspace-heading">Workspace</h2>
+      <div class="workspace-picker">
+        <label for="workspace-picker">Active workspace</label>
+        <fieldset id="workspace-picker-controls" disabled>
+          <select id="workspace-picker" aria-label="Active workspace"></select>
+          <div class="buttons"><button id="workspace-switch" class="secondary" type="button">Switch workspace</button><button id="workspace-create" class="secondary" type="button">New workspace</button></div>
+        </fieldset>
+        <p id="workspace-picker-status" class="small" role="status">Loading workspaces…</p>
+      </div>
+      <p class="small">Set the starting values for new Shorts in this workspace. Existing runs are unchanged.</p>
+      <form id="workspace-form">
+        <fieldset id="workspace-inputs" disabled>
+          <label for="workspace-name">Workspace display name</label>
+          <input id="workspace-name" name="name" type="text" maxlength="80" required autocomplete="off">
+          <label for="workspace-brief">Default creative brief</label>
+          <textarea id="workspace-brief" name="brief" maxlength="750" rows="4" aria-describedby="default-brief-note"></textarea>
+          <p id="default-brief-note" class="field-note small">Optional. Describe your recurring format or the topics you cover.</p>
+          <label for="workspace-audience">Audience</label>
+          <input id="workspace-audience" name="audience" type="text" maxlength="180" placeholder="e.g., curious beginners" autocomplete="off">
+          <label for="workspace-language">Language</label>
+          <input id="workspace-language" name="language" type="text" maxlength="40" placeholder="e.g., English" autocomplete="off" aria-describedby="workspace-language-note">
+          <p id="workspace-language-note" class="field-note small">A planning reference. Generation currently supports English only.</p>
+          <label for="workspace-tone">Tone</label>
+          <input id="workspace-tone" name="tone" type="text" maxlength="120" placeholder="e.g., warm, practical, and lightly humorous" autocomplete="off">
+          <label for="workspace-guardrails">Editorial guardrails</label>
+          <textarea id="workspace-guardrails" name="guardrails" maxlength="350" rows="3" placeholder="e.g., no unsupported claims or brand endorsements"></textarea>
+          <label for="workspace-voice">Default narrator</label>
+          <select id="workspace-voice" name="voice" required></select>
+          <label for="workspace-cap">Default per-Short cap (USD)</label>
+          <input id="workspace-cap" name="cap" type="number" min="4" max="100" step=".01" required aria-describedby="default-cap-note">
+          <p id="default-cap-note" class="field-note small">An estimated maximum, not a quote. You can change it before authorizing a specific Short.</p>
+          <div class="buttons workspace-actions"><button id="workspace-save" type="submit">Save workspace settings</button><button id="workspace-reset" class="secondary" type="button">Discard changes</button></div>
+        </fieldset>
+        <p id="workspace-status" class="settings-feedback" role="status" hidden></p>
+      </form>
+    </section>
+    <div class="settings-column">
+      <section class="panel settings" aria-labelledby="account-heading">
+        <p class="eyebrow">02 / SIGN-IN</p>
+        <h2 id="account-heading">Google account</h2>
+        <p id="google-status" class="small">Checking sign-in status…</p>
+        <div class="buttons"><a id="google-sign-in" class="link-button google-action" href="/auth/google/start" hidden><span class="google-mark" aria-hidden="true">G</span> Continue with Google</a><button id="google-sign-out" class="secondary" type="button" hidden>Sign out of Google session</button></div>
+        <details id="google-sessions" class="channel-card" hidden><summary id="google-sessions-summary">Google sessions</summary><ul id="google-sessions-list" class="channel-list"></ul><button id="google-sign-out-others" type="button" class="secondary" hidden>Sign out other sessions</button></details>
+      </section>
+      <section class="panel settings" aria-labelledby="youtube-heading">
+        <p class="eyebrow">03 / CHANNEL</p>
+        <h2 id="youtube-heading">YouTube channels</h2>
+        <p class="small">Link your channel to read its profile and check the connection. ReelFurnace does not have permission to upload or publish videos.</p>
+        <ul id="youtube-channels" class="channel-list" aria-label="Discovered YouTube channels" hidden></ul>
+        <p id="youtube-status" class="small">Checking saved channel profiles…</p>
+        <div class="buttons"><button id="youtube-connect" type="button" hidden>Connect YouTube</button><button id="youtube-check" type="button" class="secondary" hidden>Check connection</button><button id="youtube-disconnect" type="button" class="secondary" hidden>Disconnect YouTube</button></div>
+        <p class="field-note small">You can also review the permissions you’ve granted in your <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account</a>.</p>
+      </section>
+    </div>
+    <section class="panel settings provider-settings" aria-labelledby="provider-heading">
+      <p class="eyebrow">04 / GENERATION</p>
+      <h2 id="provider-heading">Gemini and spending</h2>
+      <p class="small">These provider settings are for this workspace. A new Short uses the provider settings selected when it starts.</p>
+      <dl><dt>Gemini key</dt><dd id="key-status">Checking…</dd><dt>Paid generation</dt><dd id="live-status">Checking…</dd><dt>Studio spending limits</dt><dd id="workspace-limits">Checking…</dd></dl>
+      <div class="provider-grid">
+        <form id="provider-key-form" autocomplete="off">
+          <fieldset id="provider-key-controls" disabled>
+            <legend>Provider key</legend>
+            <label for="provider-key">New Gemini API key</label>
+            <input id="provider-key" type="password" inputmode="text" maxlength="256" autocomplete="off" spellcheck="false" required>
+            <p class="field-note small" id="provider-key-note">Write-only. The saved key is never sent back to this page.</p>
+            <div class="buttons"><button id="provider-key-save" type="submit">Save key</button><button id="provider-key-remove" type="button" class="secondary" hidden>Remove stored key</button></div>
+          </fieldset>
+          <p id="provider-key-status" class="settings-feedback" role="status" hidden></p>
+        </form>
+        <form id="provider-model-form">
+          <fieldset id="provider-model-controls" disabled>
+            <legend>Model selection</legend>
+            <label for="provider-text">Script model</label><select id="provider-text" required></select>
+            <label for="provider-tts">Narration model</label><select id="provider-tts" required></select>
+            <label for="provider-video">Motion model</label><select id="provider-video" required></select>
+            <p class="field-note small">Only models supported by this pipeline can be selected.</p>
+            <div class="buttons"><button type="submit">Save models</button></div>
+          </fieldset>
+          <p id="provider-model-status" class="settings-feedback" role="status" hidden></p>
+        </form>
+      </div>
+    </section>
+  </div>
+  <dialog id="session-dialog" aria-labelledby="session-dialog-title">
+    <h2 id="session-dialog-title">Sign out other sessions?</h2>
+    <p>This keeps your current session signed in and signs out other Google sessions in ReelFurnace.</p>
+    <p id="session-dialog-error" class="notice" role="alert" hidden></p>
+    <div class="buttons"><button id="session-dialog-cancel" type="button" class="secondary">Cancel</button><button id="session-dialog-confirm" type="button">Sign out other sessions</button></div>
+  </dialog>
+  <dialog id="provider-key-dialog" aria-labelledby="provider-key-dialog-title">
+    <h2 id="provider-key-dialog-title">Remove the stored Gemini key?</h2>
+    <p>New paid runs may be blocked until another key is configured. Existing run settings stay pinned.</p>
+    <div class="buttons"><button id="provider-key-cancel" class="secondary" type="button">Cancel</button><button id="provider-key-confirm" type="button">Remove key</button></div>
+  </dialog>
+  <dialog id="workspace-dialog" aria-labelledby="workspace-dialog-title">
+    <h2 id="workspace-dialog-title">New workspace</h2>
+    <p id="workspace-dialog-note"></p>
+    <form id="workspace-dialog-form">
+      <fieldset id="workspace-dialog-controls">
+        <div id="workspace-new-field"><label for="workspace-new-name">Workspace display name</label><input id="workspace-new-name" type="text" maxlength="80" autocomplete="off"></div>
+        <p id="workspace-dialog-error" class="notice" role="alert" hidden></p>
+        <div class="buttons"><button id="workspace-dialog-cancel" class="secondary" type="button">Cancel</button><button id="workspace-dialog-confirm" type="submit">Create workspace</button></div>
+      </fieldset>
+    </form>
+  </dialog>
+  <dialog id="disconnect-dialog" aria-labelledby="disconnect-title">
+    <h2 id="disconnect-title">Disconnect YouTube?</h2>
+    <p>Remove the saved read-only connection and request revocation of its Google access. This does not change your existing Shorts.</p>
+    <p id="disconnect-error" class="notice" role="alert" hidden></p>
+    <div class="buttons"><button id="disconnect-cancel" class="secondary" type="button">Keep connected</button><button id="disconnect-confirm" type="button">Disconnect YouTube</button></div>
+  </dialog>
+</main>
+<footer>ReelFurnace <span>Private workspace · vertical video</span></footer>
+</body>
+</html>

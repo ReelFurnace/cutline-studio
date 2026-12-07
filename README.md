@@ -1,17 +1,18 @@
-# Cutline Studio
+# ReelFurnace Studio
 
 A clean-slate, private studio for making full-motion vertical shorts. Independent
 code, storage, database and runtime; not a migration of an existing application.
 
 ## Run it
 
-Python 3.12+, FFmpeg with H.264 and the flite filter, and FFprobe:
+Python 3.12+, dependencies from `requirements.txt`, FFmpeg with H.264 and the flite filter, and FFprobe:
 
 ```sh
+python -m pip install -r requirements.txt
 python -m cutline.server
 ```
 
-Open http://127.0.0.1:8078, choose **Offline demo**, and enter any brief.
+Open http://127.0.0.1:8078/create, choose **Offline demo**, and enter any brief.
 This mode ignores the brief and voice selection: it uses a built-in science
 script, local narration, and animated test patterns. It produces an actual
 reviewable MP4 without provider traffic. It is not a substitute for live AI
@@ -41,7 +42,11 @@ FFmpeg export → Checks → Owner review`
 
 - The initial format is an English explain-the-idea Short, four beats and an
   elastic 24–36 second runtime. One selected voice is used across all beats.
-  Captions currently follow whole beats; they are not word-aligned.
+  Gemini is given different delivery direction for the hook, setup, reveal,
+  and payoff, while keeping the selected voice. Captions follow whole beats;
+  they are not word-aligned. Preview captions are optional. The original MP4,
+  standalone WebVTT, and an opt-in captioned MP4 are separate downloads.
+  Preparing the captioned copy only uses local FFmpeg; it never reruns generation.
 - Full-motion clips use Gemini Omni 1.2 Flash at 720p, not stills. A shot is purchased only after all
   narration is measured and the whole edit fits. Shorter or longer narration
   within the window changes the cut, not the narrator.
@@ -61,19 +66,21 @@ FFmpeg export → Checks → Owner review`
   result in charges for the script and narration generated before that check.
 - Only one worker may open a studio data volume. This is a single-owner,
   single-host beta, with an authenticated review studio and downloads, not a
-  multi-user production service. No publishing or legacy account migration.
+  multi-user production service. Publishing is a local dry-run rehearsal; there is no live upload or legacy account migration.
 
 ## Verify
 
 ```sh
 node --check web/studio.js
+node --check web/home.js
+python tests/run-create-recovery.py
 python -m unittest discover -s tests -v
 ```
 
 Offline tests cover deduplicated admission, spending limits, interrupted provider
 requests, receipt reuse, no purchase on invalid timing, real FFmpeg export,
 review authorization and HTTP byte ranges. A controlled live canary is a
-separate acceptance gate for actual provider responses and billing.
+separate acceptance gate for actual provider responses, speech quality, and billing.
 
 Provider docs: [Gemini speech](https://ai.google.dev/gemini-api/docs/speech-generation),
 [Gemini Omni video generation](https://ai.google.dev/gemini-api/docs/omni),
@@ -88,3 +95,6 @@ read-only for reconciliation. No migration resubmits those shots or erases costs
 Live timing targets 24–36 seconds. When needed, a bounded local tempo pass
 can fit narration into a 22–40 second edit, preserving the original audio.
 The measured revised timings drive shot lengths, captions and pre-purchase costs.
+
+
+For workspace defaults, Google sign-in, and the read-only YouTube connection and publishing rehearsal, see [Settings and Google setup](docs/google-and-settings.md).

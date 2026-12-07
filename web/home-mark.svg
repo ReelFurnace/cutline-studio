@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">ReelFurnace flaming film reel</title>
+  <rect id="housing" width="64" height="64" rx="15" fill="#26191a"/>
+  <path id="flame" d="M12 43C8 37 9 29 16 24c-2 5-1 8 1 10 1-7 8-11 12-15 5-4 7-7 5-12 8 4 12 10 10 15-2 4-6 5-12 6-10 1-17 6-20 15Z" fill="#ffad4c"/>
+  <path id="strip" d="M38 51h17l-3 7H34c2-2 3-4 4-7Z" fill="#ff653f"/>
+  <path id="reel" d="M43 43a16 16 0 1 1-32 0 16 16 0 0 1 32 0Z" fill="#ff653f"/>
+  <g id="perforations" fill="#26191a">
+    <circle cx="27" cy="35.8" r="4.1"/>
+    <circle cx="20.5" cy="46.9" r="4.1"/>
+    <circle cx="33.5" cy="46.9" r="4.1"/>
+    <rect x="42" y="53.2" width="3" height="2.6" rx=".55"/>
+    <rect x="47.5" y="53.2" width="3" height="2.6" rx=".55"/>
+  </g>
+</svg>

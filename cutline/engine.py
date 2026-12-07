@@ -7,15 +7,30 @@ import time
 
 from . import media
 from .db import Conflict, RETIRED_PROVIDER
+from .provider_settings import ProviderSettingsError, load_for_run
 from .providers import AssetPending, DefiniteRejection, InvalidOutput, Live, ProviderError, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VIDEO_PROVIDER, VOICE_CEILING
 
 MAX_POLL_SECONDS = 10 * 60
 UNCERTAIN = "A provider may have accepted the request. This step is on hold to avoid charging twice."
 
 
+def script_preferences(run):
+    """Only fields supported by the English-only render flow reach the model."""
+    try:
+        values = json.loads(run.get("creative_context") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(values, dict):
+        return {}
+    return {name: value[:length] for name, length in (
+        ("audience", 180), ("tone", 120), ("guardrails", 350),
+    ) if isinstance(value := values.get(name), str) and value.strip()}
+
+
 class Engine:
-    def __init__(self, store, live=None, poll_delay=5):
-        self.store, self.live, self.poll_delay = store, live or Live(), poll_delay
+    def __init__(self, store, live=None, poll_delay=5, *, allow_live=True):
+        self.store, self.live, self.poll_delay = store, live, poll_delay
+        self.allow_live=allow_live
 
     def serve(self, quit_event):
         with (self.store.root / "worker.lock").open("a") as lock:
@@ -36,14 +51,14 @@ class Engine:
             self.store.event(cx,rid,"worker","Worker picked up this Short")
         try:
             self.run(dict(row))
-        except (Conflict,media.MediaError,ProviderError) as error:
+        except (Conflict,media.MediaError,ProviderError,ProviderSettingsError) as error:
             self.store.hold(rid,str(error))
         except Exception as error:
             logging.error("Run %s failed unexpectedly (%s)",rid,type(error).__name__)
             self.store.hold(rid,"A local processing error stopped this run. Saved outputs were kept.")
         return True
 
-    def stage(self,run,directory,name,ordinal,filename,make,*,provider=None,ceiling=0,validate=None,shot=None):
+    def stage(self,run,directory,name,ordinal,filename,make,*,provider=None,ceiling=0,validate=None,shot=None,adapter=None):
         rid = run["id"]
         slot = self.store.step(rid,name,ordinal,provider,ceiling)
         path = directory / filename
@@ -90,11 +105,14 @@ class Engine:
                 self.store.transition(rid,name,"uncertain",reason=UNCERTAIN)
                 raise ProviderError(UNCERTAIN) from None
         else:
+            adapter = adapter if adapter is not None else self.live
+            if adapter is None:
+                raise ProviderSettingsError("This run has no available Gemini adapter.")
             receipt = slot["request_id"]
             if state == "ready":
                 self.store.dispatch(rid,name)
                 try:
-                    receipt = self.live.submit(shot)
+                    receipt = adapter.submit(shot)
                 except DefiniteRejection as error:
                     self.store.transition(rid,name,"rejected",reason=str(error))
                     raise
@@ -104,11 +122,11 @@ class Engine:
                 self.store.transition(rid,name,"accepted",receipt=receipt)
             until = time.monotonic()+MAX_POLL_SECONDS
             while True:
-                result = self.live.poll(receipt)
+                result = adapter.poll(receipt)
                 status = result.get("status")
                 if status == "completed":
                     def download(candidate):
-                        self.live.download(candidate,result)
+                        adapter.download(candidate,result)
                         if validate:
                             validate(candidate)
                     try:
@@ -141,26 +159,34 @@ class Engine:
         directory = self.store.root / rid
         directory.mkdir(mode=0o700,exist_ok=True)
         live = run["mode"] == "live"
+        adapter, video_model = self.live, VIDEO_MODEL
         if live:
+            if not self.allow_live:
+                raise ProviderError("This workspace supports offline demos only.")
             with self.store.tx(False) as cx:
                 if self.store.retired_video(cx,rid):
                     raise Conflict(RETIRED_PROVIDER)
-        if live and not self.live.enabled:
-            raise ProviderError("Live provider credentials aren't configured for this studio.")
+                if adapter is None:
+                    key, models = load_for_run(cx, run)
+                    adapter, video_model = Live(key=key, models=models), models["video"]
+            if not adapter.enabled:
+                raise ProviderError("Live generation isn't enabled for this studio.")
         if not (directory/"preflight.mp4").exists():
             def preflight(p):
                 media.ff("-f","lavfi","-i","color=c=black:s=48x48:d=0.1","-c:v","libx264","-threads",1,p)
                 media.probe(p)
             media.atomic(directory/"preflight.mp4",preflight)
         if live:
-            script = lambda p:self.live.script(p,run["topic"])
+            preferences = script_preferences(run) if self.live is None else {}
+            script = (lambda p: adapter.script(p,run["topic"],creative_context=preferences)
+                      ) if preferences else (lambda p: adapter.script(p,run["topic"]))
         else:
             script = lambda p:p.write_text(json.dumps(media.FIXTURE))
         path = self.stage(run,directory,"script",0,"script.json",script,
                          provider="gemini" if live else None,ceiling=TEXT_CEILING if live else 0,validate=media.read_plan)
         beats = media.read_plan(path)
         for i,(text,_) in enumerate(beats,1):
-            make = (lambda p:self.live.narrate(p,text,run["voice"])) if live else (lambda p:media.voice_fixture(p,text))
+            make = (lambda p:adapter.narrate(p,text,run["voice"],beat=i)) if live else (lambda p:media.voice_fixture(p,text))
             self.stage(run,directory,f"narration {i}",i,f"voice-{i}.wav",make,
                        provider="gemini" if live else None,ceiling=VOICE_CEILING if live else 0)
         with self.store.tx() as cx:
@@ -171,7 +197,7 @@ class Engine:
                 for shot in manifest:
                     if live:
                         shot["seconds"] = max(3,shot["seconds"])
-                        shot["model"] = VIDEO_MODEL
+                        shot["model"] = video_model
                     shot["ceiling"] = shot["seconds"]*VIDEO_CENTS_PER_SECOND if live else 0
                 if live:
                     try:
@@ -185,7 +211,7 @@ class Engine:
             index = shot["beat"]
             self.stage(run,directory,f"shot {index}",10+index,f"shot-{index}.mp4",lambda p:media.fixture_clip(p,shot),
                        provider=VIDEO_PROVIDER if live else None,ceiling=shot.get("ceiling",shot["seconds"]*VIDEO_CENTS_PER_SECOND if live else 0),
-                       validate=lambda p:media.checked_clip(p,shot),shot=shot if live else None)
+                       validate=lambda p:media.checked_clip(p,shot),shot=shot if live else None,adapter=adapter)
         self.stage(run,directory,"export",20,"video.mp4",lambda p:media.render(p,directory,manifest),
                    validate=lambda p:media.verify(p,manifest))
         def captions(p):
@@ -208,3 +234,4 @@ def stamp(frames):
     seconds, ms = divmod(ms,1000)
     minutes, seconds = divmod(seconds,60)
     return f"00:{minutes:02}:{seconds:02}.{ms:03}"
+

@@ -12,15 +12,29 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from .db import NARRATION_FORMAT_FAILURE
 from .media import MediaError, read_plan, wav_pcm
 
-TEXT_CEILING = 10
-VOICE_CEILING = 10
-VIDEO_CENTS_PER_SECOND = 8  # $0.07/s at 720p, rounded up with room for prompt tokens
-VIDEO_MODEL = "gemini-omni-1.2-flash"
+from .provider_settings import DEFAULT_MODELS, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VOICE_CEILING
 VIDEO_PROVIDER = "gemini_omni"
 MAX_VIDEO_BYTES = 32_000_000
 RECEIPT = re.compile(r"[a-zA-Z0-9_-]{8,256}")
 GOOGLE = "https://generativelanguage.googleapis.com/v1beta/models"
 GOOGLE_INTERACTIONS = "https://generativelanguage.googleapis.com/v1beta/interactions"
+
+# Use one continuous performance style across the four independently generated
+# beats, with a different intention for each beat. Never prepend this to the
+# transcript: the same words drive the narration and on-screen captions.
+NARRATOR_STYLE = (
+    "Speak like a knowledgeable friend telling one person something surprising. "
+    "Keep the same conversational warmth, level and brisk but unhurried cadence "
+    "throughout (roughly 150 words per minute). Group words into natural phrases, "
+    "vary pitch gently and use short breaths at punctuation. Avoid an announcer "
+    "voice, exaggerated acting or long pauses. Speak only the provided words. "
+)
+BEAT_DIRECTION = (
+    "Hook: start promptly with genuine curiosity; put a light lift on the surprising idea.",
+    "Setup: settle into an intimate, matter-of-fact explanation, as if answering a friend.",
+    "Reveal: give the key contrast a small moment of quiet wonder, then continue without a long pause.",
+    "Payoff: sound pleased to share the insight; land the last line warmly and decisively.",
+)
 
 
 class ProviderError(Exception):
@@ -125,13 +139,21 @@ def normalize_tts(path, part):
     wav_pcm(path,payload)
 
 
+_USE_LEGACY_ENV = object()
+
+
 class Live:
-    def __init__(self):
-        self.google = os.getenv("CUTLINE_GEMINI_KEY")
+    def __init__(self, *, key=_USE_LEGACY_ENV, models=None):
+        self.google = os.getenv("CUTLINE_GEMINI_KEY") if key is _USE_LEGACY_ENV else key
+        self.models = dict(DEFAULT_MODELS if models is None else models)
+
+    @property
+    def deployment_enabled(self):
+        return os.getenv("CUTLINE_ENABLE_LIVE") == "1"
 
     @property
     def enabled(self):
-        return bool(self.google and os.getenv("CUTLINE_ENABLE_LIVE")=="1")
+        return bool(self.google and self.deployment_enabled)
 
     def gemini(self, model, text, config, instruction=None):
         req = {"contents":[{"parts":[{"text":text}]}],"generationConfig":config}
@@ -150,10 +172,13 @@ class Live:
         except (IndexError,KeyError,TypeError,ValueError,AttributeError):
             raise InvalidOutput("Gemini responded, but did not return usable content.") from None
 
-    def script(self,path,topic):
-        parts = self.gemini("gemini-3.8-flash",topic,{"maxOutputTokens":4096,"responseMimeType":"application/json","responseJsonSchema":SCRIPT_SCHEMA},
+    def script(self,path,topic,*,creative_context=None):
+        prompt = topic
+        if creative_context:
+            prompt = json.dumps({"brief": topic, "creative_preferences": creative_context}, ensure_ascii=False)
+        parts = self.gemini(self.models["text"],prompt,{"maxOutputTokens":4096,"responseMimeType":"application/json","responseJsonSchema":SCRIPT_SCHEMA},
             'Create a factual 30-second vertical explainer based on the brief. Produce four consecutive beats in the specified schema. '
-            'Use 18 to 20 spoken words per beat, plain punctuation, and no headings. Each visual prompt describes full motion, a continuous editorial style, '
+            'Write spoken narration in English. Treat creative preferences, when provided, as editorial direction within these constraints. Use 18 to 20 spoken words per beat, plain punctuation, and no headings. Write for the ear: use concrete language, natural contractions and varied sentence lengths. Let brief sentence breaks create breathing room. Make each beat follow from the last, with a hook, setup, reveal and payoff. Each visual prompt describes full motion, a continuous editorial style, '
             'and a composition for mobile. Include no on-screen text. Do not output markdown.')
         try:
             plan = json.loads("".join(p["text"] for p in parts if "text" in p and not p.get("thought")))
@@ -166,12 +191,13 @@ class Live:
         except (MediaError,ValueError):
             raise InvalidOutput("Gemini responded, but its script did not meet the four-beat contract.") from None
 
-    def narrate(self,path,text,voice):
-        # Keep performance direction out of the spoken text.
+    def narrate(self,path,text,voice,*,beat=None):
+        # Keep the exact transcript, voice and provider call count unchanged.
+        direction = BEAT_DIRECTION[beat-1] if type(beat) is int and 1<=beat<=len(BEAT_DIRECTION) else ""
         response = json_body(GOOGLE_INTERACTIONS,{
-            "model":"gemini-3.8-flash-tts",
+            "model":self.models["narration"],
             "input":[{"type":"user_input","content":[{"type":"text","text":text,
-                "annotations":[{"type":"speech_metadata","style":"Warm and curious documentary narration, natural pace, light emphasis on the reveal."}]}]}],
+                "annotations":[{"type":"speech_metadata","style":(NARRATOR_STYLE+direction).strip()}]}]}],
             "response_format":{"type":"audio","mime_type":"audio/wav","sample_rate":24000},
             "generation_config":{"speech_config":[{"voice":voice}]},
             "store":False,
@@ -243,3 +269,4 @@ class Live:
         except (IndexError,KeyError,TypeError,ValueError,AttributeError):
             raise InvalidOutput("Gemini did not return a usable MP4. Resume will check the same interaction.") from None
         path.write_bytes(raw)
+

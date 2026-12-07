@@ -82,7 +82,7 @@ class ProviderContracts(unittest.TestCase):
             with patch("cutline.providers.json_body",side_effect=[
                {"id":receipt},response,{"state":"PROCESSING"},response,{"state":"ACTIVE"},
             ]) as http, patch("cutline.providers.body",return_value=b"fixture mp4 bytes"):
-                Engine(store,poll_delay=0).stage({"id":rid},work,"shot 1",11,"shot-1.mp4",None,
+                Engine(store,live=providers.Live(key="fixture-provider-key"),poll_delay=0).stage({"id":rid},work,"shot 1",11,"shot-1.mp4",None,
                     provider=providers.VIDEO_PROVIDER,ceiling=56,
                     shot={"model":providers.VIDEO_MODEL,"prompt":"A rainbow","seconds":7})
             self.assertEqual(sum(len(c.args)>1 for c in http.call_args_list),1)
@@ -256,3 +256,4 @@ class ProviderContracts(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

@@ -1,0 +1,4 @@
+.publishing-scheduler{grid-column:1/-1}
+.publishing-scheduler fieldset{max-width:34rem}
+.publishing-scheduler input[type=datetime-local]{width:100%;font:inherit;color:inherit;border:1px solid #54495d;background:#141118;padding:.55rem .75rem;border-radius:8px}
+.publishing-scheduler li{align-items:start}
