@@ -2,13 +2,14 @@
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
+import logging
 import os
 import re
 import unicodedata
 from xml.etree import ElementTree
 
 from .db import Conflict
-from .providers import Live, ProviderError, body
+from .providers import DefiniteRejection, InvalidOutput, Live, ProviderError, body
 from .provider_settings import TEXT_CEILING, public_settings, resolve_for_request
 
 MAX_DAILY = 6
@@ -122,6 +123,18 @@ def history(store, *, recent_only=False):
         return [row[0] for row in cx.execute(sql)]
 
 
+def rejection_message(status):
+    if status in {"401", "403"}:
+        return "Gemini didn’t authorize the request. Check the workspace key and its project permissions in Settings."
+    if status == "402":
+        return "Gemini rejected the request for billing reasons. Check billing for the project that owns this key."
+    if status == "404":
+        return "The text model isn’t available to this Gemini project. Check the configured text model in Settings."
+    if status == "429":
+        return "This Gemini project hit a quota or rate limit. Check its limits before trying again."
+    return "Gemini rejected the suggestion request. Your brief was not changed."
+
+
 def draft(root, store, workspace, *, allow_legacy=False, inherited_key=None, account=None, fetch=body, live=Live):
     profile = store.workspace()
     if not profile["brief"].strip():
@@ -149,13 +162,32 @@ def draft(root, store, workspace, *, allow_legacy=False, inherited_key=None, acc
     spend=account if account is not None else store
     attempt=spend.reserve_topic_suggestion(TEXT_CEILING)
     try:
-        parts = live(key=key, models=models).gemini(
-            models["text"], prompt,
-            {"maxOutputTokens": 768, "responseMimeType": "application/json", "responseJsonSchema": SCHEMA},
-            DIRECTION, timeout=22)
-        # Any returned response has estimated exposure even if its content is unusable.
-        # Provider/transport errors without proof remain reserved across UTC windows.
+        # A short structured reply needs room for both thinking and output.
+        # The configured Flash text model supports LOW; don't spend a second call on failure.
+        config = {"maxOutputTokens": 2048, "thinkingConfig": {"thinkingLevel": "LOW"},
+                  "responseMimeType": "application/json", "responseJsonSchema": SCHEMA}
+        parts = live(key=key, models=models).gemini(models["text"], prompt, config, DIRECTION, timeout=45)
+    except DefiniteRejection as error:
+        # Confirmed provider response, not proof of zero cost. Keep its estimated
+        # exposure in the applicable billing windows, as the main pipeline does.
         spend.settle_topic_suggestion(attempt)
+        match = re.match(r"^HTTP (\d{3}):", str(error))
+        status = match.group(1) if match else "unknown"
+        logging.warning("Topic suggestion %s: provider rejected request (HTTP %s)", attempt, status)
+        raise SuggestionUnavailable(rejection_message(status)) from None
+    except InvalidOutput:
+        spend.settle_topic_suggestion(attempt)
+        logging.warning("Topic suggestion %s: provider returned unusable output", attempt)
+        raise SuggestionUnavailable("Gemini responded but didn’t finish a usable suggestion. Your brief was not changed.") from None
+    except ProviderError as error:
+        # A timeout/transport failure may have reached Gemini. Keep the reservation
+        # and log only a fixed diagnostic, never the prompt, key, or provider body.
+        match = re.match(r"^Provider returned HTTP (\d{3});", str(error))
+        reason = "HTTP " + match.group(1) if match else "transport or unverified response"
+        logging.warning("Topic suggestion %s: outcome unconfirmed (%s)", attempt, reason)
+        raise SuggestionUnavailable("Gemini couldn’t confirm the suggestion. Your brief was not changed, and its estimated cost remains reserved.") from None
+    spend.settle_topic_suggestion(attempt)
+    try:
         data = json.loads("".join(p["text"] for p in parts if "text" in p and not p.get("thought")))
         index, title, description = data["signal"], data["title"], data["description"]
         if type(index) is not int or not 0 <= index <= len(signals):
@@ -168,8 +200,6 @@ def draft(root, store, workspace, *, allow_legacy=False, inherited_key=None, acc
         result = f"{title}\n\n{description}"
         if not 4 <= len(title) <= 120 or len(description) < 25 or len(result.encode("utf-16-le")) // 2 > 750:
             raise ValueError()
-    except ProviderError:
-        raise SuggestionUnavailable("Gemini couldn’t confirm the suggestion. Your brief was not changed, and its estimated cost remains reserved.") from None
     except (KeyError, ValueError, TypeError, UnicodeError):
         raise SuggestionUnavailable("Gemini couldn’t prepare a topic right now. Your brief was not changed.") from None
     if any(overlaps(prior, title) or overlaps(prior, result) for prior in history(store)):

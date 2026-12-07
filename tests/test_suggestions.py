@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet
 
 from cutline import suggestions
 from cutline.db import Conflict, DAILY_CAP, Store
-from cutline.providers import ProviderError
+from cutline.providers import DefiniteRejection, InvalidOutput, Live, ProviderError
 from cutline.provider_settings import DEFAULT_MODELS, TEXT_CEILING, save_settings
 from cutline.server import Studio
 import test_public_accounts
@@ -132,6 +132,44 @@ class TopicSuggestions(TestCase):
             cx.execute("UPDATE account_suggestion_spend SET created=0")
         with self.assertRaisesRegex(Conflict,"UTC day"):
             self.root.reserve_topic_suggestion(DAILY_CAP)
+
+    def test_single_bounded_wire_request_with_thinking_headroom(self):
+        with patch("cutline.providers.json_body", return_value={"candidates":[
+                {"finishReason":"STOP","content":{"parts":self.adapter.gemini.return_value}}]}) as send:
+            result=suggestions.draft(self.root,self.root,"default",allow_legacy=True,
+                                     account=self.root,fetch=self.fetch,live=Live)
+        self.assertIsNotNone(result)
+        send.assert_called_once()
+        config=send.call_args.args[1]["generationConfig"]
+        self.assertEqual(config["maxOutputTokens"],2048)
+        self.assertEqual(config["thinkingConfig"],{"thinkingLevel":"LOW"})
+        self.assertEqual(send.call_args.kwargs["timeout"],45)
+
+    def test_confirmed_rejection_settles_exposure_and_shows_actionable_error(self):
+        self.adapter.gemini.side_effect=DefiniteRejection("HTTP 429: raw-response-do-not-log")
+        draft=suggestions.draft
+        with patch("cutline.server.suggestions.draft",
+                   side_effect=lambda *a, **kw: draft(*a, **kw, fetch=self.fetch, live=self.provider)):
+            with self.assertLogs(level="WARNING") as logs:
+                status,response=self.req()
+        self.assertEqual(status,503)
+        self.assertIn("quota or rate limit",response["error"])
+        self.assertNotIn("reserved",response["error"])
+        self.assertIn("HTTP 429"," ".join(logs.output))
+        self.assertNotIn("raw-response"," ".join(logs.output))
+        self.adapter.gemini.assert_called_once()
+        with self.root.tx(False) as cx:
+            self.assertEqual(tuple(cx.execute("SELECT ceiling,disposition FROM account_suggestion_spend").fetchone()),
+                             (TEXT_CEILING,"exposure"))
+
+    def test_confirmed_unusable_gemini_output_is_not_an_unknown_charge(self):
+        self.adapter.gemini.side_effect=InvalidOutput("Gemini did not complete generation (MAX_TOKENS).")
+        with self.assertLogs(level="WARNING"):
+            with self.assertRaisesRegex(suggestions.SuggestionUnavailable,"didn’t finish a usable suggestion"):
+                self.invoke()
+        self.adapter.gemini.assert_called_once()
+        with self.root.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT disposition FROM account_suggestion_spend").fetchone()[0],"exposure")
 
     def test_rejects_reworded_short_and_excludes_foreign_and_demo_history(self):
         prior="Why are sunsets on Mars blue?"
