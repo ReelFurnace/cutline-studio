@@ -11,6 +11,80 @@ const controls = new Set();
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const submissionKey = () => "cutline.pending-create.v1"+(pageWorkspace&&pageWorkspace!=="default" ? ":"+pageWorkspace : "");
 let recoveryAvailable = true;
+let suggestionReady=false, suggesting=false, suggestedBrief=null, loadedBrief=null;
+function suggestionControls() {
+  if (!$("suggest-topic")) return;
+  $("suggest-topic").disabled=!suggestionReady||suggesting||locked||!!submission;
+  $("apply-suggestion").disabled=suggesting||locked||!!submission;
+}
+function setSuggestedBrief(draft) {
+  $("topic").value=draft.description;
+  $("suggest-status").textContent="Added to your brief. You can edit it before creating a Short.";
+  $("apply-suggestion").hidden=true;
+  $("suggest-preview").hidden=true;
+  $("topic").focus();
+}
+$("apply-suggestion")?.addEventListener("click",async () => {
+  if (!suggestedBrief||locked||submission||suggesting) return;
+  const before=$("topic").value;
+  suggesting=true;
+  suggestionControls();
+  try {
+    if ((await req("/api/workspaces")).active!==pageWorkspace)
+      throw Error("The active workspace changed. Reload before applying the suggestion.");
+    if (!locked&&!submission&&$("topic").value===before) setSuggestedBrief(suggestedBrief);
+  } catch (err) {
+    $("suggest-status").textContent=err.message||"Couldn’t apply the brief. Your text wasn’t changed.";
+  } finally {
+    suggesting=false;
+    suggestionControls();
+  }
+});
+$("suggest-topic")?.addEventListener("click",async () => {
+  if (!pageWorkspace||!suggestionReady||suggesting||locked||submission) return;
+  const topic=$("topic"), started=topic.value, workspace=pageWorkspace;
+  suggesting=true;
+  suggestedBrief=null;
+  suggestionControls();
+  $("apply-suggestion").hidden=true;
+  $("suggest-evidence").hidden=true;
+  $("suggest-preview").hidden=true;
+  $("suggest-preview").textContent="";
+  $("suggest-status").textContent="Looking for a trend that fits this workspace…";
+  try {
+    const response=await req("/api/topic-suggestion",{confirmed:true});
+    if (response.workspace_id!==workspace||(await req("/api/workspaces")).active!==workspace)
+      throw Error("The active workspace changed. Reload before asking for a suggestion.");
+    if (!response.suggestion) {
+      $("suggest-status").textContent="No fresh, distinct trend fit this workspace. Your brief wasn’t changed.";
+      return;
+    }
+    const draft=response.suggestion;
+    const source=new URL(draft.source);
+    if (source.origin!=="https://trends.google.com"||source.pathname!=="/trending")
+      throw Error("The trend source could not be verified.");
+    if (locked||submission) {
+      $("suggest-status").textContent="The draft was not applied while a Short submission was in progress.";
+      return;
+    }
+    suggestedBrief=draft;
+    $("suggest-source").href=source.href;
+    $("suggest-signal").textContent=draft.signal;
+    $("suggest-evidence").hidden=false;
+    if (topic.value===started&&(!started.trim()||started===loadedBrief)) setSuggestedBrief(draft);
+    else {
+      $("apply-suggestion").hidden=false;
+      $("suggest-preview").textContent=draft.description;
+      $("suggest-preview").hidden=false;
+      $("suggest-status").textContent="Found a topic. Use the suggested brief to replace your existing text.";
+    }
+  } catch (err) {
+    $("suggest-status").textContent=err.message||"Couldn’t suggest a topic. Your brief wasn’t changed.";
+  } finally {
+    suggesting=false;
+    suggestionControls();
+  }
+});
 
 function restoreSubmission() {
   try {
@@ -81,6 +155,7 @@ function createBusy(value) {
   locked=value;
   $("queue").disabled=value;
   $("check-submission").disabled=value;
+  suggestionControls();
 }
 $("check-submission")?.addEventListener("click",async () => {
   if (locked||!submission) return;
@@ -300,6 +375,14 @@ async function refresh() {
       }
     }
     liveEnabled=data.live;
+    if ($("topic-suggestions")) {
+      $("topic-suggestions").hidden=!data.topic_suggestions_enabled;
+      suggestionReady=!!data.topic_suggestions;
+      $("suggest-note").textContent=suggestionReady
+        ? "Uses one Gemini text request, which may incur a charge. It won’t start a video."
+        : "Save a channel brief and enable Gemini for this workspace in Settings.";
+      suggestionControls();
+    }
     const picker=$("mode");
     if(picker) {
       const option=picker.querySelector('option[value="live"]');
@@ -317,14 +400,14 @@ async function refresh() {
         // Defaults must not replace input the owner has already entered or restored.
         const topic=$("topic"), cap=$("cap"), confirm=$("confirm");
         const before=[topic.value,voice.value,cap.value];
-        const armed=()=>locked||submission||document.activeElement===topic||
+        const armed=()=>locked||suggesting||submission||document.activeElement===topic||
           document.activeElement===voice||document.activeElement===cap||confirm.checked;
         if (!armed()) {
           try {
             const settings=await req("/api/settings");
             const w=settings.workspace;
             if (settings.workspace_id===pageWorkspace&&w&&!armed()&&[topic.value,voice.value,cap.value].every((v,i)=>v===before[i])) {
-              if (!topic.value) topic.value=w.brief;
+              if (!topic.value) { topic.value=w.brief; loadedBrief=topic.value; }
               if (data.voices.includes(w.voice)) voice.value=w.voice;
               cap.value=(w.cap/100).toFixed(2);
             }

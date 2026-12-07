@@ -20,6 +20,7 @@ from .providers import Live
 from .publishing import Publishing
 from .provider_settings import ProviderSettingsError, public_settings, save_settings
 from .workspaces import Workspaces, DEFAULT
+from . import suggestions
 from .google_accounts import GoogleAccounts, OAuthError, LOGIN, YOUTUBE
 
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -157,7 +158,14 @@ class Studio:
             file,kind = ASSETS[path]
             return respond("200 OK",(WEB/file).read_bytes(),kind+"; charset=utf-8")
         if method=="GET" and path=="/api/runs":
-            return respond("200 OK",{"runs":store.list(),"voices":VOICES,"live":workspace_live(),"workspace_id":workspace_id})
+            show_suggest=bool(owner_session and suggestions.enabled())
+            can_suggest=False
+            if show_suggest:
+                provider = provider_status()
+                can_suggest=bool(provider["ready"] and (workspace_id==DEFAULT or provider["source"]=="workspace")
+                                 and store.workspace()["brief"].strip())
+            return respond("200 OK",{"runs":store.list(),"voices":VOICES,"live":workspace_live(),
+                                     "topic_suggestions_enabled":show_suggest,"topic_suggestions":can_suggest,"workspace_id":workspace_id})
         match = re.fullmatch(rf"/api/runs/({RUN})(?:/(video|captions|video-captioned|resume|replace|approve))?",path)
         if match and method in ("GET","HEAD"):
             rid,action = match.groups()
@@ -201,6 +209,18 @@ class Studio:
                     raise ValueError("Invalid request.")
                 if path not in ("/auth/youtube/start","/api/youtube/disconnect","/api/youtube/check","/api/auth/sign-out","/api/auth/sign-out-others"):
                     workspace_mutation()
+                if path=="/api/topic-suggestion":
+                    if not owner_session or not suggestions.enabled():
+                        return respond("403 Forbidden",{"error":"AI topic suggestions aren’t enabled for this studio."})
+                    if data != {"confirmed":True} or data.get("confirmed") is not True:
+                        raise ValueError("Confirm the Gemini text request before asking for a suggestion.")
+                    try:
+                        result = suggestions.draft(self.store,store,workspace_id)
+                    except suggestions.SuggestionLimited as err:
+                        return respond("429 Too Many Requests",{"error":str(err)})
+                    except suggestions.SuggestionUnavailable as err:
+                        return respond("503 Service Unavailable",{"error":str(err)})
+                    return respond("200 OK",{"suggestion":result,"workspace_id":workspace_id})
                 if path in ("/api/workspaces","/api/workspaces/switch"):
                     if path=="/api/workspaces":
                         chosen=self.workspaces.create(data.get("name"))

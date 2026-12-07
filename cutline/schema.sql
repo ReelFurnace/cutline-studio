@@ -93,3 +93,9 @@ CREATE TABLE IF NOT EXISTS workspace_settings (
     voice TEXT NOT NULL,
     cap INTEGER NOT NULL CHECK(cap BETWEEN 400 AND 10000)
 );
+
+CREATE TABLE IF NOT EXISTS topic_suggestion_attempts (
+ workspace_id TEXT NOT NULL,
+ created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS topic_suggestion_attempts_created ON topic_suggestion_attempts(created);
