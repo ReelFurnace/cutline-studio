@@ -89,6 +89,81 @@ jobs:
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           printf 'Published %s@%s for %s.\n' "$IMAGE" "$digest" "$SHA" >> "$GITHUB_STEP_SUMMARY"
 
+
+      - name: Smoke the published ARM64 digest offline
+        if: steps.image.outputs.digest != ''
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$IMAGE@$DIGEST"
+          docker pull --platform linux/arm64 "$image"
+          [[ "$(docker image inspect --format '{{.Architecture}}' "$image")" == arm64 ]]
+          gate=$(mktemp)
+          chmod 0644 "$gate"
+          cid=
+          cleanup() {
+            if [[ -n "$cid" ]]; then docker rm --force "$cid" >/dev/null; fi
+            rm -f "$gate"
+          }
+          trap cleanup EXIT
+          cid=$(docker run --detach --platform linux/arm64 --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --tmpfs /data:rw,uid=10001,gid=10001,mode=0700 \
+            --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 \
+            --mount "type=bind,src=$gate,dst=/run/cutline-admission.lock,readonly" \
+            --env CUTLINE_ADMISSION_LOCK=/run/cutline-admission.lock \
+            --env CUTLINE_OWNER_PASSWORD=temporary-ci-placeholder-not-a-secret "$image")
+          docker exec -i "$cid" python - <<'PY'
+          import time
+          from urllib.error import HTTPError, URLError
+          from urllib.request import HTTPRedirectHandler, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          client = build_opener(NoRedirect())
+
+          def status(route):
+              try:
+                  with client.open("http://127.0.0.1:8078" + route, timeout=2) as response:
+                      return response.status
+              except HTTPError as error:
+                  return error.code
+
+          for _ in range(30):
+              try:
+                  if status("/healthz") == 200:
+                      break
+              except URLError:
+                  pass
+              time.sleep(1)
+          else:
+              raise SystemExit("Published image did not become healthy")
+          if status("/sign-in") != 200 or status("/api/runs") != 401:
+              raise SystemExit("Published image failed the signed-out boundary")
+          PY
+          flock --exclusive "$gate" docker exec -i "$cid" python - <<'PY'
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          url = "http://127.0.0.1:8078"
+          with urlopen(url + "/healthz", timeout=3) as response:
+              assert response.status == 200
+          try:
+              urlopen(Request(url + "/api/runs", method="POST"), timeout=3)
+          except HTTPError as error:
+              if error.code != 503 or error.headers.get("Retry-After") != "10":
+                  raise
+          else:
+              raise SystemExit("The published image did not honor the host's exclusive lock")
+          PY
+          docker exec "$cid" ffmpeg -nostdin -v error -f lavfi \
+            -i color=c=black:s=64x64:r=10 -t 0.3 -c:v libx264 -pix_fmt yuv420p /tmp/ci-smoke.mp4
+          docker exec "$cid" ffmpeg -nostdin -v error -xerror -i /tmp/ci-smoke.mp4 -f null -
+
   deploy:
     needs: publish
     if: >-
@@ -127,3 +202,4 @@ jobs:
             fi
           fi
           printf '%s\n' "$GH_TOKEN" | sudo -n /usr/local/sbin/deploy-cutline "$SHA" "$DIGEST" "$REGISTRY_USER"
+

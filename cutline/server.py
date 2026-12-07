@@ -1,5 +1,6 @@
 import argparse
 import base64
+from contextlib import contextmanager
 import hmac
 import fcntl
 import json
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 from http import HTTPStatus
 import re
+import stat
 import threading
 from urllib.parse import parse_qs
 from wsgiref.simple_server import make_server, WSGIServer, WSGIRequestHandler
@@ -36,10 +38,31 @@ ASSETS = {"/controls.css":("controls.css","text/css"),"/controls.js":("controls.
           "/publishing.css":("publishing.css","text/css")}
 
 
+@contextmanager
+def admission_lock(path):
+    """Shared with the host; never wait behind a rollout."""
+    if path is None:
+        yield True
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("Release admission lock must be a regular file.")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
+
+
 class Studio:
     def __init__(self,store,password):
         self.store, self.live = store, Live()
         self.worker = None
+        self.release_lock = os.getenv("CUTLINE_ADMISSION_LOCK") or None
         self.accounts = GoogleAccounts(store)
         self.workspaces = Workspaces(store)
         self.tenants = Tenants(store,self.workspaces)
@@ -48,6 +71,21 @@ class Studio:
         self.credential = ("Basic "+base64.b64encode(("owner:"+password).encode()).decode()) if password and not self.accounts.public_signup else None
 
     def __call__(self,e,start):
+        path = e["PATH_INFO"]
+        is_admission = e["REQUEST_METHOD"] == "POST" and (
+            path == "/api/runs" or re.fullmatch(rf"/api/runs/{RUN}/(?:resume|replace)",path)
+        )
+        if not is_admission:
+            return self._dispatch(e,start)
+        with admission_lock(self.release_lock) as admitted:
+            if admitted:
+                return self._dispatch(e,start)
+        payload = b'{"error":"ReelFurnace is updating. No Short was queued; try again shortly."}'
+        start("503 Service Unavailable", [("Content-Type","application/json"),
+              ("Content-Length",str(len(payload))), ("Cache-Control","no-store"), ("Retry-After","10")])
+        return [payload]
+
+    def _dispatch(self,e,start):
         def respond(status,payload,content="application/json",more=()):
             if content=="application/json":
                 payload = json.dumps(payload).encode()
@@ -450,6 +488,10 @@ def main():
     db = Store(options.data)
     stop = threading.Event()
     studio = Studio(db,password)
+    # Validate the configured bind mount at startup even if the host currently
+    # holds it exclusively during replacement. Never fall back to unlocked mode.
+    with admission_lock(studio.release_lock):
+        pass
     if public and (not studio.accounts.login_enabled or not studio.accounts.storage_ready):
         p.error("Public signup requires HTTPS, Google OIDC, a pinned owner subject and the storage encryption key.")
     with make_server(options.host,options.port,studio,server_class=Server,handler_class=Quiet) as server:
@@ -462,14 +504,16 @@ def main():
                     workers={}
                     while not stop.is_set():
                         did_work=False
-                        for member,workspace,child in studio.tenants.worklist(studio.accounts.members()):
-                            id_=(member,workspace)
-                            if id_ not in workers:
-                                with child.tx() as cx:
-                                    cx.execute("UPDATE runs SET state='queued' WHERE state='running'")
-                                workers[id_]=Engine(child,allow_live=workspace==DEFAULT and (not member or studio.member_live))
-                            worker=workers[id_]
-                            did_work=worker.tick() or did_work
+                        with admission_lock(studio.release_lock) as admitted:
+                            if admitted:
+                                for member,workspace,child in studio.tenants.worklist(studio.accounts.members()):
+                                    id_=(member,workspace)
+                                    if id_ not in workers:
+                                        with child.tx() as cx:
+                                            cx.execute("UPDATE runs SET state='queued' WHERE state='running'")
+                                        workers[id_]=Engine(child,allow_live=workspace==DEFAULT and (not member or studio.member_live))
+                                    worker=workers[id_]
+                                    did_work=worker.tick() or did_work
                         if not did_work:
                             stop.wait(0.5)
             except Exception:
@@ -507,4 +551,5 @@ def main():
 
 if __name__=="__main__":
     main()
+
 

@@ -48,15 +48,22 @@ class ReleaseDeployTests(unittest.TestCase):
             commands = []
             def command(override, *args):
                 data = json.loads(override.read_text())["services"]["studio"]
-                self.assertEqual(data["environment"], FLAGS)
+                self.assertEqual(data["environment"], dict(FLAGS, CUTLINE_ADMISSION_LOCK=app.GATE_TARGET))
+                self.assertTrue(data["volumes"][0]["read_only"])
+                self.assertFalse(data["volumes"][0]["bind"]["create_host_path"])
                 commands.append((data["image"], args))
                 return "disposable-compose",
             with patch.multiple(app, CONFIG=config, compose=command), patch.object(app, "invoke"), \
-                 patch.object(app, "verify", side_effect=[RuntimeError("not ready"), None]):
+                 patch.object(app, "assert_gate_mounted"), patch.object(app, "verify", side_effect=[RuntimeError("not ready"), None]):
                 with self.assertRaisesRegex(RuntimeError, "not ready"):
                     app.switch(NEW, OLD, FLAGS)
             self.assertEqual([image for image, args in commands if args[0] == "up"], [NEW, OLD])
             self.assertFalse((config / "current.image.json").exists())
+
+    def test_missing_legacy_gate_refuses_production_rollout(self):
+        with patch.object(app, "output", return_value="[]"):
+            with self.assertRaisesRegex(RuntimeError,"controlled bootstrap"):
+                app.assert_gate_mounted()
 
     def test_verify_never_accepts_anonymous_run_listing(self):
         with patch.object(app, "probe", side_effect=[200, 200, 200]):
@@ -66,3 +73,4 @@ class ReleaseDeployTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
