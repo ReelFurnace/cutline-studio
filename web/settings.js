@@ -183,8 +183,7 @@
   function renderProvider(settings) {
     show("key-status",settings.key_configured ? "Configured" : "Not configured");
     show("live-status",settings.live ? "Enabled · explicit approval per run"
-      : settings.member_account ? "Live generation is unavailable for this workspace."
-        : "Disabled for this workspace");
+      : "Unavailable for this workspace");
     const limits=Number.isInteger(settings.daily_cap)&&Number.isInteger(settings.monthly_cap)
       ? dollars(settings.daily_cap)+" per UTC day · "+dollars(settings.monthly_cap)+" per UTC month (estimated exposure)"
       : "Not available";
@@ -327,7 +326,7 @@
     $("workspace-dialog-title").textContent=creating?"New workspace":"Switch workspace?";
     $("workspace-dialog-note").textContent=workspaceDirty()
       ? "Your unsaved edits in the current workspace will be discarded."
-      : creating ? "New workspaces use the offline demo until paid generation is enabled for them."
+      : creating ? "New workspaces use your account Gemini key unless you set a workspace override."
       : "This changes the active workspace in the studio.";
     $("workspace-dialog-confirm").textContent=creating?"Create workspace":"Switch workspace";
     show("workspace-dialog-error");
