@@ -73,7 +73,14 @@ class Studio:
         if method in ("GET","HEAD"):
             if path=="/sign-in":
                 page="public-sign-in.html" if public else "sign-in.html"
-                return respond("200 OK",(WEB/page).read_bytes(),"text/html; charset=utf-8")
+                raw=(WEB/page).read_bytes()
+                if not public and self.accounts.login_enabled:
+                    raw=(raw.replace(b"<!-- google-sign-in -->",
+                                     b'<a class="link-button google-action" href="/auth/google/start">'
+                                     b'<span class="google-mark" aria-hidden="true">G</span> Continue with Google</a>')
+                         .replace(b"Google sign-in isn't available for this studio yet.",
+                                  b"Choose the Google account configured for this private studio."))
+                return respond("200 OK",raw,"text/html; charset=utf-8")
             if public and path in ("/","/privacy"):
                 page="home.html" if path=="/" else "privacy.html"
                 raw=(WEB/page).read_bytes()
@@ -92,11 +99,15 @@ class Studio:
             if action=="start":
                 if provider=="youtube":
                     return respond("405 Method Not Allowed",{"error":"Use the YouTube check in Settings."},more=[("Allow","POST")])
+                if not self.accounts.login_enabled:
+                    return redirect("/sign-in")
                 try:
                     url,state_cookie=self.accounts.begin(kind,cookie)
                     return redirect(url,[state_cookie])
                 except OAuthError:
                     return redirect("/sign-in?status=google-error")
+            if kind==LOGIN and not self.accounts.login_enabled:
+                return redirect("/sign-in")
             try:
                 query=parse_qs(e.get("QUERY_STRING",""),max_num_fields=20,keep_blank_values=True)
                 _,cookies=self.accounts.finish(kind,cookie,query)

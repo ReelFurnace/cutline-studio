@@ -106,6 +106,9 @@ class LocalGoogleSignIn(unittest.TestCase):
                     self.assertEqual((status, headers["Location"]), (303, "/sign-in"))
                     self.assertEqual(len(cookies), 1)
                     self.assertNotIn(b"owner-stable-sub", body)
+                    page=get("/sign-in")[2]
+                    self.assertIn(b'href="/auth/google/start"',page)
+                    self.assertNotIn(b"Use the owner password",page)
                     status, headers, _, cookies = login("owner-stable-sub", "local-dev@example.test")
                     self.assertEqual(status, 303)
                     owner = cookies[1].partition(";")[0]

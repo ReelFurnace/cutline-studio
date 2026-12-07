@@ -36,13 +36,24 @@ class WorkspaceSettingsTests(unittest.TestCase):
 
     def test_public_sign_in_keeps_runs_private_and_youtube_requires_http_post(self):
         with TemporaryDirectory() as data:
+            from cutline.google_accounts import GoogleAccounts
             studio=Studio(Store(data),"passphrase-only-used-in-test")
+            studio.accounts=GoogleAccounts(studio.store,env={})
             def get(path):
                 meta=[]
                 result=b"".join(studio({"REQUEST_METHOD":"GET","PATH_INFO":path},
                                  lambda state,headers:meta.extend([state,dict(headers)])))
                 return *meta,result
-            self.assertEqual(get("/sign-in")[0],"200 OK")
+            status,_,page=get("/sign-in")
+            self.assertEqual(status,"200 OK")
+            self.assertIn(b"Google sign-in isn't available",page)
+            self.assertNotIn(b'href="/auth/google/start"',page)
+            self.assertIn(b"Use the owner password",page)
+            for path in ("/auth/google/start","/auth/google/callback"):
+                status,headers,_=get(path)
+                self.assertEqual(status,"303 See Other")
+                self.assertEqual(headers["Location"],"/sign-in")
+                self.assertNotIn("Set-Cookie",headers)
             self.assertEqual(get("/api/runs")[0],"401 Unauthorized")
             self.assertEqual(get("/auth/youtube/start")[0],"405 Method Not Allowed")
             self.assertNotIn(b"key_configured",get("/sign-in")[2])
@@ -93,6 +104,10 @@ class WorkspaceSettingsTests(unittest.TestCase):
                 return int(status.split()[0]),dict(headers),{
                     value.split("=",1)[0]:value.split(";",1)[0]
                     for name,value in headers if name.lower()=="set-cookie"},body
+            status,_,_,page=hit("/sign-in")
+            self.assertEqual(status,200)
+            self.assertIn(b'href="/auth/google/start"',page)
+            self.assertNotIn(b"Google sign-in isn't available",page)
             status,headers,state_cookie,_=hit("/auth/google/start")
             self.assertEqual(status,303)
             query=parse_qs(urlsplit(headers["Location"]).query)
