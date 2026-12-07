@@ -9,7 +9,7 @@ from xml.etree import ElementTree
 
 from .db import Conflict
 from .providers import Live, ProviderError, body
-from .provider_settings import load_for_run, pin_for_run, public_settings
+from .provider_settings import public_settings, resolve_for_request
 
 MAX_DAILY = 6
 MAX_WORKSPACE_DAILY = 3
@@ -122,7 +122,7 @@ def history(store, *, recent_only=False):
         return [row[0] for row in cx.execute(sql)]
 
 
-def draft(root, store, workspace, *, allow_legacy=False, fetch=body, live=Live):
+def draft(root, store, workspace, *, allow_legacy=False, inherited_key=None, fetch=body, live=Live):
     profile = store.workspace()
     if not profile["brief"].strip():
         raise Conflict("Add a channel brief in Settings before asking for a topic.")
@@ -130,10 +130,9 @@ def draft(root, store, workspace, *, allow_legacy=False, fetch=body, live=Live):
     if not re.fullmatch(r"[A-Z]{2}", region):
         raise SuggestionUnavailable("The trend region is not configured correctly.")
     with store.tx(False) as cx:
-        if not public_settings(cx,allow_legacy=allow_legacy)["ready"]:
+        if not public_settings(cx,allow_legacy=allow_legacy,inherited_key=inherited_key)["ready"]:
             raise Conflict("Save and enable a Gemini API key for this workspace in Settings.")
-        version, models = pin_for_run(cx,allow_legacy=allow_legacy)
-        key, models = load_for_run(cx, {"provider_key_version":version,"provider_models":models},allow_legacy=allow_legacy)
+        key, models = resolve_for_request(cx,inherited_key=inherited_key,allow_legacy=allow_legacy)
     reserve(root, workspace)
     try:
         raw = fetch(f"{RSS}?geo={region}", limit=500_000, timeout=6)
@@ -143,7 +142,7 @@ def draft(root, store, workspace, *, allow_legacy=False, fetch=body, live=Live):
     if not signals:
         return None
     prompt = json.dumps({
-        "workspace": {key:profile[key] for key in ("name","brief","audience","language","tone","guardrails")},
+        "workspace": {key:profile[key] for key in ("name","brief","genre","audience","language","tone","guardrails")},
         "recent_run_topics": [row[:320] for row in history(store, recent_only=True)],
         "signals": {str(i): label for i, label in enumerate(signals, 1)},
     }, ensure_ascii=False)

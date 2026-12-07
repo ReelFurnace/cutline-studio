@@ -102,7 +102,7 @@ async function checkOnboarding() {
         if (opts.method==="POST") {
           assert.equal(opts.headers["X-Cutline-Workspace"],scope);
           sent.push([path,JSON.parse(opts.body)]);
-          if (path==="/api/providers/key"&&failKey) return Response.json({error:"Key format invalid."},{status:400});
+          if (path==="/api/providers/account-key"&&failKey) return Response.json({error:"Key format invalid."},{status:400});
         }
         return Response.json({onboarding_required:true,workspace_scope:scope});
       }});
@@ -132,7 +132,7 @@ async function checkOnboarding() {
   assert.deepEqual(skip.sent.map(([path])=>path),["/api/settings"]);
   assert.deepEqual(skip.visited,["/create"]);
   const valid=await run("local-test-only-key");
-  assert.deepEqual(valid.sent.map(([path])=>path),["/api/settings","/api/providers/key"]);
+  assert.deepEqual(valid.sent.map(([path])=>path),["/api/settings","/api/providers/account-key"]);
   assert.equal(valid.els["setup-key"].value,"");
   assert.deepEqual(valid.visited,["/create"]);
   const invalid=await run("local-test-only-invalid",{failKey:true});

@@ -1,6 +1,6 @@
 # ReelFurnace Studio
 
-A clean-slate, private studio for making full-motion vertical shorts. Independent
+A studio for making full-motion vertical shorts. Independent
 code, storage, database and runtime; not a migration of an existing application.
 
 ReelFurnace is the product name. Existing deployments keep their hostname,
@@ -35,13 +35,13 @@ test restoring a copy before accepting regular traffic.
 
 ## Live generation
 
-Provision **new, separately scoped** server-side Gemini credentials as
-`CUTLINE_GEMINI_KEY` and opt in with
-`CUTLINE_ENABLE_LIVE=1`. The UI confirms the run's authorization before starting.
+In Settings, save an account-default Gemini key or separate workspace overrides.
+Deployments enable live generation with `CUTLINE_ENABLE_LIVE=1`. Each new Short
+requires explicit spend authorization.
 CI uses fake providers and never contacts Gemini or YouTube.
 
 `Brief → Script → Narrated beats → Pinned frame timeline → Motion shots →
-FFmpeg export → Checks → Owner review`
+FFmpeg export → Checks → Review`
 
 - The initial format is an English explain-the-idea Short, four beats and an
   elastic 24–36 second runtime. One selected voice is used across all beats.
@@ -58,7 +58,7 @@ FFmpeg export → Checks → Owner review`
   A restart resumes only the missing work. A known pending request can be polled
   again. Unknown submissions are held for reconciliation rather than buying
   another clip. Provider rejection and an unusable response are reported separately;
-  neither proves the provider did not bill. When the provider confirms a terminal failed shot, the owner
+  neither proves the provider did not bill. When the provider confirms a terminal failed shot, the account
   can authorize a replacement while retaining the original charge estimate. A
   confirmed unusable narration can also be replaced once without regenerating
   the saved script or any completed beats.
@@ -67,9 +67,9 @@ FFmpeg export → Checks → Owner review`
   Gemini TTS call, and $0.08 reserved per requested second of Gemini Omni 1.2 Flash at
   720p. Check pricing before live rollout. Invalid timing or input can still
   result in charges for the script and narration generated before that check.
-- Only one worker may open a studio data volume. This is a single-owner,
-  single-host beta, with an authenticated review studio and downloads, not a
-  multi-user production service. Publishing is a local dry-run rehearsal; there is no live upload or legacy account migration.
+- Only one worker may open a studio data volume. Accounts and their workspaces are
+  isolated, including budgets, credentials, and YouTube connections. Publishing
+  supports export for manual upload; no live upload or scheduling is available.
 
 ## Verify
 
@@ -100,7 +100,7 @@ can fit narration into a 22–40 second edit, preserving the original audio.
 The measured revised timings drive shot lengths, captions and pre-purchase costs.
 
 
-For workspace defaults, Google sign-in, and the read-only YouTube connection and publishing rehearsal, see [Settings and Google setup](docs/google-and-settings.md).
+For workspace defaults, Google sign-in, and the read-only YouTube connection and workspace-specific account setup, see [Settings and Google setup](docs/google-and-settings.md).
 
 ### On-demand topic suggestions
 

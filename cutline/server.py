@@ -19,8 +19,8 @@ from .db import Conflict, Store, VOICES, DAILY_CAP, MONTHLY_CAP
 from .engine import Engine
 from .media import MediaError, captioned_export
 from .providers import Live
-from .publishing import Publishing
-from .provider_settings import ProviderSettingsError, public_settings, save_settings
+from .provider_settings import (ProviderSettingsError, account_key_snapshot, account_public_settings,
+                                public_settings, save_account_key, save_settings)
 from .workspaces import Workspaces, DEFAULT
 from . import suggestions
 from .google_accounts import GoogleAccounts, OAuthError, LOGIN, YOUTUBE
@@ -66,7 +66,6 @@ class Studio:
         self.accounts = GoogleAccounts(store)
         self.workspaces = Workspaces(store)
         self.tenants = Tenants(store,self.workspaces)
-        self.member_live = self.accounts.public_signup and os.getenv("CUTLINE_PUBLIC_LIVE")=="1"
         self.caption_export_lock = threading.Lock()
         self.credential = ("Basic "+base64.b64encode(("owner:"+password).encode()).decode()) if password and not self.accounts.public_signup else None
 
@@ -141,12 +140,10 @@ class Studio:
                 asset,kind=ASSETS[path]
                 return respond("200 OK",(WEB/asset).read_bytes(),kind+"; charset=utf-8")
         oauth=re.fullmatch(r"/auth/(google|youtube)/(start|callback)",path) if method=="GET" else None
-        if oauth:
-            provider,action=oauth.groups()
-            kind=LOGIN if provider=="google" else YOUTUBE
+        if oauth and oauth.group(1)=="google":
+            action=oauth.group(2)
+            kind=LOGIN
             if action=="start":
-                if provider=="youtube":
-                    return respond("405 Method Not Allowed",{"error":"Use the YouTube check in Settings."},more=[("Allow","POST")])
                 if not self.accounts.login_enabled:
                     return redirect("/sign-in")
                 try:
@@ -154,7 +151,7 @@ class Studio:
                     return redirect(url,[state_cookie])
                 except OAuthError:
                     return redirect("/sign-in?status=google-error")
-            if kind==LOGIN and not self.accounts.login_enabled:
+            if not self.accounts.login_enabled:
                 return redirect("/sign-in")
             try:
                 query=parse_qs(e.get("QUERY_STRING",""),max_num_fields=20,keep_blank_values=True)
@@ -163,8 +160,6 @@ class Studio:
                     return redirect(destination,cookies)
                 return redirect("/settings?status="+("google-connected" if provider=="google" else "youtube-connected"),cookies)
             except (ValueError,OAuthError):
-                if provider=="youtube" and self.accounts.authenticated(cookie):
-                    return redirect("/settings?status=youtube-error")
                 return redirect("/sign-in?status=google-error")
         google_session=self.accounts.authenticated(cookie)
         basic_session=bool(self.credential and hmac.compare_digest(e.get("HTTP_AUTHORIZATION","").encode(),self.credential.encode()))
@@ -181,23 +176,41 @@ class Studio:
         store=catalog.store(workspace_id)
         scope=f"{member or 'owner'}/{workspace_id}" if public else workspace_id
         needs_setup=bool(member and self.tenants.needs_onboarding(catalog))
+        google_signed_in=bool(google_session or member)
+        def youtube():
+            return self.accounts.youtube_for_workspace(store,member=member,workspace_id=workspace_id)
+        if oauth and oauth.group(1)=="youtube":
+            if oauth.group(2)=="start":
+                return respond("405 Method Not Allowed",{"error":"Connect YouTube in Settings."},more=[("Allow","POST")])
+            if not google_signed_in:
+                return redirect("/sign-in")
+            try:
+                query=parse_qs(e.get("QUERY_STRING",""),max_num_fields=20,keep_blank_values=True)
+                _,cookies=youtube().finish(YOUTUBE,cookie,query)
+            except (ValueError,OAuthError):
+                return redirect("/settings?status=youtube-error")
+            return redirect("/settings?status=youtube-connected",cookies)
+
         def workspace_mutation():
             marked=e.get("HTTP_X_CUTLINE_WORKSPACE")
             if marked!=scope and (public or marked or workspace_id!=DEFAULT):
                 raise Conflict("This tab’s account or workspace changed. Reload, then try again.")
+        allow_legacy=not public and workspace_id==DEFAULT and store.allow_legacy_key
+        def inherited_key():
+            with catalog.root.tx(False) as cx:
+                return account_key_snapshot(cx)
         def provider_status(*, include_key_mask=False):
+            default=inherited_key()
             with store.tx(False) as cx:
-                return public_settings(cx,allow_legacy=store.allow_legacy_key,include_key_mask=include_key_mask)
+                return public_settings(cx,allow_legacy=allow_legacy,include_key_mask=include_key_mask,inherited_key=default)
         def paid_workspace():
-            return workspace_id==DEFAULT and self.live.deployment_enabled and (not member or self.member_live)
+            return self.live.deployment_enabled and bool(owner_session or member)
         def workspace_live():
             return paid_workspace() and not needs_setup and provider_status()["ready"]
         def topic_suggestions_enabled():
-            return suggestions.enabled() and bool(owner_session or (member and self.member_live and not needs_setup))
-        def allow_suggestion_legacy():
-            return bool(owner_session and workspace_id==DEFAULT and store.allow_legacy_key)
+            return suggestions.enabled() and bool(owner_session or member) and not needs_setup
         def member_admission(*,request_id=None,new_run=False):
-            return self.tenants.admit(member,self.accounts.members,store,request_id=request_id,new_run=new_run)
+            return self.tenants.admit(member,self.accounts.members,store,request_id=request_id,new_run=new_run,hosted=public)
 
         if method in ("GET","HEAD"):
             if path=="/onboarding" and member:
@@ -222,31 +235,39 @@ class Studio:
                     if not basic_session:
                         return respond("401 Unauthorized",{"error":error.public})
                     google_session=False
-            channels=self.accounts.youtube_channels() if google_session else []
-            connection=self.accounts.youtube_connection() if google_session else {"status":"not_connected","checked_at":None}
+            try:
+                channels,connection=youtube().youtube_overview(cookie) if google_signed_in else ([], {"status":"not_connected","checked_at":None})
+            except OAuthError as error:
+                return respond("401 Unauthorized",{"error":error.public})
             return respond("200 OK",{"key_configured":provider_status()["configured"],"live":workspace_live(),
                                      "daily_cap":DAILY_CAP,"monthly_cap":MONTHLY_CAP,"voices":VOICES,
                                      "workspace":store.workspace(),"workspace_id":workspace_id,"workspace_scope":scope,
-                                     "onboarding_required":needs_setup,"member_account":bool(member),
+                                     "onboarding_required":needs_setup,"account_connected":bool(owner_session or member),
                                      "account":{"google_configured":self.accounts.login_enabled,
                                                 "signed_in_with_google":bool(google_session or member),
                                                 "sessions":sessions},
-                                     "youtube":{"configured":self.accounts.youtube_enabled and not member,
+                                     "youtube":{"configured":self.accounts.youtube_enabled,
                                                 "channels":channels,"channel":channels[0] if channels else None,**connection}})
         if method=="GET" and path=="/api/workspaces":
             return respond("200 OK",{"active":workspace_id,"workspace_scope":scope,"workspaces":catalog.list()})
         if method=="GET" and path=="/api/providers":
-            p=provider_status(include_key_mask=bool(owner_session or member))
+            authenticated=bool(owner_session or member)
+            p=provider_status(include_key_mask=authenticated)
+            with catalog.root.tx(False) as cx:
+                default=account_public_settings(cx,include_key_mask=authenticated)
             names={"text":"text","tts":"narration","video":"video"}
             return respond("200 OK",{
                 "workspace_id":workspace_id,"workspace_scope":scope,
                 "key":{"configured":p["configured"],"editable":bool(p["encryption_available"] and (owner_session or member)),
-                       "source":{"workspace":"stored","legacy":"environment","missing":"missing"}[p["source"]],
-                       "masked":p.get("masked_key")},
+                       "source":{"workspace":"stored","account":"account","legacy":"environment","missing":"missing"}[p["source"]],
+                       "policy":p["key_policy"],"masked":p.get("masked_key")},
+                "account_key":{"configured":default["configured"],"ready":default["ready"],
+                               "editable":bool(authenticated and default["encryption_available"]),
+                               "masked":default.get("masked_key")},
                 "models":{k:p["models"][v] for k,v in names.items()},
                 "options":{k:[{"id":id_,"label":id_} for id_ in p["options"][v]] for k,v in names.items()}})
         if method=="GET" and path=="/api/publishing":
-            return respond("200 OK",{"mode":"dry_run","workspace_id":workspace_id,"workspace_scope":scope,"schedules":Publishing(store).list()})
+            return respond("200 OK",{"mode":"export","workspace_id":workspace_id,"workspace_scope":scope})
         submission = re.fullmatch(rf"/api/submissions/({RUN})",path)
         if method=="GET" and submission:
             with store.tx(False) as cx:
@@ -261,11 +282,9 @@ class Studio:
         if method=="GET" and path=="/api/runs":
             provider=provider_status()
             show_suggest=topic_suggestions_enabled()
-            can_suggest=bool(show_suggest and provider["ready"] and
-                             (allow_suggestion_legacy() or provider["source"]=="workspace") and
-                             store.workspace()["brief"].strip())
+            can_suggest=bool(show_suggest and provider["ready"] and store.workspace()["brief"].strip())
             return respond("200 OK",{"runs":store.list(),"voices":VOICES,"live":workspace_live(),"workspace_id":workspace_id,
-                                     "workspace_scope":scope,"member_account":bool(member),
+                                     "workspace_scope":scope,"account_connected":bool(owner_session or member),
                                      "key_configured":provider["configured"],"onboarding_required":needs_setup,
                                      "generation_available":paid_workspace(),
                                      "topic_suggestions_enabled":show_suggest,"topic_suggestions":can_suggest})
@@ -317,16 +336,15 @@ class Studio:
                     workspace_mutation()
                 if needs_setup and path not in ("/api/settings","/api/auth/sign-out","/api/auth/sign-out-others"):
                     raise Conflict("Finish setting up your workspace first.")
-                if member and path in auth_paths[:3]:
-                    return respond("403 Forbidden",{"error":"YouTube linking isn’t available for public beta accounts."})
                 if path=="/api/topic-suggestion":
                     if not topic_suggestions_enabled():
                         return respond("403 Forbidden",{"error":"AI topic suggestions aren’t enabled for this studio."})
                     if data != {"confirmed":True} or data.get("confirmed") is not True:
                         raise ValueError("Confirm the Gemini text request before asking for a suggestion.")
                     try:
-                        result = suggestions.draft(self.store,store,scope if member else workspace_id,
-                                                   allow_legacy=allow_suggestion_legacy())
+                        rate_scope=("account/"+(member or "legacy")) if public else workspace_id
+                        result = suggestions.draft(self.store,store,rate_scope,
+                                                   allow_legacy=allow_legacy,inherited_key=inherited_key())
                     except suggestions.SuggestionLimited as err:
                         return respond("429 Too Many Requests",{"error":str(err)})
                     except suggestions.SuggestionUnavailable as err:
@@ -343,30 +361,33 @@ class Studio:
                         value["id"]=chosen
                     setting=catalog.cookie(chosen,secure=bool(self.accounts.origin))
                     return respond("200 OK",value,more=[("Set-Cookie",setting)])
+                if path=="/api/providers/account-key":
+                    if not (owner_session or member):
+                        return respond("403 Forbidden",{"error":"Sign in to change your account Gemini key."})
+                    with catalog.root.tx() as cx:
+                        save_account_key(cx,data)
+                    return respond("200 OK",{"ok":True})
                 if path in ("/api/providers","/api/providers/key"):
                     if not (owner_session or member):
                         return respond("403 Forbidden",{"error":"Sign in to change Gemini credentials or models."})
+                    default=inherited_key()
                     with store.tx() as cx:
-                        settings=public_settings(cx,allow_legacy=store.allow_legacy_key)
+                        settings=public_settings(cx,allow_legacy=allow_legacy,inherited_key=default)
                         if path=="/api/providers":
                             change={"enabled":settings["enabled"],"models":{
                                 "text":data.get("text"),"narration":data.get("tts"),"video":data.get("video")}}
+                        elif data == {"inherit":True} and data["inherit"] is True:
+                            change={"enabled":True,"inherit":True}
                         elif data.get("remove") is True:
                             change={"enabled":False,"remove":True}
                         else:
                             if not isinstance(data.get("key"),str) or not data["key"].strip():
                                 raise ValueError("Enter a Gemini API key to save it.")
                             change={"enabled":True,"key":data["key"]}
-                        save_settings(cx,change)
+                        save_settings(cx,change,inherited_key=default)
                     return respond("200 OK",{"ok":True})
-                if path=="/api/publishing":
-                    if data.get("channel_id") is not None:
-                        raise ValueError("A local rehearsal does not use a YouTube channel.")
-                    row=Publishing(store).create(data.get("run_id"),data.get("scheduled_at"),data.get("request_id"))
-                    return respond("201 Created",{"schedule":row})
-                cancel = re.fullmatch(rf"/api/publishing/({RUN})/cancel",path)
-                if cancel:
-                    return respond("200 OK",{"schedule":Publishing(store).cancel(cancel.group(1))})
+                if path=="/api/publishing" or re.fullmatch(rf"/api/publishing/({RUN})/cancel",path):
+                    return respond("410 Gone",{"error":"Publishing rehearsals are retired. Export the finished Short from Library."})
                 if path=="/api/settings":
                     if member and (not isinstance(data.get("brief"),str) or not data["brief"].strip()):
                         raise ValueError("Enter a channel brief for your workspace.")
@@ -376,7 +397,7 @@ class Studio:
                     if not self.accounts.origin or e.get("HTTP_ORIGIN")!=self.accounts.origin:
                         return respond("403 Forbidden",{"error":"Use this studio’s account controls."})
                 if path=="/auth/youtube/start":
-                    url,state_cookie=self.accounts.begin(YOUTUBE,cookie)
+                    url,state_cookie=youtube().begin(YOUTUBE,cookie)
                     return respond("200 OK",{"url":url},more=[("Set-Cookie",state_cookie)])
                 if path=="/api/auth/sign-out-others":
                     return respond("200 OK",{"revoked":(self.accounts.member_logout_other_sessions(cookie)
@@ -385,9 +406,9 @@ class Studio:
                     expiry=self.accounts.logout(cookie)
                     return respond("200 OK",{"ok":True},more=[("Set-Cookie",expiry)])
                 if path=="/api/youtube/check":
-                    return respond("200 OK",self.accounts.check_youtube(cookie))
+                    return respond("200 OK",youtube().check_youtube(cookie))
                 if path=="/api/youtube/disconnect":
-                    self.accounts.disconnect_youtube(cookie)
+                    youtube().disconnect_youtube(cookie)
                     return respond("200 OK",{"ok":True})
                 if path=="/api/runs":
                     mode = data.get("mode")
@@ -398,7 +419,7 @@ class Studio:
                     if not data.get("request_id"):
                         raise ValueError("Missing submission identifier.")
                     with member_admission(request_id=data["request_id"],new_run=True):
-                        rid = store.create(data.get("topic"),data.get("voice"),mode,data.get("cap"),data["request_id"],pin_provider=True)
+                        rid = store.create(data.get("topic"),data.get("voice"),mode,data.get("cap"),data["request_id"],pin_provider=True,account=catalog.root,allow_legacy_key=allow_legacy)
                     return respond("201 Created",{"id":rid})
                 if match:
                     rid,action = match.groups()
@@ -517,7 +538,7 @@ def main():
                                     if id_ not in workers:
                                         with child.tx() as cx:
                                             cx.execute("UPDATE runs SET state='queued' WHERE state='running'")
-                                        workers[id_]=Engine(child,allow_live=workspace==DEFAULT and (not member or studio.member_live))
+                                        workers[id_]=Engine(child,allow_live=studio.live.deployment_enabled)
                                     worker=workers[id_]
                                     did_work=worker.tick() or did_work
                         if not did_work:
@@ -535,19 +556,6 @@ def main():
                     logging.warning("Google account maintenance failed (%s)",type(error).__name__)
                 stop.wait(60)
         threading.Thread(target=prune_accounts,daemon=True).start()
-        def simulate_schedules():
-            schedules={}
-            while not stop.is_set():
-                try:
-                    for member,workspace,child in studio.tenants.worklist(studio.accounts.members()):
-                        id_=(member,workspace)
-                        if id_ not in schedules:
-                            schedules[id_]=Publishing(child)
-                        schedules[id_].tick()
-                except Exception as error:
-                    logging.warning("Dry-run scheduler failed (%s)",type(error).__name__)
-                stop.wait(2)
-        threading.Thread(target=simulate_schedules,daemon=True).start()
         print(f"ReelFurnace listening on {options.host}:{options.port}",flush=True)
         try:
             server.serve_forever()

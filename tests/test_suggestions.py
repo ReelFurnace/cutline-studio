@@ -121,7 +121,7 @@ class TopicSuggestions(TestCase):
             self.invoke()
         self.adapter.gemini.assert_not_called()
 
-    def test_other_workspace_cannot_inherit_default_key(self):
+    def test_other_workspace_cannot_inherit_a_legacy_environment_key(self):
         other=self.studio.workspaces.create("Research")
         store=self.studio.workspaces.store(other)
         store.save_workspace({**self.profile,"name":"Research","brief":"Research local conservation"})
@@ -146,7 +146,7 @@ class TopicSuggestions(TestCase):
                 self.assertEqual(self.req()[0],403)
             draft.assert_not_called()
             self.assertEqual(self.req(),(200,{"suggestion":None,"workspace_id":"default","workspace_scope":"default"}))
-            draft.assert_called_once_with(self.root,self.root,"default",allow_legacy=True)
+            draft.assert_called_once_with(self.root,self.root,"default",allow_legacy=True,inherited_key=None)
 
     def test_daily_limit_survives_new_app_instance(self):
         with self.root.tx() as cx:
@@ -190,12 +190,12 @@ class PublicTopicSuggestions(TestCase):
 
             draft=suggestions.draft
 
-            def offline_draft(root, selected, scope, *, allow_legacy):
+            def offline_draft(root, selected, scope, *, allow_legacy, inherited_key):
                 self.assertFalse(allow_legacy)
-                return draft(root,selected,scope,fetch=lambda *args,**kwargs:rss(),live=provider)
+                return draft(root,selected,scope,inherited_key=inherited_key,fetch=lambda *args,**kwargs:rss(),live=provider)
 
             with patch("cutline.server.suggestions.draft", side_effect=offline_draft):
-                with patch.object(harness.studio,"member_live",False):
+                with patch.dict("os.environ",{"CUTLINE_ENABLE_TOPIC_SUGGESTIONS":"0"}):
                     self.assertFalse(harness.call("/api/runs",cookie=alice)[2]["topic_suggestions_enabled"])
                     self.assertEqual(harness.post(endpoints,request,alice,a)[0],403)
                 for cookie,scope in ((alice,a),(bob,b)):
@@ -210,3 +210,4 @@ class PublicTopicSuggestions(TestCase):
                              ["Alice’s exclusion topic"])
             self.assertEqual(json.loads(adapter.gemini.call_args_list[1].args[1])["recent_run_topics"],[])
             self.assertEqual(provider.call_count,2)
+

@@ -4,6 +4,7 @@ import re
 import threading
 import uuid
 
+from .account_budget import AccountBudget
 from .db import Store
 
 DEFAULT="default"
@@ -16,6 +17,8 @@ class Workspaces:
     def __init__(self, root, *, max_workspaces=MAX_WORKSPACES):
         self.max_workspaces=max_workspaces
         self.root=root
+        self.budget=AccountBudget(root.root)
+        root.account_budget=self.budget
         self._cached={DEFAULT:root}
         self._lock=threading.Lock()
         with root.tx() as db:
@@ -51,6 +54,7 @@ class Workspaces:
                 if not info:
                     raise ValueError("Choose an existing workspace.")
                 using=Store(self.root.root/"owner-workspaces"/id_, allow_legacy_key=self.root.allow_legacy_key)
+                using.account_budget=self.budget
                 # On first open only; a subsequent restart must preserve explicit edits.
                 with using.tx() as db:
                     db.execute("""INSERT OR IGNORE INTO workspace_settings

@@ -11,7 +11,7 @@ from uuid import uuid4
 from cryptography.fernet import Fernet
 
 from cutline.db import Store
-from cutline.google_accounts import LOGIN, SESSION_COOKIE, TOKEN_URL, GoogleAccounts
+from cutline.google_accounts import CHANNELS_URL, LOGIN, SESSION_COOKIE, TOKEN_URL, YOUTUBE_SCOPE, GoogleAccounts
 from cutline.provider_settings import ProviderSettingsError, load_for_run
 from cutline.public_accounts import MAX_MEMBER_RUNS
 from cutline.server import Studio
@@ -147,9 +147,6 @@ class PublicAccountsTests(TestCase):
         runs=self.call("/api/runs",cookie=alice)[2]
         self.assertTrue(runs["generation_available"])
         self.assertFalse(runs["live"])
-        self.studio.member_live=False
-        self.assertFalse(self.call("/api/runs",cookie=alice)[2]["generation_available"])
-        self.studio.member_live=True
         request={"topic":"A star’s life","mode":"live","voice":"Kore","cap":400,"confirmed":True,"request_id":str(uuid4())}
         self.assertEqual(self.post("/api/runs",request,alice,scope)[0],409)
         self.assertEqual(self.post("/api/runs",{**request,"mode":"fixture","cap":0},alice,scope)[0],409)
@@ -188,6 +185,82 @@ class PublicAccountsTests(TestCase):
         self.assertEqual(self.post("/api/providers/key",{"remove":True},me,scope)[0],200)
         self.assertIsNone(self.call("/api/providers",cookie=me)[2]["key"]["masked"])
 
+    def test_accounts_share_rules_but_never_a_gemini_default(self):
+        alice=self.login("alice-sub")
+        bob=self.login("bob-sub")
+        owner=self.login(SUB_OWNER)
+        defaults={}
+        for cookie, key in ((alice,"fake-account-a-default-1234"),(bob,"fake-account-b-default-3333"),
+                            (owner,"fake-original-account-default-7890")):
+            scope=self.settings(cookie)["workspace_scope"]
+            self.assertEqual(self.post("/api/settings",self.setup,cookie,scope)[0],200)
+            self.assertEqual(self.post("/api/providers/account-key",{"key":key},cookie,scope)[0],200)
+            defaults[cookie]=key
+            self.assertEqual(self.call("/api/providers",cookie=cookie)[2]["key"]["masked"],"****"+key[-4:])
+        scope=self.settings(alice)["workspace_scope"]
+        code,headers,created=self.post("/api/workspaces",{"name":"History"},alice,scope)
+        self.assertEqual(code,200)
+        second=alice+"; "+dict(headers)["Set-Cookie"].split(";",1)[0]
+        new_scope=self.settings(second)["workspace_scope"]
+        self.assertNotEqual(new_scope,scope)
+        prefs={**self.setup,"name":"History","genre":"historical mysteries"}
+        self.assertEqual(self.post("/api/settings",prefs,second,new_scope)[0],200)
+        self.assertEqual(self.settings(second)["workspace"]["genre"],"historical mysteries")
+        providers=self.call("/api/providers",cookie=second)[2]
+        self.assertEqual(providers["key"]["source"],"account")
+        self.assertEqual(providers["key"]["masked"],"****1234")
+        self.assertEqual(self.post("/api/providers/key",{"key":"fake-workspace-override-2222"},second,new_scope)[0],200)
+        self.assertEqual(self.call("/api/providers",cookie=second)[2]["key"]["masked"],"****2222")
+        self.assertEqual(self.call("/api/providers",cookie=alice)[2]["key"]["masked"],"****1234")
+        self.assertEqual(self.post("/api/providers/key",{"inherit":True},second,new_scope)[0],200)
+        request=dict(topic="A vanished city",voice="Kore",mode="live",cap=550,confirmed=True,request_id=str(uuid4()))
+        status,_,run=self.post("/api/runs",request,second,new_scope)
+        self.assertEqual(status,201,run)
+        member=self.studio.accounts.member(alice)
+        store=self.studio.tenants.workspaces(member).store(created["id"])
+        with store.tx(False) as cx:
+            pinned=dict(cx.execute("SELECT * FROM runs WHERE id=?", (run["id"],)).fetchone())
+            self.assertEqual(load_for_run(cx,pinned,allow_legacy=False)[0],defaults[alice])
+            self.assertEqual(json.loads(pinned["creative_context"])["genre"],"historical mysteries")
+        self.assertNotIn(run["id"],json.dumps(self.call("/api/runs",cookie=bob)[2]))
+        request["request_id"]=str(uuid4())
+        self.assertEqual(self.post("/api/runs",request,alice,scope)[0],409)
+        self.assertEqual(self.post("/api/runs",request,bob,self.settings(bob)["workspace_scope"])[0],201)
+
+    def test_youtube_http_callback_is_bound_to_the_active_workspace(self):
+        with patch.dict("os.environ",{"CUTLINE_YOUTUBE_CLIENT_ID":"studio-youtube.apps.googleusercontent.com",
+                                      "CUTLINE_YOUTUBE_CLIENT_SECRET":"local-youtube-fixture"}):
+            self.studio=Studio(self.root,"test-only")
+        user=self.login("alice-youtube")
+        other=self.login("bob-youtube")
+        scope=self.settings(user)["workspace_scope"]
+        self.assertEqual(self.post("/api/settings",self.setup,user,scope)[0],200)
+        _,new_headers,_=self.post("/api/workspaces",{"name":"Extra"},user,scope)
+        second=user+"; "+dict(new_headers)["Set-Cookie"].split(";",1)[0]
+        second_scope=self.settings(second)["workspace_scope"]
+        def begin(cookie,current_scope):
+            code,headers,data=self.post("/auth/youtube/start",{},cookie,current_scope)
+            self.assertEqual(code,200,data)
+            state=parse_qs(urlparse(data["url"]).query)["state"][0]
+            browser=dict(headers)["Set-Cookie"].split(";",1)[0]
+            return "/auth/youtube/callback?state="+state+"&code=local",browser
+        callback,browser=begin(user,scope)
+        with patch.object(self.studio.accounts,"_transport",side_effect=AssertionError("must not exchange")):
+            _,headers,_=self.call(callback,cookie=second+"; "+browser)
+            self.assertIn("youtube-error",dict(headers)["Location"])
+        callback,browser=begin(user,scope)
+        with patch.object(self.studio.accounts,"_transport",side_effect=[
+            {"scope":YOUTUBE_SCOPE,"token_type":"Bearer","access_token":"fixture-access-a","refresh_token":"fixture-refresh-a"},
+            {"items":[{"id":"UC"+"A"*22,"snippet":{"title":"Ancient Worlds"}}]},
+        ]) as transport:
+            _,headers,_=self.call(callback,cookie=user+"; "+browser)
+            self.assertIn("youtube-connected",dict(headers)["Location"])
+            self.assertEqual(transport.call_args_list[0].args[0],TOKEN_URL)
+            self.assertEqual(transport.call_args_list[1].args[0].split("?")[0],CHANNELS_URL)
+        self.assertEqual(self.settings(user)["youtube"]["channels"][0]["title"],"Ancient Worlds")
+        self.assertEqual(self.settings(second)["youtube"]["channels"],[])
+        self.assertEqual(self.settings(other)["youtube"]["channels"],[])
+
     def test_production_owner_cannot_queue_or_resume_offline_demo(self):
         owner=self.login(SUB_OWNER)
         scope=self.settings(owner)["workspace_scope"]
@@ -211,7 +284,7 @@ class PublicAccountsTests(TestCase):
             self.assertEqual(self.post("/api/settings",self.setup,cookie,scope)[0],200)
             self.assertEqual(self.call("/api/runs/"+self.owner_run,cookie=cookie)[0],404)
             self.assertEqual(self.call("/api/runs/"+self.owner_run+"/video",cookie=cookie)[0],404)
-            self.assertEqual(self.post("/auth/youtube/start",{},cookie,scope)[0],403)
+            self.assertEqual(self.post("/auth/youtube/start",{},cookie,scope)[0],503)
         self.assertEqual(self.call("/api/runs/"+self.owner_run,cookie=owner)[0],200)
         member=self.studio.accounts.member(alice)
         store=self.studio.tenants.workspaces(member).store("default")

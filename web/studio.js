@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const names = { queued:"Queued",running:"Generating",hold:"Needs attention",review:"Ready to review",approved:"Approved",
   ready:"Ready",dispatching:"Submitting",accepted:"Accepted by provider",done:"Saved",uncertain:"Reconciliation needed",
   retryable:"Can retry",rejected:"Failed at provider" };
-let liveEnabled = false, defaultsRequested = false, pageWorkspace = null, pageScope = null, memberAccount = false;
+let liveEnabled = false, defaultsRequested = false, pageWorkspace = null, pageScope = null, accountConnected = false;
 const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
 let previewCaptions = false, captionExport = null;
 let preview = null, locked = false, polling = false, submission = null, lastRunView = null;
@@ -421,7 +421,7 @@ async function refresh() {
       }
     }
     liveEnabled=data.live;
-    memberAccount=!!data.member_account;
+    accountConnected=!!data.account_connected;
     if ($("topic-suggestions")) {
       $("topic-suggestions").hidden=!data.topic_suggestions_enabled;
       suggestionReady=!!data.topic_suggestions;
@@ -465,7 +465,7 @@ async function refresh() {
         }
       }
     }
-    $("connection").textContent=data.live?"Generation enabled":memberAccount?"Account connected":"Generation disabled";
+    $("connection").textContent=data.live?"Generation enabled":accountConnected?"Account connected":"Generation disabled";
     if ($("runs")) {
       latestRuns=data.runs;
       listing($("runs"),latestRuns,false,$("runs-filter")?.value||"all");

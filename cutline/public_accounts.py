@@ -41,9 +41,9 @@ class Tenants:
             return cx.execute("SELECT 1 FROM workspace_settings WHERE singleton=1 AND trim(brief)<>''").fetchone() is None
 
     @contextmanager
-    def admit(self, member, members, store, *, request_id=None, new_run=False):
-        with (self._admission if member is not None else nullcontext()):
-            if member is None:
+    def admit(self, member, members, store, *, request_id=None, new_run=False, hosted=False):
+        with (self._admission if hosted else nullcontext()):
+            if not hosted:
                 yield
                 return
             if new_run and isinstance(request_id,str):
@@ -54,8 +54,6 @@ class Tenants:
                     return
             queued, own_queued, own_total = 0,0,0
             for account,_,workspace in self.worklist(members()):
-                if account is None:
-                    continue
                 with workspace.tx(False) as cx:
                     total,count=cx.execute("""SELECT count(*),
                       count(CASE WHEN state IN ('queued','running') THEN 1 END) FROM runs""").fetchone()
@@ -68,5 +66,5 @@ class Tenants:
             if queued>=MAX_HOSTED_PENDING:
                 raise Conflict("The studio is at its generation limit. Try again later.")
             if new_run and own_total>=MAX_MEMBER_RUNS:
-                raise Conflict("This account has reached the hosted beta’s saved-run limit.")
+                raise Conflict("This account has reached its saved-run limit.")
             yield
