@@ -13,12 +13,10 @@
 .studio-sidebar button:hover{background:#352b38;color:white}
 .studio-sidebar button span:first-child{font-size:1.25rem;width:20px;flex:none;text-align:center}
 .studio-shell.nav-compact .nav-label{display:none}
-.studio-shell #sidebar-menu{display:none}
 .studio-shell>main{min-height:calc(100dvh - var(--bar) - 72px)}
 @media(max-width:720px){
   .studio-shell,.studio-shell.nav-compact{--bar:56px;--rail:var(--mini)}
   .studio-shell>.mast{padding-inline:10px;gap:7px}
-  .studio-shell #sidebar-menu{display:grid;place-items:center;background:transparent;color:inherit;width:38px;min-height:44px;padding:0}
   .studio-sidebar .nav-label{display:none}
   .studio-shell.nav-open .studio-sidebar{width:min(232px,84vw);box-shadow:10px 0 35px #0b080dc9}
   .studio-shell.nav-open .studio-sidebar .nav-label{display:inline}

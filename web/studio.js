@@ -484,6 +484,7 @@ async function refresh() {
             if ((settings.workspace_scope||settings.workspace_id)===pageScope&&w&&!armed()&&[topic.value,voice.value,cap.value].every((v,i)=>v===before[i])) {
               if (!topic.value) { topic.value=w.brief; loadedBrief=topic.value; }
               if (data.voices.includes(w.voice)) voice.value=w.voice;
+              voice.dispatchEvent?.(new Event("reelfurnace:choice-sync"));
               cap.value=(w.cap/100).toFixed(2);
             }
           } catch (_) { /* Create still works if the defaults cannot load. */ }
