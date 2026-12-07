@@ -89,6 +89,57 @@ jobs:
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           printf 'Published %s@%s for %s.\n' "$IMAGE" "$digest" "$SHA" >> "$GITHUB_STEP_SUMMARY"
 
+
+      - name: Smoke the published ARM64 digest offline
+        if: steps.image.outputs.digest != ''
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$IMAGE@$DIGEST"
+          docker pull --platform linux/arm64 "$image"
+          [[ "$(docker image inspect --format '{{.Architecture}}' "$image")" == arm64 ]]
+          cid=$(docker run --detach --platform linux/arm64 --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --tmpfs /data:rw,uid=10001,gid=10001,mode=0700 \
+            --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 \
+            --env CUTLINE_OWNER_PASSWORD=temporary-ci-placeholder-not-a-secret "$image")
+          trap 'docker rm --force "$cid" >/dev/null' EXIT
+          docker exec -i "$cid" python - <<'PY'
+          import time
+          from urllib.error import HTTPError, URLError
+          from urllib.request import HTTPRedirectHandler, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          client = build_opener(NoRedirect())
+
+          def status(route):
+              try:
+                  with client.open("http://127.0.0.1:8078" + route, timeout=2) as response:
+                      return response.status
+              except HTTPError as error:
+                  return error.code
+
+          for _ in range(30):
+              try:
+                  if status("/healthz") == 200:
+                      break
+              except URLError:
+                  pass
+              time.sleep(1)
+          else:
+              raise SystemExit("Published image did not become healthy")
+          if status("/sign-in") != 200 or status("/api/runs") != 401:
+              raise SystemExit("Published image failed the signed-out boundary")
+          PY
+          docker exec "$cid" ffmpeg -nostdin -v error -f lavfi \
+            -i color=c=black:s=64x64:r=10 -t 0.3 -c:v libx264 -pix_fmt yuv420p /tmp/ci-smoke.mp4
+          docker exec "$cid" ffmpeg -nostdin -v error -xerror -i /tmp/ci-smoke.mp4 -f null -
+
   deploy:
     needs: publish
     if: >-
