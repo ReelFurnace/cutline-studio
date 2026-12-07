@@ -12,19 +12,22 @@ from socketserver import ThreadingMixIn
 
 from .db import Conflict, Store, VOICES, DAILY_CAP, MONTHLY_CAP
 from .engine import Engine
+from .media import MediaError, captioned_export
 from .providers import Live
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-PAGES = {"/":"index.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html"}
+PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html"}
 ASSETS = {"/studio.css":("studio.css","text/css"),
-          "/studio.js":("studio.js","text/javascript")}
+          "/studio.js":("studio.js","text/javascript"),
+          "/home.css":("home.css","text/css"),"/home.js":("home.js","text/javascript"),"/home-mark.svg":("home-mark.svg","image/svg+xml")}
 
 
 class Studio:
     def __init__(self,store,password):
         self.store, self.live = store, Live()
         self.worker = None
+        self.caption_export_lock = threading.Lock()
         self.credential = ("Basic "+base64.b64encode(("owner:"+password).encode()).decode()) if password else None
 
     def __call__(self,e,start):
@@ -48,7 +51,7 @@ class Studio:
             return respond("200 OK",{"status":"ok"})
         if self.credential and not hmac.compare_digest(e.get("HTTP_AUTHORIZATION","").encode(),self.credential.encode()):
             return respond("401 Unauthorized",{"error":"Sign in to this private studio."},
-                           more=[("WWW-Authenticate",'Basic realm="Cutline Studio", charset="UTF-8"')])
+                           more=[("WWW-Authenticate",'Basic realm="ReelFurnace", charset="UTF-8"')])
         if method in ("GET","HEAD"):
             page=PAGES.get(path)
             if re.fullmatch(rf"/runs/{RUN}",path):
@@ -58,6 +61,12 @@ class Studio:
         if method=="GET" and path=="/api/settings":
             return respond("200 OK",{"key_configured":bool(self.live.google),"live":self.live.enabled,
                                      "daily_cap":DAILY_CAP,"monthly_cap":MONTHLY_CAP})
+        submission = re.fullmatch(rf"/api/submissions/({RUN})",path)
+        if method=="GET" and submission:
+            with self.store.tx(False) as cx:
+                row = cx.execute("SELECT run_id FROM submissions WHERE request_id=?",
+                                 (submission.group(1),)).fetchone()
+            return respond("200 OK",{"id":row["run_id"] if row else None})
         if method=="GET" and path=="/api/library":
             return respond("200 OK",{"runs":self.store.list(finished=True)})
         if method in ("GET","HEAD") and path in ASSETS:
@@ -65,15 +74,17 @@ class Studio:
             return respond("200 OK",(WEB/file).read_bytes(),kind+"; charset=utf-8")
         if method=="GET" and path=="/api/runs":
             return respond("200 OK",{"runs":self.store.list(),"voices":VOICES,"live":self.live.enabled})
-        match = re.fullmatch(rf"/api/runs/({RUN})(?:/(video|captions|resume|replace|approve))?",path)
+        match = re.fullmatch(rf"/api/runs/({RUN})(?:/(video|captions|video-captioned|resume|replace|approve))?",path)
         if match and method in ("GET","HEAD"):
             rid,action = match.groups()
             view = self.store.view(rid)
             if view:
                 if not action:
                     return respond("200 OK",view)
-                if action in ("video","captions") and view["state"] in ("review","approved"):
-                    kind, name = ("video/mp4","video.mp4") if action=="video" else ("text/vtt; charset=utf-8","captions.vtt")
+                if action in ("video","captions","video-captioned") and view["state"] in ("review","approved"):
+                    name = {"video":"video.mp4", "captions":"captions.vtt",
+                            "video-captioned":"video-captioned-v1.mp4"}[action]
+                    kind = "text/vtt; charset=utf-8" if action=="captions" else "video/mp4"
                     p = self.store.root/rid/name
                     if p.is_file():
                         total = p.stat().st_size
@@ -114,6 +125,19 @@ class Studio:
                     return respond("201 Created",{"id":rid})
                 if match:
                     rid,action = match.groups()
+                    if action=="video-captioned":
+                        run=self.store.view(rid)
+                        if not run or run["state"] not in ("review","approved"):
+                            return respond("404 Not Found",{"error":"A verified export is required."})
+                        if not self.caption_export_lock.acquire(blocking=False):
+                            return respond("409 Conflict",{"error":"Another caption export is preparing. Try again in a moment."})
+                        try:
+                            captioned_export(self.store.root/rid)
+                        except (MediaError, OSError):
+                            return respond("503 Service Unavailable",{"error":"The captioned export couldn’t be prepared. Your clean video is still available."})
+                        finally:
+                            self.caption_export_lock.release()
+                        return respond("200 OK",{"url":f"/api/runs/{rid}/video-captioned"})
                     if action=="resume":
                         run=self.store.view(rid)
                         if run and run["mode"]=="live" and not self.live.enabled:
@@ -199,3 +223,4 @@ def main():
 
 if __name__=="__main__":
     main()
+

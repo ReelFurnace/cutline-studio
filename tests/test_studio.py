@@ -173,7 +173,7 @@ class State(unittest.TestCase):
                 enabled=True
                 def script(self,p,topic):
                     p.write_text(json.dumps(media.FIXTURE))
-                def narrate(self,p,text,voice):
+                def narrate(self,p,text,voice,*,beat=None):
                     media.wav_pcm(p,b"\0"*(3*48000))
                 def submit(self,_):
                     raise AssertionError("paid shot must not dispatch")
@@ -211,7 +211,7 @@ class State(unittest.TestCase):
         class Adapter:
             enabled=True
             def script(self,*_): raise AssertionError("Saved script must not be bought again.")
-            def narrate(self,*_): raise AssertionError("Saved speech must not be bought again.")
+            def narrate(self,*_,**__): raise AssertionError("Saved speech must not be bought again.")
             def submit(self,shot):
                 probed.append(shot)
                 return "ready_receipt"
@@ -284,7 +284,7 @@ class State(unittest.TestCase):
                 env["HTTP_AUTHORIZATION"]=auth
             status=[]
             return b"".join(studio(env,lambda state,_:status.append(state))),status
-        for route, marker in (("/create",b'id="new"'),("/runs",b'id="runs"'),
+        for route, marker in (("/",b'id="furnace-mascot"'),("/create",b'id="new"'),("/runs",b'id="runs"'),
                              (f"/runs/{finished}",b'id="run-detail"'),
                              ("/library",b'id="library"'),("/settings",b'id="key-status"')):
             with self.subTest(route=route):
@@ -340,3 +340,4 @@ class State(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+

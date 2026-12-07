@@ -3,6 +3,7 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import wave
 
@@ -21,10 +22,10 @@ class MediaError(Exception):
     pass
 
 
-def tool(name, *args):
+def tool(name, *args, cwd=None):
     try:
         return subprocess.run([name,*map(str,args)], check=True, timeout=150,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd).stdout
     except (subprocess.SubprocessError, OSError):
         raise MediaError(f"{name} could not process this artifact. Check the media runtime.") from None
 
@@ -185,6 +186,36 @@ def render(path, directory, shots):
     verify(path,shots)
 
 
+def captioned_export(directory):
+    """Produce a separate local export. The clean MP4 and caption track stay intact."""
+    source = directory / "video.mp4"
+    track = directory / "captions.vtt"
+    dest = directory / "video-captioned-v1.mp4"
+    if not source.is_file() or not track.is_file():
+        raise MediaError("The saved export or caption track is missing.")
+    if dest.is_file():
+        return dest
+    if shutil.disk_usage(directory).free < 400_000_000:
+        raise MediaError("Free at least 400 MB of storage before exporting captions.")
+
+    def burn(candidate):
+        with tempfile.TemporaryDirectory(dir=directory) as work:
+            shutil.copyfile(track, Path(work) / "captions.vtt")
+            tool("ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                 "-filter_threads", 1, "-i", source.resolve(), "-map", "0:v:0", "-map", "0:a:0",
+                 "-vf", "subtitles=captions.vtt:force_style='FontName=DejaVu Sans,Fontsize=19,Alignment=2,MarginV=40,MarginL=24,MarginR=24,Outline=2,Shadow=0'",
+                 "-c:v", "libx264", "-threads", 2, "-preset", "veryfast", "-crf", 21,
+                 "-c:a", "copy", "-movflags", "+faststart", candidate.resolve(), cwd=work)
+        # Use the same stream, duration and decodability checks as the clean export.
+        original = probe(source)
+        frames = next((v.get("nb_frames","") for v in original.get("streams",[])
+                       if v.get("codec_type")=="video"), "")
+        if not str(frames).isdigit() or int(frames)<=0:
+            raise MediaError("The saved video is missing its frame count.")
+        verify(candidate, [{"frames":int(frames)}])
+    return atomic(dest, burn)
+
+
 def verify(path, shots):
     info = probe(path)
     video = [s for s in info["streams"] if s["codec_type"]=="video"]
@@ -195,3 +226,4 @@ def verify(path, shots):
         or any(abs(float(s.get("duration",0))-expected)>0.12 for s in (video[0],audio[0]))):
         raise MediaError("The exported video did not pass duration and stream checks.")
     ff("-xerror","-threads",2,"-i",path,"-map","0:v:0","-map","0:a:0","-f","null","-")
+

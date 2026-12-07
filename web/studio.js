@@ -5,8 +5,40 @@ const names = { queued:"Queued",running:"Generating",hold:"Needs attention",revi
   retryable:"Can retry",rejected:"Failed at provider" };
 let liveEnabled = false;
 const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
+let previewCaptions = false, captionExport = null;
 let preview = null, locked = false, polling = false, submission = null;
 const controls = new Set();
+const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const submissionKey = "cutline.pending-create.v1";
+let recoveryAvailable = true;
+
+function restoreSubmission() {
+  try {
+    const raw=sessionStorage.getItem(submissionKey);
+    if (raw===null) return;
+    const entry=JSON.parse(raw);
+    if (!validId.test(entry.id)||!/^[0-9a-f]{64}$/.test(entry.signature)) throw Error();
+    submission=entry;
+  } catch (_) { recoveryAvailable=false; }
+}
+
+function rememberSubmission(entry) {
+  if (entry) sessionStorage.setItem(submissionKey,JSON.stringify(entry));
+  else sessionStorage.removeItem(submissionKey);
+  submission=entry;
+}
+
+async function signatureFor(payload) {
+  const input = new TextEncoder().encode(JSON.stringify(payload));
+  const digest = await crypto.subtle.digest("SHA-256",input);
+  return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,"0")).join("");
+}
+
+function recovery(message) {
+  $("submission-recovery").hidden=!message;
+  $("submission-status").textContent=message||"";
+}
+const maybeQueued="The last request may already be queued. Check it here, or submit the same settings to retry without creating a second run.";
 const el = (tag,text,cls) => {
   const x=document.createElement(tag);
   if (text != null) x.textContent=text;
@@ -20,7 +52,11 @@ function error(message) {
 async function req(url,data) {
   const result=await fetch(url,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json","X-Cutline-Intent":"studio"},body:JSON.stringify(data)});
   const response=await result.json();
-  if (!result.ok) throw Error(response.error||"The studio could not complete the request.");
+  if (!result.ok) {
+    const failure=Error(response.error||"The studio could not complete the request.");
+    failure.status=result.status;
+    throw failure;
+  }
   return response;
 }
 function mode() {
@@ -30,26 +66,64 @@ function mode() {
   $("voice").disabled=!live;
 }
 $("mode")?.addEventListener("change",mode);
-if ($("mode")) mode();
+if ($("mode")) {
+  mode();
+  restoreSubmission();
+  if (submission) recovery(maybeQueued);
+}
+function acknowledged(id) {
+  if (!validId.test(id)) throw Error("The studio did not return a valid run ID.");
+  rememberSubmission(null);
+  recovery();
+  $("confirm").checked=false;
+  location.assign("/runs/"+id);
+}
+function createBusy(value) {
+  locked=value;
+  $("queue").disabled=value;
+  $("check-submission").disabled=value;
+}
+$("check-submission")?.addEventListener("click",async () => {
+  if (locked||!submission) return;
+  createBusy(true);
+  try {
+    const r=await req("/api/submissions/"+submission.id);
+    if (r.id!==null) acknowledged(r.id);
+    else recovery("This submission hasn’t appeared yet. If it is still in transit, it could still be accepted. Retry the same settings to reuse its ID.");
+  } catch (_) { recovery(maybeQueued); }
+  finally { createBusy(false); }
+});
 $("new")?.addEventListener("submit",async event => {
   event.preventDefault();
   if (locked) return;
   const live=$("mode").value==="live";
   if (live&&!$("confirm").checked) { error("Authorize this run’s spend before starting.");return; }
-  locked=true;
-  $("queue").disabled=true;
+  createBusy(true);
   error();
+  let fresh=false, sent=false;
   try {
-    const payload={topic:$("topic").value,voice:$("voice").value,mode:$("mode").value,
+    const payload={topic:$("topic").value.trim(),voice:$("voice").value,mode:$("mode").value,
       cap:live?Math.round(Number($("cap").value)*100):0,confirmed:live&&$("confirm").checked};
-    const signature=JSON.stringify(payload);
-    if(submission?.signature!==signature) submission={signature,id:crypto.randomUUID()};
+    if (!recoveryAvailable) throw Error("This tab can’t safely remember a submission. Check Runs, then open Create in a new tab.");
+    const signature=await signatureFor(payload);
+    if (submission&&submission.signature!==signature) {
+      recovery("Check your previous submission before starting another Short. To retry it, use the same brief, voice, mode and budget.");
+      return;
+    }
+    if(!submission) {
+      rememberSubmission({signature,id:crypto.randomUUID()});
+      fresh=true;
+    }
+    sent=true;
     const r=await req("/api/runs",{...payload,request_id:submission.id});
-    submission=null;
-    $("confirm").checked=false;
-    location.assign("/runs/"+r.id);
-  } catch (err) { error(err.message); }
-  finally { locked=false;$("queue").disabled=false; }
+    acknowledged(r.id);
+  } catch (err) {
+    if (!sent) { error(err.message);return; }
+    if (fresh&&err.status===400) {
+      try { rememberSubmission(null); recovery(); error(err.message); }
+      catch (_) { recovery(maybeQueued); }
+    } else recovery(maybeQueued);
+  } finally { createBusy(false); }
 });
 function action(label,id,verb) {
   const b=el("button",label,"secondary"), key=id+verb;
@@ -115,14 +189,53 @@ function render(data) {
       const track=el("track");
       track.kind="captions";track.label="English";track.srclang="en";track.src="/api/runs/"+data.id+"/captions";
       preview.append(track);
+      if (preview.textTracks[0]) preview.textTracks[0].mode=previewCaptions?"showing":"hidden";
     }
   } else preview=null;
   const bottom=el("div");
   const buttons=el("div",null,"buttons");
   if (ready) {
     const download=el("a","Download MP4","link-button");
-    download.href="/api/runs/"+data.id+"/video";download.download="cutline-"+data.id.slice(0,8)+".mp4";
-    buttons.append(download);
+    download.href="/api/runs/"+data.id+"/video";download.download="reelfurnace-"+data.id.slice(0,8)+".mp4";
+    const toggle=el("button",previewCaptions?"Hide preview captions":"Show preview captions","secondary");
+    toggle.type="button";
+    toggle.setAttribute("aria-pressed",String(previewCaptions));
+    toggle.onclick=()=>{
+      previewCaptions=!previewCaptions;
+      if (preview?.textTracks[0]) preview.textTracks[0].mode=previewCaptions?"showing":"hidden";
+      toggle.textContent=previewCaptions?"Hide preview captions":"Show preview captions";
+      toggle.setAttribute("aria-pressed",String(previewCaptions));
+    };
+    if (!captionExport) {
+      const slot=el("span",null,"buttons");
+      const burn=el("button","Prepare MP4 with captions","secondary");
+      burn.type="button";
+      const status=el("span",null,"small");
+      status.setAttribute("role","status");
+      burn.onclick=async()=>{
+        burn.disabled=true;
+        status.textContent="Adding captions locally. No AI calls.";
+        try {
+          const out=await req("/api/runs/"+data.id+"/video-captioned",{});
+          const url="/api/runs/"+data.id+"/video-captioned";
+          if(out.url!==url) throw Error("Captioned export unavailable.");
+          const link=el("a","Download MP4 with captions","link-button");
+          link.href=url;
+          link.download="reelfurnace-"+data.id.slice(0,8)+"-captions.mp4";
+          slot.replaceChildren(link);
+          link.focus();
+        } catch(err) {
+          status.textContent=err.message;
+          burn.disabled=false;
+        }
+      };
+      slot.append(burn,status);
+      captionExport=slot;
+    }
+    const vtt=el("a","Download captions (.vtt)","small");
+    vtt.href="/api/runs/"+data.id+"/captions";
+    vtt.download="reelfurnace-"+data.id.slice(0,8)+".vtt";
+    buttons.append(toggle,download,captionExport,vtt);
     if(data.state==="review") buttons.append(action("Approve Short",data.id,"approve"));
   }
   if (data.state==="hold"&&(data.mode!=="live"||liveEnabled)&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
@@ -163,7 +276,7 @@ function listing(list,runs,finished) {
     li.append(name,el("span",names[run.state],"badge"));
     if (finished) {
       const link=el("a","Download MP4","small");
-      link.href="/api/runs/"+run.id+"/video";link.download="cutline-"+run.id.slice(0,8)+".mp4";
+      link.href="/api/runs/"+run.id+"/video";link.download="reelfurnace-"+run.id.slice(0,8)+".mp4";
       li.append(link);
     }
     return li;
@@ -205,3 +318,4 @@ async function refresh() {
   finally {polling=false;}
 }
 void refresh();if (current || $("runs")) setInterval(()=>{if(!document.hidden)void refresh();},2200);
+

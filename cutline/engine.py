@@ -160,7 +160,7 @@ class Engine:
                          provider="gemini" if live else None,ceiling=TEXT_CEILING if live else 0,validate=media.read_plan)
         beats = media.read_plan(path)
         for i,(text,_) in enumerate(beats,1):
-            make = (lambda p:self.live.narrate(p,text,run["voice"])) if live else (lambda p:media.voice_fixture(p,text))
+            make = (lambda p:self.live.narrate(p,text,run["voice"],beat=i)) if live else (lambda p:media.voice_fixture(p,text))
             self.stage(run,directory,f"narration {i}",i,f"voice-{i}.wav",make,
                        provider="gemini" if live else None,ceiling=VOICE_CEILING if live else 0)
         with self.store.tx() as cx:
@@ -208,3 +208,4 @@ def stamp(frames):
     seconds, ms = divmod(ms,1000)
     minutes, seconds = divmod(seconds,60)
     return f"00:{minutes:02}:{seconds:02}.{ms:03}"
+

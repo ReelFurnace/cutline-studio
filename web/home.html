@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="ReelFurnace is the private AI edit bay for full-motion vertical Shorts.">
+  <title>ReelFurnace • Forge your next Short</title>
+  <link rel="icon" href="/home-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/home.css">
+  <script src="/home.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar" id="top">
+  <div class="nav">
+    <a class="brand" href="/" aria-current="page" aria-label="ReelFurnace home"><img src="/home-mark.svg" alt="" width="32" height="32"><span>Reel<span class="accent">Furnace</span></span></a>
+    <nav class="nav-links" aria-label="Home sections"><a href="#edit-bay">Edit bay</a><a href="#workflow">Workflow</a><a href="#questions">FAQ</a></nav>
+    <div class="nav-actions"><button id="mascot-toggle" class="pill secondary" type="button" aria-pressed="true" aria-controls="furnace-mascot" title="Hide furnace mascot"><span aria-hidden="true">♨</span><span class="mascot-label">Mascot</span></button><a class="pill secondary" href="/create">Open studio <span aria-hidden="true">↗</span></a></div>
+  </div>
+</header>
+<main id="main">
+  <section class="hero" aria-labelledby="headline">
+    <canvas id="embers" aria-hidden="true"></canvas>
+    <div class="hero-copy">
+      <p class="eyebrow"><span class="dot"></span> The short-form edit bay</p>
+      <h1 id="headline">Forge your next <span>Short.</span></h1>
+      <p class="hero-deck">An idea in. A full-motion Short out. Write, narrate, and cut with Gemini while you keep control of the budget.</p>
+      <div class="actions"><a class="pill primary" href="/create">Make a Short <span aria-hidden="true">↗</span></a><a class="pill secondary" href="#edit-bay">Explore the edit bay <span aria-hidden="true">↓</span></a></div>
+      <div class="hero-meta"><span>PRIVATE STUDIO</span><span>9:16 VIDEO</span><span>GEMINI-POWERED</span></div>
+      <button id="pause-embers" type="button" class="text-button">Pause animation</button>
+    </div>
+  </section>
+  <div class="wrap">
+    <section id="edit-bay" class="edit-bay" aria-labelledby="edit-heading">
+      <div class="section-copy"><p class="eyebrow">01 / The edit bay</p><h2 id="edit-heading">The story comes first.</h2><p>The pipeline measures narration before spending on motion. The edit follows the measured voice, so scenes and captions stay aligned.</p><div class="actions"><a class="pill secondary" href="/library">Open Library <span aria-hidden="true">↗</span></a></div></div>
+      <figure class="preview" aria-label="Illustration of a vertical video edit">
+        <div class="preview-toolbar"><span><i></i><i></i><i></i></span><span>EDIT BAY / PREVIEW</span><span>9:16</span></div>
+        <div class="preview-stage"><div class="frame"><div class="moon"></div><small>SCENE 02</small><div class="preview-caption">What lights up the Moon?</div></div></div>
+        <div class="timeline" aria-hidden="true"><span>HOOK</span><span>BUILD</span><span>REVEAL</span><span>OUTRO</span></div>
+        <figcaption>Illustrated preview · uses no AI credits</figcaption>
+      </figure>
+    </section>
+    <section id="workflow" aria-labelledby="workflow-heading">
+      <p class="eyebrow">02 / From brief to export</p><h2 id="workflow-heading">Four steps. One finished cut.</h2>
+      <ol class="workflow"><li><span>01</span><h3>Brief</h3><p>Pick the story, voice, and an explicit spending limit.</p></li><li><span>02</span><h3>Narration</h3><p>Measure real speech and set the beats of the edit.</p></li><li><span>03</span><h3>Motion</h3><p>Generate full-motion clips with Gemini, not still frames.</p></li><li><span>04</span><h3>Review</h3><p>Watch the cut and download it when you’re ready.</p></li></ol>
+    </section>
+    <section id="questions" class="questions" aria-labelledby="questions-heading">
+      <div><p class="eyebrow">03 / Good to know</p><h2 id="questions-heading">Before you fire it up.</h2></div>
+      <div><details><summary>Can I explore without spending?</summary><p>Yes. The offline demo in Create makes a sample video locally without calling Gemini.</p></details><details><summary>What if a step fails?</summary><p>The studio keeps completed outputs. It checks an accepted provider request before paying again and holds submissions when its outcome is unclear.</p></details><details><summary>Does it publish to YouTube?</summary><p>Not yet. ReelFurnace stops at review and download, so you decide where and when to share the video.</p></details></div>
+    </section>
+  </div>
+</main>
+<footer class="footer"><span>Reel<span class="accent">Furnace</span> · Private preview</span><a href="#top">Back to top ↑</a></footer>
+<!-- The original ReelFurnace enamel character, carried over as static SVG. -->
+<div id="furnace-mascot" class="rf-mascot-stage" data-furnace-stage="" data-powered="true">
+<button type="button" class="rf-mascot-mascot" data-furnace-mascot="" data-mascot-mood="idle" data-mascot-motion="idle" aria-label="Furnace mascot" title="Stoke the fire, or grab and toss">
+<svg viewBox="0 0 96 96" aria-hidden="true" focusable="false" class="rf-mascot-doodle" data-furnace-art="enamel">
+<defs>
+<linearGradient id="_R_1_" x1="0" x2="0.3" y1="1" y2="0">
+<stop stop-color="#ffd068">
+</stop>
+<stop offset="0.52" stop-color="#ff9c49">
+</stop>
+<stop offset="1" stop-color="#ed5137">
+</stop>
+</linearGradient>
+<linearGradient id="_R_1H1_" x1="0" x2="0.65" y1="0" y2="1">
+<stop stop-color="#ff9763">
+</stop>
+<stop offset="1" stop-color="#be4936">
+</stop>
+</linearGradient>
+</defs>
+<g class="rf-mascot-powerGlow" data-furnace-power-glow="">
+<defs>
+<radialGradient id="_R_l_">
+<stop stop-color="#ffdf8d" stop-opacity="0.83">
+</stop>
+<stop offset="0.39" stop-color="#ff843e" stop-opacity="0.47">
+</stop>
+<stop offset="1" stop-color="#f45136" stop-opacity="0">
+</stop>
+</radialGradient>
+</defs>
+<ellipse cx="47" cy="36" rx="46" ry="44" fill="url(#_R_l_)">
+</ellipse>
+</g>
+<ellipse class="rf-mascot-shadow" cx="47" cy="88" rx="28" ry="5" fill="#100b11">
+</ellipse>
+<path class="rf-mascot-leftFoot" d="m29 77-2 9h14l1-10" fill="#644041" stroke="#29181e" stroke-width="3" stroke-linejoin="round">
+</path>
+<path class="rf-mascot-rightFoot" d="m55 77 2 9h13l-3-10" fill="#644041" stroke="#29181e" stroke-width="3" stroke-linejoin="round">
+</path>
+<g class="rf-mascot-flame" fill="url(#_R_1_)" data-furnace-flame="">
+<path d="M28 36q-8-7-5-15 4 5 8 4-1-7 8-12 8-5 9-12 7 5 9 15 3 1 6-4 1 6 6 11 8 8 0 15H31Z">
+</path>
+<path d="M38 35q-5-5 1-11 5-4 8-11 6 5 7 13 4 1 6-3 5 6 1 12Z" fill="#ffe7a0">
+</path>
+<path d="M46 35q-2-3 3-8 5 4 4 8Z" fill="#fff6c7">
+</path>
+</g>
+<g class="rf-mascot-burst" data-furnace-burst="">
+<defs>
+<g id="_R_1t_">
+<path d="M-12 1q5 0 8-4 5-6 10-1 5 4 0 9-4 4-11-1Z" fill="#ff7445">
+</path>
+<path d="M-7 1q3 0 6-4 4-3 7 1 2 4-1 6-4 2-8-1Z" fill="#ffb34f">
+</path>
+<circle cx="3" cy="0" r="2.5" fill="#fff3b7">
+</circle>
+<circle cx="-13" cy="4" r="1.15" fill="#fca262">
+</circle>
+</g>
+</defs>
+<g class="rf-mascot-projectile" data-furnace-projectile="">
+<use href="#_R_1t_" class="rf-mascot-projectileFlight">
+</use>
+</g>
+<g class="rf-mascot-projectile" data-furnace-projectile="">
+<use href="#_R_1t_" class="rf-mascot-projectileFlight">
+</use>
+</g>
+<g class="rf-mascot-projectile" data-furnace-projectile="">
+<use href="#_R_1t_" class="rf-mascot-projectileFlight">
+</use>
+</g>
+<g class="rf-mascot-projectile" data-furnace-projectile="">
+<use href="#_R_1t_" class="rf-mascot-projectileFlight">
+</use>
+</g>
+<g class="rf-mascot-projectile" data-furnace-projectile="">
+<use href="#_R_1t_" class="rf-mascot-projectileFlight">
+</use>
+</g>
+</g>
+<g class="rf-mascot-body" data-furnace-shell="" stroke="#321e24" stroke-width="3" stroke-linejoin="round">
+<path d="M29 63h38l4 12-5 7H29l-5-7Z" fill="#744640">
+</path>
+<g data-furnace-window="">
+<path d="M40 78v-4a8 8 0 0 1 16 0v4l-2 2H42Z" fill="#b66b4b" stroke="#321e24" stroke-width="1.6">
+</path>
+<path d="M42.5 78v-4a5.5 5.5 0 1 1 11 0v4Z" fill="#47252b" stroke="#f7ae72" stroke-width="1.25">
+</path>
+<path d="M44.5 77q-1.5-2 1.5-4l2-3q3 3 2 4 1.5 0 2-1 1.2 2-.5 4Z" fill="#ff9a51" stroke="none">
+</path>
+<path d="M47 77q-1-1 1-3 2 1 1 3Z" fill="#ffdf8a" stroke="none">
+</path>
+</g>
+<path d="M29 32h35l11 9v18l-8 9H26l-8-9V42Z" fill="url(#_R_1H1_)">
+</path>
+<path d="M29 37h33l7 6v14l-6 6H30l-6-6V44Z" fill="#ffe0a9" stroke="#ae5339" stroke-width="2">
+</path>
+<path d="M29 44l4-4h15" fill="none" stroke="#fff2cd" stroke-width="2" stroke-linecap="round">
+</path>
+<path d="M75 46h4v11h-4" fill="#9f6759" stroke-width="2">
+</path>
+<g stroke="#4b292a" stroke-linecap="round" stroke-width="1.8" fill="none">
+<path d="M30 55h3m28 0h3" stroke="#e9826a" stroke-width="3.7">
+</path>
+<g class="rf-mascot-expression" data-furnace-expression="neutral">
+<path d="M37 48v5m19-5v5m-13 1q4 5 8 0">
+</path>
+</g>
+<g class="rf-mascot-expression" data-furnace-expression="angry">
+<path d="m33 44 6 2m20-2-6 2M37 48v5m19-5v5m-13 5q4-3 8 0">
+</path>
+</g>
+<g class="rf-mascot-expression" data-furnace-expression="delighted">
+<path d="M34 51q3-6 6 0m13 0q3-6 6 0">
+</path>
+<path d="M42 54h10q-5 10-10 0Z" fill="#4b292a" stroke-linejoin="round">
+</path>
+<path d="M46 58h2" stroke="#f08e76" stroke-width="1.4">
+</path>
+</g>
+<g class="rf-mascot-expression" data-furnace-expression="curious">
+<path d="M34 45q3-4 6-1m13 2q3-1 6 1M37 48v4m19-3v3">
+</path>
+<circle cx="48" cy="55.5" r="2.1">
+</circle>
+</g>
+<g class="rf-mascot-expression" data-furnace-expression="sleepy">
+<path d="M34 49q3 4 6 0m13 0q3 4 6 0">
+</path>
+<ellipse cx="47" cy="56" rx="2.8" ry="2.1" fill="#4b292a">
+</ellipse>
+</g>
+</g>
+</g>
+<g class="rf-mascot-body">
+<g data-furnace-hand="left" transform="translate(96 0) scale(-1 1)">
+<path d="M67 65 Q78 67 80 72" fill="none" stroke="#a65545" stroke-width="5" stroke-linecap="round">
+</path>
+<g data-furnace-mitt="" transform="translate(80 72)">
+<path d="M-4-3 2-4 5-1 4 4-2 5-5 2Z" fill="#ff9d69" stroke="#633039" stroke-width="1.4">
+</path>
+<g class="rf-mascot-heldEmber" data-furnace-pickup="">
+<path d="M-4-5q-3-4 1-6 2-2 3-5 6 6 4 10-3 3-8 1Z" fill="#ff9951">
+</path>
+<circle cx="0" cy="-8" r="2" fill="#fff0a8">
+</circle>
+</g>
+</g>
+</g>
+<g data-furnace-hand="right">
+<path d="M67 65 Q78 67 80 72" fill="none" stroke="#a65545" stroke-width="5" stroke-linecap="round">
+</path>
+<g data-furnace-mitt="" transform="translate(80 72)">
+<path d="M-4-3 2-4 5-1 4 4-2 5-5 2Z" fill="#ff9d69" stroke="#633039" stroke-width="1.4">
+</path>
+<g class="rf-mascot-heldEmber" data-furnace-pickup="">
+<path d="M-4-5q-3-4 1-6 2-2 3-5 6 6 4 10-3 3-8 1Z" fill="#ff9951">
+</path>
+<circle cx="0" cy="-8" r="2" fill="#fff0a8">
+</circle>
+</g>
+</g>
+</g>
+</g>
+<ellipse class="rf-mascot-hearth" cx="48" cy="87" rx="30" ry="5" fill="#ff9463">
+</ellipse>
+<g class="rf-mascot-sparks" fill="#ffbc7b">
+<circle cx="28" cy="30" r="2">
+</circle>
+<circle cx="43" cy="13" r="1.5">
+</circle>
+<circle cx="77" cy="17" r="2">
+</circle>
+<path d="m80 36 2-4 2 4-2 4Z">
+</path>
+</g>
+<g class="rf-mascot-thought">
+<circle cx="23" cy="33" r="2" fill="#ffc7a1">
+</circle>
+<circle cx="18" cy="27" r="3" fill="#ffc7a1">
+</circle>
+<path d="M17 21a7 7 0 1 1 4-12 5 5 0 0 1 5 8 8 8 0 0 1-9 4Z" fill="#fff0e6">
+</path>
+<path d="M14 16h.8m3.2 0h.8m3.2 0h.8" stroke="#6b4345" stroke-width="1.4" stroke-linecap="round">
+</path>
+</g>
+<g class="rf-mascot-fireball" data-furnace-fireball="">
+<g class="rf-mascot-fireballShape">
+<path d="M48 24c-5 .2-8 3-12 2 2 5 7 8 12 8 4 0 6-2 6-5s-2-5-6-5Z" fill="#ed6748">
+</path>
+<circle cx="48" cy="29" r="3.4" fill="#ffb75d">
+</circle>
+<circle cx="49" cy="28" r="1.6" fill="#fff1bb">
+</circle>
+</g>
+</g>
+</svg>
+</button>
+<span class="rf-cursor-fire" data-furnace-cursor-fire="" aria-hidden="true">
+<svg viewBox="0 0 40 43" focusable="false">
+<defs>
+<linearGradient id="_R_2_" x1="0" y1="0" x2="0" y2="1">
+<stop stop-color="#ff773d">
+</stop>
+<stop offset=".65" stop-color="#ff9c53">
+</stop>
+<stop offset="1" stop-color="#ffcf80">
+</stop>
+</linearGradient>
+</defs>
+<g class="rf-cursor-flame">
+<path d="M20 34c-8 0-13-5-12-11 .4-3 2-5 4-8 .2 3 1 4 2 5 1-6 5-10 5-15 4 4 5 8 5 12 2-1 3-3 3-5 4 5 6 9 5 13-1 6-5 9-12 9Z" fill="url(#_R_2_)" stroke="#7c321e" stroke-width=".75">
+</path>
+<path d="M20 32c-5 0-8-4-5-8 1-2 3-4 4-8 2 3 2 5 2 8 1-.5 2-2 3-4 5 7 1 12-4 12Z" fill="#ffeabd">
+</path>
+</g>
+<g class="rf-cursor-sparks" fill="#ffb96b" stroke="#87402b" stroke-width=".4">
+<path d="M9 7l1.5 2.5L9 12 7.5 9.5Z">
+</path>
+<circle cx="31" cy="5" r="1.3">
+</circle>
+<circle cx="34" cy="14" r="1.15">
+</circle>
+</g>
+</svg>
+</span>
+</div>
+</body>
+</html>
