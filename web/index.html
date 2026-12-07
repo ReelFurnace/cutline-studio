@@ -27,6 +27,14 @@
 <form id="new">
 <label for="topic">Creative brief</label>
 <textarea id="topic" name="topic" minlength="4" maxlength="750" required placeholder="A brisk science explainer about why sunsets on Mars look blue…" rows="5"></textarea>
+<div id="topic-suggestions" hidden>
+<button type="button" id="suggest-topic" class="secondary" disabled aria-describedby="suggest-note">✦ Suggest a topic</button>
+<p id="suggest-note" class="small">Uses one Gemini text request, which may incur a charge. It won’t start a video.</p>
+<p id="suggest-status" class="small" role="status" aria-live="polite"></p>
+<p id="suggest-preview" class="small" hidden></p>
+<button type="button" id="apply-suggestion" class="secondary" hidden>Use suggested brief</button>
+<p id="suggest-evidence" class="small" hidden>Trend signal: <span id="suggest-signal"></span> · <a id="suggest-source" href="https://trends.google.com/trending" target="_blank" rel="noopener noreferrer">Google Trends</a></p>
+</div>
 <label for="voice">Narrator</label><select name="voice" id="voice"><option>Kore</option></select>
 <label for="mode">Generation mode</label><select name="mode" id="mode"><option value="fixture">Offline demo · no spend</option></select>
 <p id="mode-note" class="small">The demo uses a built-in science example and locally generated sample visuals. It does not call AI providers.</p>

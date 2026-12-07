@@ -20,6 +20,7 @@ from .providers import Live
 from .publishing import Publishing
 from .provider_settings import ProviderSettingsError, public_settings, save_settings
 from .workspaces import Workspaces, DEFAULT
+from . import suggestions
 from .google_accounts import GoogleAccounts, OAuthError, LOGIN, YOUTUBE
 from .public_accounts import Tenants
 
@@ -142,6 +143,10 @@ class Studio:
             return workspace_id==DEFAULT and self.live.deployment_enabled and (not member or self.member_live)
         def workspace_live():
             return paid_workspace() and not needs_setup and provider_status()["ready"]
+        def topic_suggestions_enabled():
+            return suggestions.enabled() and bool(owner_session or (member and self.member_live and not needs_setup))
+        def allow_suggestion_legacy():
+            return bool(owner_session and workspace_id==DEFAULT and store.allow_legacy_key)
         def member_admission(*,request_id=None,new_run=False):
             return self.tenants.admit(member,self.accounts.members,store,request_id=request_id,new_run=new_run)
 
@@ -204,9 +209,15 @@ class Studio:
             file,kind = ASSETS[path]
             return respond("200 OK",(WEB/file).read_bytes(),kind+"; charset=utf-8")
         if method=="GET" and path=="/api/runs":
+            provider=provider_status()
+            show_suggest=topic_suggestions_enabled()
+            can_suggest=bool(show_suggest and provider["ready"] and
+                             (allow_suggestion_legacy() or provider["source"]=="workspace") and
+                             store.workspace()["brief"].strip())
             return respond("200 OK",{"runs":store.list(),"voices":VOICES,"live":workspace_live(),"workspace_id":workspace_id,
                                      "workspace_scope":scope,"member_account":bool(member),
-                                     "key_configured":provider_status()["configured"],"onboarding_required":needs_setup})
+                                     "key_configured":provider["configured"],"onboarding_required":needs_setup,
+                                     "topic_suggestions_enabled":show_suggest,"topic_suggestions":can_suggest})
         match = re.fullmatch(rf"/api/runs/({RUN})(?:/(video|captions|video-captioned|resume|replace|approve))?",path)
         if match and method in ("GET","HEAD"):
             rid,action = match.groups()
@@ -257,6 +268,19 @@ class Studio:
                     raise Conflict("Finish setting up your workspace first.")
                 if member and path in auth_paths[:3]:
                     return respond("403 Forbidden",{"error":"YouTube linking isn’t available for public beta accounts."})
+                if path=="/api/topic-suggestion":
+                    if not topic_suggestions_enabled():
+                        return respond("403 Forbidden",{"error":"AI topic suggestions aren’t enabled for this studio."})
+                    if data != {"confirmed":True} or data.get("confirmed") is not True:
+                        raise ValueError("Confirm the Gemini text request before asking for a suggestion.")
+                    try:
+                        result = suggestions.draft(self.store,store,scope if member else workspace_id,
+                                                   allow_legacy=allow_suggestion_legacy())
+                    except suggestions.SuggestionLimited as err:
+                        return respond("429 Too Many Requests",{"error":str(err)})
+                    except suggestions.SuggestionUnavailable as err:
+                        return respond("503 Service Unavailable",{"error":str(err)})
+                    return respond("200 OK",{"suggestion":result,"workspace_id":workspace_id,"workspace_scope":scope})
                 if path in ("/api/workspaces","/api/workspaces/switch"):
                     if path=="/api/workspaces":
                         chosen=catalog.create(data.get("name"))

@@ -9,23 +9,32 @@ const drafts=new Map(), storage={
   setItem:(k,v)=>drafts.set(k,v),
   removeItem:k=>drafts.delete(k)
 };
-function page(base,{drop=false,failStorage=false}={}) {
+function page(base,{drop=false,failStorage=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false}={}) {
   const nodes=new Map(), sent=[], visited=[];
   function element() {
     return {hidden:false,options:[],value:"",checked:false,handlers:{},
       addEventListener(k,cb){this.handlers[k]=cb},replaceChildren(...items){this.options=items},
-      append(){},querySelector(){return null}};
+      append(){},focus(){},querySelector(){return null}};
   }
-  for(const id of ["mode","confirm","new","queue","connection","approval","mode-note","cap","topic","voice","error","submission-recovery","submission-status","check-submission"]) nodes.set(id,element());
+  for(const id of ["mode","confirm","new","queue","connection","approval","mode-note","cap","topic","voice","error","submission-recovery","submission-status","check-submission","topic-suggestions","suggest-topic","suggest-note","suggest-status","suggest-preview","apply-suggestion","suggest-evidence","suggest-source","suggest-signal"]) nodes.set(id,element());
   nodes.get("mode").value="fixture";
   nodes.get("voice").value="Charon";
   nodes.get("topic").value="Which kind of light reaches the Moon?";
   const context={document:{getElementById:id=>nodes.get(id),createElement:element,activeElement:nodes.get("topic")}, location:{pathname:"/create",assign:id=>visited.push(id)},
-    crypto:{randomUUID,subtle:webcrypto.subtle}, TextEncoder,
+    crypto:{randomUUID,subtle:webcrypto.subtle}, TextEncoder, URL,
     sessionStorage:failStorage?{getItem(){throw Error("disabled");}}:storage,
     fetch:async(path,options)=>{
       if(options.method==="POST") sent.push(JSON.parse(options.body));
+      if (suggestion && path==="/api/topic-suggestion") {
+        if (editWhileWaiting) nodes.get("topic").value="Edited while Gemini was working.";
+        return Response.json({workspace_id:"default",workspace_scope:currentScope,suggestion});
+      }
+      if (suggestion && path==="/api/workspaces") return Response.json({active,workspace_scope:activeScope});
       const response=await fetch(base+path,options);
+      if (suggestion && path==="/api/runs" && options.method!=="POST") {
+        const data=await response.json();
+        return Response.json({...data,workspace_scope:currentScope,topic_suggestions_enabled:true,topic_suggestions:true});
+      }
       if(options.method==="POST"&&drop) {
         await response.text();
         throw Error("connection lost before receiving acknowledgement");
@@ -118,5 +127,36 @@ async function checkOnboarding() {
   await f.submit();
   assert.equal(drafts.size,0);
   assert.match(f.nodes.get("error").textContent,/between 4 and 750/);
+  const idea={description:"A new draft about exoplanet weather",signal:"Exoplanet weather",source:"https://trends.google.com/trending?geo=IN"};
+  const blank=page(base,{suggestion:idea});
+  await blank.ready();
+  blank.nodes.get("topic").value="";
+  await blank.nodes.get("suggest-topic").handlers.click();
+  assert.deepEqual(blank.sent,[{confirmed:true}]);
+  assert.equal(blank.nodes.get("topic").value,idea.description);
+  assert.equal(blank.nodes.get("suggest-signal").textContent,idea.signal);
+  assert.deepEqual(blank.visited,[]);
+  const edited=page(base,{suggestion:idea,editWhileWaiting:true});
+  await edited.ready();
+  edited.nodes.get("topic").value="";
+  await edited.nodes.get("suggest-topic").handlers.click();
+  assert.equal(edited.nodes.get("topic").value,"Edited while Gemini was working.");
+  assert.equal(edited.nodes.get("suggest-preview").textContent,idea.description);
+  await edited.nodes.get("apply-suggestion").handlers.click();
+  assert.equal(edited.nodes.get("topic").value,idea.description);
+  const switched=page(base,{suggestion:idea,active:"different"});
+  await switched.ready();
+  switched.nodes.get("topic").value="";
+  await switched.nodes.get("suggest-topic").handlers.click();
+  assert.equal(switched.nodes.get("topic").value,"");
+  assert.match(switched.nodes.get("suggest-status").textContent,/workspace changed/i);
+  assert.equal((await api("/api/runs")).runs.length,2);
+  const switchedAccount=page(base,{suggestion:idea,currentScope:"first/default",activeScope:"second/default"});
+  await switchedAccount.ready();
+  switchedAccount.nodes.get("topic").value="";
+  await switchedAccount.nodes.get("suggest-topic").handlers.click();
+  assert.equal(switchedAccount.nodes.get("topic").value,"");
+  assert.match(switchedAccount.nodes.get("suggest-status").textContent,/workspace changed/i);
+  console.log("PASS: topic suggestions fill an empty field, preserve concurrent edits, reject stale workspace, and never queue a Short");
   console.log("PASS: lost acknowledgement + reload, canonical retry, changed-settings fence, intentional repeat, read-only recovery, storage fail-closed, input correction");
 })().catch(error=>{console.error(error); process.exitCode=1});

@@ -1,0 +1,212 @@
+import base64
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+from io import BytesIO
+import json
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from cryptography.fernet import Fernet
+
+from cutline import suggestions
+from cutline.db import Store
+from cutline.providers import ProviderError
+from cutline.provider_settings import DEFAULT_MODELS, save_settings
+from cutline.server import Studio
+import test_public_accounts
+
+
+def rss(now=None):
+    now = now or datetime.now(timezone.utc)
+    fresh, old = format_datetime(now), format_datetime(now - timedelta(days=4))
+    return f"""<rss version="2.0"><channel>
+      <item><title>Exoplanet weather</title><pubDate>{fresh}</pubDate></item>
+      <item><title>exoplanet weather</title><pubDate>{fresh}</pubDate></item>
+      <item><title>Old news</title><pubDate>{old}</pubDate></item>
+      <item><title>No date</title></item></channel></rss>""".encode()
+
+
+class TopicSuggestions(TestCase):
+    def setUp(self):
+        path = TemporaryDirectory()
+        self.addCleanup(path.cleanup)
+        self.root = Store(path.name)
+        self.studio = Studio(self.root, "owner-fixture-only")
+        env = patch.dict("os.environ", {
+            "CUTLINE_ENABLE_TOPIC_SUGGESTIONS": "1", "CUTLINE_ENABLE_LIVE": "0",
+            "CUTLINE_GEMINI_KEY": "unused-fixture-key", "CUTLINE_TRENDS_REGION": "IN",
+            "CUTLINE_STORAGE_ENCRYPTION_KEY": Fernet.generate_key().decode(),
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        self.profile = {"name":"Space", "brief":"Science Shorts about the solar system",
+                        "voice":"Kore", "cap":400, "language":"English", "audience":"Curious adults"}
+        self.root.save_workspace(self.profile)
+        self.fetch = Mock(return_value=rss())
+        self.adapter = Mock()
+        self.adapter.gemini.return_value = [{"text":json.dumps(
+            {"signal":1,"title":"The strangest alien forecast",
+             "description":"Open with a rainstorm, then explain how astronomers study exoplanet atmospheres."})}]
+        self.provider = Mock(return_value=self.adapter)
+
+    def invoke(self, store=None, workspace="default"):
+        return suggestions.draft(self.root, store or self.root, workspace, allow_legacy=workspace=="default" and store in (None,self.root),
+                                 fetch=self.fetch, live=self.provider)
+
+    def req(self, path="/api/topic-suggestion", *, method="POST", confirmed=True,
+            auth=True, intent="studio", scope="default", cookie=""):
+        body=json.dumps({"confirmed":confirmed}).encode()
+        fields={
+            "PATH_INFO":path,"REQUEST_METHOD":method,"CONTENT_LENGTH":str(len(body)),
+            "CONTENT_TYPE":"application/json","wsgi.input":BytesIO(body),"HTTP_COOKIE":cookie,
+            "HTTP_X_CUTLINE_WORKSPACE":scope,"HTTP_X_CUTLINE_INTENT":intent,
+        }
+        if auth:
+            fields["HTTP_AUTHORIZATION"]="Basic "+base64.b64encode(b"owner:owner-fixture-only").decode()
+        statuses=[]
+        result=b"".join(self.studio(fields,lambda status,headers:statuses.append(status)))
+        return int(statuses[0].split()[0]),json.loads(result)
+
+    def test_current_signals_only_and_no_xml_expansion(self):
+        self.assertEqual(suggestions.evidence(rss(),datetime.now(timezone.utc)),["Exoplanet weather"])
+        self.assertEqual(suggestions.evidence(rss().replace(b"Exoplanet weather", b"<![CDATA[Exoplanet weather]]>"),
+                                             datetime.now(timezone.utc)), ["Exoplanet weather"])
+        with self.assertRaises(suggestions.SuggestionUnavailable):
+            suggestions.evidence(b"<!DOCTYPE x [<!ENTITY a 'x'>]><rss>&a;</rss>",datetime.now(timezone.utc))
+
+    def test_returns_editable_description_and_real_signal_without_queue_or_budget(self):
+        result=self.invoke()
+        self.assertIn("The strangest alien forecast",result["description"])
+        self.assertEqual(result["signal"],"Exoplanet weather")
+        self.assertEqual(result["source"],"https://trends.google.com/trending?geo=IN")
+        args=self.adapter.gemini.call_args.args
+        self.assertEqual(args[0],DEFAULT_MODELS["text"])
+        self.assertEqual(json.loads(args[1])["workspace"]["audience"],"Curious adults")
+        self.adapter.gemini.assert_called_once()
+        self.assertEqual(self.root.list(),[])
+        with self.root.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT COUNT(*) FROM budget_records").fetchone()[0],0)
+
+    def test_rejects_reworded_short_and_excludes_foreign_and_demo_history(self):
+        prior="Why are sunsets on Mars blue?"
+        self.root.create(prior,"Kore","live",400)
+        self.root.create("Fake demo history","Kore","fixture",0)
+        other=self.studio.workspaces.create("Another workspace")
+        self.studio.workspaces.store(other).create("Private other topic","Kore","live",400)
+        self.adapter.gemini.return_value=[{"text":json.dumps(
+            {"signal":1,"title":"Why Mars sunsets are blue",
+             "description":"Use a red Earth sunset to introduce blue sunsets and compare their atmospheres."})}]
+        self.assertIsNone(self.invoke())
+        prompt=json.loads(self.adapter.gemini.call_args.args[1])
+        self.assertEqual(prompt["recent_run_topics"],[prior])
+
+    def test_no_fabrication_or_second_call(self):
+        self.adapter.gemini.return_value=[{"text":'{"signal":2,"title":"Made up trend","description":"This should not be accepted."}'}]
+        with self.assertRaises(suggestions.SuggestionUnavailable):
+            self.invoke()
+        with self.assertRaises(suggestions.SuggestionLimited):
+            self.invoke()
+        self.adapter.gemini.assert_called_once()
+
+    def test_valid_signal_index_does_not_allow_an_unrelated_brief(self):
+        self.adapter.gemini.return_value=[{"text":json.dumps(
+            {"signal":1,"title":"How bread rises",
+             "description":"Show a close-up of bubbles and explain the chemistry of yeast."})}]
+        self.assertIsNone(self.invoke())
+
+    def test_missing_feed_never_calls_gemini(self):
+        self.fetch.side_effect=ProviderError("should not leak")
+        with self.assertRaisesRegex(suggestions.SuggestionUnavailable,"trend feed is unavailable"):
+            self.invoke()
+        self.adapter.gemini.assert_not_called()
+
+    def test_other_workspace_cannot_inherit_default_key(self):
+        other=self.studio.workspaces.create("Research")
+        store=self.studio.workspaces.store(other)
+        store.save_workspace({**self.profile,"name":"Research","brief":"Research local conservation"})
+        cookie=self.studio.workspaces.cookie(other).split(";")[0]
+        self.assertFalse(self.req("/api/runs",method="GET",cookie=cookie)[1]["topic_suggestions"])
+        with patch("cutline.server.suggestions.draft", wraps=suggestions.draft):
+            self.assertEqual(self.req(cookie=cookie,scope=other)[0],409)
+        with store.tx() as cx:
+            save_settings(cx,{"enabled":True,"key":"other-workspace-fixture-key","models":DEFAULT_MODELS})
+        self.assertTrue(self.req("/api/runs",method="GET",cookie=cookie)[1]["topic_suggestions"])
+        self.invoke(store,other)
+        self.assertEqual(self.provider.call_args.kwargs["key"],"other-workspace-fixture-key")
+        self.assertIn("Research local conservation",self.adapter.gemini.call_args.args[1])
+
+    def test_authenticated_confirmed_workspace_endpoint_only(self):
+        with patch("cutline.suggestions.draft", return_value=None) as draft:
+            self.assertEqual(self.req(auth=False)[0],401)
+            self.assertEqual(self.req(intent="")[0],403)
+            self.assertEqual(self.req(scope="wrong")[0],409)
+            self.assertEqual(self.req(confirmed=1)[0],400)
+            with patch.dict("os.environ",{"CUTLINE_ENABLE_TOPIC_SUGGESTIONS":"0"}):
+                self.assertEqual(self.req()[0],403)
+            draft.assert_not_called()
+            self.assertEqual(self.req(),(200,{"suggestion":None,"workspace_id":"default","workspace_scope":"default"}))
+            draft.assert_called_once_with(self.root,self.root,"default",allow_legacy=True)
+
+    def test_daily_limit_survives_new_app_instance(self):
+        with self.root.tx() as cx:
+            cx.executemany("INSERT INTO topic_suggestion_attempts VALUES (?,unixepoch())",
+                           [("other-workspace",)]*suggestions.MAX_DAILY)
+        restarted=Studio(Store(self.root.root),"owner-fixture-only")
+        with patch("cutline.suggestions.reserve", wraps=suggestions.reserve) as reserve:
+            with self.assertRaises(suggestions.SuggestionLimited):
+                suggestions.reserve(restarted.store,"default")
+            reserve.assert_called_once()
+
+class PublicTopicSuggestions(TestCase):
+    def test_account_scoped_access_quota_and_history(self):
+        harness = test_public_accounts.PublicAccountsTests()
+        self.addCleanup(harness.doCleanups)
+        harness.setUp()
+        with patch.dict("os.environ", {"CUTLINE_ENABLE_TOPIC_SUGGESTIONS":"1"}):
+            alice=harness.login("alice-suggestions")
+            bob=harness.login("bob-suggestions")
+            a=harness.settings(alice)["workspace_scope"]
+            b=harness.settings(bob)["workspace_scope"]
+            endpoints="/api/topic-suggestion"
+            request={"confirmed":True}
+            self.assertEqual(harness.post(endpoints,request,alice,a)[0],409)
+            self.assertFalse(harness.call("/api/runs",cookie=alice)[2]["topic_suggestions_enabled"])
+            for cookie,scope in ((alice,a),(bob,b)):
+                self.assertEqual(harness.post("/api/settings",harness.setup,cookie,scope)[0],200)
+                self.assertFalse(harness.call("/api/runs",cookie=cookie)[2]["topic_suggestions"])
+                self.assertEqual(harness.post(endpoints,request,cookie,scope)[0],409)
+                self.assertEqual(harness.post("/api/providers/key",{"key":"key-for-"+scope.replace("/","-")},cookie,scope)[0],200)
+            self.assertEqual(harness.post(endpoints,request,bob,a)[0],409)
+            self.assertEqual(harness.post(endpoints,request,alice,a,origin="https://wrong.example.test")[0],403)
+            self.assertFalse(harness.root.list(finished=True))
+            store=harness.studio.tenants.workspaces(harness.studio.accounts.member(alice)).store("default")
+            store.create("Alice’s exclusion topic","Kore","live",400)
+            adapter=Mock()
+            adapter.gemini.return_value=[{"text":json.dumps(
+                {"signal":1,"title":"Exoplanet weather forecast",
+                 "description":"Use animation to explain how astronomers study distant atmospheres."})}]
+            provider=Mock(return_value=adapter)
+
+            draft=suggestions.draft
+
+            def offline_draft(root, selected, scope, *, allow_legacy):
+                self.assertFalse(allow_legacy)
+                return draft(root,selected,scope,fetch=lambda *args,**kwargs:rss(),live=provider)
+
+            with patch("cutline.server.suggestions.draft", side_effect=offline_draft):
+                with patch.object(harness.studio,"member_live",False):
+                    self.assertFalse(harness.call("/api/runs",cookie=alice)[2]["topic_suggestions_enabled"])
+                    self.assertEqual(harness.post(endpoints,request,alice,a)[0],403)
+                for cookie,scope in ((alice,a),(bob,b)):
+                    self.assertTrue(harness.call("/api/runs",cookie=cookie)[2]["topic_suggestions"])
+                    status,_,result=harness.post(endpoints,request,cookie,scope)
+                    self.assertEqual(status,200)
+                    self.assertEqual(result["workspace_scope"],scope)
+                    self.assertEqual(result["suggestion"]["signal"],"Exoplanet weather")
+                self.assertEqual(harness.post(endpoints,request,alice,a)[0],429)
+            self.assertEqual([c.kwargs["key"] for c in provider.call_args_list],["key-for-"+a.replace("/","-"),"key-for-"+b.replace("/","-")])
+            self.assertEqual(json.loads(adapter.gemini.call_args_list[0].args[1])["recent_run_topics"],
+                             ["Alice’s exclusion topic"])
+            self.assertEqual(json.loads(adapter.gemini.call_args_list[1].args[1])["recent_run_topics"],[])
+            self.assertEqual(provider.call_count,2)
