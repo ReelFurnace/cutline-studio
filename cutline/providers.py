@@ -91,6 +91,9 @@ SCRIPT_DIRECTION = (
     "Write spoken narration in English, 18 to 20 words per beat, plain punctuation and no headings. "
     "Write for the ear: use concrete language, natural contractions and varied sentence lengths. "
     "Let brief sentence breaks create breathing room. Make each beat follow from the last: hook, setup, reveal, payoff. "
+    "Open with a visible question, surprise or stakes. Plant a recognizable visual cue and use its change "
+    "to show the consequence. The pictures should make the basic cause and effect clear with the sound off. "
+    "Resolve the opening question in this Short, unless the brief explicitly asks for a serialized cliffhanger. "
     "Use creative preferences as editorial direction within these constraints. For what-if stories, distinguish the "
     "hypothetical premise from factual consequences. "
     "Direct the whole video as one visual sequence that shows what the matching narration says. First define "
@@ -292,9 +295,22 @@ class Live:
                 raise InvalidOutput("Gemini returned a narration beat outside the 2–14 second window; no later beats or video were requested.")
 
     def submit(self,shot):
+        prompt = shot["prompt"]+" No dialogue, narration, music or on-screen text."
+        inputs, config = prompt, {}
+        if images := shot.get("reference_images"):
+            inputs = [{"type":"image","mime_type":"image/jpeg","data":base64.b64encode(data).decode("ascii")}
+                      for data in images]
+            inputs.append({"type":"text","text":(
+                "Use image one for the recurring subject, wardrobe and visual style. "
+                "Use image two for the preceding story state and geography. Neither is a required "
+                "opening or closing frame; reframe to show the new action. Use the planned action "
+                "for changes such as growth, movement or time of day. " + prompt
+            )})
+            config = {"generation_config":{"video_config":{"task":"reference_to_video"}}}
         response = json_body(GOOGLE_INTERACTIONS,{
             "model":shot["model"],
-            "input":shot["prompt"]+" No dialogue, narration, music or on-screen text.",
+            "input":inputs,
+            **config,
             "response_format":{"type":"video","duration":f"{shot['seconds']}s",
                                "aspect_ratio":"9:16","resolution":"720p","delivery":"uri"},
             "background":True,

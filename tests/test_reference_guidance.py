@@ -1,0 +1,136 @@
+import base64
+import hashlib
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from cutline import continuity, media, providers
+from cutline.db import Store, storyboard
+from cutline.engine import Engine
+
+
+class ReferenceGuidance(unittest.TestCase):
+    def test_worker_uses_edited_frame_and_reuses_receipt_after_restart(self):
+        with TemporaryDirectory() as root, patch.dict("os.environ", {"CUTLINE_ENABLE_LIVE":"1"}):
+            store = Store(root)
+            rid = store.create("A growing person", "Aoede", "live", 500)
+            directory = Path(root)/rid
+            directory.mkdir()
+            first = directory/"shot-1.mp4"
+            # The raw tail is blue, but the visible first two seconds are red.
+            media.ff("-f","lavfi","-i","color=c=red:s=240x320:r=30:d=2",
+                     "-f","lavfi","-i","color=c=blue:s=240x320:r=30:d=1",
+                     "-filter_complex","[0:v][1:v]concat=n=2:v=1:a=0",
+                     "-c:v","libx264","-threads",1,first)
+            manifest = [
+                {"beat":1,"frames":60},
+                {"beat":2,"frames":60,"seconds":3,"model":providers.VIDEO_MODEL,
+                 "prompt":"Continue growing","reference_mode":"omni-reference-v1","ceiling":26},
+            ]
+            with store.tx() as cx:
+                cx.execute("UPDATE runs SET manifest=?,state='running' WHERE id=?",
+                           (json.dumps(manifest),rid))
+            engine = Engine(store,providers.Live(key="fixture"))
+            shot = manifest[1]
+            options = dict(provider=providers.VIDEO_PROVIDER,ceiling=26,shot=shot,
+                           prepare_shot=lambda: continuity.prepare(store,rid,directory,shot,manifest))
+            with patch("cutline.providers.json_body",side_effect=[
+                {"id":"fixture_receipt"},providers.ProviderError("Interrupted")]) as http:
+                with self.assertRaisesRegex(providers.ProviderError,"Interrupted"):
+                    engine.stage({"id":rid},directory,"shot 2",12,"shot-2.mp4",None,**options)
+            payload = http.call_args_list[0].args[1]
+            self.assertEqual(payload["generation_config"]["video_config"]["task"],"reference_to_video")
+            self.assertEqual(payload["response_format"]["duration"],"3s")
+            with store.tx(False) as cx:
+                saved = json.loads(cx.execute("SELECT manifest FROM runs WHERE id=?",(rid,)).fetchone()[0])
+            for item, digest, offset in zip(payload["input"][:2],saved[1]["reference_digests"],(29,59)):
+                self.assertEqual(item["mime_type"],"image/jpeg")
+                blob = base64.b64decode(item["data"])
+                self.assertEqual(hashlib.sha256(blob).hexdigest(),digest)
+                pixel = media.ff("-i",directory/f"continuity-1-{offset}.jpg","-vf","scale=1:1",
+                                 "-pix_fmt","rgb24","-f","rawvideo","-")
+                self.assertGreater(pixel[0],200)
+                self.assertLess(pixel[2],40)
+            (directory/"continuity-1-59.jpg").unlink()
+            with patch("cutline.providers.json_body",return_value={"id":"fixture_receipt","status":"completed"}) as http, \
+                    patch.object(providers.Live,"download",side_effect=lambda p,_:p.write_bytes(b"example")):
+                Engine(store,providers.Live(key="fixture")).stage(
+                    {"id":rid},directory,"shot 2",12,"shot-2.mp4",None,**options)
+            http.assert_called_once()
+            self.assertTrue(http.call_args.args[0].endswith("/fixture_receipt"))
+            self.assertEqual(store.view(rid)["exposure"],26)
+
+    def test_new_edit_pins_mode_and_budget_without_enrolling_old_edits(self):
+        from test_visual_continuity import PLAN, TOPIC, narration_response, text_response
+        with TemporaryDirectory() as root, patch.dict("os.environ",
+                {"CUTLINE_ENABLE_LIVE":"1","CUTLINE_VISUAL_REFERENCES":"1"}):
+            store = Store(root)
+            rid = store.create(TOPIC,"Aoede","live",500)
+            directory = Path(root)/rid
+            directory.mkdir()
+            (directory/"preflight.mp4").touch()
+            def text_and_voice(url, body, *_args, **_kwargs):
+                return text_response(PLAN) if url.endswith(":generateContent") else narration_response()
+            engine = Engine(store, providers.Live(key="fixture"))
+            observed = []
+            stage = engine.stage
+            def intercept(*args, **kwargs):
+                if kwargs.get("shot"):
+                    observed.append((kwargs["shot"], bool(kwargs["prepare_shot"])))
+                    return
+                if args[2] in ("export","captions"):
+                    return
+                return stage(*args, **kwargs)
+            with patch.object(engine,"stage",side_effect=intercept), \
+                    patch("cutline.providers.json_body",side_effect=text_and_voice), \
+                    patch.object(store,"check_budget", wraps=store.check_budget) as budget:
+                self.assertTrue(engine.tick())
+            self.assertEqual([guided for _,guided in observed],[False,True,True,True])
+            self.assertEqual([shot["ceiling"] for shot,_ in observed],[56,58,58,58])
+            self.assertEqual(budget.call_args.args[-1],230)
+            with store.tx(False) as cx:
+                before = cx.execute("SELECT manifest FROM runs WHERE id=?",(rid,)).fetchone()[0]
+                run = dict(cx.execute("SELECT * FROM runs WHERE id=?",(rid,)).fetchone())
+            observed.clear()
+            with patch.object(engine,"stage",side_effect=intercept), \
+                    patch.dict("os.environ", {"CUTLINE_VISUAL_REFERENCES":"0"}):
+                engine.run(run)
+            self.assertEqual([guided for _,guided in observed],[False,True,True,True])
+            # A pre-upgrade pinned manifest stays text-only even when the pilot is enabled.
+            legacy = json.loads(before)
+            for shot in legacy:
+                shot.pop("reference_mode",None)
+            with store.tx() as cx:
+                cx.execute("UPDATE runs SET manifest=? WHERE id=?",(json.dumps(legacy),rid))
+            observed.clear()
+            with patch.object(engine,"stage",side_effect=intercept):
+                engine.run(run)
+            self.assertEqual([guided for _,guided in observed],[False]*4)
+
+    def test_changed_pinned_image_refuses_to_dispatch(self):
+        with TemporaryDirectory() as root:
+            store = Store(root)
+            rid = store.create("A growing person","Aoede","live",500)
+            directory = Path(root)/rid
+            directory.mkdir()
+            for offset in (29,59):
+                (directory/f"continuity-1-{offset}.jpg").write_bytes(b"\xff\xd8different\xff\xd9")
+            manifest = [{"beat":1,"frames":60},{"beat":2,"reference_digests":["old","old"]}]
+            engine = Engine(store,providers.Live(key="fixture"))
+            with patch.object(store,"dispatch") as dispatch, self.assertRaisesRegex(media.MediaError,"changed"):
+                engine.stage({"id":rid},directory,"shot 2",12,"shot-2.mp4",None,
+                             shot=manifest[1],provider=providers.VIDEO_PROVIDER,ceiling=26,
+                             prepare_shot=lambda:continuity.prepare(store,rid,directory,manifest[1],manifest))
+            dispatch.assert_not_called()
+
+    def test_review_has_correct_cuts_without_provider_metadata(self):
+        shots = [{"beat":i,"frames":75,"text":f"Line {i}","model":"private-mode","reference_digests":["private"],
+                  "prompt":f"Subject: keeper | Action: event {i} | End state: done"}
+                 for i in range(1,5)]
+        expected = [{"beat":i,"start":(i-1)*2.5,"narration":f"Line {i}","action":f"event {i}"}
+                    for i in range(1,5)]
+        self.assertEqual(storyboard(json.dumps(shots)),expected)
+        shots[0]["prompt"] = "Legacy visual"
+        self.assertEqual(storyboard(json.dumps(shots)),[])

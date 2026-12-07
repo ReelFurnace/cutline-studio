@@ -17,6 +17,27 @@ SCRIPT_BILLING_REASON = f"HTTP 402: {SCRIPT_BILLING_REJECTION}."
 NARRATION_FORMAT_FAILURE = "Gemini responded, but the narration audio was invalid or unsupported."
 
 
+def storyboard(manifest):
+    """Expose editorial beat positions, not the provider dispatch manifest."""
+    try:
+        shots = json.loads(manifest or "[]")
+        if not isinstance(shots,list) or len(shots) != 4:
+            return []
+        details, start = [], 0
+        for i, shot in enumerate(shots,1):
+            if shot["beat"] != i or type(shot["frames"]) is not int or not 0 < shot["frames"] <= 450:
+                return []
+            prompt = shot["prompt"]
+            if not prompt.startswith("Subject: "):
+                return []
+            action = prompt.partition(" | Action: ")[2].partition(" | End state: ")[0]
+            details.append({"beat":i,"start":start/30,"narration":shot["text"],"action":action})
+            start += shot["frames"]
+        return details
+    except (KeyError,TypeError,ValueError,AttributeError):
+        return []
+
+
 class Conflict(Exception):
     """An action cannot change state under its current preconditions."""
 
@@ -130,6 +151,8 @@ class Store:
             if not row:
                 return None
             data = dict(row)
+            if data["state"] in ("review","approved"):
+                data["storyboard"] = storyboard(data.get("manifest"))
             for private in ("manifest","provider_key_version","provider_models","creative_context"):
                 data.pop(private,None)
             data["steps"] = [dict(x) for x in cx.execute(

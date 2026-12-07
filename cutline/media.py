@@ -154,6 +154,20 @@ def checked_clip(path, shot):
         raise MediaError("The saved clip does not cover its narration beat.")
 
 
+def edit_video_filter():
+    return (f"fps={FPS},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,"
+            f"crop={WIDTH}:{HEIGHT},setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=0.08")
+
+
+def continuity_frame(path, source, shot, frame):
+    if not 0 <= frame < shot["frames"]:
+        raise MediaError("The continuity frame is outside the saved edit.")
+    checked_clip(source, shot)
+    ff("-filter_threads",2,"-i",source,"-map","0:v:0","-an","-vf",
+       edit_video_filter()+f",select=eq(n\\,{frame}),scale=360:640",
+       "-frames:v",1,"-q:v",3,"-threads",1,path)
+
+
 def render(path, directory, shots):
     clips = []
     with tempfile.TemporaryDirectory(dir=path.parent) as work:
@@ -167,7 +181,7 @@ def render(path, directory, shots):
                 checked_clip(source,shot)
                 part = work / f"{i}.mp4"
                 ff("-filter_threads",2,"-i",source,"-map","0:v:0","-an","-vf",
-                   f"fps={FPS},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,crop={WIDTH}:{HEIGHT},setsar=1,format=yuv420p,tpad=stop_mode=clone:stop_duration=0.08",
+                   edit_video_filter(),
                    "-frames:v",n,"-c:v","libx264","-threads",2,"-preset","veryfast","-crf",21,part)
                 video = next(s for s in probe(part)["streams"] if s["codec_type"]=="video")
                 if int(video["nb_frames"])!=n:

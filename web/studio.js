@@ -249,6 +249,27 @@ function render(data) {
     const failed=data.replacement;
     if(failed) buttons.append(offerReplacement(data,failed));
   }
+  if (ready && Array.isArray(data.storyboard) && data.storyboard.length) {
+    const board=el("details");
+    board.append(el("summary","Review story continuity"),
+      el("p","Jump to each beat and check that the subject, setting and action match the plan.","small"));
+    const beats=el("ol");
+    for (const beat of data.storyboard) {
+      const row=el("li");
+      const jump=el("button","Jump to beat "+beat.beat,"secondary");
+      jump.type="button";
+      jump.onclick=()=>{
+        if (preview && Number.isFinite(beat.start)) {
+          preview.currentTime=beat.start;
+          preview.focus();
+        }
+      };
+      row.append(jump,el("p",beat.narration),el("p",beat.action,"small"));
+      beats.append(row);
+    }
+    board.append(beats);
+    bottom.append(board);
+  }
   if(buttons.childElementCount) bottom.append(buttons);
   if(steps.childElementCount) bottom.append(steps);
   if(data.events.length) {
@@ -263,7 +284,10 @@ function render(data) {
     if(body.firstElementChild!==preview) body.firstElementChild.replaceWith(top);
     if(body.lastElementChild!==preview) {
       const old=body.lastElementChild;
-      if (old.querySelector("details[open]")) bottom.querySelector("details")?.setAttribute("open","");
+      const oldDetails=old.querySelectorAll("details");
+      bottom.querySelectorAll("details").forEach((detail,i)=>{
+        detail.open=Boolean(oldDetails[i]?.open);
+      });
       old.replaceWith(bottom);
     }
   } else body.replaceChildren(top,...(preview?[preview]:[]),bottom);
