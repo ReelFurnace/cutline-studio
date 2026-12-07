@@ -13,7 +13,8 @@ ID=re.compile(r"[a-f0-9]{32}")
 
 
 class Workspaces:
-    def __init__(self, root):
+    def __init__(self, root, *, max_workspaces=MAX_WORKSPACES):
+        self.max_workspaces=max_workspaces
         self.root=root
         self._cached={DEFAULT:root}
         self._lock=threading.Lock()
@@ -49,7 +50,7 @@ class Workspaces:
                     info=db.execute("SELECT name FROM owner_workspaces WHERE id=?",(id_,)).fetchone()
                 if not info:
                     raise ValueError("Choose an existing workspace.")
-                using=Store(self.root.root/"owner-workspaces"/id_)
+                using=Store(self.root.root/"owner-workspaces"/id_, allow_legacy_key=self.root.allow_legacy_key)
                 # On first open only; a subsequent restart must preserve explicit edits.
                 with using.tx() as db:
                     db.execute("""INSERT OR IGNORE INTO workspace_settings
@@ -63,7 +64,7 @@ class Workspaces:
         name=name.strip()
         id_=uuid.uuid4().hex
         with self.root.tx() as db:
-            if db.execute("SELECT count(*) FROM owner_workspaces").fetchone()[0]>=MAX_WORKSPACES:
+            if db.execute("SELECT count(*) FROM owner_workspaces").fetchone()[0]>=self.max_workspaces:
                 raise ValueError("This studio has reached its workspace limit.")
             if db.execute("SELECT 1 FROM owner_workspaces WHERE name=? COLLATE NOCASE",(name,)).fetchone():
                 raise ValueError("There is already a workspace with that name.")

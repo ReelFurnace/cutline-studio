@@ -5,7 +5,7 @@
     const url = new URL(location.href);
     if (url.searchParams.get("status")==="google-error") {
       const error=$("sign-in-error");
-      error.textContent="Google sign-in was not completed. Try again with the studio’s owner account, or use the owner password.";
+      error.textContent="Google sign-in was not completed. Try signing in again.";
       error.hidden=false;
       url.searchParams.delete("status");
       history.replaceState(null,"",url);
@@ -22,7 +22,7 @@
   let signingOutOthers = false;
   let disconnecting = false;
   let checking = false;
-  let workspaceId = null;
+  let workspaceId = null, workspaceScope = null;
   let workspaceList = [];
   let changingWorkspace = false;
   let providerBusy = false;
@@ -38,7 +38,7 @@
       method:"POST",headers:{"Content-Type":"application/json","X-Cutline-Intent":"studio"},
       body:JSON.stringify(payload),
     };
-    if (payload!==undefined && workspaceId) options.headers["X-Cutline-Workspace"]=workspaceId;
+    if (payload!==undefined && workspaceScope) options.headers["X-Cutline-Workspace"]=workspaceScope;
     const response=await fetch(path,options);
     let data;
     try { data=await response.json(); }
@@ -74,6 +74,7 @@
   function renderPicker(data) {
     if (typeof data?.active!=="string" || !Array.isArray(data.workspaces)) throw Error("The active workspace could not be loaded.");
     workspaceId=data.active;
+    workspaceScope=data.workspace_scope||workspaceId;
     workspaceList=data.workspaces;
     const picker=$("workspace-picker");
     picker.replaceChildren(...workspaceList.map(({id,name})=>{
@@ -216,7 +217,7 @@
     show("error");
     try {
       const [settings,workspaces]=await Promise.all([request("/api/settings"),request("/api/workspaces")]);
-      if (settings.workspace_id!==workspaces.active) throw Error("The workspace changed in another tab. Reload settings to continue.");
+      if ((settings.workspace_scope||settings.workspace_id)!==(workspaces.workspace_scope||workspaces.active)) throw Error("The workspace changed in another tab. Reload settings to continue.");
       renderWorkspace(settings);
       renderPicker(workspaces);
       renderConnections(settings);
@@ -224,7 +225,7 @@
       $("settings-reload").hidden=true;
       try {
         const data=await request("/api/providers");
-        if(data.workspace_id && data.workspace_id!==workspaceId) throw Error();
+        if(data.workspace_id && (data.workspace_scope||data.workspace_id)!==workspaceScope) throw Error();
         renderModels(data);
         show("provider-model-status");
       } catch (_) {
@@ -352,7 +353,7 @@
       show(statusId,kind==="key"? (payload.remove?"Stored key removed.":"Gemini key saved."):"Model settings saved.");
       try {
         const [settings,provider]=await Promise.all([request("/api/settings"),request("/api/providers")]);
-        if(settings.workspace_id!==workspaceId||(provider.workspace_id && provider.workspace_id!==workspaceId)) {
+        if((settings.workspace_scope||settings.workspace_id)!==workspaceScope||(provider.workspace_id && (provider.workspace_scope||provider.workspace_id)!==workspaceScope)) {
           $("provider-key-controls").disabled=true;
           $("provider-model-controls").disabled=true;
           $("workspace-inputs").disabled=true;

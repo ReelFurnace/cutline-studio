@@ -12,6 +12,8 @@ MIN_CAP = 400
 DAILY_CAP = 2000
 MONTHLY_CAP = 18000
 RETIRED_PROVIDER = "This run used a retired video provider. Saved files and charges were kept; it will not be repurchased automatically."
+SCRIPT_BILLING_REJECTION = "Gemini billing or prepaid credits prevented the request"
+SCRIPT_BILLING_REASON = f"HTTP 402: {SCRIPT_BILLING_REJECTION}."
 NARRATION_FORMAT_FAILURE = "Gemini responded, but the narration audio was invalid or unsupported."
 
 
@@ -20,7 +22,8 @@ class Conflict(Exception):
 
 
 class Store:
-    def __init__(self, root):
+    def __init__(self, root, *, allow_legacy_key=True):
+        self.allow_legacy_key=allow_legacy_key
         self.root = Path(root).resolve()
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = self.root / "studio.sqlite3"
@@ -108,7 +111,7 @@ class Store:
             key_version, models = None, None
             if mode=="live" and pin_provider:
                 from .provider_settings import pin_for_run
-                key_version, models = pin_for_run(cx)
+                key_version, models = pin_for_run(cx, allow_legacy=self.allow_legacy_key)
             style=cx.execute("SELECT audience,language,tone,guardrails FROM workspace_settings WHERE singleton=1").fetchone()
             creative_context=json.dumps({k:v for k,v in dict(style).items() if v and k!="language"}) if style else None
             cx.execute("INSERT INTO runs(id,state,topic,voice,mode,cap,provider_key_version,provider_models,creative_context) "
@@ -137,6 +140,8 @@ class Store:
             candidate=None if data["retired_provider"] else self.rejected_for_replacement(cx,rid)
             if data["state"]=="hold" and candidate is not None:
                 data["replacement"]={"name":candidate["name"],"ceiling":candidate["ceiling"]}
+                if candidate["name"]=="script":
+                    data["replacement"]["kind"]="script_billing"
             data["events"] = [dict(x) for x in cx.execute(
                 "SELECT stage,message,created FROM events WHERE run_id=? ORDER BY id DESC LIMIT 25", (rid,))]
             data["exposure"] = cx.execute(
@@ -204,10 +209,13 @@ class Store:
                           "((s.provider='gemini_omni' AND s.request_id IS NOT NULL) OR "
                           "(s.provider='gemini' AND s.name IN ('narration 1','narration 2','narration 3','narration 4') "
                           "AND s.reason=? AND s.artifact IS NULL AND NOT EXISTS (SELECT 1 FROM replaced_narration_attempts a "
+                          "WHERE a.run_id=s.run_id AND a.step=s.name)) OR "
+                          "(s.provider='gemini' AND s.name='script' AND s.reason=? AND s.request_id IS NULL "
+                          "AND s.artifact IS NULL AND NOT EXISTS (SELECT 1 FROM replaced_script_attempts a "
                           "WHERE a.run_id=s.run_id AND a.step=s.name))) ORDER BY s.ordinal LIMIT 1",
-                          (rid,NARRATION_FORMAT_FAILURE)).fetchone()
+                          (rid,NARRATION_FORMAT_FAILURE,SCRIPT_BILLING_REASON)).fetchone()
 
-    def replace_rejected(self,rid,ceiling):
+    def replace_rejected(self,rid,ceiling,*,kind=None):
         if type(ceiling) is not int:
             raise ValueError("Confirm the quoted replacement amount.")
         with self.tx() as cx:
@@ -222,6 +230,9 @@ class Store:
             old = self.rejected_for_replacement(cx,rid)
             if not old or old["ceiling"]!=ceiling:
                 raise Conflict("There is no failed step matching this replacement quote.")
+            expected_kind = "script_billing" if old["name"]=="script" else None
+            if kind != expected_kind:
+                raise Conflict("This replacement quote changed. Refresh the run before confirming.")
             completed = {x[0] for x in cx.execute("SELECT name FROM steps WHERE run_id=? AND state='done'",(rid,))}
             remaining = sum(s["ceiling"] for s in json.loads(run["manifest"] or "[]")
                             if f"shot {s['beat']}" not in completed)
@@ -229,6 +240,9 @@ class Store:
             if old["provider"]=="gemini_omni":
                 cx.execute("INSERT INTO replaced_attempts(run_id,step,request_id,ceiling,created) VALUES (?,?,?,?,?)",
                            (rid,old["name"],old["request_id"],old["ceiling"],old["created"]))
+            elif old["name"]=="script":
+                cx.execute("INSERT INTO replaced_script_attempts(run_id,step,reason,ceiling,created) VALUES (?,?,?,?,?)",
+                           (rid,old["name"],old["reason"],old["ceiling"],old["created"]))
             else:
                 cx.execute("INSERT INTO replaced_narration_attempts(run_id,step,reason,ceiling,created) VALUES (?,?,?,?,?)",
                            (rid,old["name"],old["reason"],old["ceiling"],old["created"]))

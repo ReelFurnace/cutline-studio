@@ -9,7 +9,7 @@ const drafts=new Map(), storage={
   setItem:(k,v)=>drafts.set(k,v),
   removeItem:k=>drafts.delete(k)
 };
-function page(base,{drop=false,failStorage=false,suggestion=null,active="default",editWhileWaiting=false}={}) {
+function page(base,{drop=false,failStorage=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false}={}) {
   const nodes=new Map(), sent=[], visited=[];
   function element() {
     return {hidden:false,options:[],value:"",checked:false,handlers:{},
@@ -27,13 +27,13 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
       if(options.method==="POST") sent.push(JSON.parse(options.body));
       if (suggestion && path==="/api/topic-suggestion") {
         if (editWhileWaiting) nodes.get("topic").value="Edited while Gemini was working.";
-        return Response.json({workspace_id:"default",suggestion});
+        return Response.json({workspace_id:"default",workspace_scope:currentScope,suggestion});
       }
-      if (suggestion && path==="/api/workspaces") return Response.json({active});
+      if (suggestion && path==="/api/workspaces") return Response.json({active,workspace_scope:activeScope});
       const response=await fetch(base+path,options);
       if (suggestion && path==="/api/runs" && options.method!=="POST") {
         const data=await response.json();
-        return Response.json({...data,topic_suggestions_enabled:true,topic_suggestions:true});
+        return Response.json({...data,workspace_scope:currentScope,topic_suggestions_enabled:true,topic_suggestions:true});
       }
       if(options.method==="POST"&&drop) {
         await response.text();
@@ -52,7 +52,46 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
   return {nodes,sent,visited,ready,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
     check:async()=>{await ready();return nodes.get("check-submission").handlers.click()}};
 }
+async function checkOnboarding() {
+  const js=fs.readFileSync("web/onboarding.js","utf8");
+  const scope="fixture-member/default";
+  async function run(key,{failKey=false}={}) {
+    const els=Object.fromEntries(["setup","setup-fields","setup-error","setup-status","setup-name","setup-brief","setup-key"]
+      .map(id=>[id,{value:"",disabled:true,addEventListener(_event,fn){this.submit=fn}}]));
+    els["setup-name"].value="Science";
+    els["setup-brief"].value="Shorts about the planets";
+    els["setup-key"].value=key;
+    const sent=[],visited=[];
+    vm.runInNewContext(js,{
+      document:{getElementById:id=>els[id]},location:{replace:path=>visited.push(path)},
+      fetch:async(path,opts)=>{
+        if (opts.method==="POST") {
+          assert.equal(opts.headers["X-Cutline-Workspace"],scope);
+          sent.push([path,JSON.parse(opts.body)]);
+          if (path==="/api/providers/key"&&failKey) return Response.json({error:"Key format invalid."},{status:400});
+        }
+        return Response.json({onboarding_required:true,workspace_scope:scope});
+      }});
+    for(let i=0;els["setup-fields"].disabled&&i<30;i++) await new Promise(r=>setTimeout(r,5));
+    assert.equal(els["setup-fields"].disabled,false);
+    await els.setup.submit({preventDefault(){}});
+    return {els,sent,visited};
+  }
+  const skip=await run("");
+  assert.deepEqual(skip.sent.map(([path])=>path),["/api/settings"]);
+  assert.deepEqual(skip.visited,["/create"]);
+  const valid=await run("local-test-only-key");
+  assert.deepEqual(valid.sent.map(([path])=>path),["/api/settings","/api/providers/key"]);
+  assert.equal(valid.els["setup-key"].value,"");
+  assert.deepEqual(valid.visited,["/create"]);
+  const invalid=await run("local-test-only-invalid",{failKey:true});
+  assert.deepEqual(invalid.visited,[]);
+  assert.match(invalid.els["setup-error"].textContent,/Workspace saved.*key wasn’t saved/);
+  assert.equal(invalid.els["setup-fields"].disabled,false);
+  console.log("PASS: Google account onboarding saves workspace first, key is optional, and key errors stay recoverable.");
+}
 (async()=>{
+  await checkOnboarding();
   const base=process.argv[2], api=async path=>(await fetch(base+path)).json();
   const a=page(base,{drop:true});
   await a.submit();
@@ -112,6 +151,12 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
   assert.equal(switched.nodes.get("topic").value,"");
   assert.match(switched.nodes.get("suggest-status").textContent,/workspace changed/i);
   assert.equal((await api("/api/runs")).runs.length,2);
+  const switchedAccount=page(base,{suggestion:idea,currentScope:"first/default",activeScope:"second/default"});
+  await switchedAccount.ready();
+  switchedAccount.nodes.get("topic").value="";
+  await switchedAccount.nodes.get("suggest-topic").handlers.click();
+  assert.equal(switchedAccount.nodes.get("topic").value,"");
+  assert.match(switchedAccount.nodes.get("suggest-status").textContent,/workspace changed/i);
   console.log("PASS: topic suggestions fill an empty field, preserve concurrent edits, reject stale workspace, and never queue a Short");
   console.log("PASS: lost acknowledgement + reload, canonical retry, changed-settings fence, intentional repeat, read-only recovery, storage fail-closed, input correction");
 })().catch(error=>{console.error(error); process.exitCode=1});

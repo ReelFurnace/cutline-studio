@@ -1,14 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
-  <title id="title">ReelFurnace flaming film reel</title>
-  <rect id="housing" width="64" height="64" rx="15" fill="#26191a"/>
-  <path id="flame" d="M12 43C8 37 9 29 16 24c-2 5-1 8 1 10 1-7 8-11 12-15 5-4 7-7 5-12 8 4 12 10 10 15-2 4-6 5-12 6-10 1-17 6-20 15Z" fill="#ffad4c"/>
-  <path id="strip" d="M38 51h17l-3 7H34c2-2 3-4 4-7Z" fill="#ff653f"/>
-  <path id="reel" d="M43 43a16 16 0 1 1-32 0 16 16 0 0 1 32 0Z" fill="#ff653f"/>
-  <g id="perforations" fill="#26191a">
-    <circle cx="27" cy="35.8" r="4.1"/>
-    <circle cx="20.5" cy="46.9" r="4.1"/>
-    <circle cx="33.5" cy="46.9" r="4.1"/>
-    <rect x="42" y="53.2" width="3" height="2.6" rx=".55"/>
-    <rect x="47.5" y="53.2" width="3" height="2.6" rx=".55"/>
-  </g>
+  <title id="title">ReelFurnace: a film ribbon rising into a flame</title>
+  <defs>
+    <linearGradient id="ember" x1="44" y1="7" x2="23" y2="55" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffe29b"/>
+      <stop offset=".43" stop-color="#ffae54"/>
+      <stop offset="1" stop-color="#fb6260"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="47" y1="21" x2="38" y2="57" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffb155"/>
+      <stop offset="1" stop-color="#93334f"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="62" height="62" rx="15" fill="#21151d" stroke="#613744" stroke-width="2"/>
+  <path fill="url(#fold)" d="M36 54c9-6 10-13 7-20-2-5 4-9 9-13-2 6 1 11 2 16 2 9-4 17-18 17Z"/>
+  <path fill="url(#ember)" fill-rule="evenodd" d="M29 55C15 56 9 47 13 38c3-6 10-9 16-13 8-6 12-12 11-19 10 7 12 17 5 25-4 5-11 8-15 12-4 4-4 8 1 12h-2Zm-9-14a1.1 1.1 0 0 0-1.5.4l-1.3 2.3a1.1 1.1 0 0 0 .4 1.5l2.3 1.3a1.1 1.1 0 0 0 1.5-.4l1.3-2.3a1.1 1.1 0 0 0-.4-1.5L20 41Zm5.3-7a1.1 1.1 0 0 0-1.55-.23l-2.12 1.57a1.1 1.1 0 0 0-.23 1.54l1.56 2.12a1.1 1.1 0 0 0 1.54.24l2.13-1.57a1.1 1.1 0 0 0 .23-1.54L25.3 34Zm7.7-5.2a1.1 1.1 0 0 0-1.54-.25l-2.14 1.53a1.1 1.1 0 0 0-.26 1.54l1.53 2.14a1.1 1.1 0 0 0 1.54.26l2.14-1.53a1.1 1.1 0 0 0 .26-1.54L33 28.8Zm7.55-6.95a1.1 1.1 0 0 0-1.56.02l-1.84 1.9a1.1 1.1 0 0 0 .02 1.56l1.89 1.83a1.1 1.1 0 0 0 1.56-.02l1.84-1.89a1.1 1.1 0 0 0-.02-1.56l-1.89-1.84Z"/>
 </svg>

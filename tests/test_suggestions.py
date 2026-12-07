@@ -14,6 +14,7 @@ from cutline.db import Store
 from cutline.providers import ProviderError
 from cutline.provider_settings import DEFAULT_MODELS, save_settings
 from cutline.server import Studio
+import test_public_accounts
 
 
 def rss(now=None):
@@ -50,7 +51,8 @@ class TopicSuggestions(TestCase):
         self.provider = Mock(return_value=self.adapter)
 
     def invoke(self, store=None, workspace="default"):
-        return suggestions.draft(self.root, store or self.root, workspace, fetch=self.fetch, live=self.provider)
+        return suggestions.draft(self.root, store or self.root, workspace, allow_legacy=workspace=="default" and store in (None,self.root),
+                                 fetch=self.fetch, live=self.provider)
 
     def req(self, path="/api/topic-suggestion", *, method="POST", confirmed=True,
             auth=True, intent="studio", scope="default", cookie=""):
@@ -68,6 +70,8 @@ class TopicSuggestions(TestCase):
 
     def test_current_signals_only_and_no_xml_expansion(self):
         self.assertEqual(suggestions.evidence(rss(),datetime.now(timezone.utc)),["Exoplanet weather"])
+        self.assertEqual(suggestions.evidence(rss().replace(b"Exoplanet weather", b"<![CDATA[Exoplanet weather]]>"),
+                                             datetime.now(timezone.utc)), ["Exoplanet weather"])
         with self.assertRaises(suggestions.SuggestionUnavailable):
             suggestions.evidence(b"<!DOCTYPE x [<!ENTITY a 'x'>]><rss>&a;</rss>",datetime.now(timezone.utc))
 
@@ -141,8 +145,8 @@ class TopicSuggestions(TestCase):
             with patch.dict("os.environ",{"CUTLINE_ENABLE_TOPIC_SUGGESTIONS":"0"}):
                 self.assertEqual(self.req()[0],403)
             draft.assert_not_called()
-            self.assertEqual(self.req(),(200,{"suggestion":None,"workspace_id":"default"}))
-            draft.assert_called_once_with(self.root,self.root,"default")
+            self.assertEqual(self.req(),(200,{"suggestion":None,"workspace_id":"default","workspace_scope":"default"}))
+            draft.assert_called_once_with(self.root,self.root,"default",allow_legacy=True)
 
     def test_daily_limit_survives_new_app_instance(self):
         with self.root.tx() as cx:
@@ -153,3 +157,56 @@ class TopicSuggestions(TestCase):
             with self.assertRaises(suggestions.SuggestionLimited):
                 suggestions.reserve(restarted.store,"default")
             reserve.assert_called_once()
+
+class PublicTopicSuggestions(TestCase):
+    def test_account_scoped_access_quota_and_history(self):
+        harness = test_public_accounts.PublicAccountsTests()
+        self.addCleanup(harness.doCleanups)
+        harness.setUp()
+        with patch.dict("os.environ", {"CUTLINE_ENABLE_TOPIC_SUGGESTIONS":"1"}):
+            alice=harness.login("alice-suggestions")
+            bob=harness.login("bob-suggestions")
+            a=harness.settings(alice)["workspace_scope"]
+            b=harness.settings(bob)["workspace_scope"]
+            endpoints="/api/topic-suggestion"
+            request={"confirmed":True}
+            self.assertEqual(harness.post(endpoints,request,alice,a)[0],409)
+            self.assertFalse(harness.call("/api/runs",cookie=alice)[2]["topic_suggestions_enabled"])
+            for cookie,scope in ((alice,a),(bob,b)):
+                self.assertEqual(harness.post("/api/settings",harness.setup,cookie,scope)[0],200)
+                self.assertFalse(harness.call("/api/runs",cookie=cookie)[2]["topic_suggestions"])
+                self.assertEqual(harness.post(endpoints,request,cookie,scope)[0],409)
+                self.assertEqual(harness.post("/api/providers/key",{"key":"key-for-"+scope.replace("/","-")},cookie,scope)[0],200)
+            self.assertEqual(harness.post(endpoints,request,bob,a)[0],409)
+            self.assertEqual(harness.post(endpoints,request,alice,a,origin="https://wrong.example.test")[0],403)
+            self.assertFalse(harness.root.list(finished=True))
+            store=harness.studio.tenants.workspaces(harness.studio.accounts.member(alice)).store("default")
+            store.create("Alice’s exclusion topic","Kore","live",400)
+            adapter=Mock()
+            adapter.gemini.return_value=[{"text":json.dumps(
+                {"signal":1,"title":"Exoplanet weather forecast",
+                 "description":"Use animation to explain how astronomers study distant atmospheres."})}]
+            provider=Mock(return_value=adapter)
+
+            draft=suggestions.draft
+
+            def offline_draft(root, selected, scope, *, allow_legacy):
+                self.assertFalse(allow_legacy)
+                return draft(root,selected,scope,fetch=lambda *args,**kwargs:rss(),live=provider)
+
+            with patch("cutline.server.suggestions.draft", side_effect=offline_draft):
+                with patch.object(harness.studio,"member_live",False):
+                    self.assertFalse(harness.call("/api/runs",cookie=alice)[2]["topic_suggestions_enabled"])
+                    self.assertEqual(harness.post(endpoints,request,alice,a)[0],403)
+                for cookie,scope in ((alice,a),(bob,b)):
+                    self.assertTrue(harness.call("/api/runs",cookie=cookie)[2]["topic_suggestions"])
+                    status,_,result=harness.post(endpoints,request,cookie,scope)
+                    self.assertEqual(status,200)
+                    self.assertEqual(result["workspace_scope"],scope)
+                    self.assertEqual(result["suggestion"]["signal"],"Exoplanet weather")
+                self.assertEqual(harness.post(endpoints,request,alice,a)[0],429)
+            self.assertEqual([c.kwargs["key"] for c in provider.call_args_list],["key-for-"+a.replace("/","-"),"key-for-"+b.replace("/","-")])
+            self.assertEqual(json.loads(adapter.gemini.call_args_list[0].args[1])["recent_run_topics"],
+                             ["Alice’s exclusion topic"])
+            self.assertEqual(json.loads(adapter.gemini.call_args_list[1].args[1])["recent_run_topics"],[])
+            self.assertEqual(provider.call_count,2)

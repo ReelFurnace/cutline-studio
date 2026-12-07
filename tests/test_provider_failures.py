@@ -10,8 +10,9 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from cutline import media, providers
-from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, Store
+from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REASON, Store
 from cutline.engine import Engine
+from cutline.server import Studio
 
 
 class ProviderContracts(unittest.TestCase):
@@ -113,14 +114,23 @@ class ProviderContracts(unittest.TestCase):
                 self.assertEqual(cx.execute("SELECT state,request_id FROM steps").fetchone()[:],("accepted","existing-receipt"))
 
     def test_gemini_structured_response_is_converted_to_render_contract(self):
-        text=json.dumps({"beats":[{"narration":n,"visual":v} for n,v in media.FIXTURE]})
+        text=json.dumps({
+            "continuity":{"subject":"A ribbon of sunlight","world":"The solar system","style":"Orbital documentary"},
+            "beats":[{"narration":n,"action":v,"end_state":f"Sunlight reaches mark {i}"}
+                     for i,(n,v) in enumerate(media.FIXTURE,1)],
+        })
         response={"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ignored thought","thought":True},{"text":text}]}}]}
         with TemporaryDirectory() as d, patch("cutline.providers.json_body",return_value=response) as call:
             p=Path(d)/"script.json"
             providers.Live().script(p,"test brief")
-            self.assertEqual(media.read_plan(p),media.FIXTURE)
+            beats=media.read_plan(p)
+            self.assertEqual([n for n,_ in beats],[n for n,_ in media.FIXTURE])
+            self.assertTrue(all("Subject: A ribbon of sunlight" in prompt for _,prompt in beats))
             config=call.call_args.args[1]["generationConfig"]
-            self.assertEqual(config["responseJsonSchema"]["properties"]["beats"]["minItems"],4)
+            schema=config["responseJsonSchema"]
+            self.assertEqual(schema["properties"]["beats"]["minItems"],4)
+            self.assertIn("continuity",schema["required"])
+            call.assert_called_once()
 
     def test_truncated_gemini_output_reports_provider_finish_reason(self):
         response={"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"partial private output"}]}}]}
@@ -218,6 +228,70 @@ class ProviderContracts(unittest.TestCase):
                     store.resume(rid)
                 with self.assertRaises(Conflict):
                     store.replace_rejected(rid,10)
+
+    def test_billing_rejected_script_can_retry_once_with_confirmation_and_ledger(self):
+        with TemporaryDirectory() as d, patch.dict("os.environ",{"CUTLINE_ENABLE_LIVE":"1"}):
+            store=Store(d)
+            rid=store.create("Why the Geminids come from an asteroid","Charon","live",400)
+            work=store.root/rid
+            work.mkdir()
+            studio=Studio(store,"temporary-fixture-password")
+            engine=Engine(store)
+            def start():
+                with store.tx() as cx:
+                    cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
+            def billing_refusal(_):
+                return providers.body("https://example.invalid",{"prompt":"test"})
+            def replace(payload,authenticated=True):
+                raw=json.dumps(payload).encode()
+                headers={"REQUEST_METHOD":"POST","PATH_INFO":f"/api/runs/{rid}/replace",
+                         "CONTENT_TYPE":"application/json","CONTENT_LENGTH":str(len(raw)),
+                         "HTTP_X_CUTLINE_INTENT":"studio","HTTP_X_CUTLINE_WORKSPACE":"default",
+                         "wsgi.input":io.BytesIO(raw)}
+                if authenticated:
+                    headers["HTTP_AUTHORIZATION"]=studio.credential
+                codes=[]
+                b"".join(studio(headers,lambda status,_:codes.append(int(status.split()[0]))))
+                return codes[0]
+            quote={"kind":"script_billing","ceiling":10,"confirmed":True}
+            start()
+            with patch("cutline.providers.build_opener") as opener:
+                opener.return_value.open.side_effect=HTTPError("https://example.invalid",402,"hidden",{},
+                                                              io.BytesIO(b"do not disclose"))
+                with self.assertRaises(providers.DefiniteRejection) as err:
+                    engine.stage({"id":rid},work,"script",0,"script.json",billing_refusal,provider="gemini",ceiling=10)
+                self.assertEqual(str(err.exception),SCRIPT_BILLING_REASON)
+                store.hold(rid,str(err.exception))
+                self.assertEqual(store.view(rid)["replacement"],{"name":"script","ceiling":10,"kind":"script_billing"})
+                with self.assertRaises(Conflict):
+                    store.resume(rid)
+                self.assertEqual(replace(quote,False),401)
+                self.assertEqual(replace({**quote,"confirmed":False}),409)
+                self.assertEqual(replace({**quote,"kind":None}),409)
+                self.assertEqual(replace({**quote,"ceiling":11}),409)
+                # Original exposure still consumes the run cap, so no overspend at approval.
+                with store.tx() as cx:
+                    cx.execute("UPDATE runs SET cap=19 WHERE id=?",(rid,))
+                self.assertEqual(replace(quote),409)
+                self.assertEqual(store.view(rid)["state"],"hold")
+                opener.return_value.open.assert_called_once()
+                with store.tx() as cx:
+                    cx.execute("UPDATE runs SET cap=400 WHERE id=?",(rid,))
+                self.assertEqual(replace(quote),200)
+                self.assertEqual(replace(quote),409)
+                self.assertEqual(store.view(rid)["exposure"],10)
+                self.assertEqual(store.view(rid)["steps"][0]["state"],"ready")
+                opener.return_value.open.assert_called_once()
+                start()
+                opener.return_value.open.side_effect=HTTPError("https://example.invalid",402,"hidden",{},
+                                                              io.BytesIO(b"do not disclose"))
+                with self.assertRaises(providers.DefiniteRejection):
+                    engine.stage({"id":rid},work,"script",0,"script.json",billing_refusal,provider="gemini",ceiling=10)
+                store.hold(rid,SCRIPT_BILLING_REASON)
+                self.assertEqual(store.view(rid)["exposure"],20)
+                self.assertNotIn("replacement",store.view(rid))
+                self.assertEqual(replace(quote),409)
+                self.assertEqual(opener.return_value.open.call_count,2)
 
     def test_one_explicit_narration_replacement_preserves_saved_script_and_both_exposures(self):
         with TemporaryDirectory() as d:

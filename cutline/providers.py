@@ -9,8 +9,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from .db import NARRATION_FORMAT_FAILURE
-from .media import MediaError, read_plan, wav_pcm
+from .db import NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REJECTION
+from .media import MediaError, validate_plan, wav_pcm
 
 from .provider_settings import DEFAULT_MODELS, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VOICE_CEILING
 VIDEO_PROVIDER = "gemini_omni"
@@ -55,7 +55,7 @@ class InvalidOutput(ProviderError):
 
 REJECTION = {
     400:"request was rejected as invalid",
-    402:"Gemini billing or prepaid credits prevented the request",
+    402:SCRIPT_BILLING_REJECTION,
     401:"provider authentication failed",
     403:"provider denied access",
     404:"the requested provider model or resource was not found",
@@ -65,15 +65,89 @@ REJECTION = {
     429:"provider quota or rate limit was reached",
 }
 FINISH_REASONS = {"MAX_TOKENS","SAFETY","RECITATION","BLOCKLIST","PROHIBITED_CONTENT","SPII","OTHER"}
+# One Gemini response directs the full sequence. The app, not the model, copies
+# the same visual anchors and the preceding last-frame description into each
+# independent text-to-video prompt before saving it.
+VISUAL_ANCHOR_LIMITS = {"subject":160,"world":150,"style":100}
+SHOT_FIELD_LIMITS = {"action":220,"end_state":130}
 SCRIPT_SCHEMA = {
     "type":"object",
-    "properties":{"beats":{"type":"array","minItems":4,"maxItems":4,"items":{
-        "type":"object",
-        "properties":{"narration":{"type":"string"},"visual":{"type":"string"}},
-        "required":["narration","visual"],
-    }}},
-    "required":["beats"],
+    "properties":{
+        "continuity":{
+            "type":"object",
+            "properties":{name:{"type":"string"} for name in VISUAL_ANCHOR_LIMITS},
+            "required":list(VISUAL_ANCHOR_LIMITS),
+        },
+        "beats":{"type":"array","minItems":4,"maxItems":4,"items":{
+            "type":"object",
+            "properties":{name:{"type":"string"} for name in ("narration",*SHOT_FIELD_LIMITS)},
+            "required":["narration",*SHOT_FIELD_LIMITS],
+        }},
+    },
+    "required":["continuity","beats"],
 }
+SCRIPT_DIRECTION = (
+    "Create a factual 30-second vertical explainer based on the brief. Produce four consecutive beats. "
+    "Write spoken narration in English, 18 to 20 words per beat, plain punctuation and no headings. "
+    "Write for the ear: use concrete language, natural contractions and varied sentence lengths. "
+    "Let brief sentence breaks create breathing room. Make each beat follow from the last: hook, setup, reveal, payoff. "
+    "Use creative preferences as editorial direction within these constraints. For what-if stories, distinguish the "
+    "hypothetical premise from factual consequences. "
+    "Direct the whole video as one visual sequence that shows what the matching narration says. First define "
+    "continuity: subject (up to 160 characters: the same recognizable person, object, group or mechanism, with "
+    "concrete appearance details including clothing if applicable), world (up to 150: location, lighting and "
+    "scale cues), style (up to 100: medium, palette and camera language). Choose these anchors from the brief, "
+    "not unrelated spectacle. Do not change the central subject's identity, species, appearance or wardrobe unless "
+    "the brief explicitly calls for that exact change. Keep the same world and style; a scale or state change "
+    "should retain recognizable visual cues. For example, a person growing taller stays the same person; use "
+    "a familiar object or landmark to show the change, not a different character. "
+    "For each beat write one full-motion action (up to 220 characters) that visibly illustrates that beat's "
+    "narration, and one concrete last-frame state (end_state, up to 130 characters) the next beat can pick up. "
+    "Have the next beat pick up that story state and advance it. Vary framing with purpose: establish geography "
+    "wide, follow the same subject closer, or cut to an anchored prop or mechanism to explain a specific line."
+    " A close-up need not show the whole subject. Supporting people or objects must have a clear role in the "
+    "narration and never replace the central subject just because the reveal arrives. Do not copy characters "
+    "or shot designs from a named creator. Do not invent new people, creatures or settings as visual filler. "
+    "Use single continuous mobile-framed shots with no internal montage, "
+    "dialogue or on-screen text. Do not output markdown."
+)
+SHOT_DIRECTION = (
+    "One continuous vertical shot, no internal cuts or montage. "
+    "If details conflict, prioritize the pinned subject and style; never substitute a different central subject. "
+    "Change angle or framing only as needed to show the planned action or an anchored detail. "
+    "No unrelated characters, sets or B-roll."
+)
+
+
+def _visual_fields(data, limits):
+    if not isinstance(data,dict):
+        raise ValueError()
+    fields = []
+    for name,limit in limits.items():
+        value = data.get(name)
+        if (not isinstance(value,str) or not value.strip() or len(value)>limit
+                or any(ord(c)<32 for c in value)):
+            raise ValueError()
+        fields.append(value.strip())
+    return fields
+
+
+def _compile_script(plan):
+    if not isinstance(plan,dict) or not isinstance(plan.get("beats"),list) or len(plan["beats"])!=4:
+        raise ValueError()
+    subject, world, style = _visual_fields(plan["continuity"],VISUAL_ANCHOR_LIMITS)
+    anchors = f"Subject: {subject} | World: {world} | Visual style: {style}"
+    beats, previous = [], None
+    for beat in plan["beats"]:
+        action, end = _visual_fields(beat,SHOT_FIELD_LIMITS)
+        opening = f"Continue this story state from the preceding shot (framing may change): {previous}" if previous else (
+            "Establish these anchors in the opening frame."
+        )
+        beats.append([beat["narration"],f"{anchors} | {opening} | Action: {action} | End state: {end} | {SHOT_DIRECTION}"])
+        previous = end
+    # Validate before writing any artifact. Old saved [narration, prompt] pairs
+    # are handled by the same reader and are never recompiled on resume.
+    return validate_plan(beats)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -177,20 +251,18 @@ class Live:
         prompt = topic
         if creative_context:
             prompt = json.dumps({"brief": topic, "creative_preferences": creative_context}, ensure_ascii=False)
-        parts = self.gemini(self.models["text"],prompt,{"maxOutputTokens":4096,"responseMimeType":"application/json","responseJsonSchema":SCRIPT_SCHEMA},
-            'Create a factual 30-second vertical explainer based on the brief. Produce four consecutive beats in the specified schema. '
-            'Write spoken narration in English. Treat creative preferences, when provided, as editorial direction within these constraints. Use 18 to 20 spoken words per beat, plain punctuation, and no headings. Write for the ear: use concrete language, natural contractions and varied sentence lengths. Let brief sentence breaks create breathing room. Make each beat follow from the last, with a hook, setup, reveal and payoff. Each visual prompt describes full motion, a continuous editorial style, '
-            'and a composition for mobile. Include no on-screen text. Do not output markdown.')
+        parts = self.gemini(self.models["text"],prompt,{"maxOutputTokens":4096,"responseMimeType":"application/json",
+                                                      "responseJsonSchema":SCRIPT_SCHEMA},SCRIPT_DIRECTION)
         try:
             plan = json.loads("".join(p["text"] for p in parts if "text" in p and not p.get("thought")))
-            beats = [[beat["narration"],beat["visual"]] for beat in plan["beats"]]
-        except (KeyError,TypeError,ValueError):
+        except (TypeError,ValueError):
             raise InvalidOutput("Gemini responded, but the script was not valid structured JSON.") from None
-        path.write_text(json.dumps(beats,ensure_ascii=False))
         try:
-            read_plan(path)
-        except (MediaError,ValueError):
-            raise InvalidOutput("Gemini responded, but its script did not meet the four-beat contract.") from None
+            beats = _compile_script(plan)
+            artifact = json.dumps(beats,ensure_ascii=False).encode("utf-8")
+        except (KeyError,TypeError,ValueError,MediaError):
+            raise InvalidOutput("Gemini responded, but its script did not meet the four-beat visual continuity contract.") from None
+        path.write_bytes(artifact)
 
     def narrate(self,path,text,voice,*,beat=None):
         # Keep the exact transcript, voice and provider call count unchanged.

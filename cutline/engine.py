@@ -167,7 +167,7 @@ class Engine:
                 if self.store.retired_video(cx,rid):
                     raise Conflict(RETIRED_PROVIDER)
                 if adapter is None:
-                    key, models = load_for_run(cx, run)
+                    key, models = load_for_run(cx, run, allow_legacy=self.store.allow_legacy_key)
                     adapter, video_model = Live(key=key, models=models), models["video"]
             if not adapter.enabled:
                 raise ProviderError("Live generation isn't enabled for this studio.")

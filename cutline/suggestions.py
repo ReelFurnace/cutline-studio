@@ -1,4 +1,4 @@
-"""One owner-initiated, text-only Gemini draft from a current public trend."""
+"""One user-initiated, text-only Gemini draft from a current public trend."""
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
@@ -10,7 +10,6 @@ from xml.etree import ElementTree
 from .db import Conflict
 from .providers import Live, ProviderError, body
 from .provider_settings import load_for_run, pin_for_run, public_settings
-from .workspaces import DEFAULT
 
 MAX_DAILY = 6
 MAX_WORKSPACE_DAILY = 3
@@ -70,7 +69,7 @@ def overlaps(left, right):
 
 
 def evidence(raw, now):
-    if b"<!" in raw or b"\x00" in raw:
+    if re.search(rb"<!\s*(?:DOCTYPE|ENTITY)\b", raw, re.I) or b"\x00" in raw:
         raise SuggestionUnavailable("The public trend feed returned an unsupported format.")
     try:
         root = ElementTree.fromstring(raw)
@@ -123,7 +122,7 @@ def history(store, *, recent_only=False):
         return [row[0] for row in cx.execute(sql)]
 
 
-def draft(root, store, workspace, *, fetch=body, live=Live):
+def draft(root, store, workspace, *, allow_legacy=False, fetch=body, live=Live):
     profile = store.workspace()
     if not profile["brief"].strip():
         raise Conflict("Add a channel brief in Settings before asking for a topic.")
@@ -131,10 +130,10 @@ def draft(root, store, workspace, *, fetch=body, live=Live):
     if not re.fullmatch(r"[A-Z]{2}", region):
         raise SuggestionUnavailable("The trend region is not configured correctly.")
     with store.tx(False) as cx:
-        if workspace != DEFAULT and public_settings(cx)["source"] != "workspace":
+        if not public_settings(cx,allow_legacy=allow_legacy)["ready"]:
             raise Conflict("Save and enable a Gemini API key for this workspace in Settings.")
-        version, models = pin_for_run(cx)
-        key, models = load_for_run(cx, {"provider_key_version":version,"provider_models":models})
+        version, models = pin_for_run(cx,allow_legacy=allow_legacy)
+        key, models = load_for_run(cx, {"provider_key_version":version,"provider_models":models},allow_legacy=allow_legacy)
     reserve(root, workspace)
     try:
         raw = fetch(f"{RSS}?geo={region}", limit=500_000, timeout=6)
