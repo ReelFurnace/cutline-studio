@@ -1,7 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, current_thread, main_thread
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -116,6 +118,43 @@ class AccountGeminiTests(unittest.TestCase):
                 data=file.read_bytes()
                 self.assertNotIn(self.first.encode(),data)
                 self.assertNotIn(self.second.encode(),data)
+
+    def test_admission_pins_snapshot_while_account_default_changes(self):
+        for replacement in (self.second, None):
+            with self.subTest(change="remove" if replacement is None else "rotate"):
+                self.set_default(self.first)
+                captured, proceed = Event(), Event()
+
+                def pause_after_read(cx):
+                    snapshot = account_key_snapshot(cx)
+                    if current_thread() is not main_thread():
+                        captured.set()
+                        if not proceed.wait(5):
+                            raise AssertionError("account default was not changed before admission continued")
+                    return snapshot
+
+                request_id = str(uuid4())
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    with patch("cutline.provider_settings.account_key_snapshot", side_effect=pause_after_read):
+                        admission = pool.submit(self.create_run, request_id=request_id)
+                        try:
+                            self.assertTrue(captured.wait(5), "admission never read the account default")
+                            self.set_default(replacement)
+                        finally:
+                            proceed.set()
+                        admitted = admission.result(timeout=5)
+
+                reopened = Store(self.workspace.root, allow_legacy_key=False)
+                self.assertEqual(self.create_run(target=reopened, request_id=request_id), admitted)
+                self.assertEqual(self.loaded(reopened, admitted), (self.first, DEFAULT_MODELS))
+                if replacement:
+                    newer = self.create_run(target=reopened)
+                    self.assertEqual(self.loaded(reopened, newer), (replacement, DEFAULT_MODELS))
+                else:
+                    with self.assertRaisesRegex(ProviderSettingsError, "Save a Gemini API key"):
+                        self.create_run(target=reopened)
+                with self.assertRaisesRegex(ProviderSettingsError, "Save a Gemini API key"):
+                    self.create_run(target=self.other, account=self.other)
 
     def test_workspace_override_disabling_and_explicit_inheritance_keep_old_pins(self):
         self.set_default(self.first)

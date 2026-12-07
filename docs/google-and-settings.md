@@ -28,8 +28,12 @@ admitted run. A former server key does not authorize new public runs.
 An enabled key and explicit authorization are required to create a live Short.
 The estimated cap is not a provider quote. UTC day/month limits are shared
 across all workspaces in an account, in addition to each per-run cap. Topic
-suggestions use a separate rate-limited Gemini text request and require an
-effective key and saved brief; they never launch a Short.
+suggestions use a separate rate limit and also count toward the same account
+spending caps. A suggestion reserves its estimated text cost before contacting
+Gemini. Uncertain submissions retain that reservation across UTC boundaries
+until reconciled. Suggestions require an effective key and saved brief and
+never launch a Short. The deployment master switch still controls paid video
+generation for all accounts; enabling it is not a grant of server permissions.
 
 ## YouTube and export
 
@@ -47,3 +51,4 @@ authorization for the original account remains on its default workspace only.
 Do not place provider keys, OAuth secrets, or storage encryption keys in source,
 logs, or URLs. Read-only channel access and provider limit behavior should be
 verified after a real deployment without starting or publishing a Short.
+

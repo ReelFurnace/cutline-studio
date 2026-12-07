@@ -10,9 +10,9 @@ from unittest.mock import Mock, patch
 from cryptography.fernet import Fernet
 
 from cutline import suggestions
-from cutline.db import Store
+from cutline.db import Conflict, DAILY_CAP, Store
 from cutline.providers import ProviderError
-from cutline.provider_settings import DEFAULT_MODELS, save_settings
+from cutline.provider_settings import DEFAULT_MODELS, TEXT_CEILING, save_settings
 from cutline.server import Studio
 import test_public_accounts
 
@@ -52,7 +52,7 @@ class TopicSuggestions(TestCase):
 
     def invoke(self, store=None, workspace="default"):
         return suggestions.draft(self.root, store or self.root, workspace, allow_legacy=workspace=="default" and store in (None,self.root),
-                                 fetch=self.fetch, live=self.provider)
+                                 account=self.root, fetch=self.fetch, live=self.provider)
 
     def req(self, path="/api/topic-suggestion", *, method="POST", confirmed=True,
             auth=True, intent="studio", scope="default", cookie=""):
@@ -75,7 +75,7 @@ class TopicSuggestions(TestCase):
         with self.assertRaises(suggestions.SuggestionUnavailable):
             suggestions.evidence(b"<!DOCTYPE x [<!ENTITY a 'x'>]><rss>&a;</rss>",datetime.now(timezone.utc))
 
-    def test_returns_editable_description_and_real_signal_without_queue_or_budget(self):
+    def test_returns_editable_description_and_counts_account_spend_without_queueing(self):
         result=self.invoke()
         self.assertIn("The strangest alien forecast",result["description"])
         self.assertEqual(result["signal"],"Exoplanet weather")
@@ -87,6 +87,51 @@ class TopicSuggestions(TestCase):
         self.assertEqual(self.root.list(),[])
         with self.root.tx(False) as cx:
             self.assertEqual(cx.execute("SELECT COUNT(*) FROM budget_records").fetchone()[0],0)
+
+    def budget_run(self, store, amount):
+        rid=store.create("Fixture for the spending limit","Kore","live",3000)
+        with store.tx() as cx:
+            cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
+        store.step(rid,"script",1,"gemini",amount)
+        return rid
+
+    def test_paid_suggestion_reserves_before_call_and_blocks_sibling_generation(self):
+        other_id=self.studio.workspaces.create("Different workspace")
+        other=self.studio.workspaces.store(other_id)
+        run=self.budget_run(other,DAILY_CAP)
+        original=self.adapter.gemini.return_value
+        def accepted(*args,**kwargs):
+            with self.root.tx(False) as cx:
+                row=cx.execute("SELECT ceiling,disposition FROM account_suggestion_spend").fetchone()
+            self.assertEqual(tuple(row),(TEXT_CEILING,"reserved"))
+            return original
+        self.adapter.gemini.side_effect=accepted
+        self.assertIsNotNone(self.invoke())
+        with self.root.tx(False) as cx:
+            self.assertEqual(tuple(cx.execute("SELECT ceiling,disposition FROM account_suggestion_spend").fetchone()),
+                             (TEXT_CEILING,"exposure"))
+        with self.assertRaisesRegex(Conflict,"UTC day"):
+            other.dispatch(run,"script")
+
+    def test_sibling_generation_denies_suggestion_before_gemini(self):
+        other=self.studio.workspaces.store(self.studio.workspaces.create("Different workspace"))
+        other.dispatch(self.budget_run(other,DAILY_CAP),"script")
+        with self.assertRaisesRegex(Conflict,"UTC day"):
+            self.invoke()
+        self.provider.assert_not_called()
+        with self.root.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM account_suggestion_spend").fetchone()[0],0)
+
+    def test_uncertain_provider_result_keeps_reservation_across_periods(self):
+        self.adapter.gemini.side_effect=ProviderError("offline transport uncertainty")
+        with self.assertRaises(suggestions.SuggestionUnavailable):
+            self.invoke()
+        with self.root.tx() as cx:
+            self.assertEqual(tuple(cx.execute("SELECT ceiling,disposition FROM account_suggestion_spend").fetchone()),
+                             (TEXT_CEILING,"reserved"))
+            cx.execute("UPDATE account_suggestion_spend SET created=0")
+        with self.assertRaisesRegex(Conflict,"UTC day"):
+            self.root.reserve_topic_suggestion(DAILY_CAP)
 
     def test_rejects_reworded_short_and_excludes_foreign_and_demo_history(self):
         prior="Why are sunsets on Mars blue?"
@@ -146,7 +191,7 @@ class TopicSuggestions(TestCase):
                 self.assertEqual(self.req()[0],403)
             draft.assert_not_called()
             self.assertEqual(self.req(),(200,{"suggestion":None,"workspace_id":"default","workspace_scope":"default"}))
-            draft.assert_called_once_with(self.root,self.root,"default",allow_legacy=True,inherited_key=None)
+            draft.assert_called_once_with(self.root,self.root,"default",allow_legacy=True,inherited_key=None,account=self.root)
 
     def test_daily_limit_survives_new_app_instance(self):
         with self.root.tx() as cx:
@@ -190,9 +235,9 @@ class PublicTopicSuggestions(TestCase):
 
             draft=suggestions.draft
 
-            def offline_draft(root, selected, scope, *, allow_legacy, inherited_key):
+            def offline_draft(root, selected, scope, *, allow_legacy, inherited_key, account):
                 self.assertFalse(allow_legacy)
-                return draft(root,selected,scope,inherited_key=inherited_key,fetch=lambda *args,**kwargs:rss(),live=provider)
+                return draft(root,selected,scope,inherited_key=inherited_key,account=account,fetch=lambda *args,**kwargs:rss(),live=provider)
 
             with patch("cutline.server.suggestions.draft", side_effect=offline_draft):
                 with patch.dict("os.environ",{"CUTLINE_ENABLE_TOPIC_SUGGESTIONS":"0"}):
@@ -210,4 +255,5 @@ class PublicTopicSuggestions(TestCase):
                              ["Alice’s exclusion topic"])
             self.assertEqual(json.loads(adapter.gemini.call_args_list[1].args[1])["recent_run_topics"],[])
             self.assertEqual(provider.call_count,2)
+
 

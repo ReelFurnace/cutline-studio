@@ -10,6 +10,7 @@ from pathlib import Path
 from http import HTTPStatus
 import re
 import stat
+import sqlite3
 import threading
 from urllib.parse import parse_qs
 from wsgiref.simple_server import make_server, WSGIServer, WSGIRequestHandler
@@ -72,14 +73,14 @@ class Studio:
     def __call__(self,e,start):
         path = e["PATH_INFO"]
         is_admission = e["REQUEST_METHOD"] == "POST" and (
-            path == "/api/runs" or re.fullmatch(rf"/api/runs/{RUN}/(?:resume|replace)",path)
+            path in ("/api/runs","/api/topic-suggestion") or re.fullmatch(rf"/api/runs/{RUN}/(?:resume|replace)",path)
         )
         if not is_admission:
             return self._dispatch(e,start)
         with admission_lock(self.release_lock) as admitted:
             if admitted:
                 return self._dispatch(e,start)
-        payload = b'{"error":"ReelFurnace is updating. No Short was queued; try again shortly."}'
+        payload = b'{"error":"ReelFurnace is updating. No Short was queued and no Gemini request was sent; try again shortly."}'
         start("503 Service Unavailable", [("Content-Type","application/json"),
               ("Content-Length",str(len(payload))), ("Cache-Control","no-store"), ("Retry-After","10")])
         return [payload]
@@ -173,9 +174,12 @@ class Studio:
                 return redirect("/sign-in")
             more=() if public else [("WWW-Authenticate",'Basic realm="ReelFurnace", charset="UTF-8"')]
             return respond("401 Unauthorized",{"error":"Sign in at /sign-in."},more=more)
-        catalog=self.tenants.workspaces(member)
-        workspace_id=catalog.active(cookie)
-        store=catalog.store(workspace_id)
+        try:
+            catalog=self.tenants.workspaces(member)
+            workspace_id=catalog.active(cookie)
+            store=catalog.store(workspace_id)
+        except (Conflict, sqlite3.Error, OSError):
+            return respond("503 Service Unavailable",{"error":"Saved workspace data is unavailable. No new provider request was started."})
         scope=f"{member or 'owner'}/{workspace_id}" if public else workspace_id
         needs_setup=bool(member and self.tenants.needs_onboarding(catalog))
         google_signed_in=bool(google_session or member)
@@ -344,7 +348,7 @@ class Studio:
                     try:
                         rate_scope=("account/"+(member or "legacy")) if public else workspace_id
                         result = suggestions.draft(self.store,store,rate_scope,
-                                                   allow_legacy=allow_legacy,inherited_key=inherited_key())
+                                                   allow_legacy=allow_legacy,inherited_key=inherited_key(),account=catalog.root)
                     except suggestions.SuggestionLimited as err:
                         return respond("429 Too Many Requests",{"error":str(err)})
                     except suggestions.SuggestionUnavailable as err:
@@ -414,12 +418,14 @@ class Studio:
                     mode = data.get("mode")
                     if mode!="live":
                         raise Conflict("Only live Gemini generation is available.")
-                    if not workspace_live() or data.get("confirmed") is not True:
-                        raise Conflict("Live mode requires configured providers and explicit authorization.")
+                    if data.get("confirmed") is not True:
+                        raise Conflict("Live mode requires explicit authorization.")
                     if not data.get("request_id"):
                         raise ValueError("Missing submission identifier.")
                     with member_admission(request_id=data["request_id"],new_run=True):
-                        rid = store.create(data.get("topic"),data.get("voice"),mode,data.get("cap"),data["request_id"],pin_provider=True,account=catalog.root,allow_legacy_key=allow_legacy)
+                        rid = store.create(data.get("topic"),data.get("voice"),mode,data.get("cap"),data["request_id"],
+                                           pin_provider=True,account=catalog.root,allow_legacy_key=allow_legacy,
+                                           allow_new=workspace_live())
                     return respond("201 Created",{"id":rid})
                 if match:
                     rid,action = match.groups()
@@ -512,7 +518,11 @@ def main():
     public=os.getenv("CUTLINE_PUBLIC_SIGNUP")=="1"
     if not public and (options.host not in ("127.0.0.1","::1","localhost") or Live().deployment_enabled) and (not password or len(password)<24):
         p.error("Set CUTLINE_OWNER_PASSWORD (24+ characters) before binding publicly or enabling paid providers.")
-    db = Store(options.data)
+    require_existing=os.getenv("CUTLINE_REQUIRE_EXISTING_DATA")=="1"
+    try:
+        db = Store(options.data,require_existing=require_existing)
+    except (Conflict, sqlite3.Error, OSError):
+        p.error("The existing studio database is unavailable. Restore its data before starting.")
     stop = threading.Event()
     studio = Studio(db,password)
     # Validate the configured bind mount at startup even if the host currently
@@ -539,7 +549,7 @@ def main():
                         did_work=False
                         with admission_lock(studio.release_lock) as admitted:
                             if admitted:
-                                for member,workspace,child in studio.tenants.worklist(studio.accounts.members()):
+                                for member,workspace,child in studio.tenants.worklist(studio.accounts.members(),skip_unavailable=True):
                                     id_=(member,workspace)
                                     if id_ not in workers:
                                         with child.tx() as cx:
@@ -571,5 +581,6 @@ def main():
 
 if __name__=="__main__":
     main()
+
 
 

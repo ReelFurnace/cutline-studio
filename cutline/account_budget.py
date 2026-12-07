@@ -6,7 +6,10 @@ from pathlib import Path
 import re
 import sqlite3
 
+from .db import Conflict
+
 _WORKSPACE = re.compile(r"[a-f0-9]{32}")
+_LEDGER_UNAVAILABLE = "The account spending ledger is unavailable. Restore the workspace database before trying again."
 
 
 class AccountBudget:
@@ -25,8 +28,32 @@ class AccountBudget:
             os.close(fd)
 
     @staticmethod
+    def require_local_path(path):
+        try:
+            if path.resolve() != path:
+                raise Conflict(_LEDGER_UNAVAILABLE)
+        except (OSError, RuntimeError) as exc:
+            raise Conflict(_LEDGER_UNAVAILABLE) from exc
+
+    @classmethod
+    def require_database(cls, path):
+        cls.require_local_path(path)
+        if not path.is_file():
+            raise Conflict(_LEDGER_UNAVAILABLE)
+
+    @staticmethod
+    @contextmanager
     def _read(path):
-        return closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=10))
+        try:
+            AccountBudget.require_database(path)
+            with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=10)) as db:
+                yield db
+        except sqlite3.Error as exc:
+            raise Conflict(_LEDGER_UNAVAILABLE) from exc
+
+    def validate_database(self, path):
+        with self._read(path) as db:
+            db.execute("SELECT ceiling,created,disposition FROM all_exposure LIMIT 0")
 
     def _ids(self, current, cx):
         account = self.root/"studio.sqlite3"
@@ -43,15 +70,23 @@ class AccountBudget:
             elif _WORKSPACE.fullmatch(work):
                 path = self.root/"owner-workspaces"/work/"studio.sqlite3"
             else:
-                raise RuntimeError("Unrecognized workspace in the account budget catalog.")
-            if path == current or not path.exists():
-                # A newly created catalog entry has no exposure until its DB exists.
+                raise Conflict(_LEDGER_UNAVAILABLE)
+            if path == current:
                 continue
-            if path.resolve() != path:
-                raise RuntimeError("Workspace budget database must not be a symlink.")
+            # The catalog only publishes an initialized database. A missing old
+            # entry is indistinguishable from a lost ledger, so it also blocks.
             with self._read(path) as other:
                 total += other.execute(
                     "SELECT coalesce(sum(ceiling),0) FROM all_exposure "
                     "WHERE created>=? OR disposition='reserved'", (window,)
                 ).fetchone()[0]
         return total
+
+    def suggestion_exposure(self, current, cx, window):
+        account = self.root/"studio.sqlite3"
+        sql = ("SELECT coalesce(sum(ceiling),0) FROM account_suggestion_spend "
+               "WHERE created>=? OR disposition='reserved'")
+        if account == current:
+            return cx.execute(sql, (window,)).fetchone()[0]
+        with self._read(account) as catalog:
+            return catalog.execute(sql, (window,)).fetchone()[0]
