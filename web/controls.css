@@ -21,7 +21,7 @@
 .choice {position:relative;min-inline-size:0;max-inline-size:100%}
 .choice-native {position:absolute!important;inline-size:1px!important;block-size:1px!important;min-height:0!important;clip-path:inset(50%)!important;overflow:hidden!important;padding:0!important;pointer-events:none}
 .studio-shell .choice-trigger {width:100%;display:flex;align-items:center;justify-content:space-between;gap:9px;padding:.52rem .68rem;text-align:left;font-weight:550;box-shadow:none}
-.choice-label {overflow-wrap:anywhere;min-width:0}
+.choice-label {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;min-width:0}
 .choice-caret {width:15px;height:15px;flex:none;color:var(--muted)}
 .choice-trigger[aria-expanded="true"] {border-color:var(--accent)}
 .choice-trigger[aria-invalid="true"] {border-color:#ffaf89}

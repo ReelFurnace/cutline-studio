@@ -72,6 +72,7 @@
       trigger.disabled=select.matches(":disabled")||!opts.some(canChoose);
       trigger.setAttribute("aria-required",String(select.required));
       caption.textContent=opts[select.selectedIndex]?.label||"No options available";
+      trigger.title=caption.textContent;
       if (next!==signature) {
         signature=next;
         entries=opts.filter(o=>!o.hidden).map(option=>{
