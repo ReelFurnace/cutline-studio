@@ -147,7 +147,7 @@ def verify(runtime):
         try:
             if probe("/healthz") == 200:
                 break
-        except URLError:
+        except (URLError, ConnectionError, TimeoutError):
             pass
         time.sleep(1)
     else:

@@ -65,6 +65,11 @@ class ReleaseDeployTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"controlled bootstrap"):
                 app.assert_gate_mounted()
 
+    def test_readiness_retries_startup_connection_reset(self):
+        with patch.object(app, "probe", side_effect=[ConnectionResetError(), 200, 200, 401, 200]), patch.object(app.time, "sleep") as sleep:
+            app.verify(FLAGS)
+        sleep.assert_called_once_with(1)
+
     def test_verify_never_accepts_anonymous_run_listing(self):
         with patch.object(app, "probe", side_effect=[200, 200, 200]):
             with self.assertRaisesRegex(RuntimeError, "anonymous"):
