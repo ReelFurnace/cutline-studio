@@ -665,9 +665,25 @@ if (stage && mascot && toggle) {
 }
 
 const header=document.querySelector(".topbar");
-const updateHeader=()=>header.toggleAttribute("data-glass",scrollY>24);
-updateHeader();
-window.addEventListener("scroll",updateHeader,{passive:true});
+const backToTop=document.querySelector(".back-to-top");
+const homeStart=document.getElementById("top");
+function updateScrollUI() {
+    header.toggleAttribute("data-glass",scrollY>24);
+    if (!backToTop) return;
+    const hidden=scrollY<144;
+    if (hidden&&document.activeElement===backToTop) homeStart?.focus({preventScroll:true});
+    if (backToTop.hidden!==hidden) backToTop.hidden=hidden;
+}
+if (backToTop&&homeStart) {
+    backToTop.setAttribute("data-floating","");
+    backToTop.addEventListener("click",event=>{
+        if (event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&!event.shiftKey)
+            homeStart.focus({preventScroll:true});
+    });
+}
+updateScrollUI();
+window.addEventListener("scroll",updateScrollUI,{passive:true});
+window.addEventListener("pageshow",updateScrollUI);
 
 // Full-bleed embers, with an idle frame for reduced motion / offscreen.
 const canvas=document.querySelector("#embers");
