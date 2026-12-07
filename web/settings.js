@@ -175,7 +175,9 @@
 
   function renderProvider(settings) {
     show("key-status",settings.key_configured ? "Configured" : "Not configured");
-    show("live-status",settings.live ? "Enabled · explicit approval per run" : "Disabled for this workspace · offline demos available");
+    show("live-status",settings.live ? "Enabled · explicit approval per run"
+      : settings.member_account ? "Live generation is unavailable for this workspace."
+        : "Disabled for this workspace · offline demos available");
     const limits=Number.isInteger(settings.daily_cap)&&Number.isInteger(settings.monthly_cap)
       ? dollars(settings.daily_cap)+" per UTC day · "+dollars(settings.monthly_cap)+" per UTC month (estimated exposure)"
       : "Not available";

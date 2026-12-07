@@ -73,9 +73,10 @@
       trigger.setAttribute("aria-required",String(select.required));
       caption.textContent=opts[select.selectedIndex]?.label||"No options available";
       trigger.title=caption.textContent;
+      const visible=opts.filter(o=>!o.hidden);
       if (next!==signature) {
         signature=next;
-        entries=opts.filter(o=>!o.hidden).map(option=>{
+        entries=visible.map(option=>{
           const row=el("div","choice-option");
           row.id=id+"-option-"+option.index;row.setAttribute("role","option");
           row.setAttribute("aria-disabled",String(!canChoose(option)));
@@ -84,6 +85,10 @@
         });
         popup.replaceChildren(...entries.map(x=>x.row));
         active=entries.findIndex(x=>x.option.index===select.selectedIndex&&canChoose(x.option));
+      } else {
+        // Saving settings may replace every option with an identical new node.
+        // Keep the rows to preserve focus, but never keep detached options.
+        entries.forEach((entry,index)=>{entry.option=visible[index];});
       }
       if (trigger.disabled&&present()) close();
       if (!feedback.hidden&&select.validity.valid) {
@@ -115,6 +120,7 @@
     function choose(index) {
       const entry=entries[index];
       if (!entry||!canChoose(entry.option)||trigger.disabled) return;
+      if (select.options[entry.option.index]!==entry.option) {sync();return;}
       const changed=select.selectedIndex!==entry.option.index;
       select.selectedIndex=entry.option.index;close();sync();trigger.focus();
       if (changed) {
