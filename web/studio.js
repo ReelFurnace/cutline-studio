@@ -3,13 +3,13 @@ const $ = id => document.getElementById(id);
 const names = { queued:"Queued",running:"Generating",hold:"Needs attention",review:"Ready to review",approved:"Approved",
   ready:"Ready",dispatching:"Submitting",accepted:"Accepted by provider",done:"Saved",uncertain:"Reconciliation needed",
   retryable:"Can retry",rejected:"Failed at provider" };
-let liveEnabled = false, defaultsRequested = false, pageWorkspace = null;
+let liveEnabled = false, defaultsRequested = false, pageWorkspace = null, pageScope = null, memberAccount = false;
 const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
 let previewCaptions = false, captionExport = null;
 let preview = null, locked = false, polling = false, submission = null;
 const controls = new Set();
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const submissionKey = () => "cutline.pending-create.v1"+(pageWorkspace&&pageWorkspace!=="default" ? ":"+pageWorkspace : "");
+const submissionKey = () => "cutline.pending-create.v1"+(pageScope&&pageScope!=="default" ? ":"+pageScope : "");
 let recoveryAvailable = true;
 
 function restoreSubmission() {
@@ -50,7 +50,7 @@ function error(message) {
   $("error").hidden=!message;
 }
 async function req(url,data) {
-  const result=await fetch(url,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json","X-Cutline-Intent":"studio","X-Cutline-Workspace":pageWorkspace||"default"},body:JSON.stringify(data)});
+  const result=await fetch(url,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json","X-Cutline-Intent":"studio","X-Cutline-Workspace":pageScope||pageWorkspace||"default"},body:JSON.stringify(data)});
   const response=await result.json();
   if (!result.ok) {
     const failure=Error(response.error||"The studio could not complete the request.");
@@ -79,7 +79,7 @@ function acknowledged(id) {
 }
 function createBusy(value) {
   locked=value;
-  $("queue").disabled=value;
+  $("queue").disabled=value||(memberAccount&&!liveEnabled);
   $("check-submission").disabled=value;
 }
 $("check-submission")?.addEventListener("click",async () => {
@@ -94,7 +94,7 @@ $("check-submission")?.addEventListener("click",async () => {
 });
 $("new")?.addEventListener("submit",async event => {
   event.preventDefault();
-  if (locked||!pageWorkspace) return;
+  if (locked||!pageWorkspace||(memberAccount&&!liveEnabled)) return;
   const live=$("mode").value==="live";
   if (live&&!$("confirm").checked) { error("Authorize this run’s spend before starting.");return; }
   createBusy(true);
@@ -293,12 +293,14 @@ async function refresh() {
   try {
     const data=await req("/api/runs");
     const workspace=data.workspace_id||"default";
-    if (pageWorkspace&&pageWorkspace!==workspace) {
+    const scope=data.workspace_scope||workspace;
+    if (pageScope&&pageScope!==scope) {
       error("The active workspace changed in another tab. Reload this page to continue.");
       return;
     }
     if (!pageWorkspace) {
       pageWorkspace=workspace;
+      pageScope=scope;
       if ($("mode")) {
         restoreSubmission();
         if (submission) recovery(maybeQueued);
@@ -306,15 +308,32 @@ async function refresh() {
       }
     }
     liveEnabled=data.live;
+    memberAccount=!!data.member_account;
     const picker=$("mode");
     if(picker) {
+      const keyWarning=$("generation-warning");
+      if (keyWarning) {
+        keyWarning.hidden=!memberAccount||liveEnabled;
+        if (memberAccount&&!liveEnabled) {
+          $("generation-warning-text").textContent=data.key_configured
+            ? "Live generation is not enabled for this workspace."
+            : "Add and enable your Gemini key in Settings before creating a Short.";
+        }
+      }
+      if (memberAccount) {
+        picker.querySelector('option[value="fixture"]')?.remove();
+        $("queue").disabled=locked||!liveEnabled;
+        picker.disabled=!liveEnabled;
+      }
       const option=picker.querySelector('option[value="live"]');
       if (data.live && !option) {
         const paid=el("option","Live Gemini · paid generation");
         paid.value="live";picker.append(paid);
+        if (memberAccount) {picker.value="live";mode();}
       } else if (!data.live && option) {
         option.remove();mode();
       }
+      if (memberAccount&&!liveEnabled) $("mode-note").textContent="This workspace does not use a shared API key.";
       const voice=$("voice");
       if (data.voices.length!==voice.options.length)
         voice.replaceChildren(...data.voices.map(v=>el("option",v)));
@@ -329,7 +348,7 @@ async function refresh() {
           try {
             const settings=await req("/api/settings");
             const w=settings.workspace;
-            if (settings.workspace_id===pageWorkspace&&w&&!armed()&&[topic.value,voice.value,cap.value].every((v,i)=>v===before[i])) {
+            if ((settings.workspace_scope||settings.workspace_id)===pageScope&&w&&!armed()&&[topic.value,voice.value,cap.value].every((v,i)=>v===before[i])) {
               if (!topic.value) topic.value=w.brief;
               if (data.voices.includes(w.voice)) voice.value=w.voice;
               cap.value=(w.cap/100).toFixed(2);
@@ -340,7 +359,11 @@ async function refresh() {
     }
     $("connection").textContent=data.live?"Private · live enabled":"Private · offline mode";
     if ($("runs")) listing($("runs"),data.runs,false);
-    if ($("library")) listing($("library"),(await req("/api/library")).runs,true);
+    if ($("library")) {
+      const data=await req("/api/library");
+      if ((data.workspace_scope||data.workspace_id)!==pageScope) throw Error("The active workspace changed. Reload before continuing.");
+      listing($("library"),data.runs,true);
+    }
     if ($("key-status")) {
       const settings=await req("/api/settings");
       $("key-status").textContent=settings.key_configured?"Configured":"Not configured";
