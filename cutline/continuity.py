@@ -50,8 +50,8 @@ def jpeg(path):
 
 def prepare(store, run_id, directory, shot, manifest):
     """Store the exact image digests before the paid dispatch is recorded."""
-    if not private_deployment():
-        raise media.MediaError("Unsent reference-guided shots are restricted to the private test deployment.")
+    if not pilot_allowed(run_id):
+        raise media.MediaError("Unsent reference-guided shots require this run to be selected in the private test deployment.")
     images, digests = [], []
     pinned = shot.get("reference_digests")
     for source, frame in sources(shot, manifest):

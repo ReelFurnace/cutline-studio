@@ -36,8 +36,9 @@ class ReferenceGuidance(unittest.TestCase):
             shot = manifest[1]
             options = dict(provider=providers.VIDEO_PROVIDER,ceiling=26,shot=shot,
                            prepare_shot=lambda: continuity.prepare(store,rid,directory,shot,manifest))
-            with patch("cutline.providers.json_body",side_effect=[
-                {"id":"fixture_receipt"},providers.ProviderError("Interrupted")]) as http:
+            with patch.dict("os.environ",{"CUTLINE_REFERENCE_PILOT_RUN":rid}), \
+                    patch("cutline.providers.json_body",side_effect=[
+                    {"id":"fixture_receipt"},providers.ProviderError("Interrupted")]) as http:
                 with self.assertRaisesRegex(providers.ProviderError,"Interrupted"):
                     engine.stage({"id":rid},directory,"shot 2",12,"shot-2.mp4",None,**options)
             payload = http.call_args_list[0].args[1]
@@ -124,7 +125,8 @@ class ReferenceGuidance(unittest.TestCase):
                 (directory/f"continuity-1-{offset}.jpg").write_bytes(b"\xff\xd8different\xff\xd9")
             manifest = [{"beat":1,"frames":60},{"beat":2,"reference_digests":["old","old"]}]
             engine = Engine(store,providers.Live(key="fixture"))
-            with patch.object(store,"dispatch") as dispatch, self.assertRaisesRegex(media.MediaError,"changed"):
+            with patch.dict("os.environ",{"CUTLINE_REFERENCE_PILOT_RUN":rid}), \
+                    patch.object(store,"dispatch") as dispatch, self.assertRaisesRegex(media.MediaError,"changed"):
                 engine.stage({"id":rid},directory,"shot 2",12,"shot-2.mp4",None,
                              shot=manifest[1],provider=providers.VIDEO_PROVIDER,ceiling=26,
                              prepare_shot=lambda:continuity.prepare(store,rid,directory,manifest[1],manifest))
@@ -157,6 +159,29 @@ class ReferenceGuidance(unittest.TestCase):
                         self.assertFalse(continuity.pilot_allowed(target))
                         with self.assertRaisesRegex(media.MediaError,"private test deployment"):
                             continuity.prepare(None,target,None,None,None)
+
+    def test_unset_or_retargeted_selector_stops_new_guided_dispatch(self):
+        from uuid import uuid4
+        with TemporaryDirectory() as root:
+            store=Store(root)
+            rid=store.create("Private pilot shot", "Aoede", "live", 500)
+            directory=Path(root)/rid
+            directory.mkdir()
+            shot={"beat":2,"reference_mode":"omni-reference-v1"}
+            engine=Engine(store,providers.Live(key="fixture"))
+            for target in ("",str(uuid4())):
+                with self.subTest(target=target), patch.dict("os.environ",{
+                        "CUTLINE_REFERENCE_PILOT_RUN":target},clear=True), \
+                        patch.object(store,"dispatch") as dispatch, \
+                        patch("cutline.providers.json_body") as http:
+                    with self.assertRaisesRegex(media.MediaError,"selected in the private test deployment"):
+                        engine.stage({"id":rid},directory,"shot 2",12,"shot-2.mp4",None,
+                                     shot=shot,provider=providers.VIDEO_PROVIDER,ceiling=26,
+                                     prepare_shot=lambda: continuity.prepare(store,rid,directory,shot,[]))
+                    dispatch.assert_not_called()
+                    http.assert_not_called()
+            self.assertEqual(store.view(rid)["exposure"],0)
+            self.assertEqual(store.view(rid)["steps"][0]["state"],"ready")
 
     def test_guided_wire_adapter_fails_closed_without_images(self):
         with patch("cutline.providers.json_body") as http:
