@@ -126,7 +126,12 @@ class ProviderContracts(unittest.TestCase):
             beats=media.read_plan(p)
             self.assertEqual([n for n,_ in beats],[n for n,_ in media.FIXTURE])
             self.assertTrue(all("Subject: A ribbon of sunlight" in prompt for _,prompt in beats))
-            config=call.call_args.args[1]["generationConfig"]
+            request=call.call_args.args[1]
+            config=request["generationConfig"]
+            self.assertIn("/gemini-3.8-flash:generateContent",call.call_args.args[0])
+            self.assertEqual(config["thinkingConfig"],{"thinkingLevel":"LOW"})
+            self.assertEqual(config["maxOutputTokens"],8192)
+            self.assertEqual(config["responseMimeType"],"application/json")
             schema=config["responseJsonSchema"]
             self.assertEqual(schema["properties"]["beats"]["minItems"],4)
             self.assertIn("continuity",schema["required"])
@@ -134,11 +139,13 @@ class ProviderContracts(unittest.TestCase):
 
     def test_truncated_gemini_output_reports_provider_finish_reason(self):
         response={"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"partial private output"}]}}]}
-        with TemporaryDirectory() as d, patch("cutline.providers.json_body",return_value=response):
+        with TemporaryDirectory() as d, patch("cutline.providers.json_body",return_value=response) as call:
             p=Path(d)/"script.json"
-            with self.assertRaisesRegex(providers.InvalidOutput,"MAX_TOKENS"):
+            with self.assertRaisesRegex(providers.InvalidOutput,"MAX_TOKENS") as error:
                 providers.Live().script(p,"test brief")
+            self.assertNotIn("partial private output",str(error.exception))
             self.assertFalse(p.exists())
+            call.assert_called_once()
 
     def test_gemini_default_unary_wav_and_raw_pcm_normalize_to_same_speech(self):
         pcm=bytes((2,0,3,0))*24_000
