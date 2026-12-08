@@ -44,13 +44,13 @@ NARRATION_FORMAT_FAILURE = "Gemini responded, but the narration audio was invali
 
 
 
-def storyboard(manifest):
+def storyboard(manifest, *, expected_beats=4):
     """Allowlist timing and editorial text, never pass through a whole manifest."""
     try:
         shots = json.loads(manifest or "[]")
     except (TypeError,ValueError):
         return []
-    if not isinstance(shots,list) or not 1 <= len(shots) <= 4:
+    if not isinstance(shots,list) or not 1 <= len(shots) <= expected_beats:
         return []
     output, frames = [], 0
     for index,shot in enumerate(shots,1):
@@ -106,6 +106,17 @@ class Store:
             for col in ("provider_key_version","provider_models","creative_context"):
                 if col not in run_columns:
                     cx.execute(f"ALTER TABLE runs ADD COLUMN {col} TEXT")
+            if "duration_plan" not in run_columns:
+                cx.execute("ALTER TABLE runs ADD COLUMN duration_plan TEXT")
+            if "duration_claim" not in run_columns:
+                cx.execute("ALTER TABLE runs ADD COLUMN duration_claim INTEGER NOT NULL DEFAULT 0")
+            # Old images leave the durable claim counter unchanged. Block their
+            # claim before any provider I/O; legacy rows remain compatible.
+            cx.execute("""CREATE TRIGGER IF NOT EXISTS duration_plan_worker_contract
+                BEFORE UPDATE OF state ON runs
+                WHEN NEW.duration_plan IS NOT NULL AND NEW.state='running' AND OLD.state!='running'
+                     AND NEW.duration_claim != OLD.duration_claim + 1
+                BEGIN SELECT RAISE(ABORT, 'Duration-aware worker required'); END""")
             cx.execute("CREATE TABLE IF NOT EXISTS workspace_genre ("
                        "singleton INTEGER PRIMARY KEY CHECK(singleton=1), genre TEXT NOT NULL)")
             cx.execute("CREATE TABLE IF NOT EXISTS suggestion_ledger_version "
@@ -187,7 +198,7 @@ class Store:
                            "DO UPDATE SET genre=excluded.genre",(genre.strip(),))
 
     def create(self, topic, voice, mode, cap, request_id=None, *, pin_provider=False,
-               account=None, allow_legacy_key=None, allow_new=True):
+               account=None, allow_legacy_key=None, allow_new=True, minimum_seconds=None, allow_duration=False):
         if not isinstance(topic, str) or not 4 <= len(topic.strip()) <= 750:
             raise ValueError("Enter a brief between 4 and 750 characters.")
         if voice not in VOICES or mode not in ("fixture", "live"):
@@ -196,6 +207,8 @@ class Store:
             raise ValueError("Live generation requires an approved cap between $4 and $100.")
         if request_id is not None and (not isinstance(request_id,str) or not re.fullmatch(r"[0-9a-f-]{36}",request_id)):
             raise ValueError("Invalid submission identifier.")
+        if minimum_seconds is not None and (type(minimum_seconds) is not int or minimum_seconds < 1):
+            raise ValueError("Enter a minimum duration in whole seconds.")
         values = (topic.strip(), voice, mode, cap)
         rid = str(uuid.uuid4())
         inherited_key = None
@@ -209,16 +222,34 @@ class Store:
                 from .provider_settings import account_key_snapshot
                 with account.tx(False) as account_cx:
                     inherited_key = account_key_snapshot(account_cx)
-        with self.tx() as cx:
+        guard = self._budget_guard() if minimum_seconds is not None else nullcontext()
+        with guard, self.tx() as cx:
             if request_id is not None:
-                previous = cx.execute("SELECT r.id,r.topic,r.voice,r.mode,r.cap FROM submissions s "
+                previous = cx.execute("SELECT r.id,r.topic,r.voice,r.mode,r.cap,r.duration_plan FROM submissions s "
                                       "JOIN runs r ON r.id=s.run_id WHERE s.request_id=?", (request_id,)).fetchone()
                 if previous:
-                    if tuple(previous)[1:] != values:
+                    from .duration import load_plan
+                    old_minimum = load_plan(previous["duration_plan"]).minimum_seconds if previous["duration_plan"] else None
+                    if tuple(previous)[1:5] != values or old_minimum != minimum_seconds:
                         raise Conflict("That submission identifier was used for different settings.")
                     return previous["id"]
             if not allow_new:
                 raise Conflict("Live mode requires configured providers and explicit authorization.")
+            duration_json = None
+            if minimum_seconds is not None:
+                if not allow_duration or mode!="live":
+                    raise ValueError("A minimum duration is not enabled for new live runs here.")
+                from .duration import plan_duration
+                from .provider_settings import TEXT_CEILING, VOICE_CEILING, VIDEO_CENTS_PER_SECOND
+                plan = plan_duration(minimum_seconds,min(cap, DAILY_CAP, MONTHLY_CAP),
+                                     script_cents=TEXT_CEILING, voice_cents=VOICE_CEILING,
+                                     video_cents_per_second=VIDEO_CENTS_PER_SECOND)
+                try:
+                    self.check_account_budget(cx, plan.minimum_exposure_cents)
+                except Conflict as error:
+                    # A definitive pre-insert rejection lets Create correct its input.
+                    raise ValueError(str(error)) from None
+                duration_json = json.dumps(plan.snapshot())
             key_version, models = None, None
             if mode=="live" and pin_provider:
                 from .provider_settings import account_key_snapshot, pin_for_run
@@ -230,8 +261,8 @@ class Store:
                              "coalesce((SELECT genre FROM workspace_genre WHERE singleton=1),'') AS genre "
                              "FROM workspace_settings WHERE singleton=1").fetchone()
             creative_context=json.dumps({k:v for k,v in dict(style).items() if v and k!="language"}) if style else None
-            cx.execute("INSERT INTO runs(id,state,topic,voice,mode,cap,provider_key_version,provider_models,creative_context) "
-                       "VALUES (?,'queued',?,?,?,?,?,?,?)",(rid,*values,key_version,models,creative_context))
+            cx.execute("INSERT INTO runs(id,state,topic,voice,mode,cap,provider_key_version,provider_models,creative_context,duration_plan) "
+                       "VALUES (?,'queued',?,?,?,?,?,?,?,?)",(rid,*values,key_version,models,creative_context,duration_json))
             if request_id is not None:
                 cx.execute("INSERT INTO submissions VALUES (?,?)", (request_id,rid))
             self.event(cx, rid, "queue", "Short queued")
@@ -246,9 +277,18 @@ class Store:
             if not row:
                 return None
             data = dict(row)
+            count = 4
+            if data.get("duration_plan"):
+                from .duration import load_plan
+                try:
+                    duration = load_plan(data["duration_plan"])
+                    count = duration.beats
+                    data["minimum_duration_seconds"] = duration.minimum_seconds
+                except ValueError:
+                    count = 0
             if data["state"] in ("review","approved"):
-                data["storyboard"] = storyboard(data.get("manifest"))
-            for private in ("manifest","provider_key_version","provider_models","creative_context"):
+                data["storyboard"] = storyboard(data.get("manifest"), expected_beats=count)
+            for private in ("manifest","provider_key_version","provider_models","creative_context","duration_plan","duration_claim"):
                 data.pop(private,None)
             data["steps"] = [dict(x) for x in cx.execute(
                 "SELECT name,state,ceiling,reason FROM steps WHERE run_id=? ORDER BY ordinal", (rid,))]
@@ -354,7 +394,7 @@ class Store:
                           "JOIN budget_records b ON b.run_id=s.run_id AND b.step=s.name "
                           "WHERE s.run_id=? AND s.state='rejected' AND b.disposition='exposure' AND "
                           "((s.provider='gemini_omni' AND s.request_id IS NOT NULL) OR "
-                          "(s.provider='gemini' AND s.name IN ('narration 1','narration 2','narration 3','narration 4') "
+                          "(s.provider='gemini' AND s.name='narration ' || s.ordinal AND s.ordinal>=1 "
                           "AND s.reason=? AND s.artifact IS NULL AND NOT EXISTS (SELECT 1 FROM replaced_narration_attempts a "
                           "WHERE a.run_id=s.run_id AND a.step=s.name)) OR "
                           f"(s.provider='gemini' AND s.name='script' AND s.reason IN ({SCRIPT_REASON_PARAMS}) AND s.request_id IS NULL "

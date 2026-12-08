@@ -171,10 +171,10 @@ def _expect_fields(value, names):
         raise ScriptContractError("shape") from None
 
 
-def _compile_script(plan):
+def _compile_script(plan, *, expected_beats=4):
     _expect_fields(plan, ("continuity", "beats"))
     _expect_fields(plan["continuity"], VISUAL_ANCHOR_LIMITS)
-    if not isinstance(plan["beats"], list) or len(plan["beats"]) != 4:
+    if not isinstance(plan["beats"], list) or len(plan["beats"]) != expected_beats:
         raise ScriptContractError("shape")
     subject, world, style = _visual_fields(plan["continuity"], VISUAL_ANCHOR_LIMITS)
     anchors = f"Subject: {subject} | World: {world} | Visual style: {style}"
@@ -195,7 +195,7 @@ def _compile_script(plan):
     if not has_progression([narration for narration, _ in beats]) or not has_progression(actions):
         raise ScriptContractError("progression")
     # Saved pairs are never passed through this fresh-output gate on resume.
-    return validate_plan(beats)
+    return validate_plan(beats, expected_beats=expected_beats)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -295,19 +295,43 @@ class Live:
         except (IndexError,KeyError,TypeError,ValueError,AttributeError):
             raise InvalidOutput("Gemini responded, but did not return usable content.") from None
 
-    def script(self,path,topic,*,creative_context=None):
-        prompt = json.dumps({"brief": topic, "creative_preferences": creative_context or {}},
-                            ensure_ascii=False)
+    def script(self,path,topic,*,creative_context=None,duration=None):
+        data = {"brief": topic, "creative_preferences": creative_context or {}}
+        schema, direction, expected_beats = SCRIPT_SCHEMA, SCRIPT_DIRECTION, 4
+        if duration:
+            expected_beats = duration.beats
+            inner = SCRIPT_SCHEMA["properties"]
+            arr = inner["beats"]
+            words = round(duration.target_seconds * 155 / (60 * expected_beats))
+            description = (
+                f"Spoken narration in English, {MIN_NARRATION_CHARS}–{MAX_NARRATION_CHARS} characters. "
+                f"Aim for about {words} easy-to-say words per shot, without filler or rushing."
+            )
+            item = arr["items"]
+            schema = {**SCRIPT_SCHEMA, "properties":{
+                **inner, "beats":{**arr, "minItems":expected_beats,"maxItems":expected_beats,
+                                  "items":{**item,"properties":{**item["properties"],"narration":{
+                                      "type":"string","description":description,
+                                  }}}},
+            }}
+            _, body = direction.split(" The JSON brief",1)
+            direction = (f"Write and direct a vertical Short of at least {duration.minimum_seconds} seconds. "
+                         f"Aim for about {duration.target_seconds} seconds of natural narration in exactly {expected_beats} chronological shots. "
+                         "Use the opening, setup, reveal and payoff across the complete sequence, not as a required one-shot-per-phase formula. "
+                         "Use additional beats for real story progression, never filler. The JSON brief"+body)
+            direction = direction.replace(NARRATION_DESCRIPTION, description)
+            data["minimum_seconds"] = duration.minimum_seconds
+        prompt = json.dumps(data, ensure_ascii=False)
         config = {"maxOutputTokens":SCRIPT_MAX_OUTPUT_TOKENS,
                   "thinkingConfig":{"thinkingLevel":"LOW"},
-                  "responseMimeType":"application/json","responseJsonSchema":SCRIPT_SCHEMA}
-        parts = self.gemini(self.models["text"],prompt,config,SCRIPT_DIRECTION)
+                  "responseMimeType":"application/json","responseJsonSchema":schema}
+        parts = self.gemini(self.models["text"],prompt,config,direction)
         try:
             plan = structured_output(parts)
         except (TypeError,ValueError):
             raise InvalidOutput(SCRIPT_JSON_FAILURE) from None
         try:
-            beats = _compile_script(plan)
+            beats = _compile_script(plan, expected_beats=expected_beats)
             artifact = json.dumps(beats,ensure_ascii=False).encode("utf-8")
         except ScriptContractError as error:
             raise InvalidOutput(str(error)) from None

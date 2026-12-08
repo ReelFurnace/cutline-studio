@@ -40,7 +40,7 @@
 <p id="suggest-evidence" class="small" hidden>Trend signal: <span id="suggest-signal"></span> · <a id="suggest-source" href="https://trends.google.com/trending" target="_blank" rel="noopener noreferrer">Google Trends</a></p>
 </div>
 <label for="voice">Narrator</label><select name="voice" id="voice"><option>Kore</option></select>
-<div id="approval" hidden><label for="cap">Maximum authorized cost (USD)</label><input id="cap" type="number" min="4" max="100" step=".01" value="5.50"><label class="check"><input type="checkbox" id="confirm"> I authorize paid provider calls for this run up to this estimated limit.</label></div>
+<div id="approval" hidden><div id="minimum-duration-field" hidden><label for="minimum-duration">Minimum video duration (seconds)</label><input id="minimum-duration" type="number" min="1" step="1" value="30"><p class="small">Your Short can be longer. Your spending limit still applies.</p></div><label for="cap">Maximum authorized cost (USD)</label><input id="cap" type="number" min="4" max="100" step=".01" value="5.50"><label class="check"><input type="checkbox" id="confirm"> I authorize paid provider calls for this run up to this estimated limit.</label></div>
 <div class="composer-submit"><button type="submit" id="queue" disabled>Create Short <span aria-hidden="true">→</span></button><a href="/runs">View runs</a></div>
 </form>
 </section>

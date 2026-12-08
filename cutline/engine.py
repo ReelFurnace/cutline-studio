@@ -47,7 +47,7 @@ class Engine:
             if not row:
                 return False
             rid = row["id"]
-            cx.execute("UPDATE runs SET state='running',updated=unixepoch() WHERE id=?", (rid,))
+            cx.execute("UPDATE runs SET state='running',duration_claim=duration_claim+1,updated=unixepoch() WHERE id=?", (rid,))
             self.store.event(cx,rid,"worker","Worker picked up this Short")
         try:
             self.run(dict(row))
@@ -161,6 +161,15 @@ class Engine:
         directory = self.store.root / rid
         directory.mkdir(mode=0o700,exist_ok=True)
         live = run["mode"] == "live"
+        from .duration import load_plan
+        try:
+            duration = load_plan(run["duration_plan"]) if run.get("duration_plan") else None
+        except ValueError as error:
+            raise media.MediaError(str(error)) from None
+        if duration and not live:
+            raise media.MediaError("A saved minimum-duration plan requires the live video pipeline.")
+        beats_expected = duration.beats if duration else 4
+        read_plan = lambda path: media.read_plan(path, expected_beats=beats_expected)
         adapter, video_model = self.live, VIDEO_MODEL
         if live:
             if not self.allow_live:
@@ -180,20 +189,25 @@ class Engine:
             media.atomic(directory/"preflight.mp4",preflight)
         if live:
             preferences = script_preferences(run) if self.live is None else {}
-            script = (lambda p: adapter.script(p,run["topic"],creative_context=preferences)
-                      ) if preferences else (lambda p: adapter.script(p,run["topic"]))
+            kwargs = {"creative_context":preferences} if preferences else {}
+            if duration:
+                kwargs["duration"] = duration
+            script = lambda p: adapter.script(p,run["topic"],**kwargs)
         else:
             script = lambda p:p.write_text(json.dumps(media.FIXTURE))
         path = self.stage(run,directory,"script",0,"script.json",script,
-                         provider="gemini" if live else None,ceiling=TEXT_CEILING if live else 0,validate=media.read_plan)
-        beats = media.read_plan(path)
+                         provider="gemini" if live else None,ceiling=TEXT_CEILING if live else 0,validate=read_plan)
+        beats = read_plan(path)
         for i,(text,_) in enumerate(beats,1):
-            make = (lambda p:adapter.narrate(p,text,run["voice"],beat=i)) if live else (lambda p:media.voice_fixture(p,text))
+            direction = (1 if i==1 else 4 if i==len(beats) else 2 if i<=len(beats)//2 else 3) if duration else i
+            make = (lambda p:adapter.narrate(p,text,run["voice"],beat=direction)) if live else (lambda p:media.voice_fixture(p,text))
             self.stage(run,directory,f"narration {i}",i,f"voice-{i}.wav",make,
                        provider="gemini" if live else None,ceiling=VOICE_CEILING if live else 0)
         with self.store.tx() as cx:
             pinned = cx.execute("SELECT manifest FROM runs WHERE id=?", (rid,)).fetchone()[0]
-            manifest = json.loads(pinned) if pinned else media.edit_manifest(beats,directory,flexible=live)
+            manifest = json.loads(pinned) if pinned else media.edit_manifest(beats,directory,flexible=live,duration=duration)
+            if duration and (len(manifest) != duration.beats or sum(shot["frames"] for shot in manifest) < duration.minimum_seconds * media.FPS):
+                raise media.MediaError("The saved edit is shorter than the requested minimum; no additional video was purchased.")
             if not pinned or (live and not all("model" in shot for shot in manifest)
                               and not cx.execute("SELECT 1 FROM steps WHERE run_id=? AND name GLOB 'shot *'",(rid,)).fetchone()):
                 guide = (live and not pinned and continuity.pilot_allowed(rid)
@@ -214,16 +228,18 @@ class Engine:
                 cx.execute("UPDATE runs SET manifest=? WHERE id=?", (json.dumps(manifest),rid))
                 self.store.event(cx,rid,"edit","Narration paced locally; timeline and shot costs pinned"
                                  if any("pace" in s for s in manifest) else "Narration measured; timeline pinned")
+        shot_base = max(10,len(beats)) if duration else 10
+        export_ordinal = shot_base+len(beats)+1 if duration else 20
         for shot in manifest:
             index = shot["beat"]
             if shot.get("reference_mode") and shot["reference_mode"] != "omni-reference-v1":
                 raise media.MediaError("The saved visual reference format is not supported by this worker.")
             prepare_shot = (lambda: continuity.prepare(self.store,rid,directory,shot,manifest)
                             ) if live and shot.get("reference_mode") else None
-            self.stage(run,directory,f"shot {index}",10+index,f"shot-{index}.mp4",lambda p:media.fixture_clip(p,shot),
+            self.stage(run,directory,f"shot {index}",shot_base+index,f"shot-{index}.mp4",lambda p:media.fixture_clip(p,shot),
                        provider=VIDEO_PROVIDER if live else None,ceiling=shot.get("ceiling",shot["seconds"]*VIDEO_CENTS_PER_SECOND if live else 0),
                        validate=lambda p:media.checked_clip(p,shot),shot=shot if live else None,adapter=adapter,prepare_shot=prepare_shot)
-        self.stage(run,directory,"export",20,"video.mp4",lambda p:media.render(p,directory,manifest),
+        self.stage(run,directory,"export",export_ordinal,"video.mp4",lambda p:media.render(p,directory,manifest),
                    validate=lambda p:media.verify(p,manifest))
         def captions(p):
             frames = 0
@@ -234,7 +250,7 @@ class Engine:
                 words = s["text"].replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
                 lines.extend([f"{stamp(start)} --> {stamp(frames)}",words,""])
             p.write_text("\n".join(lines),encoding="utf-8")
-        self.stage(run,directory,"captions",21,"captions.vtt",captions)
+        self.stage(run,directory,"captions",export_ordinal+1,"captions.vtt",captions)
         with self.store.tx() as cx:
             cx.execute("UPDATE runs SET state='review',public_error=NULL,updated=unixepoch() WHERE id=?", (rid,))
             self.store.event(cx,rid,"review","Verified export ready to review")

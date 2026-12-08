@@ -79,16 +79,16 @@ def voice_fixture(path, text):
        "-af","atempo=0.82","-ar",24000,"-ac",1,path)
 
 
-def read_plan(path):
+def read_plan(path, *, expected_beats=4):
     try:
-        return validate_plan(json.loads(path.read_text(encoding="utf-8")))
+        return validate_plan(json.loads(path.read_text(encoding="utf-8")), expected_beats=expected_beats)
     except (OSError, UnicodeError, ValueError):
         raise MediaError("The saved script is missing or unreadable. Restore the original artifact; do not repurchase it.") from None
 
 
-def validate_plan(data):
-    if not isinstance(data,list) or len(data) != 4:
-        raise MediaError("The script must contain four narration beats.")
+def validate_plan(data, *, expected_beats=4):
+    if not isinstance(data,list) or len(data) != expected_beats:
+        raise MediaError(f"The script must contain {expected_beats} narration beats.")
     for beat in data:
         if (not isinstance(beat,list) or len(beat)!=2 or
             not all(isinstance(x,str) and x.strip() and not any(ord(c)<32 for c in x) for x in beat)
@@ -107,10 +107,18 @@ def wave_frames(path):
         raise MediaError("A saved narration artifact is missing or unreadable.") from None
 
 
-def edit_manifest(beats, directory, *, flexible=False):
+def edit_manifest(beats, directory, *, flexible=False, duration=None):
     source = [wave_frames(directory / f"voice-{i}.wav") for i in range(1,len(beats)+1)]
     if any(not 2*FPS<=frames<=14*FPS for frames in source):
         raise MediaError("A narration beat is outside the supported timing window. No video was purchased.")
+    if duration:
+        from .duration import measured_shot_seconds
+        try:
+            seconds = measured_shot_seconds(duration, source, fps=FPS)
+        except ValueError as error:
+            raise MediaError(str(error)) from None
+        return [{"beat":i,"text":text,"prompt":prompt,"frames":frames,"seconds":secs}
+                for i,((text,prompt),frames,secs) in enumerate(zip(beats,source,seconds),1)]
     total = sum(source)/FPS
     pace = 1.0
     minimum, maximum = (22*FPS,40*FPS) if flexible else (MIN_FRAMES,MAX_FRAMES)

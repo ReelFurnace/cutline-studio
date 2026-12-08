@@ -6,6 +6,7 @@ const names = { queued:"Queued",running:"Generating",hold:"Needs attention",revi
 let liveEnabled = false, defaultsRequested = false, pageWorkspace = null, pageScope = null, accountConnected = false;
 const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
 let previewCaptions = false, captionExport = null;
+let minimumDurationEnabled = false;
 let preview = null, locked = false, polling = false, submission = null, lastRunView = null;
 let latestRuns=[], lastCollectionView=new WeakMap();
 let storyboardView=null;
@@ -146,6 +147,8 @@ function restoreSubmission() {
     if (raw===null) return;
     const entry=JSON.parse(raw);
     if (!validId.test(entry.id)||!/^[0-9a-f]{64}$/.test(entry.signature)) throw Error();
+    if (entry.minimum!==undefined&&(!Number.isSafeInteger(entry.minimum)||entry.minimum<1)) throw Error();
+    if (entry.minimum!==undefined&&$("minimum-duration")) $("minimum-duration").value=String(entry.minimum);
     submission=entry;
   } catch (_) { recoveryAvailable=false; }
 }
@@ -219,14 +222,19 @@ $("new")?.addEventListener("submit",async event => {
   try {
     const payload={topic:$("topic").value.trim(),voice:$("voice").value,mode:"live",
       cap:Math.round(Number($("cap").value)*100),confirmed:$("confirm").checked};
+    if (submission?.minimum!==undefined || (!submission && minimumDurationEnabled)) {
+      const minimum=Number($("minimum-duration").value);
+      if (!Number.isSafeInteger(minimum)||minimum<1) throw Error("Enter a minimum duration in whole seconds.");
+      payload.minimum_duration_seconds=minimum;
+    }
     if (!recoveryAvailable) throw Error("This tab can’t safely remember a submission. Check Runs, then open Create in a new tab.");
     const signature=await signatureFor(payload);
     if (submission&&submission.signature!==signature) {
-      recovery("Check your previous submission before starting another Short. To retry it, use the same brief, voice and budget.");
+      recovery("Check your previous submission before starting another Short. To retry it, use the same settings.");
       return;
     }
     if(!submission) {
-      rememberSubmission({signature,id:crypto.randomUUID()});
+      rememberSubmission({signature,id:crypto.randomUUID(),...(payload.minimum_duration_seconds!==undefined?{minimum:payload.minimum_duration_seconds}:{})});
       fresh=true;
     }
     sent=true;
@@ -395,6 +403,8 @@ function render(data) {
   summary.append(el("span",names[data.state],"badge"));
   if (data.mode==="live")
     summary.append(el("p","Reserved or estimated exposure: $"+(data.exposure/100).toFixed(2)+" of $"+(data.cap/100).toFixed(2)+". This is not a provider invoice.","small"));
+  if (Number.isInteger(data.minimum_duration_seconds))
+    summary.append(el("p","Requested minimum: "+data.minimum_duration_seconds+" seconds","small"));
   if (data.public_error) summary.append(el("p",data.public_error,"notice"));
   const steps=el("ol",null,"steps");
   for (const s of data.steps) {
@@ -584,6 +594,9 @@ async function refresh() {
       }
     }
     liveEnabled=data.live;
+    minimumDurationEnabled=data.minimum_duration_enabled===true;
+    if ($("minimum-duration-field")) $("minimum-duration-field").hidden=submission
+      ? submission.minimum===undefined : !minimumDurationEnabled;
     accountConnected=!!data.account_connected;
     if ($("topic-suggestions")) {
       $("topic-suggestions").hidden=!data.topic_suggestions_enabled&&!pendingSuggestion;

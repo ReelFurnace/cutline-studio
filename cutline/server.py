@@ -224,6 +224,8 @@ class Studio:
                 return public_settings(cx,allow_legacy=allow_legacy,include_key_mask=include_key_mask,inherited_key=default)
         def paid_workspace():
             return self.live.deployment_enabled and bool(owner_session or member)
+        duration_enabled = os.getenv("CUTLINE_ENABLE_MINIMUM_DURATION") == "1"
+
         def workspace_live():
             return paid_workspace() and not needs_setup and provider_status()["ready"]
         def topic_suggestions_enabled():
@@ -305,7 +307,7 @@ class Studio:
             return respond("200 OK",{"runs":store.list(),"voices":VOICES,"live":workspace_live(),"workspace_id":workspace_id,
                                      "workspace_scope":scope,"account_connected":bool(owner_session or member),
                                      "key_configured":provider["configured"],"onboarding_required":needs_setup,
-                                     "generation_available":paid_workspace(),
+                                     "generation_available":paid_workspace(),"minimum_duration_enabled":duration_enabled,
                                      "topic_suggestions_enabled":show_suggest,"topic_suggestions":can_suggest})
         match = re.fullmatch(rf"/api/runs/({RUN})(?:/(video|captions|video-captioned|resume|replace|approve))?",path)
         if match and method in ("GET","HEAD"):
@@ -442,7 +444,8 @@ class Studio:
                     with member_admission(request_id=data["request_id"],new_run=True):
                         rid = store.create(data.get("topic"),data.get("voice"),mode,data.get("cap"),data["request_id"],
                                            pin_provider=True,account=catalog.root,allow_legacy_key=allow_legacy,
-                                           allow_new=workspace_live())
+                                           allow_new=workspace_live(),minimum_seconds=data.get("minimum_duration_seconds"),
+                                           allow_duration=duration_enabled)
                     return respond("201 Created",{"id":rid})
                 if match:
                     rid,action = match.groups()
