@@ -77,7 +77,7 @@ SCRIPT_MAX_OUTPUT_TOKENS = 10_240
 # Gemini's JSON Schema subset supports descriptions but not string-length constraints.
 # The same hard limits drive the descriptions and the local compiler.
 NARRATION_DESCRIPTION = (
-    f"One English spoken line, {MIN_NARRATION_CHARS}–{MAX_NARRATION_CHARS} characters. "
+    f"Write one spoken line in English, {MIN_NARRATION_CHARS}–{MAX_NARRATION_CHARS} characters. "
     "Aim for about 18 short words and 80–150 characters. No labels or stage directions."
 )
 VISUAL_DESCRIPTIONS = {
