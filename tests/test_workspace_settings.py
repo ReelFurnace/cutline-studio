@@ -61,7 +61,7 @@ class WorkspaceSettingsTests(unittest.TestCase):
     def test_google_and_youtube_flows_are_separate_through_wsgi(self):
         import base64
         from urllib.parse import parse_qs, urlencode, urlsplit
-        from cutline.google_accounts import GoogleAccounts, TOKEN_URL, CHANNELS_URL, REVOKE_URL, YOUTUBE_SCOPE
+        from cutline.google_accounts import GoogleAccounts, TOKEN_URL, CHANNELS_URL, REVOKE_URL, YOUTUBE_SCOPE, YOUTUBE_TERMS_VERSION
         from cryptography.fernet import Fernet
 
         origin="https://studio.example.test"
@@ -70,6 +70,7 @@ class WorkspaceSettingsTests(unittest.TestCase):
                   "CUTLINE_GOOGLE_CLIENT_ID":"test-owner.apps.googleusercontent.com",
                   "CUTLINE_GOOGLE_CLIENT_SECRET":"test-login",
                   "CUTLINE_GOOGLE_OWNER_SUB":"test-only-owner",
+                  "CUTLINE_ENABLE_YOUTUBE_LINKING":"1",
                   "CUTLINE_YOUTUBE_CLIENT_ID":"test-channel.apps.googleusercontent.com",
                   "CUTLINE_YOUTUBE_CLIENT_SECRET":"test-channel",
                   "CUTLINE_STORAGE_ENCRYPTION_KEY":Fernet.generate_key().decode()}
@@ -96,9 +97,10 @@ class WorkspaceSettingsTests(unittest.TestCase):
             studio.accounts=GoogleAccounts(store,env=settings,clock=lambda:now,transport=google)
             def hit(path,method="GET",query="",cookie="",site=origin):
                 events=[]
+                raw=json.dumps({"consent":YOUTUBE_TERMS_VERSION} if path=="/auth/youtube/start" else {}).encode()
                 env={"REQUEST_METHOD":method,"PATH_INFO":path,"QUERY_STRING":query,"HTTP_COOKIE":cookie,
-                     "HTTP_ORIGIN":site,"CONTENT_LENGTH":"2","CONTENT_TYPE":"application/json",
-                     "HTTP_X_CUTLINE_INTENT":"studio","wsgi.input":BytesIO(b"{}")}
+                     "HTTP_ORIGIN":site,"CONTENT_LENGTH":str(len(raw)),"CONTENT_TYPE":"application/json",
+                     "HTTP_X_CUTLINE_INTENT":"studio","wsgi.input":BytesIO(raw)}
                 body=b"".join(studio(env,lambda status,headers:events.extend([status,headers])))
                 status,headers=events
                 return int(status.split()[0]),dict(headers),{

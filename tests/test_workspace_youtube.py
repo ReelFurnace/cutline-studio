@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 from cutline.db import Store
 from cutline.google_accounts import (
     CHANNELS_URL, LOGIN, REVOKE_URL, SESSION_COOKIE, TOKEN_URL, YOUTUBE, YOUTUBE_SCOPE,
-    GoogleAccounts, OAuthError,
+    GoogleAccounts, OAuthError, YOUTUBE_MAINTENANCE_RETRY, YOUTUBE_CHECK_INTERVAL,
 )
 from test_google_accounts import ENV, LOGIN_ID, ORIGIN, OWNER, b64
 
@@ -105,6 +105,72 @@ class WorkspaceYouTubeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"does not belong"):
             self.root.youtube_for_workspace(bob_default.store,member=a,workspace_id="default")
 
+    def test_disabled_linking_does_not_make_background_google_calls(self):
+        owner,_=self.sign_in(OWNER)
+        self.link(self.root,owner,"D")
+        disabled=GoogleAccounts(self.store,env={**ENV,"CUTLINE_ENABLE_YOUTUBE_LINKING":"0"},
+                                clock=lambda:self.now,transport=self.transport)
+        self.assertFalse(disabled.youtube_enabled)
+        self.denied(503,disabled.begin,YOUTUBE,owner)
+        self.now+=YOUTUBE_CHECK_INTERVAL
+        before=len(self.calls)
+        disabled.maintain_youtube()
+        self.assertEqual(len(self.calls),before)
+        with self.store.tx(False) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM account_youtube_snapshot").fetchone())
+            self.assertTrue(db.execute("SELECT 1 FROM account_youtube_connection").fetchone())
+
+    def test_maintenance_preserves_rotated_grant_not_metadata_after_expiry(self):
+        cookie,member=self.sign_in("alice-fixture")
+        scope=self.workspace(member)
+        self.link(scope,cookie,"A")
+        with scope.store.tx(False) as db:
+            old=db.execute("SELECT refresh_cipher FROM account_youtube_connection").fetchone()[0]
+        self.now+=YOUTUBE_CHECK_INTERVAL
+        self.replies.append({"token_type":"Bearer","access_token":"Rotated-Access","refresh_token":"Rotated-Refresh"})
+        scope.maintain_youtube()
+        self.assertEqual(self.calls[-1][0],TOKEN_URL)
+        with scope.store.tx(False) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM account_youtube_snapshot").fetchone())
+            row=db.execute("SELECT * FROM account_youtube_connection").fetchone()
+            self.assertNotEqual(row["refresh_cipher"],old)
+            self.assertEqual(scope._unseal(row),"Rotated-Refresh")
+        before=len(self.calls)
+        self.workspace(member,root=self.fresh()).maintain_youtube()
+        self.assertEqual(len(self.calls),before)
+
+    def test_transient_maintenance_and_unconfirmed_disconnect_retry_after_restart(self):
+        cookie,member=self.sign_in("alice-fixture")
+        scope=self.workspace(member)
+        self.link(scope,cookie,"A")
+        # Make the grant due without letting the browser session expire.
+        with scope.store.tx() as db:
+            db.execute("UPDATE account_youtube_maintenance SET next_attempt=?",(self.now,))
+
+        def unavailable():
+            raise OAuthError(502,"Temporary provider outage.")
+
+        self.replies.append(unavailable)
+        self.denied(502,scope.maintain_youtube)
+        self.assertEqual(scope.youtube_connection()["status"],"connected")
+        self.assertEqual(len(scope.youtube_channels()),1)
+        restarted=self.workspace(member,root=self.fresh())
+        before=len(self.calls)
+        restarted.maintain_youtube()
+        self.assertEqual(len(self.calls),before)
+        self.replies.append(unavailable)
+        self.denied(502,restarted.disconnect_youtube,cookie)
+        self.assertEqual(restarted.youtube_connection()["status"],"disconnect_pending")
+        self.assertEqual(restarted.youtube_channels(),[])
+        before=len(self.calls)
+        restarted.maintain_youtube()
+        self.assertEqual(len(self.calls),before)
+        self.now+=YOUTUBE_MAINTENANCE_RETRY
+        self.replies.append({})
+        self.workspace(member,root=self.fresh()).maintain_youtube()
+        self.assertEqual(self.calls[-1],(REVOKE_URL,{"post":{"token":"fixture-refresh-A"}}))
+        self.assertEqual(restarted.youtube_connection()["status"],"not_connected")
+
     def test_callbacks_require_original_workspace_account_and_exact_session_before_exchange(self):
         alice,a=self.sign_in("alice-fixture")
         same_account_other_session,a2=self.sign_in("alice-fixture")
@@ -128,6 +194,18 @@ class WorkspaceYouTubeTests(unittest.TestCase):
         self.assertEqual(len(self.calls),before+2)
         self.assertEqual(sibling.youtube_overview(alice)[0],[])
         self.assertEqual(other.youtube_overview(bob)[0],[])
+
+    def test_pre_policy_oauth_state_cannot_exchange_a_code(self):
+        user,member=self.sign_in("alice-fixture")
+        scope=self.workspace(member)
+        params,browser=self.params(scope,YOUTUBE,user)
+        with scope.store.tx() as cx:
+            cx.execute("UPDATE account_oauth_pending SET client_binding=?",
+                       (self.root._credentials[YOUTUBE].binding,))
+        before=len(self.calls)
+        self.denied(400,scope.finish,YOUTUBE,user+"; "+browser,
+                    {"code":["offline-youtube"],"state":params["state"]})
+        self.assertEqual(len(self.calls),before)
 
     def test_retains_durable_scope_but_refuses_legacy_alias_and_foreign_cipher(self):
         cookie,member=self.sign_in("alice-fixture")

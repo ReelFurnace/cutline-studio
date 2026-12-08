@@ -37,7 +37,8 @@ generation for all accounts; enabling it is not a grant of server permissions.
 
 ## YouTube and export
 
-Connect YouTube from Settings in the intended workspace. You can connect a
+Connect YouTube from Settings in the intended workspace, then review the public
+connection terms and privacy notice before continuing to Google. You can connect a
 different YouTube identity in each workspace. Authorizations are read-only;
 ReelFurnace does not upload or schedule publication. Use Library to download and
 upload in YouTube Studio. Switching accounts or workspaces before the Google
@@ -46,9 +47,18 @@ wrong workspace. Google can revoke a shared underlying grant when the same
 YouTube identity was granted access in multiple workspaces.
 
 Deployments configure separate Google sign-in and YouTube OAuth clients with
-HTTPS callbacks and a protected storage encryption key. Existing YouTube
+HTTPS callbacks and a protected storage encryption key. Leave
+`CUTLINE_ENABLE_YOUTUBE_LINKING` disabled until the public domain, privacy and
+terms URLs, support mailbox, Google OAuth client and consent configuration have
+been verified. Set it to `1` explicitly to allow new connections and background
+Google authorization checks and revocation retries. Existing YouTube
 authorization for the original account remains on its default workspace only.
 Do not place provider keys, OAuth secrets, or storage encryption keys in source,
 logs, or URLs. Read-only channel access and provider limit behavior should be
 verified after a real deployment without starting or publishing a Short.
 
+
+Channel snapshots expire after 24 hours. The studio periodically prunes expired
+rows, checks read-only authorization without fetching channel details, and retries
+unconfirmed disconnects. A confirmed invalid grant clears its cached metadata and
+encrypted authorization, while a temporary outage does not discard the grant.

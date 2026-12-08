@@ -22,6 +22,7 @@ ENV = {
     "CUTLINE_GOOGLE_CLIENT_SECRET":"fake-google-secret",
     "CUTLINE_GOOGLE_OWNER_SUB":OWNER,
     "CUTLINE_GOOGLE_OWNER_EMAIL":"owner@example.test",
+    "CUTLINE_ENABLE_YOUTUBE_LINKING":"1",
     "CUTLINE_YOUTUBE_CLIENT_ID":YOUTUBE_ID,
     "CUTLINE_YOUTUBE_CLIENT_SECRET":"fake-youtube-secret",
     "CUTLINE_STORAGE_ENCRYPTION_KEY":base64.urlsafe_b64encode(b"f"*32).decode(),

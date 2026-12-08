@@ -40,6 +40,9 @@ OAUTH_COOKIE = {kind: "__Host-cutline-" + kind for kind in CALLBACK}
 OAUTH_TTL = 600
 SESSION_TTL = 12*60*60
 CHANNEL_TTL = 24*60*60
+YOUTUBE_CHECK_INTERVAL = 24*60*60
+YOUTUBE_MAINTENANCE_RETRY = 60*60
+YOUTUBE_TERMS_VERSION = "youtube-readonly-v1"
 MAX_PENDING = 64
 MAX_SESSIONS = 16
 MAX_MEMBERS = 25
@@ -79,6 +82,10 @@ TABLES = (
        identity TEXT PRIMARY KEY, client_id TEXT NOT NULL, refresh_cipher TEXT NOT NULL,
        status TEXT NOT NULL CHECK(status IN ('connected','needs_reconnect','disconnect_pending')),
        checked_at INTEGER
+    )""",
+    """CREATE TABLE IF NOT EXISTS account_youtube_maintenance (
+       identity TEXT PRIMARY KEY, next_attempt INTEGER NOT NULL,
+       reconnect INTEGER NOT NULL DEFAULT 0 CHECK(reconnect IN (0,1))
     )""",
     """CREATE TABLE IF NOT EXISTS account_youtube_snapshot (
        identity TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL,
@@ -254,7 +261,8 @@ class GoogleAccounts:
                     self._vault=Fernet(key.encode("ascii"))
             except ValueError:
                 pass
-        self.youtube_enabled=bool(self._vault and self.login_enabled and youtube and youtube.client_id!=login.client_id)
+        self.youtube_enabled=bool(env.get("CUTLINE_ENABLE_YOUTUBE_LINKING")=="1" and self._vault
+                                  and self.login_enabled and youtube and youtube.client_id!=login.client_id)
         # Existing login sessions still invalidate on sign-in config edits.
         # A verified stable Google sub owns its durable grants even if the app
         # origin, email, or OAuth login credentials change.
@@ -446,6 +454,11 @@ class GoogleAccounts:
         except (InvalidToken,UnicodeError,ValueError,TypeError):
             raise OAuthError(503,"The studio cannot unlock the saved YouTube connection. Restore its original storage key.") from None
 
+    @staticmethod
+    def _client_binding(kind,cred):
+        binding=cred.binding
+        return _sha(binding+":"+YOUTUBE_TERMS_VERSION) if kind==YOUTUBE else binding
+
     def begin(self,kind,cookie_header):
         cred=self._configured(kind)
         state,browser,verifier=(secrets.token_urlsafe(32) for _ in range(3))
@@ -481,7 +494,7 @@ class GoogleAccounts:
             cx.execute("""INSERT INTO account_oauth_pending
                 (state_hash,browser_hash,kind,identity,client_binding,verifier,nonce,
                  session_hash,youtube_revision,started,expires) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                (_sha(state),_sha(browser),kind,self._identity,cred.binding,verifier,nonce,
+                (_sha(state),_sha(browser),kind,self._identity,self._client_binding(kind,cred),verifier,nonce,
                  session,revision,now,now+OAUTH_TTL))
         return AUTHORIZE+"?"+urlencode(params),_cookie(OAUTH_COOKIE[kind],browser,OAUTH_TTL)
 
@@ -494,7 +507,7 @@ class GoogleAccounts:
             now=self._now()
             row=cx.execute("""SELECT * FROM account_oauth_pending WHERE state_hash=? AND browser_hash=?
                 AND kind=? AND identity=? AND client_binding=? AND expires>?""",
-                (_sha(state),_sha(browser),kind,self._identity,cred.binding,now)).fetchone()
+                (_sha(state),_sha(browser),kind,self._identity,self._client_binding(kind,cred),now)).fetchone()
             if row is None:
                 raise OAuthError(400,"This Google link expired or doesn’t match this browser. Start again.")
             if kind==YOUTUBE and self._session(cx,cookie_header,now)!=row["session_hash"]:
@@ -549,6 +562,8 @@ class GoogleAccounts:
                     ON CONFLICT(identity) DO UPDATE SET client_id=excluded.client_id,
                        refresh_cipher=excluded.refresh_cipher,status=excluded.status,checked_at=NULL""",
                        (self._youtube_identity,cred.client_id,refresh,status))
+                cx.execute("DELETE FROM account_youtube_maintenance WHERE identity=?",(self._youtube_identity,))
+                self._schedule_youtube(cx,self._now()+(0 if abandoned else YOUTUBE_CHECK_INTERVAL))
             if abandoned:
                 raise abandoned
             channels=self._read_channels(access)
@@ -726,6 +741,9 @@ class GoogleAccounts:
         row=self._connection(cx)
         if row:
             return {"status":row["status"],"checked_at":row["checked_at"]}
+        if cx.execute("SELECT 1 FROM account_youtube_maintenance WHERE identity=? AND reconnect=1",
+                      (self._youtube_identity,)).fetchone():
+            return {"status":"needs_reconnect","checked_at":None}
         snapshot=cx.execute("""SELECT 1 FROM account_youtube_snapshot
             WHERE identity IN (?,?) AND expires>? LIMIT 1""",
             (self._youtube_snapshot_alias,self._youtube_identity,now)).fetchone()
@@ -747,11 +765,57 @@ class GoogleAccounts:
         if self._session(cx,cookie_header,self._now()) is None:
             raise OAuthError(401,"Sign in with Google before managing YouTube.")
 
-    def _flag_reconnect(self):
+    def _schedule_youtube(self,cx,next_attempt):
+        cx.execute("""INSERT INTO account_youtube_maintenance(identity,next_attempt) VALUES (?,?)
+                      ON CONFLICT(identity) DO UPDATE SET next_attempt=excluded.next_attempt""",
+                   (self._youtube_identity,next_attempt))
+
+    def _flag_reconnect(self,*,invalid_grant=False):
         with self.store.tx() as cx:
             self._clear_channels(cx)
-            cx.execute("""UPDATE account_youtube_connection SET status='needs_reconnect',checked_at=NULL
-                          WHERE identity=?""",(self._youtube_identity,))
+            if invalid_grant:
+                # Keep only a local UI status, never a rejected credential. Old
+                # app versions see a disconnected workspace if rolled back.
+                cx.execute("DELETE FROM account_youtube_connection WHERE identity=?",(self._youtube_identity,))
+                self._schedule_youtube(cx,self._now())
+                cx.execute("UPDATE account_youtube_maintenance SET reconnect=1 WHERE identity=?",
+                           (self._youtube_identity,))
+            else:
+                cx.execute("""UPDATE account_youtube_connection SET status='needs_reconnect',checked_at=NULL
+                              WHERE identity=?""",(self._youtube_identity,))
+
+    def _refresh_youtube(self,row):
+        """Refresh inside the scope lock, with no SQLite transaction held across I/O."""
+        cred=self._configured(YOUTUBE)
+        if cred.client_id!=row["client_id"]:
+            raise OAuthError(409,"Disconnect the saved YouTube client before connecting a new one.")
+        token=self._unseal(row)
+        try:
+            reply=self._transport(TOKEN_URL,post={
+                "grant_type":"refresh_token","refresh_token":token,
+                "client_id":cred.client_id,"client_secret":cred.secret,
+            })
+        except OAuthError as error:
+            if not error.invalid_grant:
+                raise
+            self._flag_reconnect(invalid_grant=True)
+            raise OAuthError(409,"Google no longer accepts this access. Reconnect YouTube.") from None
+        # Save a rotated credential before checking scope, session or channel
+        # metadata, so a disconnect can still revoke the current token.
+        if "refresh_token" in reply:
+            refresh=self._seal(reply["refresh_token"],cred.client_id)
+            with self.store.tx() as cx:
+                cx.execute("UPDATE account_youtube_connection SET refresh_cipher=? WHERE identity=?",
+                           (refresh,self._youtube_identity))
+        try:
+            access=self._youtube_access(reply,refresh=True)
+        except OAuthError as error:
+            if error.status==403:
+                self._flag_reconnect()
+            raise
+        with self.store.tx() as cx:
+            self._schedule_youtube(cx,self._now()+YOUTUBE_CHECK_INTERVAL)
+        return access
 
     def check_youtube(self,cookie_header):
         with self._youtube_operation():
@@ -760,39 +824,52 @@ class GoogleAccounts:
                 row=self._connection(cx)
                 if not row or row["status"]!="connected":
                     raise OAuthError(409,"Connect or reconnect YouTube before checking it.")
-                cred=self._configured(YOUTUBE)
-                if cred.client_id!=row["client_id"]:
-                    raise OAuthError(409,"Disconnect the saved YouTube client before connecting a new one.")
-                token=self._unseal(row)
-            try:
-                reply=self._transport(TOKEN_URL,post={
-                    "grant_type":"refresh_token","refresh_token":token,
-                    "client_id":cred.client_id,"client_secret":cred.secret,
-                })
-            except OAuthError as error:
-                if not error.invalid_grant:
-                    raise
-                self._flag_reconnect()
-                raise OAuthError(409,"Google no longer accepts this access. Reconnect YouTube.") from None
-            try:
-                access=self._youtube_access(reply,refresh=True)
-            except OAuthError as error:
-                if error.status==403:
-                    self._flag_reconnect()
-                raise
-            if "refresh_token" in reply:
-                refresh=self._seal(reply["refresh_token"],cred.client_id)
-                # Persist an accepted rotation even if the session expires or
-                # the metadata request fails afterwards. The grant remains
-                # accessible for owner-confirmed revocation.
-                with self.store.tx() as cx:
-                    cx.execute("UPDATE account_youtube_connection SET refresh_cipher=? WHERE identity=?",
-                               (refresh,self._youtube_identity))
+            access=self._refresh_youtube(row)
             channels=self._read_channels(access)
             with self.store.tx() as cx:
                 self._require_session(cx,cookie_header)
                 self._save_channels(cx,channels,self._now())
             return self.youtube_connection()
+
+    def maintain_youtube(self):
+        """Purge expired cards and reconcile only this workspace's offline grant."""
+        now=self._now()
+        scope=(self._youtube_snapshot_alias,self._youtube_identity,now)
+        with self.store.tx(False) as cx:
+            expired=cx.execute("""SELECT 1 FROM account_youtube_snapshot
+                                  WHERE identity IN (?,?) AND expires<=? LIMIT 1""",scope).fetchone()
+            row=self._connection(cx)
+            scheduled=cx.execute("SELECT next_attempt FROM account_youtube_maintenance WHERE identity=?",
+                                 (self._youtube_identity,)).fetchone()
+        if expired:
+            with self.store.tx() as cx:
+                cx.execute("DELETE FROM account_youtube_snapshot WHERE identity IN (?,?) AND expires<=?",scope)
+        if not self.youtube_enabled or not row or (scheduled and scheduled["next_attempt"]>now):
+            return
+        # Authorization/revocation I/O is never run during an app release or by
+        # GET requests. Re-read after acquiring the same lock as manual changes.
+        with self._youtube_operation():
+            with self.store.tx() as cx:
+                row=self._connection(cx)
+                if not row or not self._vault:
+                    return
+                now=self._now()
+                next_row=cx.execute("SELECT next_attempt FROM account_youtube_maintenance WHERE identity=?",
+                                    (self._youtube_identity,)).fetchone()
+                if next_row and next_row["next_attempt"]>now:
+                    return
+                # Persist the throttle before network I/O, including across crash/restart.
+                self._schedule_youtube(cx,now+YOUTUBE_MAINTENANCE_RETRY)
+            if row["status"]=="disconnect_pending":
+                self._revoke_youtube(row)
+            else:
+                self._refresh_youtube(row)
+
+    def _revoke_youtube(self,row):
+        self._transport(REVOKE_URL,post={"token":self._unseal(row)})
+        with self.store.tx() as cx:
+            cx.execute("DELETE FROM account_youtube_connection WHERE identity=?",(self._youtube_identity,))
+            cx.execute("DELETE FROM account_youtube_maintenance WHERE identity=?",(self._youtube_identity,))
 
     def disconnect_youtube(self,cookie_header):
         with self._youtube_operation():
@@ -806,18 +883,15 @@ class GoogleAccounts:
                 cx.execute("DELETE FROM account_oauth_pending WHERE identity=? AND kind=?",
                            (self._identity,YOUTUBE))
                 if not row:
+                    cx.execute("DELETE FROM account_youtube_maintenance WHERE identity=?",(self._youtube_identity,))
                     return
                 cx.execute("""UPDATE account_youtube_connection SET status='disconnect_pending',checked_at=NULL
                               WHERE identity=?""",(self._youtube_identity,))
-            token=self._unseal(row)
+                self._schedule_youtube(cx,self._now()+YOUTUBE_MAINTENANCE_RETRY)
             try:
-                self._transport(REVOKE_URL,post={"token":token})
+                self._revoke_youtube(row)
             except OAuthError:
                 raise OAuthError(502,"Local channel data was removed, but Google didn’t confirm revocation. Retry Disconnect.") from None
-            with self.store.tx() as cx:
-                cx.execute("DELETE FROM account_youtube_connection WHERE identity=?",(self._youtube_identity,))
-
-
 
 
 class _WorkspaceYouTube(GoogleAccounts):
