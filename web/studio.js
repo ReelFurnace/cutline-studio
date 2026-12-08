@@ -18,11 +18,19 @@ const submissionKey = () => {
 };
 let recoveryAvailable = true;
 const suggestionScope = data => data.workspace_scope || data.active || data.workspace_id;
-let suggestionReady=false, suggesting=false, suggestedBrief=null, loadedBrief=null;
+let suggestionReady=false, suggesting=false, suggestedBrief=null, loadedBrief=null, workspaceChanged=false;
 function suggestionControls() {
   if (!$("suggest-topic")) return;
-  $("suggest-topic").disabled=!suggestionReady||suggesting||locked||!!submission;
-  $("apply-suggestion").disabled=suggesting||locked||!!submission;
+  $("suggest-topic").disabled=!suggestionReady||suggesting||locked||!!submission||workspaceChanged;
+  $("apply-suggestion").disabled=suggesting||locked||!!submission||workspaceChanged;
+  $("topic").disabled=suggesting;
+  $("topic").setAttribute("aria-busy",String(suggesting));
+  $("queue").disabled=locked||suggesting||!liveEnabled||workspaceChanged;
+}
+function requireSuggestionScope(data, scope) {
+  if (!workspaceChanged&&suggestionScope(data)===scope) return;
+  workspaceChanged=true;
+  throw Error("The active workspace changed. Reload this page to continue.");
 }
 function setSuggestedBrief(draft) {
   $("topic").value=draft.description;
@@ -31,27 +39,37 @@ function setSuggestedBrief(draft) {
     : "Original workspace prompt added. You can edit it before creating a Short.";
   $("apply-suggestion").hidden=true;
   $("suggest-preview").hidden=true;
-  $("topic").focus();
+}
+function finishSuggestion(focusBefore, target) {
+  suggesting=false;
+  suggestionControls();
+  // Disabling the active control may drop focus onto the document. Don't steal
+  // it back if the user has already navigated elsewhere during the request.
+  const active=document.activeElement;
+  if (active===focusBefore||active===document.body||!active) target?.focus();
 }
 $("apply-suggestion")?.addEventListener("click",async () => {
-  if (!suggestedBrief||locked||submission||suggesting) return;
-  const before=$("topic").value;
+  if (!suggestedBrief||locked||submission||suggesting||workspaceChanged) return;
+  const before=$("topic").value, focusBefore=document.activeElement;
+  let target=$("apply-suggestion");
   suggesting=true;
   suggestionControls();
   try {
-    if (suggestionScope(await req("/api/workspaces"))!==pageScope)
-      throw Error("The active workspace changed. Reload before applying the suggestion.");
-    if (!locked&&!submission&&$("topic").value===before) setSuggestedBrief(suggestedBrief);
+    requireSuggestionScope(await req("/api/workspaces"),pageScope);
+    if (!locked&&!submission&&!workspaceChanged&&$("topic").value===before) {
+      setSuggestedBrief(suggestedBrief);
+      target=$("topic");
+    }
   } catch (err) {
     $("suggest-status").textContent=err.message||"Couldn’t apply the brief. Your text wasn’t changed.";
   } finally {
-    suggesting=false;
-    suggestionControls();
+    finishSuggestion(focusBefore,target);
   }
 });
 $("suggest-topic")?.addEventListener("click",async () => {
-  if (!pageWorkspace||!suggestionReady||suggesting||locked||submission) return;
-  const topic=$("topic"), started=topic.value, scope=pageScope;
+  if (!pageWorkspace||!suggestionReady||suggesting||locked||submission||workspaceChanged) return;
+  const topic=$("topic"), started=topic.value, scope=pageScope, focusBefore=document.activeElement;
+  let target=$("suggest-topic");
   suggesting=true;
   suggestedBrief=null;
   suggestionControls();
@@ -62,8 +80,8 @@ $("suggest-topic")?.addEventListener("click",async () => {
   $("suggest-status").textContent="Writing a Short idea for this workspace…";
   try {
     const response=await req("/api/topic-suggestion",{confirmed:true});
-    if (suggestionScope(response)!==scope||suggestionScope(await req("/api/workspaces"))!==scope)
-      throw Error("The active workspace changed. Reload before asking for a suggestion.");
+    requireSuggestionScope(response,scope);
+    requireSuggestionScope(await req("/api/workspaces"),scope);
     if (!response.suggestion) {
       $("suggest-status").textContent="Gemini didn’t return a new usable idea. Your brief wasn’t changed.";
       return;
@@ -85,18 +103,20 @@ $("suggest-topic")?.addEventListener("click",async () => {
       $("suggest-signal").textContent=draft.signal;
       $("suggest-evidence").hidden=false;
     }
-    if (topic.value===started&&(!started.trim()||started===loadedBrief)) setSuggestedBrief(draft);
-    else {
+    if (topic.value===started&&(!started.trim()||started===loadedBrief)) {
+      setSuggestedBrief(draft);
+      target=topic;
+    } else {
       $("apply-suggestion").hidden=false;
       $("suggest-preview").textContent=draft.description;
       $("suggest-preview").hidden=false;
       $("suggest-status").textContent="Found a topic. Use the suggested brief to replace your existing text.";
+      target=$("apply-suggestion");
     }
   } catch (err) {
     $("suggest-status").textContent=err.message||"Couldn’t suggest a topic. Your brief wasn’t changed.";
   } finally {
-    suggesting=false;
-    suggestionControls();
+    finishSuggestion(focusBefore,target);
   }
 });
 
@@ -156,7 +176,6 @@ function acknowledged(id) {
 }
 function createBusy(value) {
   locked=value;
-  $("queue").disabled=value||!liveEnabled;
   $("check-submission").disabled=value;
   suggestionControls();
 }
@@ -172,7 +191,7 @@ $("check-submission")?.addEventListener("click",async () => {
 });
 $("new")?.addEventListener("submit",async event => {
   event.preventDefault();
-  if (locked||!pageWorkspace||!liveEnabled) return;
+  if (locked||suggesting||workspaceChanged||!pageWorkspace||!liveEnabled) return;
   if (!$("confirm").checked) { error("Authorize this run’s spend before starting.");return; }
   createBusy(true);
   error();
@@ -414,6 +433,7 @@ async function refresh() {
     const workspace=data.workspace_id||"default";
     const scope=data.workspace_scope||workspace;
     if (pageScope&&pageScope!==scope) {
+      workspaceChanged=true;
       suggestionReady=false;
       suggestionControls();
       error("The active workspace changed in another tab. Reload this page to continue.");
@@ -433,12 +453,11 @@ async function refresh() {
       $("topic-suggestions").hidden=!data.topic_suggestions_enabled;
       suggestionReady=!!data.topic_suggestions;
       $("suggest-note").textContent=suggestionReady
-        ? "Uses one Gemini text request, which may incur a charge. It won’t start a video."
+        ? "Drafts a Short prompt for this workspace. Uses one Gemini text request, which may incur a charge. It won’t start a video."
         : "Save a channel brief and enable Gemini for this workspace in Settings.";
       suggestionControls();
     }
     if ($("new")) {
-      $("queue").disabled=locked||!liveEnabled;
       $("approval").hidden=!liveEnabled;
       const keyWarning=$("generation-warning");
       keyWarning.hidden=liveEnabled;

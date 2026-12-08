@@ -10,12 +10,14 @@ const drafts=new Map(), storage={
   setItem:(k,v)=>drafts.set(k,v),
   removeItem:k=>drafts.delete(k)
 };
-function page(base,{drop=false,failStorage=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false}={}) {
+function page(base,{drop=false,failStorage=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false, waitForSuggestion=null}={}) {
   const nodes=new Map(), sent=[], visited=[];
+  const dom={body:{},getElementById:id=>nodes.get(id),createElement:element};
   function element() {
-    return {hidden:false,options:[],value:"",checked:false,handlers:{},
+    return {hidden:false,options:[],value:"",checked:false,handlers:{},attributes:{},
       addEventListener(k,cb){this.handlers[k]=cb},replaceChildren(...items){this.options=items},
-      append(){},focus(){},querySelector(){return null}};
+      setAttribute(k,v){this.attributes[k]=v},
+      append(){},focus(){if (!this.disabled) dom.activeElement=this},querySelector(){return null}};
   }
   for(const id of ["confirm","new","queue","connection","approval","cap","generation-warning","generation-warning-text","topic","voice","error","submission-recovery","submission-status","check-submission","topic-suggestions","suggest-topic","suggest-note","suggest-status","suggest-preview","apply-suggestion","suggest-evidence","suggest-source","suggest-signal"]) nodes.set(id,element());
   nodes.get("confirm").checked=true;
@@ -23,12 +25,14 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
   nodes.get("queue").disabled=true;
   nodes.get("voice").value="Charon";
   nodes.get("topic").value="Which kind of light reaches the Moon?";
-  const context={document:{getElementById:id=>nodes.get(id),createElement:element,activeElement:nodes.get("topic")}, location:{pathname:"/create",assign:id=>visited.push(id)},
+  dom.activeElement=nodes.get("topic");
+  const context={document:dom, location:{pathname:"/create",assign:id=>visited.push(id)},
     crypto:{randomUUID,subtle:webcrypto.subtle}, TextEncoder, URL,
     sessionStorage:failStorage?{getItem(){throw Error("disabled");}}:storage,
     fetch:async(path,options)=>{
       if(options.method==="POST") sent.push(JSON.parse(options.body));
       if (suggestion && path==="/api/topic-suggestion") {
+        if (waitForSuggestion) await waitForSuggestion;
         if (editWhileWaiting) nodes.get("topic").value="Edited while Gemini was working.";
         return Response.json({workspace_id:"default",workspace_scope:currentScope,suggestion});
       }
@@ -52,7 +56,7 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
     }
     throw Error("Create did not load the workspace.");
   }
-  return {nodes,sent,visited,ready,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
+  return {nodes,sent,visited,ready,dom,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
     check:async()=>{await ready();return nodes.get("check-submission").handlers.click()}};
 }
 async function checkRunsView() {
@@ -203,6 +207,43 @@ async function checkOnboarding() {
   assert.equal(evergreen.nodes.get("suggest-evidence").hidden,true);
   assert.match(evergreen.nodes.get("suggest-status").textContent,/Original workspace prompt added/);
   assert.deepEqual(evergreen.visited,[]);
+  let release;
+  const busy=page(base,{suggestion:idea,waitForSuggestion:new Promise(resolve=>{release=resolve})});
+  await busy.ready();
+  const prompt=busy.nodes.get("topic"), suggest=busy.nodes.get("suggest-topic"), queue=busy.nodes.get("queue");
+  prompt.value="";
+  suggest.focus();
+  const pending=suggest.handlers.click();
+  assert.equal(prompt.disabled,true);
+  assert.equal(prompt.attributes["aria-busy"],"true");
+  assert.equal(queue.disabled,true);
+  assert.equal(suggest.disabled,true);
+  await suggest.handlers.click();
+  await busy.nodes.get("new").handlers.submit({preventDefault(){}});
+  assert.deepEqual(busy.sent,[{confirmed:true}]);
+  release();
+  await pending;
+  assert.equal(prompt.disabled,false);
+  assert.equal(queue.disabled,false);
+  assert.equal(prompt.attributes["aria-busy"],"false");
+  assert.equal(busy.dom.activeElement,prompt);
+
+  let fail;
+  const failing=page(base,{suggestion:idea,waitForSuggestion:new Promise((_,reject)=>{fail=reject})});
+  await failing.ready();
+  const existing=failing.nodes.get("topic"), originalText="My own workspace draft";
+  existing.value=originalText;
+  failing.nodes.get("suggest-topic").focus();
+  const failed=failing.nodes.get("suggest-topic").handlers.click();
+  assert.equal(existing.disabled,true);
+  failing.nodes.get("voice").focus();
+  fail(Error("The suggestion connection timed out."));
+  await failed;
+  assert.equal(existing.disabled,false);
+  assert.equal(existing.value,originalText);
+  assert.equal(failing.nodes.get("queue").disabled,false);
+  assert.equal(failing.dom.activeElement,failing.nodes.get("voice"));
+  assert.match(failing.nodes.get("suggest-status").textContent,/timed out/);
   const edited=page(base,{suggestion:idea,editWhileWaiting:true});
   await edited.ready();
   edited.nodes.get("topic").value="";
@@ -217,6 +258,9 @@ async function checkOnboarding() {
   await switched.nodes.get("suggest-topic").handlers.click();
   assert.equal(switched.nodes.get("topic").value,"");
   assert.match(switched.nodes.get("suggest-status").textContent,/workspace changed/i);
+  assert.equal(switched.nodes.get("topic").disabled,false);
+  assert.equal(switched.nodes.get("queue").disabled,true);
+  assert.equal(switched.nodes.get("suggest-topic").disabled,true);
   assert.equal((await api("/api/runs")).runs.length,2);
   const switchedAccount=page(base,{suggestion:idea,currentScope:"first/default",activeScope:"second/default"});
   await switchedAccount.ready();
