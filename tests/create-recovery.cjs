@@ -10,7 +10,7 @@ const drafts=new Map(), storage={
   setItem:(k,v)=>drafts.set(k,v),
   removeItem:k=>drafts.delete(k)
 };
-function page(base,{drop=false,failStorage=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false, waitForSuggestion=null}={}) {
+function page(base,{drop=false,failStorage=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false, waitForSuggestion=null,workspaceChecks=null}={}) {
   const nodes=new Map(), sent=[], visited=[];
   const dom={body:{},getElementById:id=>nodes.get(id),createElement:element};
   function element() {
@@ -36,7 +36,11 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
         if (editWhileWaiting) nodes.get("topic").value="Edited while Gemini was working.";
         return Response.json({workspace_id:"default",workspace_scope:currentScope,suggestion});
       }
-      if (suggestion && path==="/api/workspaces") return Response.json({active,workspace_scope:activeScope});
+      if (suggestion && path==="/api/workspaces") {
+        const checked=workspaceChecks?.shift();
+        if (checked instanceof Error) throw checked;
+        return Response.json({active,workspace_scope:checked??activeScope});
+      }
       const response=await fetch(base+path,{...options,headers:{...options.headers,Authorization:ownerAuth}});
       if ((suggestion || currentScope!=="default") && path==="/api/runs" && options.method!=="POST") {
         const data=await response.json();
@@ -243,7 +247,34 @@ async function checkOnboarding() {
   assert.equal(existing.value,originalText);
   assert.equal(failing.nodes.get("queue").disabled,false);
   assert.equal(failing.dom.activeElement,failing.nodes.get("voice"));
-  assert.match(failing.nodes.get("suggest-status").textContent,/timed out/);
+  assert.match(failing.nodes.get("suggest-status").textContent,/may already have been called/);
+  assert.doesNotMatch(failing.nodes.get("suggest-topic").textContent,/saved suggestion/i);
+  const reconnect=page(base,{suggestion:idea,workspaceChecks:[Error("connection lost"),"default","default"]});
+  await reconnect.ready();
+  const reconnectTopic=reconnect.nodes.get("topic"), reconnectButton=reconnect.nodes.get("suggest-topic");
+  reconnectTopic.value="";
+  await reconnectButton.handlers.click();
+  assert.equal(reconnectTopic.disabled,false);
+  assert.equal(reconnectTopic.value,"");
+  assert.match(reconnectButton.textContent,/Check saved suggestion/);
+  assert.match(reconnect.nodes.get("suggest-status").textContent,/without calling Gemini again/);
+  reconnectTopic.value="New text while connection was down";
+  await reconnectButton.handlers.click();
+  assert.deepEqual(reconnect.sent,[{confirmed:true}]);
+  assert.equal(reconnectTopic.value,"New text while connection was down");
+  assert.equal(reconnect.nodes.get("suggest-preview").textContent,idea.description);
+  await reconnect.nodes.get("apply-suggestion").handlers.click();
+  assert.equal(reconnectTopic.value,idea.description);
+  const wrong=page(base,{suggestion:idea,workspaceChecks:[Error("connection lost"),"another/default"]});
+  await wrong.ready();
+  wrong.nodes.get("topic").value="";
+  await wrong.nodes.get("suggest-topic").handlers.click();
+  await wrong.nodes.get("suggest-topic").handlers.click();
+  assert.deepEqual(wrong.sent,[{confirmed:true}]);
+  assert.equal(wrong.nodes.get("topic").value,"");
+  assert.equal(wrong.nodes.get("suggest-preview").hidden,true);
+  assert.doesNotMatch(wrong.nodes.get("suggest-topic").textContent,/saved suggestion/i);
+  assert.equal(wrong.nodes.get("suggest-topic").disabled,true);
   const edited=page(base,{suggestion:idea,editWhileWaiting:true});
   await edited.ready();
   edited.nodes.get("topic").value="";
