@@ -474,24 +474,47 @@
     finally { signingOutOthers=false;$("session-dialog-confirm").disabled=false;$("session-dialog-cancel").disabled=false; }
   });
 
-  $("youtube-connect").addEventListener("click",async()=>{
-    if (importing) return;
+  const youtubeConsent=$("youtube-consent-dialog");
+  $("youtube-connect").addEventListener("click",()=>{
+    if (importing||checking||disconnecting) return;
+    show("youtube-consent-error");
+    youtubeConsent.showModal();
+  });
+  $("youtube-consent-cancel").addEventListener("click",()=>youtubeConsent.close());
+  youtubeConsent.addEventListener("cancel",event=>{if(importing)event.preventDefault();});
+  $("youtube-consent-confirm").addEventListener("click",async()=>{
+    if (importing||checking||disconnecting) return;
     importing=true;
-    const button=$("youtube-connect");
+    const button=$("youtube-consent-confirm"),cancel=$("youtube-consent-cancel");
     const label=button.textContent;
     button.disabled=true;
+    cancel.disabled=true;
     button.textContent="Opening Google…";
-    show("error");
+    show("youtube-consent-error");
     try {
-      const data=await request("/auth/youtube/start",{});
+      const data=await request("/auth/youtube/start",{consent:"youtube-readonly-v1"});
       let target;
       try { target=new URL(data?.url); } catch (_) {}
       if (target?.origin!=="https://accounts.google.com"||target.username||target.password) {
         throw Error("The studio did not return an expected Google authorization URL.");
       }
       location.assign(target.href);
-    } catch (err) { show("error",err.message); }
-    finally { importing=false;button.disabled=false;button.textContent=label; }
+    } catch (err) {
+      show("youtube-consent-error",err.message);
+      importing=false;
+      button.disabled=false;
+      cancel.disabled=false;
+      button.textContent=label;
+      button.focus();
+    }
+  });
+
+  window.addEventListener("pageshow",event=>{
+    if (!event.persisted||!importing) return;
+    importing=false;
+    const button=$("youtube-consent-confirm");
+    button.disabled=$("youtube-consent-cancel").disabled=false;
+    button.textContent="Agree and continue to Google";
   });
 
   $("youtube-check").addEventListener("click",async()=>{

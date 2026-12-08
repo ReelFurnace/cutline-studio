@@ -81,9 +81,9 @@
         <h2 id="youtube-heading">YouTube channels</h2>
         <p class="small">Link a YouTube account to this workspace to read its channel profile and check the connection. ReelFurnace does not have permission to upload or publish videos.</p>
         <ul id="youtube-channels" class="channel-list" aria-label="Discovered YouTube channels" hidden></ul>
-        <p id="youtube-status" class="small">Checking saved channel profiles…</p>
+        <p id="youtube-status" class="small" role="status">Checking saved channel profiles…</p>
         <div class="buttons"><button id="youtube-connect" type="button" hidden>Connect YouTube</button><button id="youtube-check" type="button" class="secondary" hidden>Check connection</button><button id="youtube-disconnect" type="button" class="secondary" hidden>Disconnect YouTube</button></div>
-        <p class="field-note small">You can also review the permissions you’ve granted in your <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account</a>.</p>
+        <p class="field-note small">See our <a href="/terms">YouTube connection terms</a> and <a href="/privacy#youtube">privacy notice</a>. Review or revoke access in your <a href="https://security.google.com/settings/security/permissions" target="_blank" rel="noopener noreferrer">Google Account</a>.</p>
       </section>
     </div>
     <section class="panel settings provider-settings" aria-labelledby="provider-heading">
@@ -148,6 +148,13 @@
         <div class="buttons"><button id="workspace-dialog-cancel" class="secondary" type="button">Cancel</button><button id="workspace-dialog-confirm" type="submit">Create workspace</button></div>
       </fieldset>
     </form>
+  </dialog>
+  <dialog id="youtube-consent-dialog" aria-labelledby="youtube-consent-title" aria-describedby="youtube-consent-copy">
+    <h2 id="youtube-consent-title">Connect YouTube read-only</h2>
+    <p id="youtube-consent-copy">ReelFurnace reads channel details and stores encrypted authorization to keep this workspace connected. It cannot upload or publish on your behalf.</p>
+    <p>By continuing, you accept the <a href="/terms" target="_blank" rel="noopener noreferrer">YouTube connection terms</a> and <a href="/privacy#youtube" target="_blank" rel="noopener noreferrer">privacy notice</a>.</p>
+    <p id="youtube-consent-error" class="notice" role="alert" hidden></p>
+    <div class="buttons"><button id="youtube-consent-cancel" class="secondary" type="button">Cancel</button><button id="youtube-consent-confirm" type="button">Agree and continue to Google</button></div>
   </dialog>
   <dialog id="disconnect-dialog" aria-labelledby="disconnect-title">
     <h2 id="disconnect-title">Disconnect YouTube?</h2>

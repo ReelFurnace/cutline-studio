@@ -11,7 +11,7 @@ from uuid import uuid4
 from cryptography.fernet import Fernet
 
 from cutline.db import Store
-from cutline.google_accounts import CHANNELS_URL, LOGIN, REVOKE_URL, SESSION_COOKIE, TOKEN_URL, YOUTUBE_SCOPE, GoogleAccounts
+from cutline.google_accounts import CHANNELS_URL, LOGIN, REVOKE_URL, SESSION_COOKIE, TOKEN_URL, YOUTUBE_SCOPE, YOUTUBE_TERMS_VERSION, GoogleAccounts, OAuthError
 from cutline.provider_settings import ProviderSettingsError, load_for_run
 from cutline.public_accounts import MAX_ACCOUNT_RUNS
 from cutline.server import Studio
@@ -257,7 +257,8 @@ class PublicAccountsTests(TestCase):
             self.assertEqual(load_for_run(cx, dict(rows[0]), allow_legacy=False)[0], original_key)
 
     def setup_youtube(self):
-        with patch.dict("os.environ", {"CUTLINE_YOUTUBE_CLIENT_ID": "studio-youtube.apps.googleusercontent.com",
+        with patch.dict("os.environ", {"CUTLINE_ENABLE_YOUTUBE_LINKING": "1",
+                                       "CUTLINE_YOUTUBE_CLIENT_ID": "studio-youtube.apps.googleusercontent.com",
                                        "CUTLINE_YOUTUBE_CLIENT_SECRET": "local-youtube-fixture"}):
             self.studio = Studio(self.root, "test-only")
         user = self.login("alice-youtube")
@@ -272,7 +273,7 @@ class PublicAccountsTests(TestCase):
         return user, scope, second, second_scope, other, workspace_cookie
 
     def begin_youtube(self, cookie, scope):
-        code, headers, data = self.post("/auth/youtube/start", {}, cookie, scope)
+        code, headers, data = self.post("/auth/youtube/start", {"consent":YOUTUBE_TERMS_VERSION}, cookie, scope)
         self.assertEqual(code, 200, data)
         state = parse_qs(urlparse(data["url"]).query)["state"][0]
         browser = dict(headers)["Set-Cookie"].split(";", 1)[0]
@@ -298,6 +299,56 @@ class PublicAccountsTests(TestCase):
             self.assertEqual([call.args[0].split("?")[0] for call in transport.call_args_list],
                              [TOKEN_URL, CHANNELS_URL])
         return callback, browser
+
+    def test_youtube_policy_is_public_and_linking_requires_current_consent(self):
+        status,_,terms=self.call("/terms")
+        self.assertEqual(status,200)
+        self.assertIn(b"https://www.youtube.com/t/terms",terms)
+        status,_,privacy=self.call("/privacy")
+        self.assertEqual(status,200)
+        for text in (b"YouTube API Services", b"encrypted refresh authorization",
+                     b"https://www.google.com/policies/privacy",
+                     b"https://security.google.com/settings/security/permissions"):
+            self.assertIn(text,privacy)
+        user,scope,*_=self.setup_youtube()
+        with patch.object(self.studio.accounts,"_transport") as outbound:
+            status,headers,data=self.post("/auth/youtube/start",{},user,scope)
+            self.assertEqual(status,400)
+            self.assertIn("terms and privacy",data["error"])
+            self.assertNotIn("Set-Cookie",dict(headers))
+            self.assertEqual(self.post("/auth/youtube/start",{"consent":True},user,scope)[0],400)
+            self.assertEqual(self.post("/auth/youtube/start",{"consent":"old-version"},user,scope)[0],400)
+            self.begin_youtube(user,scope)
+            outbound.assert_not_called()  # No Google calls before callback.
+
+    def test_dormant_workspace_revocation_maintenance_stays_account_scoped(self):
+        user,scope,second,second_scope,bob,_=self.setup_youtube()
+        self.link_youtube(user,scope,"A")
+        self.link_youtube(second,second_scope,"B")
+        other_scope=self.settings(bob)["workspace_scope"]
+        self.assertEqual(self.post("/api/settings",self.setup,bob,other_scope)[0],200)
+        self.link_youtube(bob,other_scope,"C")
+        now=self.studio.accounts._now()
+        member=self.studio.accounts.member(user)
+        sibling_id=self.settings(second)["workspace_id"]
+        second_store=self.studio.tenants.workspaces(member).store(sibling_id)
+        # Only the second workspace is due. Its peer accounts stay untouched.
+        with second_store.tx() as cx:
+            cx.execute("UPDATE account_youtube_maintenance SET next_attempt=?",(now,))
+        self.assertEqual(self.post("/api/auth/sign-out",{},user,scope)[0],200)
+        revoked=OAuthError(502,"private provider response",invalid_grant=True)
+        with patch.object(self.studio.accounts,"_transport",side_effect=revoked) as outbound:
+            self.studio.maintain_google_accounts()
+            outbound.assert_called_once()
+            self.assertEqual(outbound.call_args.args[0],TOKEN_URL)
+            self.assertEqual(outbound.call_args.kwargs["post"]["refresh_token"],"fixture-refresh-B")
+        with second_store.tx(False) as cx:
+            self.assertFalse(cx.execute("SELECT 1 FROM account_youtube_connection").fetchone())
+            self.assertFalse(cx.execute("SELECT 1 FROM account_youtube_snapshot").fetchone())
+            self.assertEqual(cx.execute("SELECT reconnect FROM account_youtube_maintenance").fetchone()[0],1)
+        self.assertEqual(self.settings(bob)["youtube"]["channels"][0]["title"],"Channel C")
+        fresh=self.login("alice-youtube")
+        self.assertEqual(self.settings(fresh)["youtube"]["channels"][0]["title"],"Channel A")
 
     def test_youtube_http_callback_is_bound_to_original_workspace_account_and_single_use(self):
         user, scope, second, _, other, workspace_cookie = self.setup_youtube()

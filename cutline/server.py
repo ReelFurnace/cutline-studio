@@ -24,7 +24,7 @@ from .provider_settings import (ProviderSettingsError, account_key_snapshot, acc
                                 preserve_original_account_key, public_settings, save_account_key, save_settings)
 from .workspaces import Workspaces, DEFAULT
 from . import suggestions
-from .google_accounts import GoogleAccounts, OAuthError, LOGIN, YOUTUBE
+from .google_accounts import GoogleAccounts, OAuthError, LOGIN, YOUTUBE, YOUTUBE_TERMS_VERSION
 from .public_accounts import Tenants
 
 WEB = Path(__file__).resolve().parent.parent / "web"
@@ -69,6 +69,21 @@ class Studio:
         self.tenants = Tenants(store,self.workspaces)
         self.caption_export_lock = threading.Lock()
         self.credential = ("Basic "+base64.b64encode(("owner:"+password).encode()).decode()) if password and not self.accounts.public_signup else None
+
+    def maintain_google_accounts(self,stop=None):
+        self.accounts.prune()
+        for member,workspace,store in self.tenants.worklist(self.accounts.members(),skip_unavailable=True):
+            if stop is not None and stop.is_set():
+                break
+            try:
+                with admission_lock(self.release_lock) as admitted:
+                    if not admitted:
+                        break
+                    self.accounts.youtube_for_workspace(store,member=member,workspace_id=workspace).maintain_youtube()
+            except (OAuthError, Conflict, OSError, sqlite3.Error) as error:
+                # The next bounded attempt is durable. Never log Google reply
+                # bodies, workspace IDs, or credential data from maintenance.
+                logging.debug("YouTube maintenance deferred (%s)",type(error).__name__)
 
     def __call__(self,e,start):
         path = e["PATH_INFO"]
@@ -127,8 +142,8 @@ class Studio:
                          .replace(b"Google sign-in isn't available for this studio yet.",
                                   b"Choose the Google account configured for this private studio."))
                 return respond("200 OK",raw,"text/html; charset=utf-8")
-            if public and path in ("/","/privacy"):
-                page="home.html" if path=="/" else "privacy.html"
+            if path in ("/privacy","/terms") or (public and path=="/"):
+                page="home.html" if path=="/" else "terms.html" if path=="/terms" else "privacy.html"
                 raw=(WEB/page).read_bytes()
                 if path=="/":
                     raw=(raw.replace(b"the private AI edit bay",b"an AI edit bay")
@@ -401,6 +416,8 @@ class Studio:
                     if not self.accounts.origin or e.get("HTTP_ORIGIN")!=self.accounts.origin:
                         return respond("403 Forbidden",{"error":"Use this studio’s account controls."})
                 if path=="/auth/youtube/start":
+                    if self.accounts.youtube_enabled and data.get("consent")!=YOUTUBE_TERMS_VERSION:
+                        raise OAuthError(400,"Review and accept the YouTube terms and privacy notice in Settings before connecting.")
                     url,state_cookie=youtube().begin(YOUTUBE,cookie)
                     return respond("200 OK",{"url":url},more=[("Set-Cookie",state_cookie)])
                 if path=="/api/auth/sign-out-others":
@@ -567,7 +584,7 @@ def main():
         def prune_accounts():
             while not stop.is_set():
                 try:
-                    studio.accounts.prune()
+                    studio.maintain_google_accounts(stop)
                 except Exception as error:
                     logging.warning("Google account maintenance failed (%s)",type(error).__name__)
                 stop.wait(60)

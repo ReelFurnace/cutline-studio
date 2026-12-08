@@ -39,3 +39,20 @@ installation. The feature-tier change gives all signed-in accounts the same
 rules, but does not turn on the independent deployment master switches or start
 a provider request.
 
+## Future YouTube activation (separate from this deployment)
+
+The application defaults to YouTube linking and periodic Google requests being
+**off**. The repository Compose file exposes `CUTLINE_ENABLE_YOUTUBE_LINKING` for
+local testing. node404 instead deploys from the protected, root-owned
+`production/compose.yaml` snapshot; updating the source Compose file does not
+change that host configuration. Do not add a YouTube flag to
+`production/runtime.json`: the installed helper validates its exact three
+existing rollout keys.
+
+After the public domain, policy pages, mailbox, distinct OAuth client and
+consent configuration have been verified, have the host administrator review a
+separate update that sets/passes `CUTLINE_ENABLE_YOUTUBE_LINKING=1` and the required
+credential settings in the protected production Compose/environment files. Keep
+secrets out of GitHub and logs. Do not activate the link as part of an ordinary
+image release; verify the actual deployed configuration before starting a live
+read-only consent test. Manual video export does not depend on this feature.
