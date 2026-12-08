@@ -5,7 +5,7 @@ import logging
 import shutil
 import time
 
-from . import media
+from . import continuity, media
 from .db import Conflict, RETIRED_PROVIDER
 from .provider_settings import ProviderSettingsError, load_for_run
 from .providers import AssetPending, DefiniteRejection, InvalidOutput, Live, ProviderError, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VIDEO_PROVIDER, VOICE_CEILING
@@ -58,7 +58,7 @@ class Engine:
             self.store.hold(rid,"A local processing error stopped this run. Saved outputs were kept.")
         return True
 
-    def stage(self,run,directory,name,ordinal,filename,make,*,provider=None,ceiling=0,validate=None,shot=None,adapter=None):
+    def stage(self,run,directory,name,ordinal,filename,make,*,provider=None,ceiling=0,validate=None,shot=None,adapter=None,prepare_shot=None):
         rid = run["id"]
         slot = self.store.step(rid,name,ordinal,provider,ceiling)
         path = directory / filename
@@ -110,6 +110,8 @@ class Engine:
                 raise ProviderSettingsError("This run has no available Gemini adapter.")
             receipt = slot["request_id"]
             if state == "ready":
+                if prepare_shot:
+                    shot = prepare_shot()
                 self.store.dispatch(rid,name)
                 try:
                     receipt = adapter.submit(shot)
@@ -194,11 +196,16 @@ class Engine:
             manifest = json.loads(pinned) if pinned else media.edit_manifest(beats,directory,flexible=live)
             if not pinned or (live and not all("model" in shot for shot in manifest)
                               and not cx.execute("SELECT 1 FROM steps WHERE run_id=? AND name GLOB 'shot *'",(rid,)).fetchone()):
+                guide = (live and not pinned and continuity.pilot_allowed(rid)
+                         and all(prompt.startswith("Subject: ") for _, prompt in beats))
                 for shot in manifest:
                     if live:
                         shot["seconds"] = max(3,shot["seconds"])
                         shot["model"] = video_model
                     shot["ceiling"] = shot["seconds"]*VIDEO_CENTS_PER_SECOND if live else 0
+                    if guide and shot["beat"] > 1:
+                        shot["reference_mode"] = "omni-reference-v1"
+                        shot["ceiling"] += 2 * continuity.REFERENCE_CENTS
                 if live:
                     try:
                         self.store.check_budget(cx,rid,run["cap"],sum(s["ceiling"] for s in manifest))
@@ -209,9 +216,13 @@ class Engine:
                                  if any("pace" in s for s in manifest) else "Narration measured; timeline pinned")
         for shot in manifest:
             index = shot["beat"]
+            if shot.get("reference_mode") and shot["reference_mode"] != "omni-reference-v1":
+                raise media.MediaError("The saved visual reference format is not supported by this worker.")
+            prepare_shot = (lambda: continuity.prepare(self.store,rid,directory,shot,manifest)
+                            ) if live and shot.get("reference_mode") else None
             self.stage(run,directory,f"shot {index}",10+index,f"shot-{index}.mp4",lambda p:media.fixture_clip(p,shot),
                        provider=VIDEO_PROVIDER if live else None,ceiling=shot.get("ceiling",shot["seconds"]*VIDEO_CENTS_PER_SECOND if live else 0),
-                       validate=lambda p:media.checked_clip(p,shot),shot=shot if live else None,adapter=adapter)
+                       validate=lambda p:media.checked_clip(p,shot),shot=shot if live else None,adapter=adapter,prepare_shot=prepare_shot)
         self.stage(run,directory,"export",20,"video.mp4",lambda p:media.render(p,directory,manifest),
                    validate=lambda p:media.verify(p,manifest))
         def captions(p):
