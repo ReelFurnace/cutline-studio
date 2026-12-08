@@ -2,7 +2,6 @@
 import fcntl
 import json
 import logging
-import os
 import shutil
 import time
 
@@ -24,7 +23,7 @@ def script_preferences(run):
     if not isinstance(values, dict):
         return {}
     return {name: value[:length] for name, length in (
-        ("audience", 180), ("tone", 120), ("guardrails", 350),
+        ("genre", 100), ("audience", 180), ("tone", 120), ("guardrails", 350),
     ) if isinstance(value := values.get(name), str) and value.strip()}
 
 
@@ -197,7 +196,7 @@ class Engine:
             manifest = json.loads(pinned) if pinned else media.edit_manifest(beats,directory,flexible=live)
             if not pinned or (live and not all("model" in shot for shot in manifest)
                               and not cx.execute("SELECT 1 FROM steps WHERE run_id=? AND name GLOB 'shot *'",(rid,)).fetchone()):
-                guide = (live and not pinned and os.environ.get("CUTLINE_VISUAL_REFERENCES") == "1"
+                guide = (live and not pinned and continuity.pilot_allowed(rid)
                          and all(prompt.startswith("Subject: ") for _, prompt in beats))
                 for shot in manifest:
                     if live:

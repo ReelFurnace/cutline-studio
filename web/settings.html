@@ -2,23 +2,28 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <title>Settings | ReelFurnace</title>
 <link rel="icon" href="/home-mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/settings.css">
 <script defer src="/settings.js"></script>
+<link rel="stylesheet" href="/shell.css">
+<link rel="stylesheet" href="/edit-bay.css">
+<script defer src="/shell.js"></script>
+<link rel="stylesheet" href="/controls.css">
+<script defer src="/controls.js"></script>
 </head>
-<body>
+<body class="studio-shell">
 <a href="#main" class="skip">Skip to content</a>
 <header class="mast">
   <a href="/" class="wordmark" aria-label="ReelFurnace home"><img src="/home-mark.svg" alt="" width="28" height="28"><span>Reel<span class="wordmark-accent">Furnace</span></span></a>
-  <nav aria-label="Studio"><a href="/create">Create</a><a href="/runs">Runs</a><a href="/library">Library</a><a href="/publishing">Publishing</a><a href="/settings" aria-current="page">Settings</a></nav>
-  <span class="badge">Private studio</span>
+  <aside id="studio-sidebar" class="studio-sidebar" aria-label="Studio sidebar"><nav aria-label="Studio"><a href="/create" aria-label="Create" title="Create"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg><span class="nav-label">Create</span></a><a href="/runs" aria-label="Runs" title="Runs"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span class="nav-label">Runs</span></a><a href="/library" aria-label="Library" title="Library"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4zM10 9l5 3-5 3z"/></svg><span class="nav-label">Library</span></a><a href="/publishing" aria-label="Publishing" title="Publishing"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m-5 5 5-5 5 5M5 15v5h14v-5"/></svg><span class="nav-label">Publishing</span></a><a href="/settings" aria-current="page" aria-label="Settings" title="Settings"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4"/></svg><span class="nav-label">Settings</span></a></nav><button id="sidebar-collapse" type="button" aria-controls="studio-sidebar" aria-expanded="true" aria-label="Collapse sidebar"><svg class="rail-toggle-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5v14M17 8l-4 4 4 4M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/></svg><span class="nav-label">Collapse sidebar</span></button></aside>
+  <span class="badge">Studio settings</span>
 </header>
 <main id="main">
-  <div class="settings-title"><p class="eyebrow">STUDIO CONFIGURATION</p><h1>Settings</h1><p class="small">Manage your defaults and connected accounts. Each paid Short still requires explicit approval.</p></div>
+<div class="page-heading"><div><p class="eyebrow">STUDIO / PREFERENCES</p><h1>Settings</h1><p class="page-deck">Set how you work, which Google account is connected, and what your workspace can spend.</p></div></div><nav class="settings-jumps" aria-label="Settings sections"><a href="#workspace-heading">Workspace</a><a href="#provider-heading">Gemini &amp; spending</a><a href="#account-heading">Account</a><a href="#youtube-heading">YouTube</a></nav>
   <p id="error" role="alert" hidden></p>
   <p id="settings-notice" class="settings-feedback" role="status" hidden></p>
   <button id="settings-reload" class="secondary" type="button" hidden>Retry loading settings</button>
@@ -42,6 +47,8 @@
           <label for="workspace-brief">Default creative brief</label>
           <textarea id="workspace-brief" name="brief" maxlength="750" rows="4" aria-describedby="default-brief-note"></textarea>
           <p id="default-brief-note" class="field-note small">Optional. Describe your recurring format or the topics you cover.</p>
+          <label for="workspace-genre">Genre</label>
+          <input id="workspace-genre" name="genre" type="text" maxlength="100" placeholder="e.g., science explainers" autocomplete="off">
           <label for="workspace-audience">Audience</label>
           <input id="workspace-audience" name="audience" type="text" maxlength="180" placeholder="e.g., curious beginners" autocomplete="off">
           <label for="workspace-language">Language</label>
@@ -63,16 +70,16 @@
     </section>
     <div class="settings-column">
       <section class="panel settings" aria-labelledby="account-heading">
-        <p class="eyebrow">02 / SIGN-IN</p>
+        <p class="eyebrow">03 / SIGN-IN</p>
         <h2 id="account-heading">Google account</h2>
         <p id="google-status" class="small">Checking sign-in status…</p>
         <div class="buttons"><a id="google-sign-in" class="link-button google-action" href="/auth/google/start" hidden><span class="google-mark" aria-hidden="true">G</span> Continue with Google</a><button id="google-sign-out" class="secondary" type="button" hidden>Sign out of Google session</button></div>
         <details id="google-sessions" class="channel-card" hidden><summary id="google-sessions-summary">Google sessions</summary><ul id="google-sessions-list" class="channel-list"></ul><button id="google-sign-out-others" type="button" class="secondary" hidden>Sign out other sessions</button></details>
       </section>
       <section class="panel settings" aria-labelledby="youtube-heading">
-        <p class="eyebrow">03 / CHANNEL</p>
+        <p class="eyebrow">04 / CHANNEL</p>
         <h2 id="youtube-heading">YouTube channels</h2>
-        <p class="small">Link your channel to read its profile and check the connection. ReelFurnace does not have permission to upload or publish videos.</p>
+        <p class="small">Link a YouTube account to this workspace to read its channel profile and check the connection. ReelFurnace does not have permission to upload or publish videos.</p>
         <ul id="youtube-channels" class="channel-list" aria-label="Discovered YouTube channels" hidden></ul>
         <p id="youtube-status" class="small">Checking saved channel profiles…</p>
         <div class="buttons"><button id="youtube-connect" type="button" hidden>Connect YouTube</button><button id="youtube-check" type="button" class="secondary" hidden>Check connection</button><button id="youtube-disconnect" type="button" class="secondary" hidden>Disconnect YouTube</button></div>
@@ -80,18 +87,29 @@
       </section>
     </div>
     <section class="panel settings provider-settings" aria-labelledby="provider-heading">
-      <p class="eyebrow">04 / GENERATION</p>
+      <p class="eyebrow">02 / GENERATION</p>
       <h2 id="provider-heading">Gemini and spending</h2>
       <p class="small">These provider settings are for this workspace. A new Short uses the provider settings selected when it starts.</p>
-      <dl><dt>Gemini key</dt><dd id="key-status">Checking…</dd><dt>Paid generation</dt><dd id="live-status">Checking…</dd><dt>Studio spending limits</dt><dd id="workspace-limits">Checking…</dd></dl>
+      <dl><dt>Effective Gemini key</dt><dd id="key-status">Checking…</dd><dt>Paid generation</dt><dd id="live-status">Checking…</dd><dt>Account spending limits</dt><dd id="workspace-limits">Checking…</dd></dl>
       <div class="provider-grid">
+        <form id="account-key-form" autocomplete="off">
+          <fieldset id="account-key-controls" disabled>
+            <legend>Account default key</legend>
+            <p id="account-key-value" class="small">Checking…</p>
+            <label for="account-key">New account Gemini API key</label>
+            <input id="account-key" type="password" maxlength="512" autocomplete="new-password" spellcheck="false" required>
+            <p class="field-note small">Used by your workspaces unless they have their own key. Never shared with other accounts.</p>
+            <div class="buttons"><button type="submit">Save account key</button><button id="account-key-remove" type="button" class="secondary" hidden>Remove account key</button></div>
+          </fieldset>
+          <p id="account-key-status" class="settings-feedback" role="status" hidden></p>
+        </form>
         <form id="provider-key-form" autocomplete="off">
           <fieldset id="provider-key-controls" disabled>
-            <legend>Provider key</legend>
+            <legend>Workspace key override</legend>
             <label for="provider-key">New Gemini API key</label>
-            <input id="provider-key" type="password" inputmode="text" maxlength="256" autocomplete="off" spellcheck="false" required>
+            <input id="provider-key" type="password" inputmode="text" maxlength="512" autocomplete="new-password" spellcheck="false" required>
             <p class="field-note small" id="provider-key-note">Write-only. The saved key is never sent back to this page.</p>
-            <div class="buttons"><button id="provider-key-save" type="submit">Save key</button><button id="provider-key-remove" type="button" class="secondary" hidden>Remove stored key</button></div>
+            <div class="buttons"><button id="provider-key-save" type="submit">Save override</button><button id="provider-key-inherit" type="button" class="secondary" hidden>Use account default</button><button id="provider-key-remove" type="button" class="secondary" hidden>Remove stored key</button></div>
           </fieldset>
           <p id="provider-key-status" class="settings-feedback" role="status" hidden></p>
         </form>
@@ -116,8 +134,8 @@
     <div class="buttons"><button id="session-dialog-cancel" type="button" class="secondary">Cancel</button><button id="session-dialog-confirm" type="button">Sign out other sessions</button></div>
   </dialog>
   <dialog id="provider-key-dialog" aria-labelledby="provider-key-dialog-title">
-    <h2 id="provider-key-dialog-title">Remove the stored Gemini key?</h2>
-    <p>New paid runs may be blocked until another key is configured. Existing run settings stay pinned.</p>
+    <h2 id="provider-key-dialog-title">Remove the saved Gemini key?</h2>
+    <p id="provider-key-dialog-note">New paid runs may be blocked until another key is configured. Existing run settings stay pinned.</p>
     <div class="buttons"><button id="provider-key-cancel" class="secondary" type="button">Cancel</button><button id="provider-key-confirm" type="button">Remove key</button></div>
   </dialog>
   <dialog id="workspace-dialog" aria-labelledby="workspace-dialog-title">
@@ -138,6 +156,6 @@
     <div class="buttons"><button id="disconnect-cancel" class="secondary" type="button">Keep connected</button><button id="disconnect-confirm" type="button">Disconnect YouTube</button></div>
   </dialog>
 </main>
-<footer>ReelFurnace <span>Private workspace · vertical video</span></footer>
+<footer>ReelFurnace <span><a href="/privacy">Privacy</a></span></footer>
 </body>
 </html>

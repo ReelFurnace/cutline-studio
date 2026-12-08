@@ -1,11 +1,31 @@
 """Local visual evidence for the next Gemini shot; never generates a still."""
 import hashlib
 import json
+import os
+import uuid
 
 from . import media
 
 REFERENCE_CENTS = 1  # Per bounded JPEG input, separate from output-second allowance.
 MAX_JPEG_BYTES = 512_000
+
+
+
+def private_deployment():
+    return not any(os.environ.get(key) == "1" for key in (
+        "CUTLINE_REQUIRE_EXISTING_DATA", "CUTLINE_PUBLIC_SIGNUP", "CUTLINE_PUBLIC_LIVE"))
+
+
+def pilot_allowed(run_id):
+    """One named run in an isolated non-public deployment; off by default."""
+    if not private_deployment():
+        return False
+    target = os.environ.get("CUTLINE_REFERENCE_PILOT_RUN", "")
+    try:
+        parsed = uuid.UUID(target)
+    except ValueError:
+        return False
+    return parsed.version == 4 and str(parsed) == target == run_id
 
 
 def sources(shot, manifest):
@@ -30,6 +50,8 @@ def jpeg(path):
 
 def prepare(store, run_id, directory, shot, manifest):
     """Store the exact image digests before the paid dispatch is recorded."""
+    if not private_deployment():
+        raise media.MediaError("Unsent reference-guided shots are restricted to the private test deployment.")
     images, digests = [], []
     pinned = shot.get("reference_digests")
     for source, frame in sources(shot, manifest):

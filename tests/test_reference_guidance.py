@@ -41,7 +41,9 @@ class ReferenceGuidance(unittest.TestCase):
                 with self.assertRaisesRegex(providers.ProviderError,"Interrupted"):
                     engine.stage({"id":rid},directory,"shot 2",12,"shot-2.mp4",None,**options)
             payload = http.call_args_list[0].args[1]
-            self.assertEqual(payload["generation_config"]["video_config"]["task"],"reference_to_video")
+            self.assertNotIn("generation_config",payload)
+            self.assertIn("not as interpolation frames",payload["input"][-1]["text"])
+            self.assertEqual(len(payload["input"]),3)
             self.assertEqual(payload["response_format"]["duration"],"3s")
             with store.tx(False) as cx:
                 saved = json.loads(cx.execute("SELECT manifest FROM runs WHERE id=?",(rid,)).fetchone()[0])
@@ -65,7 +67,7 @@ class ReferenceGuidance(unittest.TestCase):
     def test_new_edit_pins_mode_and_budget_without_enrolling_old_edits(self):
         from test_visual_continuity import PLAN, TOPIC, narration_response, text_response
         with TemporaryDirectory() as root, patch.dict("os.environ",
-                {"CUTLINE_ENABLE_LIVE":"1","CUTLINE_VISUAL_REFERENCES":"1"}):
+                {"CUTLINE_ENABLE_LIVE":"1"}):
             store = Store(root)
             rid = store.create(TOPIC,"Aoede","live",500)
             directory = Path(root)/rid
@@ -85,6 +87,7 @@ class ReferenceGuidance(unittest.TestCase):
                 return stage(*args, **kwargs)
             with patch.object(engine,"stage",side_effect=intercept), \
                     patch("cutline.providers.json_body",side_effect=text_and_voice), \
+                    patch.dict("os.environ", {"CUTLINE_REFERENCE_PILOT_RUN":rid}), \
                     patch.object(store,"check_budget", wraps=store.check_budget) as budget:
                 self.assertTrue(engine.tick())
             self.assertEqual([guided for _,guided in observed],[False,True,True,True])
@@ -95,17 +98,19 @@ class ReferenceGuidance(unittest.TestCase):
                 run = dict(cx.execute("SELECT * FROM runs WHERE id=?",(rid,)).fetchone())
             observed.clear()
             with patch.object(engine,"stage",side_effect=intercept), \
-                    patch.dict("os.environ", {"CUTLINE_VISUAL_REFERENCES":"0"}):
+                    patch.dict("os.environ", {"CUTLINE_REFERENCE_PILOT_RUN":""}):
                 engine.run(run)
             self.assertEqual([guided for _,guided in observed],[False,True,True,True])
             # A pre-upgrade pinned manifest stays text-only even when the pilot is enabled.
             legacy = json.loads(before)
             for shot in legacy:
-                shot.pop("reference_mode",None)
+                if shot.pop("reference_mode",None):
+                    shot["ceiling"] -= 2 * continuity.REFERENCE_CENTS
             with store.tx() as cx:
                 cx.execute("UPDATE runs SET manifest=? WHERE id=?",(json.dumps(legacy),rid))
             observed.clear()
-            with patch.object(engine,"stage",side_effect=intercept):
+            with patch.object(engine,"stage",side_effect=intercept), \
+                    patch.dict("os.environ", {"CUTLINE_REFERENCE_PILOT_RUN":rid}):
                 engine.run(run)
             self.assertEqual([guided for _,guided in observed],[False]*4)
 
@@ -129,8 +134,32 @@ class ReferenceGuidance(unittest.TestCase):
         shots = [{"beat":i,"frames":75,"text":f"Line {i}","model":"private-mode","reference_digests":["private"],
                   "prompt":f"Subject: keeper | Action: event {i} | End state: done"}
                  for i in range(1,5)]
-        expected = [{"beat":i,"start":(i-1)*2.5,"narration":f"Line {i}","action":f"event {i}"}
+        expected = [{"beat":i,"start":(i-1)*2.5,"end":i*2.5,"narration":f"Line {i}","action":f"event {i}"}
                     for i in range(1,5)]
         self.assertEqual(storyboard(json.dumps(shots)),expected)
         shots[0]["prompt"] = "Legacy visual"
+        expected[0]["action"] = ""
+        self.assertEqual(storyboard(json.dumps(shots)),expected)
+        shots[0]["frames"] = True
         self.assertEqual(storyboard(json.dumps(shots)),[])
+        self.assertEqual(storyboard("not json"),[])
+
+    def test_only_named_private_run_can_enroll_and_old_global_switch_is_ignored(self):
+        from uuid import uuid4
+        target, other = str(uuid4()), str(uuid4())
+        with patch.dict("os.environ", {"CUTLINE_VISUAL_REFERENCES":"1"},clear=True):
+            self.assertFalse(continuity.pilot_allowed(target))
+            with patch.dict("os.environ", {"CUTLINE_REFERENCE_PILOT_RUN":target}):
+                self.assertTrue(continuity.pilot_allowed(target))
+                self.assertFalse(continuity.pilot_allowed(other))
+                for flag in ("CUTLINE_REQUIRE_EXISTING_DATA","CUTLINE_PUBLIC_LIVE","CUTLINE_PUBLIC_SIGNUP"):
+                    with self.subTest(flag=flag), patch.dict("os.environ", {flag:"1"}):
+                        self.assertFalse(continuity.pilot_allowed(target))
+                        with self.assertRaisesRegex(media.MediaError,"private test deployment"):
+                            continuity.prepare(None,target,None,None,None)
+
+    def test_guided_wire_adapter_fails_closed_without_images(self):
+        with patch("cutline.providers.json_body") as http:
+            with self.assertRaisesRegex(providers.DefiniteRejection,"no request was sent"):
+                providers.Live(key="fixture").submit({"prompt":"continue","reference_mode":"omni-reference-v1"})
+            http.assert_not_called()

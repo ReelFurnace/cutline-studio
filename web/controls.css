@@ -1,0 +1,61 @@
+/* Shared controls retain native form values, labels and validation. */
+.studio-shell .studio-sidebar {display:grid;grid-template-rows:minmax(0,1fr) auto;gap:0;padding-top:6px;overflow:hidden;padding-bottom:max(7px,env(safe-area-inset-bottom))}
+.studio-shell .studio-sidebar nav {order:0;justify-content:start;align-content:start;overflow-y:auto;overflow-x:hidden;flex:none;margin:0;scrollbar-width:thin;padding-top:3px;padding-bottom:5px}
+.studio-shell .studio-sidebar nav a {flex:0 0 auto}
+.studio-shell #sidebar-collapse {margin:0;width:100%;justify-self:start;padding-inline:10px}
+.studio-shell .rail-toggle-icon {width:20px;height:20px;flex:none}
+.studio-shell #sidebar-collapse[aria-expanded="false"] .rail-toggle-icon {transform:scaleX(-1)}
+:is(.studio-shell,.auth-layout) :is(input:not([type=checkbox]),textarea,select,.choice-trigger) {
+  min-width:0;max-width:100%;min-height:44px;font:inherit;
+  color:var(--text,#f5f0e3);background:var(--well,#151713);border:1px solid #565b50;border-radius:8px
+}
+:is(.studio-shell,.auth-layout) input[type=number] {appearance:textfield}
+:is(.studio-shell,.auth-layout) input[type=number]::-webkit-inner-spin-button,
+:is(.studio-shell,.auth-layout) input[type=number]::-webkit-outer-spin-button {appearance:none;margin:0}
+:is(.studio-shell,.auth-layout) input[type=checkbox] {appearance:none;width:19px;height:19px;flex:0 0 19px;vertical-align:middle;border:1px solid #878d7c;border-radius:5px;background:var(--well,#151713);display:inline-grid;place-content:center}
+:is(.studio-shell,.auth-layout) input[type=checkbox]::before {content:"";width:9px;height:6px;border:solid #211712;border-width:0 0 2px 2px;transform:rotate(-45deg);visibility:hidden}
+:is(.studio-shell,.auth-layout) input[type=checkbox]:checked {background:var(--accent);border-color:var(--accent)}
+:is(.studio-shell,.auth-layout) input[type=checkbox]:checked::before {visibility:visible}
+.studio-shell label.check {align-items:flex-start;gap:.65em;padding-block:8px}
+.studio-shell label.check input {margin-top:.15em}
+.choice {position:relative;min-inline-size:0;max-inline-size:100%}
+.choice-native {position:absolute!important;inline-size:1px!important;block-size:1px!important;min-height:0!important;clip-path:inset(50%)!important;overflow:hidden!important;padding:0!important;pointer-events:none}
+.studio-shell .choice-trigger {width:100%;display:flex;align-items:center;justify-content:space-between;gap:9px;padding:.52rem .68rem;text-align:left;font-weight:550;box-shadow:none}
+.choice-label {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere;min-width:0}
+.choice-caret {width:15px;height:15px;flex:none;color:var(--muted)}
+.choice-trigger[aria-expanded="true"] {border-color:var(--accent)}
+.choice-trigger[aria-invalid="true"] {border-color:#ffaf89}
+.choice-popup {position:fixed;box-sizing:border-box;inset:auto;margin:0;padding:4px;max-width:none;min-width:0;overflow:auto;overscroll-behavior:contain;border:1px solid #666d5e;border-radius:9px;color:var(--text,#f5f0e3);background:#23261f;box-shadow:0 12px 30px #080a07b8;z-index:70}
+.choice-option {display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px;min-height:44px;padding:.48rem .65rem;line-height:1.25;border-radius:6px;cursor:pointer;overflow-wrap:anywhere}
+.choice-option[aria-disabled="true"] {opacity:.5;cursor:not-allowed}
+.choice-option[data-active] {background:#3a3f31;outline:1px solid #76806a;outline-offset:-1px}
+.choice-option[aria-selected="true"] {color:#ffb67f}
+.choice-option[aria-selected="true"]::after {content:"✓";font-weight:750}
+.choice-error {font-size:.82rem;color:#ffbe9b;margin:5px 0 0}
+.password-field {display:flex;position:relative;min-width:0}
+.password-field>input {width:100%;padding-right:3.75rem!important}
+.password-field>.password-toggle {position:absolute;inset:0 1px 0 auto;min-width:49px;min-height:42px;padding:0 .45rem;border:0;background:transparent;color:var(--accent);font-size:.78rem;font-weight:700}
+@media(max-width:720px) {
+  .studio-shell,.studio-shell.nav-compact {--mini:48px;--rail:var(--mini);--bar:54px}
+  .studio-shell>.mast {padding-inline:12px}
+  .studio-shell>main,.studio-shell>footer {padding-inline:clamp(9px,3vw,17px);min-width:0}
+  .studio-shell .studio-sidebar {padding-inline:4px}
+  .studio-shell .studio-sidebar nav a,.studio-shell #sidebar-collapse {min-height:44px;padding-inline:9px;gap:10px}
+  .studio-shell.nav-open .studio-sidebar {width:min(232px,77vw)}
+  .studio-shell .settings-grid,.studio-shell .settings-column,.studio-shell .provider-grid {grid-template-columns:minmax(0,1fr);min-width:0}
+  .studio-shell :is(.settings-grid,.provider-grid,.publishing-scheduler) :is(section,fieldset,form) {min-width:0;overflow-wrap:anywhere}
+  .studio-shell .settings :is(dt,dd) {overflow-wrap:anywhere}
+  .studio-shell .panel {padding:clamp(11px,4vw,16px)}
+  .studio-shell .buttons,.studio-shell .composer-submit {gap:8px}
+  .studio-shell .buttons>* {max-width:100%;min-width:0;overflow-wrap:anywhere}
+  .studio-shell .page-heading,.studio-shell .page-deck {min-width:0;overflow-wrap:anywhere}
+  .studio-shell .settings-jumps {gap:5px}
+  .studio-shell :is(button,.link-button) {min-height:44px}
+  .studio-shell .choice-trigger {font-size:1rem}
+}
+@media(max-width:365px) {
+  .studio-shell .page-heading h1 {font-size:2rem}
+  .studio-shell .publishing-scheduler input[type=datetime-local] {padding-inline:.3rem}
+  .studio-shell .collection-toolbar {align-items:stretch}
+  .studio-shell .collection-toolbar select {min-width:0}
+}

@@ -46,14 +46,14 @@ class WorkspaceBoundaries(TestCase):
                  "request_id":str(uuid4())}
         self.assertEqual(self.request("/api/runs","POST",request,cookie=cookie,scope="default")[0],409)
         self.assertEqual(self.request("/api/runs","POST",request,cookie=cookie)[0],409)
-        status,_,data=self.request("/api/runs","POST",request,cookie=cookie,scope=scope)
-        self.assertEqual(status,201)
+        self.assertEqual(self.request("/api/runs","POST",request,cookie=cookie,scope=scope)[0],409)
+        secondary_run=self.studio.workspaces.store(scope).create("Separate workspace","Aoede","fixture",0)
         self.assertEqual(self.request("/api/runs")[2]["runs"][0]["id"],main_run)
-        self.assertEqual(self.request("/api/runs",cookie=cookie)[2]["runs"][0]["id"],data["id"])
+        self.assertEqual(self.request("/api/runs",cookie=cookie)[2]["runs"][0]["id"],secondary_run)
         self.assertEqual(self.request("/api/runs",cookie=cookie)[2]["workspace_id"],scope)
         self.assertEqual(self.request("/api/workspaces",cookie=cookie)[2]["active"],scope)
 
-    def test_provider_key_and_model_pins_are_private_and_secondary_budget_stays_off(self):
+    def test_provider_key_and_model_pins_are_private_across_workspaces(self):
         cookie,secondary=self.other_workspace()
         demo_value="fixture-Gemini-key-not-real-1"
         with patch.dict("os.environ",{"CUTLINE_STORAGE_ENCRYPTION_KEY":Fernet.generate_key().decode(),
@@ -66,10 +66,10 @@ class WorkspaceBoundaries(TestCase):
                 self.assertEqual(body["key"]["source"],"stored")
                 self.assertNotIn(demo_value,json.dumps(body))
             self.assertTrue(self.request("/api/settings")[2]["live"])
-            self.assertFalse(self.request("/api/settings",cookie=cookie)[2]["live"])
+            self.assertTrue(self.request("/api/settings",cookie=cookie)[2]["live"])
             payload={"topic":"Pinned private settings","voice":"Kore","mode":"live","cap":550,
                      "request_id":str(uuid4()),"confirmed":True}
-            self.assertEqual(self.request("/api/runs","POST",payload,cookie=cookie,scope=secondary)[0],409)
+            self.assertEqual(self.request("/api/runs","POST",payload,cookie=cookie,scope=secondary)[0],201)
             status,_,body=self.request("/api/runs","POST",payload,scope="default")
             self.assertEqual(status,201)
             rid=body["id"]
@@ -81,22 +81,6 @@ class WorkspaceBoundaries(TestCase):
             self.assertEqual(self.request("/api/providers/key","POST",{"remove":True},scope="default")[0],200)
             self.assertFalse(self.request("/api/settings")[2]["live"])
 
-    def test_publishing_rehearsal_uses_workspace_and_approved_export(self):
-        cookie,scope=self.other_workspace()
-        rid=self.store.create("A completed fixture export","Kore","fixture",0)
-        media=self.store.root/rid
-        media.mkdir()
-        (media/"video.mp4").write_bytes(b"unpublished fixture")
-        with self.store.tx() as db:
-            db.execute("UPDATE runs SET state='approved' WHERE id=?",(rid,))
-            db.execute("INSERT INTO steps(run_id, name, ordinal,state,provider,ceiling,artifact) "
-                       "VALUES (?,'export',20,'done',NULL,0,'video.mp4')",(rid,))
-        data={"run_id":rid,"scheduled_at":(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat(),
-              "request_id":str(uuid4())}
-        self.assertGreaterEqual(self.request("/api/publishing","POST",data,cookie=cookie,scope=scope)[0],400)
-        status,_,created=self.request("/api/publishing","POST",data,scope="default")
-        self.assertEqual(status,201)
-        self.assertEqual(created["schedule"]["mode"],"dry_run")
-        self.assertFalse(self.request("/api/publishing",cookie=cookie)[2]["schedules"])
-        cancel="/api/publishing/"+created["schedule"]["id"]+"/cancel"
-        self.assertEqual(self.request(cancel,"POST",{},scope="default")[2]["schedule"]["state"],"cancelled")
+    def test_publishing_rehearsal_is_not_available_in_the_web_app(self):
+        self.assertEqual(self.request("/api/publishing")[2]["mode"],"export")
+        self.assertEqual(self.request("/api/publishing","POST",{},scope="default")[0],410)

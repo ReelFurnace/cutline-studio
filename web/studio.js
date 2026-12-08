@@ -3,14 +3,123 @@ const $ = id => document.getElementById(id);
 const names = { queued:"Queued",running:"Generating",hold:"Needs attention",review:"Ready to review",approved:"Approved",
   ready:"Ready",dispatching:"Submitting",accepted:"Accepted by provider",done:"Saved",uncertain:"Reconciliation needed",
   retryable:"Can retry",rejected:"Failed at provider" };
-let liveEnabled = false, defaultsRequested = false, pageWorkspace = null, pageScope = null, memberAccount = false;
+let liveEnabled = false, defaultsRequested = false, pageWorkspace = null, pageScope = null, accountConnected = false;
 const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
 let previewCaptions = false, captionExport = null;
-let preview = null, locked = false, polling = false, submission = null;
+let preview = null, locked = false, polling = false, submission = null, lastRunView = null;
+let latestRuns=[], lastCollectionView=new WeakMap();
+let storyboardView=null;
 const controls = new Set();
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const submissionKey = () => "cutline.pending-create.v1"+(pageScope&&pageScope!=="default" ? ":"+pageScope : "");
+const submissionKey = () => {
+  // Public signup changes the owner request scope, not the owner workspace.
+  // Keep old owner drafts recoverable without exposing them to member scopes.
+  const scope=pageScope==="owner/"+pageWorkspace ? pageWorkspace : pageScope;
+  return "cutline.pending-create.v1"+(scope&&scope!=="default" ? ":"+scope : "");
+};
 let recoveryAvailable = true;
+const suggestionScope = data => data.workspace_scope || data.active || data.workspace_id;
+let suggestionReady=false, suggesting=false, suggestedBrief=null, loadedBrief=null, workspaceChanged=false;
+function suggestionControls() {
+  if (!$("suggest-topic")) return;
+  $("suggest-topic").disabled=!suggestionReady||suggesting||locked||!!submission||workspaceChanged;
+  $("apply-suggestion").disabled=suggesting||locked||!!submission||workspaceChanged;
+  $("topic").disabled=suggesting;
+  $("topic").setAttribute("aria-busy",String(suggesting));
+  $("queue").disabled=locked||suggesting||!liveEnabled||workspaceChanged;
+}
+function requireSuggestionScope(data, scope) {
+  if (!workspaceChanged&&suggestionScope(data)===scope) return;
+  workspaceChanged=true;
+  throw Error("The active workspace changed. Reload this page to continue.");
+}
+function setSuggestedBrief(draft) {
+  $("topic").value=draft.description;
+  $("suggest-status").textContent=draft.signal
+    ? "Trend-based prompt added. You can edit it before creating a Short."
+    : "Original workspace prompt added. You can edit it before creating a Short.";
+  $("apply-suggestion").hidden=true;
+  $("suggest-preview").hidden=true;
+}
+function finishSuggestion(focusBefore, target) {
+  suggesting=false;
+  suggestionControls();
+  // Disabling the active control may drop focus onto the document. Don't steal
+  // it back if the user has already navigated elsewhere during the request.
+  const active=document.activeElement;
+  if (active===focusBefore||active===document.body||!active) target?.focus();
+}
+$("apply-suggestion")?.addEventListener("click",async () => {
+  if (!suggestedBrief||locked||submission||suggesting||workspaceChanged) return;
+  const before=$("topic").value, focusBefore=document.activeElement;
+  let target=$("apply-suggestion");
+  suggesting=true;
+  suggestionControls();
+  try {
+    requireSuggestionScope(await req("/api/workspaces"),pageScope);
+    if (!locked&&!submission&&!workspaceChanged&&$("topic").value===before) {
+      setSuggestedBrief(suggestedBrief);
+      target=$("topic");
+    }
+  } catch (err) {
+    $("suggest-status").textContent=err.message||"Couldn’t apply the brief. Your text wasn’t changed.";
+  } finally {
+    finishSuggestion(focusBefore,target);
+  }
+});
+$("suggest-topic")?.addEventListener("click",async () => {
+  if (!pageWorkspace||!suggestionReady||suggesting||locked||submission||workspaceChanged) return;
+  const topic=$("topic"), started=topic.value, scope=pageScope, focusBefore=document.activeElement;
+  let target=$("suggest-topic");
+  suggesting=true;
+  suggestedBrief=null;
+  suggestionControls();
+  $("apply-suggestion").hidden=true;
+  $("suggest-evidence").hidden=true;
+  $("suggest-preview").hidden=true;
+  $("suggest-preview").textContent="";
+  $("suggest-status").textContent="Writing a Short idea for this workspace…";
+  try {
+    const response=await req("/api/topic-suggestion",{confirmed:true});
+    requireSuggestionScope(response,scope);
+    requireSuggestionScope(await req("/api/workspaces"),scope);
+    if (!response.suggestion) {
+      $("suggest-status").textContent="Gemini didn’t return a new usable idea. Your brief wasn’t changed.";
+      return;
+    }
+    const draft=response.suggestion;
+    let source;
+    if (draft.source!==null || draft.signal!==null) {
+      source=new URL(draft.source);
+      if (!draft.signal||source.origin!=="https://trends.google.com"||source.pathname!=="/trending")
+        throw Error("The trend source could not be verified.");
+    }
+    if (locked||submission) {
+      $("suggest-status").textContent="The draft was not applied while a Short submission was in progress.";
+      return;
+    }
+    suggestedBrief=draft;
+    if (source) {
+      $("suggest-source").href=source.href;
+      $("suggest-signal").textContent=draft.signal;
+      $("suggest-evidence").hidden=false;
+    }
+    if (topic.value===started&&(!started.trim()||started===loadedBrief)) {
+      setSuggestedBrief(draft);
+      target=topic;
+    } else {
+      $("apply-suggestion").hidden=false;
+      $("suggest-preview").textContent=draft.description;
+      $("suggest-preview").hidden=false;
+      $("suggest-status").textContent="Found a topic. Use the suggested brief to replace your existing text.";
+      target=$("apply-suggestion");
+    }
+  } catch (err) {
+    $("suggest-status").textContent=err.message||"Couldn’t suggest a topic. Your brief wasn’t changed.";
+  } finally {
+    finishSuggestion(focusBefore,target);
+  }
+});
 
 function restoreSubmission() {
   try {
@@ -59,17 +168,6 @@ async function req(url,data) {
   }
   return response;
 }
-function mode() {
-  const live=$("mode").value==="live";
-  $("approval").hidden=!live;
-  $("mode-note").textContent=live?"Uses the studio’s configured Gemini key for script, narration and full-motion clips. The timeline is measured from narration before motion clips are purchased.":"The demo uses a built-in science example and locally generated sample visuals. It does not call AI providers.";
-  $("voice").disabled=!live;
-}
-$("mode")?.addEventListener("change",mode);
-if ($("mode")) {
-  mode();
-  $("queue").disabled=true;
-}
 function acknowledged(id) {
   if (!validId.test(id)) throw Error("The studio did not return a valid run ID.");
   rememberSubmission(null);
@@ -79,8 +177,8 @@ function acknowledged(id) {
 }
 function createBusy(value) {
   locked=value;
-  $("queue").disabled=value||(memberAccount&&!liveEnabled);
   $("check-submission").disabled=value;
+  suggestionControls();
 }
 $("check-submission")?.addEventListener("click",async () => {
   if (locked||!submission) return;
@@ -94,19 +192,18 @@ $("check-submission")?.addEventListener("click",async () => {
 });
 $("new")?.addEventListener("submit",async event => {
   event.preventDefault();
-  if (locked||!pageWorkspace||(memberAccount&&!liveEnabled)) return;
-  const live=$("mode").value==="live";
-  if (live&&!$("confirm").checked) { error("Authorize this run’s spend before starting.");return; }
+  if (locked||suggesting||workspaceChanged||!pageWorkspace||!liveEnabled) return;
+  if (!$("confirm").checked) { error("Authorize this run’s spend before starting.");return; }
   createBusy(true);
   error();
   let fresh=false, sent=false;
   try {
-    const payload={topic:$("topic").value.trim(),voice:$("voice").value,mode:$("mode").value,
-      cap:live?Math.round(Number($("cap").value)*100):0,confirmed:live&&$("confirm").checked};
+    const payload={topic:$("topic").value.trim(),voice:$("voice").value,mode:"live",
+      cap:Math.round(Number($("cap").value)*100),confirmed:$("confirm").checked};
     if (!recoveryAvailable) throw Error("This tab can’t safely remember a submission. Check Runs, then open Create in a new tab.");
     const signature=await signatureFor(payload);
     if (submission&&submission.signature!==signature) {
-      recovery("Check your previous submission before starting another Short. To retry it, use the same brief, voice, mode and budget.");
+      recovery("Check your previous submission before starting another Short. To retry it, use the same brief, voice and budget.");
       return;
     }
     if(!submission) {
@@ -124,8 +221,8 @@ $("new")?.addEventListener("submit",async event => {
     } else recovery(maybeQueued);
   } finally { createBusy(false); }
 });
-function action(label,id,verb) {
-  const b=el("button",label,"secondary"), key=id+verb;
+function action(label,id,verb,style="secondary") {
+  const b=el("button",label,style), key=id+verb;
   b.type="button";b.disabled=controls.has(key);
   b.onclick=async () => {
     if (controls.has(key)) return;
@@ -169,62 +266,164 @@ function offerReplacement(data,failed) {
   };
   return button;
 }
+function mediaEvent(video,name,start) {
+  return new Promise((resolve,reject)=>{
+    const finish=(ok)=>{
+      clearTimeout(timer);
+      video.removeEventListener(name,ready);
+      video.removeEventListener("error",failed);
+      if (ok) resolve(); else reject();
+    };
+    const ready=()=>finish(true), failed=()=>finish(false);
+    const timer=setTimeout(failed,5000);
+    video.addEventListener(name,ready,{once:true});
+    video.addEventListener("error",failed,{once:true});
+    try { start(); } catch { failed(); }
+  });
+}
+async function storyboardFrames(board,src,cards) {
+  // One bounded, muted decoder for the same authorized MP4. The visible
+  // player never changes position just because thumbnails are loading.
+  if (navigator.connection?.saveData || !board.isConnected) return;
+  const sample=el("video");
+  sample.muted=true;sample.playsInline=true;sample.preload="auto";
+  try {
+    await mediaEvent(sample,"loadeddata",()=>{sample.src=src;});
+    for(const {beat,canvas} of cards) {
+      if (!board.isConnected || !board.open || !Number.isFinite(sample.duration)) return;
+      const midpoint=Math.min((beat.start+beat.end)/2,Math.max(0,sample.duration-.05));
+      if (Math.abs(sample.currentTime-midpoint)>.02)
+        await mediaEvent(sample,"seeked",()=>{sample.currentTime=midpoint;});
+      if (!board.isConnected || !board.open || sample.readyState<2) return;
+      const context=canvas.getContext("2d");
+      if(!context) return;
+      context.drawImage(sample,0,0,canvas.width,canvas.height);
+      canvas.hidden=false;
+    }
+  } catch {
+    // Decode or network errors leave the beat list and player usable.
+  } finally {
+    sample.removeAttribute("src");
+    sample.load();
+  }
+}
+function reviewStoryboard(data,player) {
+  const beats=data.storyboard;
+  if (!Array.isArray(beats)||!beats.length) return null;
+  const key=JSON.stringify([data.id,beats]);
+  if (storyboardView?.key===key) return storyboardView.board;
+  const board=el("details",null,"storyboard"), cards=[];
+  const frameStatus=el("p",null,"small storyboard-frame-status");
+  frameStatus.setAttribute("role","status");
+  frameStatus.hidden=true;
+  board.append(el("summary","Storyboard"),el("p","Compare what’s said with what’s shown. Select a beat to jump to it in the video.","small"),frameStatus);
+  const list=el("ol",null,"storyboard-beats");
+  let pending=null;
+  const seek=()=>{
+    if(pending===null||!player.readyState) return;
+    const start=Number.isFinite(player.duration)?Math.min(pending,player.duration):pending;
+    pending=null;
+    player.currentTime=start;
+  };
+  player.addEventListener("loadedmetadata",seek);
+  for(const beat of beats) {
+    if (!Number.isFinite(beat.start)||!Number.isFinite(beat.end)||beat.start<0||beat.end<=beat.start) continue;
+    const item=el("li"), button=el("button",null,"secondary storyboard-jump");
+    button.type="button";
+    button.setAttribute("aria-controls","run-video-preview");
+    const t=Math.floor(beat.start), timestamp=Math.floor(t/60)+":"+String(t%60).padStart(2,"0");
+    button.append(el("span","Beat "+beat.beat),el("span",timestamp,"storyboard-time"));
+    button.onclick=()=>{
+      pending=beat.start;seek();
+      player.scrollIntoView({block:"nearest"});
+      player.focus({preventScroll:true});
+    };
+    const canvas=el("canvas");canvas.width=144;canvas.height=256;canvas.hidden=true;
+    canvas.setAttribute("aria-hidden","true");
+    item.append(canvas,button,el("p",beat.narration,"storyboard-narration"));
+    if(beat.action) item.append(el("p",beat.action,"small"));
+    cards.push({beat,canvas});
+    list.append(item);
+  }
+  if(!cards.length) return null;
+  let loading=false;
+  board.addEventListener("toggle",async()=>{
+    if (!board.open || loading || cards.every(({canvas})=>!canvas.hidden)) return;
+    loading=true;
+    frameStatus.textContent="Loading frames from the finished video…";
+    frameStatus.hidden=false;
+    try { await storyboardFrames(board,player.src,cards.filter(({canvas})=>canvas.hidden)); }
+    finally {
+      loading=false;
+      frameStatus.hidden=cards.every(({canvas})=>!canvas.hidden);
+      frameStatus.textContent=frameStatus.hidden?"":"Some thumbnails are unavailable. You can still jump to any beat.";
+    }
+  });
+  board.append(list);
+  storyboardView={key,board};
+  return board;
+}
 function render(data) {
   if (data.id!==current) return;
-  $("run-title").textContent=data.mode==="fixture"?"Offline demo":data.topic;
-  const summary=el("div");
+  // An unchanged response should not reset playback, focus, or open disclosures.
+  const view=JSON.stringify([data,liveEnabled]);
+  if (view===lastRunView) return;
+  lastRunView=view;
+  $("run-title").textContent=data.topic;
+  const summary=el("div",null,"run-summary");
   summary.append(el("span",names[data.state],"badge"));
   if (data.mode==="live")
     summary.append(el("p","Reserved or estimated exposure: $"+(data.exposure/100).toFixed(2)+" of $"+(data.cap/100).toFixed(2)+". This is not a provider invoice.","small"));
   if (data.public_error) summary.append(el("p",data.public_error,"notice"));
-  const steps=el("ul",null,"steps");
+  const steps=el("ol",null,"steps");
   for (const s of data.steps) {
     const li=el("li");
-    const name=s.name[0].toUpperCase()+s.name.slice(1);
+    const label=s.name.replaceAll("_"," ").replaceAll("-"," ").trim();
+    const name=label.charAt(0).toUpperCase()+label.slice(1);
     li.append(el("span",name),el("span",names[s.state]||s.state,"small"));
     steps.append(li);
   }
   const ready=["review","approved"].includes(data.state);
-  const top=el("div");
+  const top=el("div",null,"run-overview");
   top.append(summary);
   if (ready) {
     if (!preview) {
-      preview=el("video");preview.controls=true;preview.playsInline=true;preview.preload="metadata";
+      preview=el("video");preview.id="run-video-preview";preview.controls=true;preview.playsInline=true;preview.preload="metadata";
       preview.src="/api/runs/"+data.id+"/video";
       const track=el("track");
       track.kind="captions";track.label="English";track.srclang="en";track.src="/api/runs/"+data.id+"/captions";
       preview.append(track);
       if (preview.textTracks[0]) preview.textTracks[0].mode=previewCaptions?"showing":"hidden";
     }
-  } else preview=null;
-  const bottom=el("div");
+  } else { preview=null; storyboardView=null; }
+  const bottom=el("div",null,"run-controls");
+  const storyboardFocus=storyboardView?.board.contains(document.activeElement)?document.activeElement:null;
   const buttons=el("div",null,"buttons");
   if (ready) {
-    const download=el("a","Download MP4","link-button");
+    const download=el("a","Download MP4","link-button "+(data.state==="review"?"run-tool secondary":"run-tool"));
     download.href="/api/runs/"+data.id+"/video";download.download="reelfurnace-"+data.id.slice(0,8)+".mp4";
-    const toggle=el("button",previewCaptions?"Hide preview captions":"Show preview captions","secondary");
+    const toggle=el("button","Preview captions","secondary run-tool caption-toggle");
     toggle.type="button";
     toggle.setAttribute("aria-pressed",String(previewCaptions));
     toggle.onclick=()=>{
       previewCaptions=!previewCaptions;
       if (preview?.textTracks[0]) preview.textTracks[0].mode=previewCaptions?"showing":"hidden";
-      toggle.textContent=previewCaptions?"Hide preview captions":"Show preview captions";
       toggle.setAttribute("aria-pressed",String(previewCaptions));
     };
     if (!captionExport) {
-      const slot=el("span",null,"buttons");
-      const burn=el("button","Prepare MP4 with captions","secondary");
+      const slot=el("div",null,"caption-export");
+      const burn=el("button","MP4 with captions","secondary run-tool");
       burn.type="button";
-      const status=el("span",null,"small");
+      const status=el("p",null,"small caption-export-status");
       status.setAttribute("role","status");
       burn.onclick=async()=>{
         burn.disabled=true;
-        status.textContent="Adding captions locally. No AI calls.";
+        status.textContent="Preparing captioned MP4…";
         try {
           const out=await req("/api/runs/"+data.id+"/video-captioned",{});
           const url="/api/runs/"+data.id+"/video-captioned";
           if(out.url!==url) throw Error("Captioned export unavailable.");
-          const link=el("a","Download MP4 with captions","link-button");
+          const link=el("a","Download captioned MP4","link-button secondary run-tool");
           link.href=url;
           link.download="reelfurnace-"+data.id.slice(0,8)+"-captions.mp4";
           slot.replaceChildren(link);
@@ -237,43 +436,36 @@ function render(data) {
       slot.append(burn,status);
       captionExport=slot;
     }
-    const vtt=el("a","Download captions (.vtt)","small");
+    const vtt=el("a","Captions (.vtt)","link-button secondary run-tool");
     vtt.href="/api/runs/"+data.id+"/captions";
     vtt.download="reelfurnace-"+data.id.slice(0,8)+".vtt";
-    buttons.append(toggle,download,captionExport,vtt);
-    if(data.state==="review") buttons.append(action("Approve Short",data.id,"approve"));
+    const toolbar=el("div",null,"review-toolbar");
+    const review=el("section",null,"review-action-group"), exports=el("section",null,"review-action-group");
+    review.setAttribute("aria-label","Review");
+    exports.setAttribute("aria-label","Export");
+    const reviewTools=el("div",null,"review-action-list");
+    if(data.state==="review") reviewTools.append(action("Approve Short",data.id,"approve","run-tool"));
+    reviewTools.append(toggle);
+    review.append(el("h2","Review","review-action-label"),reviewTools);
+    const exportTools=el("div",null,"review-action-list");
+    exportTools.append(download,captionExport,vtt);
+    exports.append(el("h2","Export","review-action-label"),exportTools);
+    toolbar.append(review,exports);
+    const board=reviewStoryboard(data,preview);
+    if(board) bottom.append(board);
+    bottom.append(toolbar);
   }
-  if (data.state==="hold"&&(data.mode!=="live"||liveEnabled)&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
+  if (data.state==="hold"&&(data.mode==="live"&&liveEnabled)&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
     if(!data.retired_provider)buttons.append(action("Resume saved run",data.id,"resume"));
-  if(data.state==="hold"&&liveEnabled&&!data.steps.some(x=>["uncertain","dispatching","accepted"].includes(x.state))) {
+  if(data.state==="hold"&&data.mode==="live"&&liveEnabled&&!data.steps.some(x=>["uncertain","dispatching","accepted"].includes(x.state))) {
     const failed=data.replacement;
     if(failed) buttons.append(offerReplacement(data,failed));
   }
-  if (ready && Array.isArray(data.storyboard) && data.storyboard.length) {
-    const board=el("details");
-    board.append(el("summary","Review story continuity"),
-      el("p","Jump to each beat and check that the subject, setting and action match the plan.","small"));
-    const beats=el("ol");
-    for (const beat of data.storyboard) {
-      const row=el("li");
-      const jump=el("button","Jump to beat "+beat.beat,"secondary");
-      jump.type="button";
-      jump.onclick=()=>{
-        if (preview && Number.isFinite(beat.start)) {
-          preview.currentTime=beat.start;
-          preview.focus();
-        }
-      };
-      row.append(jump,el("p",beat.narration),el("p",beat.action,"small"));
-      beats.append(row);
-    }
-    board.append(beats);
-    bottom.append(board);
-  }
   if(buttons.childElementCount) bottom.append(buttons);
-  if(steps.childElementCount) bottom.append(steps);
+  if(steps.childElementCount) bottom.append(el("h2","Generation timeline"),steps);
   if(data.events.length) {
     const recent=el("details");
+    recent.className="run-history";
     recent.append(el("summary","Activity history"));
     const entries=el("ul",null,"small");
     for (const e of data.events) entries.append(el("li",new Date(e.created*1000).toLocaleTimeString()+" · "+e.message));
@@ -284,33 +476,59 @@ function render(data) {
     if(body.firstElementChild!==preview) body.firstElementChild.replaceWith(top);
     if(body.lastElementChild!==preview) {
       const old=body.lastElementChild;
-      const oldDetails=old.querySelectorAll("details");
-      bottom.querySelectorAll("details").forEach((detail,i)=>{
-        detail.open=Boolean(oldDetails[i]?.open);
-      });
+      if (old.querySelector(".run-history[open]")) bottom.querySelector(".run-history")?.setAttribute("open","");
       old.replaceWith(bottom);
     }
   } else body.replaceChildren(top,...(preview?[preview]:[]),bottom);
+  if (storyboardFocus?.isConnected) storyboardFocus.focus({preventScroll:true});
 }
-function listing(list,runs,finished) {
-  if (!runs.length) {
-    const item=el("li",finished?"No verified exports yet.":"No Shorts yet.","small");
-    const start=el("a","Create a Short");start.href="/create";item.append(start);
+const groupMatches=(state,filter)=>filter==="all" || (filter==="active" && ["queued","running"].includes(state)) ||
+  (filter==="hold" && state==="hold") || (filter==="finished" && ["review","approved"].includes(state));
+function listing(list,runs,finished,filter="all") {
+  const visible=runs.filter(run=>groupMatches(run.state,filter));
+  const view=JSON.stringify([finished,filter,visible.map(run=>[run.id,run.mode,run.topic,run.state])]);
+  if (lastCollectionView.get(list)===view) return;
+  const active=document.activeElement;
+  const focusURL=active?.closest?.("li")?.parentElement===list ? active.getAttribute("href") : null;
+  lastCollectionView.set(list,view);
+  if (!visible.length) {
+    const selectFilter=filter!=="all";
+    const item=el("li",null,"collection-empty");
+    item.append(el("strong",selectFilter?"No runs match this status.":finished?"No finished Shorts yet.":"Your first Short starts here."),
+      el("span",selectFilter?"Choose another status to see more runs.":finished?"Finished cuts appear here when they’re ready to review.":"Queue a Short to follow its progress here.","small"));
+    if (!selectFilter) {
+      const start=el("a","Create a Short");start.href="/create";item.append(start);
+    }
     list.replaceChildren(item);
     return;
   }
-  list.replaceChildren(...runs.map(run=>{
-    const li=el("li"), name=el("a",run.mode==="fixture"?"Offline science demo":run.topic);
-    name.href="/runs/"+run.id;
-    li.append(name,el("span",names[run.state],"badge"));
+  list.replaceChildren(...visible.map(run=>{
+    const li=el("li",null,finished?"library-item":"run-item");
+    li.dataset.state=run.state;
+    const path="/runs/"+run.id;
     if (finished) {
-      const link=el("a","Download MP4","small");
+      const cover=el("div",null,"library-art");
+      cover.setAttribute("aria-hidden","true");
+      cover.append(el("span","▶"));
+      li.append(cover);
+    }
+    const name=el("a",run.topic,finished?"library-title":"run-title");
+    name.href=path;
+    li.append(name,el("span",names[run.state]||"Unknown status","badge"));
+    if (finished) {
+      const link=el("a","Download MP4","small download-link");
       link.href="/api/runs/"+run.id+"/video";link.download="reelfurnace-"+run.id.slice(0,8)+".mp4";
+      link.setAttribute("aria-label","Download MP4: "+name.textContent);
       li.append(link);
     }
     return li;
   }));
+  if (focusURL) [...list.querySelectorAll("a")].find(a=>a.getAttribute("href")===focusURL)?.focus();
 }
+$("runs-filter")?.addEventListener("change",event=>{
+  const list=$("runs");
+  if (list && lastCollectionView.has(list)) listing(list,latestRuns,false,event.target.value);
+});
 async function refresh() {
   if (polling) return;
   polling=true;
@@ -319,45 +537,40 @@ async function refresh() {
     const workspace=data.workspace_id||"default";
     const scope=data.workspace_scope||workspace;
     if (pageScope&&pageScope!==scope) {
+      workspaceChanged=true;
+      suggestionReady=false;
+      suggestionControls();
       error("The active workspace changed in another tab. Reload this page to continue.");
       return;
     }
     if (!pageWorkspace) {
       pageWorkspace=workspace;
       pageScope=scope;
-      if ($("mode")) {
+      if ($("new")) {
         restoreSubmission();
         if (submission) recovery(maybeQueued);
-        $("queue").disabled=false;
       }
     }
     liveEnabled=data.live;
-    memberAccount=!!data.member_account;
-    const picker=$("mode");
-    if(picker) {
+    accountConnected=!!data.account_connected;
+    if ($("topic-suggestions")) {
+      $("topic-suggestions").hidden=!data.topic_suggestions_enabled;
+      suggestionReady=!!data.topic_suggestions;
+      $("suggest-note").textContent=suggestionReady
+        ? "Drafts a Short prompt for this workspace. Uses one Gemini text request, which may incur a charge. It won’t start a video."
+        : "Save a channel brief and enable Gemini for this workspace in Settings.";
+      suggestionControls();
+    }
+    if ($("new")) {
+      $("approval").hidden=!liveEnabled;
       const keyWarning=$("generation-warning");
-      if (keyWarning) {
-        keyWarning.hidden=!memberAccount||liveEnabled;
-        if (memberAccount&&!liveEnabled) {
-          $("generation-warning-text").textContent=data.key_configured
-            ? "Live generation is not enabled for this workspace."
-            : "Add and enable your Gemini key in Settings before creating a Short.";
-        }
+      keyWarning.hidden=liveEnabled;
+      if (!liveEnabled) {
+        $("generation-warning-text").textContent=!data.generation_available
+          ? "Live generation is not enabled for this workspace yet."
+          : data.key_configured ? "Enable your Gemini key in Settings before creating a Short."
+            : "Add your Gemini key in Settings before creating a Short.";
       }
-      if (memberAccount) {
-        picker.querySelector('option[value="fixture"]')?.remove();
-        $("queue").disabled=locked||!liveEnabled;
-        picker.disabled=!liveEnabled;
-      }
-      const option=picker.querySelector('option[value="live"]');
-      if (data.live && !option) {
-        const paid=el("option","Live Gemini · paid generation");
-        paid.value="live";picker.append(paid);
-        if (memberAccount) {picker.value="live";mode();}
-      } else if (!data.live && option) {
-        option.remove();mode();
-      }
-      if (memberAccount&&!liveEnabled) $("mode-note").textContent="This workspace does not use a shared API key.";
       const voice=$("voice");
       if (data.voices.length!==voice.options.length)
         voice.replaceChildren(...data.voices.map(v=>el("option",v)));
@@ -366,23 +579,27 @@ async function refresh() {
         // Defaults must not replace input the owner has already entered or restored.
         const topic=$("topic"), cap=$("cap"), confirm=$("confirm");
         const before=[topic.value,voice.value,cap.value];
-        const armed=()=>locked||submission||document.activeElement===topic||
+        const armed=()=>locked||suggesting||submission||document.activeElement===topic||
           document.activeElement===voice||document.activeElement===cap||confirm.checked;
         if (!armed()) {
           try {
             const settings=await req("/api/settings");
             const w=settings.workspace;
             if ((settings.workspace_scope||settings.workspace_id)===pageScope&&w&&!armed()&&[topic.value,voice.value,cap.value].every((v,i)=>v===before[i])) {
-              if (!topic.value) topic.value=w.brief;
+              if (!topic.value) { topic.value=w.brief; loadedBrief=topic.value; }
               if (data.voices.includes(w.voice)) voice.value=w.voice;
+              voice.dispatchEvent?.(new Event("reelfurnace:choice-sync"));
               cap.value=(w.cap/100).toFixed(2);
             }
           } catch (_) { /* Create still works if the defaults cannot load. */ }
         }
       }
     }
-    $("connection").textContent=data.live?"Private · live enabled":"Private · offline mode";
-    if ($("runs")) listing($("runs"),data.runs,false);
+    $("connection").textContent=data.live?"Generation enabled":accountConnected?"Account connected":"Generation disabled";
+    if ($("runs")) {
+      latestRuns=data.runs;
+      listing($("runs"),latestRuns,false,$("runs-filter")?.value||"all");
+    }
     if ($("library")) {
       const data=await req("/api/library");
       if ((data.workspace_scope||data.workspace_id)!==pageScope) throw Error("The active workspace changed. Reload before continuing.");
@@ -391,12 +608,17 @@ async function refresh() {
     if ($("key-status")) {
       const settings=await req("/api/settings");
       $("key-status").textContent=settings.key_configured?"Configured":"Not configured";
-      $("live-status").textContent=settings.live?"Enabled · explicit approval per run":"Paused · offline demos available";
+      $("live-status").textContent=settings.live?"Enabled · explicit approval per run":"Disabled for this workspace";
       $("workspace-limits").textContent="$"+(settings.daily_cap/100).toFixed(2)+" per UTC day · $"+(settings.monthly_cap/100).toFixed(2)+" per UTC month (estimated exposure)";
     }
     if (current) render(await req("/api/runs/"+current));
   } catch (err) {
     $("connection").textContent="Connection interrupted";
+    for (const id of ["runs","library"]) {
+      const list=$(id);
+      if (list && !lastCollectionView.has(list))
+        list.replaceChildren(el("li","Couldn’t load this view. Refresh the page to try again.","collection-empty"));
+    }
     if (!$("run-detail")?.querySelector("video")) error(err.message);
   }
   finally {polling=false;}

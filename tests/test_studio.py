@@ -254,7 +254,9 @@ class State(unittest.TestCase):
             return *meta,result
         self.assertIn("401",hit("/api/runs",token="")[0])
         self.assertIn("403",hit("/api/runs",method="POST",data={})[0])
-        self.assertIn("409",hit("/api/runs",method="POST",data={"mode":"live","confirmed":True},
+        live_request={"mode":"live","confirmed":True,"topic":"Planetary rings","voice":"Kore",
+                      "cap":550,"request_id":str(uuid.uuid4())}
+        self.assertIn("409",hit("/api/runs",method="POST",data=live_request,
                                 headers={"HTTP_X_CUTLINE_INTENT":"studio"})[0])
         rid=self.create("fixture")
         path = f"/api/runs/{rid}/video"

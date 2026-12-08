@@ -1,0 +1,25 @@
+.studio-shell{--bar:64px;--rail:220px;--mini:60px;padding:var(--bar) 0 0 var(--rail)}
+.studio-shell.nav-compact{--rail:var(--mini)}
+.studio-shell .skip{position:fixed;z-index:50}
+.studio-shell>.mast{position:fixed;inset:0 0 auto;z-index:30;margin:0;max-width:none;height:var(--bar);padding-inline:20px;display:flex;flex-wrap:nowrap;justify-content:flex-start;background:#1c1921;border-bottom:1px solid var(--line)}
+.studio-shell>.mast>.badge{margin-left:auto;text-align:center;max-width:40vw}
+.studio-sidebar{position:fixed;z-index:29;inset:var(--bar) auto 0 0;width:var(--rail);display:flex;flex-direction:column;gap:12px;background:#1c1921;border-right:1px solid var(--line);padding:14px 8px 10px;overflow:auto}
+.studio-shell .studio-sidebar nav{display:flex;align-items:stretch;flex-direction:column;flex-wrap:nowrap;width:100%;gap:4px}
+.studio-shell .studio-sidebar a,.studio-sidebar button{display:flex;align-items:center;gap:12px;min-height:44px;padding:7px 11px;font-weight:650;border-radius:8px;white-space:nowrap}
+.studio-shell .studio-sidebar a svg{width:20px;height:20px;flex:none}
+.studio-shell .studio-sidebar a[aria-current="page"]{background:#412b2c;color:#ffbf98}
+.studio-shell .studio-sidebar a:hover{background:#352b38}
+.studio-sidebar button{background:transparent;color:var(--muted);margin-top:auto;text-align:left}
+.studio-sidebar button:hover{background:#352b38;color:white}
+.studio-sidebar button span:first-child{font-size:1.25rem;width:20px;flex:none;text-align:center}
+.studio-shell.nav-compact .nav-label{display:none}
+.studio-shell>main{min-height:calc(100dvh - var(--bar) - 72px)}
+@media(max-width:720px){
+  .studio-shell,.studio-shell.nav-compact{--bar:56px;--rail:var(--mini)}
+  .studio-shell>.mast{padding-inline:10px;gap:7px}
+  .studio-sidebar .nav-label{display:none}
+  .studio-shell.nav-open .studio-sidebar{width:min(232px,84vw);box-shadow:10px 0 35px #0b080dc9}
+  .studio-shell.nav-open .studio-sidebar .nav-label{display:inline}
+  .studio-shell>main,.studio-shell>footer{padding-inline:clamp(12px,4vw,28px)}
+  .studio-shell>footer{flex-wrap:wrap}
+}

@@ -1,8 +1,8 @@
-"""Google sign-in for isolated accounts and read-only owner YouTube authorization.
+"""Google sign-in for isolated accounts and read-only workspace YouTube authorization.
 
 Codes are exchanged over direct, certificate-verified HTTPS. Access and Google
 sign-in tokens are never retained; only the YouTube refresh token is persisted,
-encrypted and bound to the configured owner and YouTube client.
+encrypted and bound to the account/workspace and YouTube client.
 """
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
@@ -259,6 +260,14 @@ class GoogleAccounts:
         # origin, email, or OAuth login credentials change.
         self._youtube_identity=_sha("cutline-youtube-owner-v1:"+self.owner_sub)
         self._identity=_sha(json.dumps((self.origin,login.binding if login else "",self.owner_sub,self.owner_email)))
+        # Only the historical root workspace may recognize old snapshots keyed
+        # by the previous login identity. New scopes use just their durable ID.
+        self._youtube_snapshot_alias=self._identity
+        self._youtube_workspaces={}
+        self._youtube_workspace_lock=threading.Lock()
+        self._install_storage()
+
+    def _install_storage(self):
         with self.store.tx() as cx:
             for sql in TABLES:
                 cx.execute(sql)
@@ -318,6 +327,34 @@ class GoogleAccounts:
         with self.store.tx(False) as cx:
             return tuple(row[0] for row in cx.execute("SELECT id FROM account_member ORDER BY rowid"))
 
+    def youtube_session_hash(self,cookie_header,now,*,member):
+        """Exact verified root browser session, not just an account hint."""
+        with self.store.tx(False) as cx:
+            if member is None:
+                return self._session(cx,cookie_header,now)
+            row=self._member_session(cx,cookie_header,now)
+            return row["token_hash"] if row and row["member_id"]==member else None
+
+    def youtube_for_workspace(self,store,*,member,workspace_id):
+        """Return the YouTube service for a workspace resolved by the caller."""
+        if member is not None and not (isinstance(member,str) and re.fullmatch(r"[a-f0-9]{32}",member)):
+            raise ValueError("The account session is invalid.")
+        if workspace_id!="default" and not (isinstance(workspace_id,str) and re.fullmatch(r"[a-f0-9]{32}",workspace_id)):
+            raise ValueError("Choose an existing workspace.")
+        account_root=self.store.root if member is None else self.store.root/"members"/member
+        workspace_root=account_root if workspace_id=="default" else account_root/"owner-workspaces"/workspace_id
+        if store.root!=workspace_root:
+            raise ValueError("The workspace does not belong to the signed-in account.")
+        if member is None and workspace_id=="default":
+            return self
+        scope=(member,workspace_id)
+        with self._youtube_workspace_lock:
+            if scope not in self._youtube_workspaces:
+                capture=lambda cookie,now:self.youtube_session_hash(cookie,now,member=member)
+                self._youtube_workspaces[scope]=_WorkspaceYouTube(
+                    store,self,member=member,workspace_id=workspace_id,session_lookup=capture)
+            return self._youtube_workspaces[scope]
+
     def member_sessions(self,cookie_header):
         now=self._now()
         with self.store.tx(False) as cx:
@@ -374,7 +411,7 @@ class GoogleAccounts:
 
     def _clear_channels(self,cx):
         cx.execute("DELETE FROM account_youtube_snapshot WHERE identity IN (?,?)",
-                   (self._identity,self._youtube_identity))
+                   (self._youtube_snapshot_alias,self._youtube_identity))
 
     def _save_channels(self,cx,channels,now):
         self._clear_channels(cx)
@@ -675,22 +712,36 @@ class GoogleAccounts:
                 raise OAuthError(502,"YouTube did not return a usable channel list.")
         raise OAuthError(502,"Too many YouTube channel pages. No channel information was changed.")
 
+    def _youtube_channels(self,cx,now):
+        return [dict(row) for row in cx.execute(
+            """SELECT id,title,handle,expires AS expires_at FROM account_youtube_snapshot
+               WHERE identity IN (?,?) AND expires>? ORDER BY title,id""",
+            (self._youtube_snapshot_alias,self._youtube_identity,now))]
+
     def youtube_channels(self):
         with self.store.tx(False) as cx:
-            return [dict(row) for row in cx.execute(
-                """SELECT id,title,handle,expires AS expires_at FROM account_youtube_snapshot
-                   WHERE identity IN (?,?) AND expires>? ORDER BY title,id""",
-                   (self._identity,self._youtube_identity,self._now()))]
+            return self._youtube_channels(cx,self._now())
+
+    def _youtube_connection(self,cx,now):
+        row=self._connection(cx)
+        if row:
+            return {"status":row["status"],"checked_at":row["checked_at"]}
+        snapshot=cx.execute("""SELECT 1 FROM account_youtube_snapshot
+            WHERE identity IN (?,?) AND expires>? LIMIT 1""",
+            (self._youtube_snapshot_alias,self._youtube_identity,now)).fetchone()
+        return {"status":"snapshot_only" if snapshot else "not_connected","checked_at":None}
 
     def youtube_connection(self):
         with self.store.tx(False) as cx:
-            row=self._connection(cx)
-            if row:
-                return {"status":row["status"],"checked_at":row["checked_at"]}
-            snapshot=cx.execute("""SELECT 1 FROM account_youtube_snapshot
-                WHERE identity IN (?,?) AND expires>? LIMIT 1""",
-                (self._identity,self._youtube_identity,self._now())).fetchone()
-            return {"status":"snapshot_only" if snapshot else "not_connected","checked_at":None}
+            return self._youtube_connection(cx,self._now())
+
+    def youtube_overview(self,cookie_header):
+        """One authenticated snapshot of the workspace's channel and grant status."""
+        with self.store.tx(False) as cx:
+            now=self._now()
+            if self._session(cx,cookie_header,now) is None:
+                raise OAuthError(401,"Sign in with Google before managing YouTube.")
+            return self._youtube_channels(cx,now),self._youtube_connection(cx,now)
 
     def _require_session(self,cx,cookie_header):
         if self._session(cx,cookie_header,self._now()) is None:
@@ -765,3 +816,31 @@ class GoogleAccounts:
                 raise OAuthError(502,"Local channel data was removed, but Google didn’t confirm revocation. Retry Disconnect.") from None
             with self.store.tx() as cx:
                 cx.execute("DELETE FROM account_youtube_connection WHERE identity=?",(self._youtube_identity,))
+
+
+
+
+class _WorkspaceYouTube(GoogleAccounts):
+    """YouTube-only auth view over one workspace's DB and root sessions."""
+
+    def __init__(self,store,root,*,member,workspace_id,session_lookup):
+        self.store,self.clock=store,root.clock
+        self.origin=self.public_origin=root.origin
+        self._transport=lambda url,**kwargs:root._transport(url,**kwargs)
+        self._credentials={YOUTUBE:root._credentials[YOUTUBE]}
+        self._vault=root._vault
+        self.youtube_enabled=root.youtube_enabled
+        self.login_enabled=self.public_signup=False
+        self._session_lookup=session_lookup
+        account=("legacy",root.owner_sub) if member is None else ("account",member)
+        self._youtube_identity=_sha(json.dumps(
+            ("cutline-youtube-workspace-v1",account,workspace_id),separators=(",",":")))
+        # OAuth pending state is invalidated on root login reconfiguration,
+        # without invalidating existing workspace-linked refresh grants.
+        self._identity=_sha(json.dumps(("cutline-youtube-workspace-session-v1",
+                                       root._identity,self._youtube_identity),separators=(",",":")))
+        self._youtube_snapshot_alias=self._youtube_identity
+        self._install_storage()
+
+    def _session(self,cx,cookie_header,now):
+        return self._session_lookup(cookie_header,now)

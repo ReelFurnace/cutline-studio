@@ -1,0 +1,228 @@
+name: Deploy Cutline to node404
+on:
+  workflow_run:
+    workflows: [Verify ReelFurnace Studio]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Verified commit on main (empty uses latest main)
+        type: string
+        required: false
+
+permissions: {}
+env:
+  IMAGE: ghcr.io/reelfurnace/cutline-studio
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'ReelFurnace/cutline-studio' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - name: Resolve a verified commit on main
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
+          MANUAL_SHA: ${{ inputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          sha=${CI_SHA:-${MANUAL_SHA:-$head}}
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Use a full commit SHA."; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run && "$sha" != "$head" ]]; then
+            echo "::notice::A newer main commit has superseded this release."
+            exit 0
+          fi
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$head" --jq .status)
+          [[ "$status" == ahead || "$status" == identical ]] || { echo "::error::Commit is not on main."; exit 1; }
+          verified=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/verify.yml/runs?branch=main&event=push&head_sha=$sha&per_page=20" \
+            --jq '[.workflow_runs[] | select(.status=="completed")][0].conclusion // ""')
+          [[ "$verified" == success ]] || { echo "::error::Main verification did not pass for this commit."; exit 1; }
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: steps.resolve.outputs.sha != ''
+        with:
+          ref: ${{ steps.resolve.outputs.sha }}
+          persist-credentials: false
+      - name: Test production deployment helper
+        if: steps.resolve.outputs.sha != ''
+        run: python3 tests/test_release_deploy.py
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.resolve.outputs.sha != ''
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish ARM64 image to GHCR and pin its digest
+        id: image
+        if: steps.resolve.outputs.sha != ''
+        env:
+          SHA: ${{ steps.resolve.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! docker buildx imagetools inspect "$IMAGE:$SHA" >/dev/null 2>&1; then
+            docker buildx build --platform linux/arm64 --push --tag "$IMAGE:$SHA" \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$SHA" .
+          fi
+          digest=$(docker buildx imagetools inspect "$IMAGE:$SHA" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Registry returned no valid digest."; exit 1; }
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'Published %s@%s for %s.\n' "$IMAGE" "$digest" "$SHA" >> "$GITHUB_STEP_SUMMARY"
+
+
+      - name: Smoke the published ARM64 digest offline
+        if: steps.image.outputs.digest != ''
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$IMAGE@$DIGEST"
+          docker pull --platform linux/arm64 "$image"
+          [[ "$(docker image inspect --format '{{.Architecture}}' "$image")" == arm64 ]]
+          [[ "$(docker image inspect --format '{{index .Config.Labels "io.reelfurnace.cutline.account-budget"}}' "$image")" == 1 ]]
+          gate=$(mktemp)
+          chmod 0644 "$gate"
+          cid=
+          cleanup() {
+            if [[ -n "$cid" ]]; then docker rm --force "$cid" >/dev/null; fi
+            rm -f "$gate"
+          }
+          trap cleanup EXIT
+          cid=$(docker run --detach --platform linux/arm64 --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --tmpfs /data:rw,uid=10001,gid=10001,mode=0700 \
+            --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 \
+            --mount "type=bind,src=$gate,dst=/run/cutline-admission.lock,readonly" \
+            --env CUTLINE_ADMISSION_LOCK=/run/cutline-admission.lock \
+            --env CUTLINE_OWNER_PASSWORD=temporary-ci-placeholder-not-a-secret "$image")
+          docker exec -i "$cid" python - <<'PY'
+          import time
+          from urllib.error import HTTPError, URLError
+          from urllib.request import HTTPRedirectHandler, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          client = build_opener(NoRedirect())
+
+          def status(route):
+              try:
+                  with client.open("http://127.0.0.1:8078" + route, timeout=2) as response:
+                      return response.status
+              except HTTPError as error:
+                  return error.code
+
+          for _ in range(30):
+              try:
+                  if status("/healthz") == 200:
+                      break
+              except URLError:
+                  pass
+              time.sleep(1)
+          else:
+              raise SystemExit("Published image did not become healthy")
+          if status("/sign-in") != 200 or status("/api/runs") != 401:
+              raise SystemExit("Published image failed the signed-out boundary")
+          PY
+          flock --exclusive "$gate" docker exec -i "$cid" python - <<'PY'
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          url = "http://127.0.0.1:8078"
+          with urlopen(url + "/healthz", timeout=3) as response:
+              assert response.status == 200
+          try:
+              urlopen(Request(url + "/api/runs", method="POST"), timeout=3)
+          except HTTPError as error:
+              if error.code != 503 or error.headers.get("Retry-After") != "10":
+                  raise
+          else:
+              raise SystemExit("The published image did not honor the host's exclusive lock")
+          PY
+          docker exec "$cid" ffmpeg -nostdin -v error -f lavfi \
+            -i color=c=black:s=64x64:r=10 -t 0.3 -c:v libx264 -pix_fmt yuv420p /tmp/ci-smoke.mp4
+          docker exec "$cid" ffmpeg -nostdin -v error -xerror -i /tmp/ci-smoke.mp4 -f null -
+
+  deploy:
+    needs: publish
+    if: >-
+      vars.CUTLINE_PRODUCTION_DEPLOY == 'enabled' &&
+      github.repository == 'ReelFurnace/cutline-studio' &&
+      github.ref == 'refs/heads/main' &&
+      needs.publish.outputs.sha != '' && needs.publish.outputs.digest != ''
+    runs-on:
+      group: cutline-production
+      labels: cutline-node404
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: https://cutline.130-210-25-53.sslip.io
+    concurrency:
+      group: cutline-production-deploy
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Deploy through the installed host helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_USER: ${{ github.actor }}
+          SHA: ${{ needs.publish.outputs.sha }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            head=$(python3 - <<'PY'
+          import json
+          import os
+          import re
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          request = Request(
+              "https://api.github.com/repos/ReelFurnace/cutline-studio/commits/main",
+              headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                       "Accept": "application/vnd.github+json"},
+          )
+          with build_opener(NoRedirect()).open(request, timeout=10) as response:
+              head = json.load(response)["sha"]
+          if not isinstance(head, str) or not re.fullmatch(r"[0-9a-f]{40}", head):
+              raise SystemExit("GitHub returned an invalid main revision.")
+          print(head)
+          PY
+            )
+            if [[ "$head" != "$SHA" ]]; then
+              echo "::notice::Skipping a release superseded by newer main."
+              exit 0
+            fi
+          fi
+          printf '%s\n' "$GH_TOKEN" | sudo -n /usr/local/sbin/deploy-cutline --require-account-budget-v1 "$SHA" "$DIGEST" "$REGISTRY_USER"
+
+

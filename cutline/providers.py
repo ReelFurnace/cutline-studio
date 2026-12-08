@@ -70,6 +70,10 @@ FINISH_REASONS = {"MAX_TOKENS","SAFETY","RECITATION","BLOCKLIST","PROHIBITED_CON
 # independent text-to-video prompt before saving it.
 VISUAL_ANCHOR_LIMITS = {"subject":160,"world":150,"style":100}
 SHOT_FIELD_LIMITS = {"action":220,"end_state":130}
+# Leave room for four complete beats after thinking. At the supported Flash
+# model's published Standard rate of $7.50/M output tokens (including thinking),
+# 8192 tokens cost about 6.15 cents before bounded input, within TEXT_CEILING.
+SCRIPT_MAX_OUTPUT_TOKENS = 8192
 SCRIPT_SCHEMA = {
     "type":"object",
     "properties":{
@@ -158,11 +162,11 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def body(url, payload=None, headers=None, limit=8_000_000):
+def body(url, payload=None, headers=None, limit=8_000_000, *, timeout=100):
     data = None if payload is None else json.dumps(payload).encode()
     req = Request(url,data,{"Content-Type":"application/json",**(headers or {})})
     try:
-        with build_opener(NoRedirect()).open(req,timeout=100) as response:
+        with build_opener(NoRedirect()).open(req,timeout=timeout) as response:
             data = response.read(limit+1)
             if len(data)>limit:
                 raise ProviderError("Provider response exceeded the configured size limit.")
@@ -232,11 +236,12 @@ class Live:
     def enabled(self):
         return bool(self.google and self.deployment_enabled)
 
-    def gemini(self, model, text, config, instruction=None):
+    def gemini(self, model, text, config, instruction=None, *, timeout=None):
         req = {"contents":[{"parts":[{"text":text}]}],"generationConfig":config}
         if instruction:
             req["systemInstruction"] = {"parts":[{"text":instruction}]}
-        response = json_body(f"{GOOGLE}/{model}:generateContent",req,{"x-goog-api-key":self.google})
+        response = json_body(f"{GOOGLE}/{model}:generateContent",req,{"x-goog-api-key":self.google},
+                             **({"timeout":timeout,"limit":250_000} if timeout is not None else {}))
         try:
             candidate=response["candidates"][0]
             reason=candidate.get("finishReason")
@@ -253,8 +258,10 @@ class Live:
         prompt = topic
         if creative_context:
             prompt = json.dumps({"brief": topic, "creative_preferences": creative_context}, ensure_ascii=False)
-        parts = self.gemini(self.models["text"],prompt,{"maxOutputTokens":4096,"responseMimeType":"application/json",
-                                                      "responseJsonSchema":SCRIPT_SCHEMA},SCRIPT_DIRECTION)
+        config = {"maxOutputTokens":SCRIPT_MAX_OUTPUT_TOKENS,
+                  "thinkingConfig":{"thinkingLevel":"LOW"},
+                  "responseMimeType":"application/json","responseJsonSchema":SCRIPT_SCHEMA}
+        parts = self.gemini(self.models["text"],prompt,config,SCRIPT_DIRECTION)
         try:
             plan = json.loads("".join(p["text"] for p in parts if "text" in p and not p.get("thought")))
         except (TypeError,ValueError):
@@ -296,21 +303,23 @@ class Live:
 
     def submit(self,shot):
         prompt = shot["prompt"]+" No dialogue, narration, music or on-screen text."
-        inputs, config = prompt, {}
-        if images := shot.get("reference_images"):
+        inputs = prompt
+        if shot.get("reference_mode"):
+            images = shot.get("reference_images")
+            if not isinstance(images, list) or len(images) != 2:
+                raise DefiniteRejection("Two saved continuity images are required; no request was sent.")
             inputs = [{"type":"image","mime_type":"image/jpeg","data":base64.b64encode(data).decode("ascii")}
                       for data in images]
             inputs.append({"type":"text","text":(
-                "Use image one for the recurring subject, wardrobe and visual style. "
-                "Use image two for the preceding story state and geography. Neither is a required "
-                "opening or closing frame; reframe to show the new action. Use the planned action "
+                "Treat both stills as subject and continuity references, not as interpolation frames. "
+                "Use image one for the recurring subject, wardrobe and visual style. Use image two "
+                "for the preceding story state and geography. Neither is a required opening or "
+                "closing frame; reframe to show the new action. Use the planned action "
                 "for changes such as growth, movement or time of day. " + prompt
             )})
-            config = {"generation_config":{"video_config":{"task":"reference_to_video"}}}
         response = json_body(GOOGLE_INTERACTIONS,{
             "model":shot["model"],
             "input":inputs,
-            **config,
             "response_format":{"type":"video","duration":f"{shot['seconds']}s",
                                "aspect_ratio":"9:16","resolution":"720p","delivery":"uri"},
             "background":True,

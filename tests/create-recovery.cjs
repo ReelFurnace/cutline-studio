@@ -4,28 +4,44 @@ const fs=require("node:fs");
 const vm=require("node:vm");
 const {randomUUID,webcrypto}=require("node:crypto");
 const source=fs.readFileSync("web/studio.js","utf8");
+const ownerAuth="Basic "+Buffer.from("owner:offline-recovery-harness-only").toString("base64");
 const drafts=new Map(), storage={
   getItem:k=>drafts.get(k)??null,
   setItem:(k,v)=>drafts.set(k,v),
   removeItem:k=>drafts.delete(k)
 };
-function page(base,{drop=false,failStorage=false}={}) {
+function page(base,{drop=false,failStorage=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false, waitForSuggestion=null}={}) {
   const nodes=new Map(), sent=[], visited=[];
+  const dom={body:{},getElementById:id=>nodes.get(id),createElement:element};
   function element() {
-    return {hidden:false,options:[],value:"",checked:false,handlers:{},
+    return {hidden:false,options:[],value:"",checked:false,handlers:{},attributes:{},
       addEventListener(k,cb){this.handlers[k]=cb},replaceChildren(...items){this.options=items},
-      append(){},querySelector(){return null}};
+      setAttribute(k,v){this.attributes[k]=v},
+      append(){},focus(){if (!this.disabled) dom.activeElement=this},querySelector(){return null}};
   }
-  for(const id of ["mode","confirm","new","queue","connection","approval","mode-note","cap","topic","voice","error","submission-recovery","submission-status","check-submission"]) nodes.set(id,element());
-  nodes.get("mode").value="fixture";
+  for(const id of ["confirm","new","queue","connection","approval","cap","generation-warning","generation-warning-text","topic","voice","error","submission-recovery","submission-status","check-submission","topic-suggestions","suggest-topic","suggest-note","suggest-status","suggest-preview","apply-suggestion","suggest-evidence","suggest-source","suggest-signal"]) nodes.set(id,element());
+  nodes.get("confirm").checked=true;
+  nodes.get("cap").value="5.50";
+  nodes.get("queue").disabled=true;
   nodes.get("voice").value="Charon";
   nodes.get("topic").value="Which kind of light reaches the Moon?";
-  const context={document:{getElementById:id=>nodes.get(id),createElement:element,activeElement:nodes.get("topic")}, location:{pathname:"/create",assign:id=>visited.push(id)},
-    crypto:{randomUUID,subtle:webcrypto.subtle}, TextEncoder,
+  dom.activeElement=nodes.get("topic");
+  const context={document:dom, location:{pathname:"/create",assign:id=>visited.push(id)},
+    crypto:{randomUUID,subtle:webcrypto.subtle}, TextEncoder, URL,
     sessionStorage:failStorage?{getItem(){throw Error("disabled");}}:storage,
     fetch:async(path,options)=>{
       if(options.method==="POST") sent.push(JSON.parse(options.body));
-      const response=await fetch(base+path,options);
+      if (suggestion && path==="/api/topic-suggestion") {
+        if (waitForSuggestion) await waitForSuggestion;
+        if (editWhileWaiting) nodes.get("topic").value="Edited while Gemini was working.";
+        return Response.json({workspace_id:"default",workspace_scope:currentScope,suggestion});
+      }
+      if (suggestion && path==="/api/workspaces") return Response.json({active,workspace_scope:activeScope});
+      const response=await fetch(base+path,{...options,headers:{...options.headers,Authorization:ownerAuth}});
+      if ((suggestion || currentScope!=="default") && path==="/api/runs" && options.method!=="POST") {
+        const data=await response.json();
+        return Response.json({...data,workspace_scope:currentScope,topic_suggestions_enabled:true,topic_suggestions:true});
+      }
       if(options.method==="POST"&&drop) {
         await response.text();
         throw Error("connection lost before receiving acknowledgement");
@@ -40,15 +56,46 @@ function page(base,{drop=false,failStorage=false}={}) {
     }
     throw Error("Create did not load the workspace.");
   }
-  return {nodes,sent,visited,ready,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
+  return {nodes,sent,visited,ready,dom,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
     check:async()=>{await ready();return nodes.get("check-submission").handlers.click()}};
+}
+async function checkRunsView() {
+  function item(tag="native") {return {tag,dataset:{},children:[],handlers:{},textContent:"",
+      setAttribute(){},querySelectorAll(){return[]},
+      append(...children){this.children.push(...children);},
+      replaceChildren(...children){this.children=children;},
+      addEventListener(k,fn){this.handlers[k]=fn;}};}
+  const list=item(), status=item(), filter=item(), error=item();
+  filter.value="all";
+  const data={workspace_id:"default",workspace_scope:"default",live:false,
+    runs:[{id:randomUUID(),mode:"live",topic:"A saved idea",state:"hold"},
+          {id:randomUUID(),mode:"live",topic:"A moving idea",state:"running"}]};
+  let poll;
+  const context={document:{getElementById:id=>({runs:list,"runs-filter":filter,connection:status,error}[id]),createElement:item},
+    location:{pathname:"/runs"},fetch:async()=>Response.json(data),setInterval:fn=>{poll=fn;}};
+  vm.runInNewContext(source,context);
+  for(let i=0;i<30&&!list.children.length;i++) await new Promise(r=>setTimeout(r,5));
+  assert.deepEqual(list.children.map(x=>x.dataset.state),["hold","running"]);
+  filter.value="hold";
+  filter.handlers.change({target:filter});
+  assert.deepEqual(list.children.map(x=>x.dataset.state),["hold"]);
+  const stable=list.children[0];
+  poll();
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(list.children[0],stable,"unchanged polls must not replace a focused row");
+  filter.value="finished";
+  filter.handlers.change({target:filter});
+  assert.match(list.children[0].children[0].textContent,/No runs match/);
+  console.log("PASS: production Runs filters survive polling without replacing unchanged rows.");
 }
 async function checkOnboarding() {
   const js=fs.readFileSync("web/onboarding.js","utf8");
   const scope="fixture-member/default";
   async function run(key,{failKey=false}={}) {
-    const els=Object.fromEntries(["setup","setup-fields","setup-error","setup-status","setup-name","setup-brief","setup-key"]
-      .map(id=>[id,{value:"",disabled:true,addEventListener(_event,fn){this.submit=fn}}]));
+    const els=Object.fromEntries(["setup","setup-fields","setup-error","setup-status","setup-name","setup-brief","setup-key",
+      "setup-back","setup-skip","setup-next","setup-example","setup-reload","workspace-step","brief-step","key-step","setup-step","title",
+      "setup-description","tracker-workspace","tracker-brief","tracker-provider"]
+      .map(id=>[id,{value:"",disabled:true,focus(){},setAttribute(name,value){this[name]=value;},addEventListener(_event,fn){this.submit=fn}}]));
     els["setup-name"].value="Science";
     els["setup-brief"].value="Shorts about the planets";
     els["setup-key"].value=key;
@@ -59,31 +106,49 @@ async function checkOnboarding() {
         if (opts.method==="POST") {
           assert.equal(opts.headers["X-Cutline-Workspace"],scope);
           sent.push([path,JSON.parse(opts.body)]);
-          if (path==="/api/providers/key"&&failKey) return Response.json({error:"Key format invalid."},{status:400});
+          if (path==="/api/providers/account-key"&&failKey) return Response.json({error:"Key format invalid."},{status:400});
         }
         return Response.json({onboarding_required:true,workspace_scope:scope});
       }});
     for(let i=0;els["setup-fields"].disabled&&i<30;i++) await new Promise(r=>setTimeout(r,5));
     assert.equal(els["setup-fields"].disabled,false);
-    await els.setup.submit({preventDefault(){}});
+    const event={preventDefault(){}};
+    await els.setup.submit(event);
+    assert.equal(els["setup-step"].textContent,"STEP 2 OF 3");
+    assert.equal(els["setup-name"].disabled,true);
+    assert.equal(els["setup-brief"].disabled,false);
+    const brief=els["setup-brief"].value;
+    els["setup-example"].submit();
+    assert.equal(els["setup-brief"].value,brief,"an example must not overwrite the user's brief");
+    els["setup-back"].submit();
+    assert.equal(els["setup-step"].textContent,"STEP 1 OF 3");
+    assert.equal(els["setup-name"].value,"Science");
+    await els.setup.submit(event);
+    await els.setup.submit(event);
+    assert.equal(els["setup-step"].textContent,"STEP 3 OF 3");
+    assert.equal(els["tracker-provider"]["aria-current"],"step");
+    assert.equal(sent.length,0);
+    if (key) await els.setup.submit(event);
+    else await els["setup-skip"].submit();
     return {els,sent,visited};
   }
   const skip=await run("");
   assert.deepEqual(skip.sent.map(([path])=>path),["/api/settings"]);
   assert.deepEqual(skip.visited,["/create"]);
   const valid=await run("local-test-only-key");
-  assert.deepEqual(valid.sent.map(([path])=>path),["/api/settings","/api/providers/key"]);
+  assert.deepEqual(valid.sent.map(([path])=>path),["/api/settings","/api/providers/account-key"]);
   assert.equal(valid.els["setup-key"].value,"");
   assert.deepEqual(valid.visited,["/create"]);
   const invalid=await run("local-test-only-invalid",{failKey:true});
   assert.deepEqual(invalid.visited,[]);
-  assert.match(invalid.els["setup-error"].textContent,/Workspace saved.*key wasn’t saved/);
+  assert.match(invalid.els["setup-error"].textContent,/Workspace saved.*Gemini key not saved/);
   assert.equal(invalid.els["setup-fields"].disabled,false);
   console.log("PASS: Google account onboarding saves workspace first, key is optional, and key errors stay recoverable.");
 }
 (async()=>{
   await checkOnboarding();
-  const base=process.argv[2], api=async path=>(await fetch(base+path)).json();
+  await checkRunsView();
+  const base=process.argv[2], api=async path=>(await fetch(base+path,{headers:{Authorization:ownerAuth}})).json();
   const a=page(base,{drop:true});
   await a.submit();
   assert.equal(a.sent.length,1);
@@ -104,7 +169,12 @@ async function checkOnboarding() {
   const c=page(base,{drop:true});
   await c.submit();
   assert.notEqual(c.sent[0].request_id,a.sent[0].request_id);
-  const d=page(base);
+  const differentAccount=page(base,{currentScope:"abc123/default"});
+  await differentAccount.ready();
+  assert(!differentAccount.nodes.get("submission-status").textContent);
+  const d=page(base,{currentScope:"owner/default"});
+  await d.ready();
+  assert(!d.nodes.get("submission-recovery").hidden);
   await d.check();
   assert.equal(d.sent.length,0);
   assert.equal((await api("/api/runs")).runs.length,2);
@@ -118,5 +188,86 @@ async function checkOnboarding() {
   await f.submit();
   assert.equal(drafts.size,0);
   assert.match(f.nodes.get("error").textContent,/between 4 and 750/);
+  const idea={description:"A new draft about exoplanet weather",signal:"Exoplanet weather",source:"https://trends.google.com/trending?geo=IN"};
+  const blank=page(base,{suggestion:idea});
+  await blank.ready();
+  blank.nodes.get("topic").value="";
+  await blank.nodes.get("suggest-topic").handlers.click();
+  assert.deepEqual(blank.sent,[{confirmed:true}]);
+  assert.equal(blank.nodes.get("topic").value,idea.description);
+  assert.equal(blank.nodes.get("suggest-signal").textContent,idea.signal);
+  assert.deepEqual(blank.visited,[]);
+  const original={description:"What if daylight lasted two months? Follow a traveler on Mercury.",signal:null,source:null};
+  const evergreen=page(base,{suggestion:original});
+  await evergreen.ready();
+  evergreen.nodes.get("topic").value="";
+  await evergreen.nodes.get("suggest-topic").handlers.click();
+  assert.deepEqual(evergreen.sent,[{confirmed:true}]);
+  assert.equal(evergreen.nodes.get("topic").value,original.description);
+  assert.equal(evergreen.nodes.get("suggest-evidence").hidden,true);
+  assert.match(evergreen.nodes.get("suggest-status").textContent,/Original workspace prompt added/);
+  assert.deepEqual(evergreen.visited,[]);
+  let release;
+  const busy=page(base,{suggestion:idea,waitForSuggestion:new Promise(resolve=>{release=resolve})});
+  await busy.ready();
+  const prompt=busy.nodes.get("topic"), suggest=busy.nodes.get("suggest-topic"), queue=busy.nodes.get("queue");
+  prompt.value="";
+  suggest.focus();
+  const pending=suggest.handlers.click();
+  assert.equal(prompt.disabled,true);
+  assert.equal(prompt.attributes["aria-busy"],"true");
+  assert.equal(queue.disabled,true);
+  assert.equal(suggest.disabled,true);
+  await suggest.handlers.click();
+  await busy.nodes.get("new").handlers.submit({preventDefault(){}});
+  assert.deepEqual(busy.sent,[{confirmed:true}]);
+  release();
+  await pending;
+  assert.equal(prompt.disabled,false);
+  assert.equal(queue.disabled,false);
+  assert.equal(prompt.attributes["aria-busy"],"false");
+  assert.equal(busy.dom.activeElement,prompt);
+
+  let fail;
+  const failing=page(base,{suggestion:idea,waitForSuggestion:new Promise((_,reject)=>{fail=reject})});
+  await failing.ready();
+  const existing=failing.nodes.get("topic"), originalText="My own workspace draft";
+  existing.value=originalText;
+  failing.nodes.get("suggest-topic").focus();
+  const failed=failing.nodes.get("suggest-topic").handlers.click();
+  assert.equal(existing.disabled,true);
+  failing.nodes.get("voice").focus();
+  fail(Error("The suggestion connection timed out."));
+  await failed;
+  assert.equal(existing.disabled,false);
+  assert.equal(existing.value,originalText);
+  assert.equal(failing.nodes.get("queue").disabled,false);
+  assert.equal(failing.dom.activeElement,failing.nodes.get("voice"));
+  assert.match(failing.nodes.get("suggest-status").textContent,/timed out/);
+  const edited=page(base,{suggestion:idea,editWhileWaiting:true});
+  await edited.ready();
+  edited.nodes.get("topic").value="";
+  await edited.nodes.get("suggest-topic").handlers.click();
+  assert.equal(edited.nodes.get("topic").value,"Edited while Gemini was working.");
+  assert.equal(edited.nodes.get("suggest-preview").textContent,idea.description);
+  await edited.nodes.get("apply-suggestion").handlers.click();
+  assert.equal(edited.nodes.get("topic").value,idea.description);
+  const switched=page(base,{suggestion:idea,active:"different"});
+  await switched.ready();
+  switched.nodes.get("topic").value="";
+  await switched.nodes.get("suggest-topic").handlers.click();
+  assert.equal(switched.nodes.get("topic").value,"");
+  assert.match(switched.nodes.get("suggest-status").textContent,/workspace changed/i);
+  assert.equal(switched.nodes.get("topic").disabled,false);
+  assert.equal(switched.nodes.get("queue").disabled,true);
+  assert.equal(switched.nodes.get("suggest-topic").disabled,true);
+  assert.equal((await api("/api/runs")).runs.length,2);
+  const switchedAccount=page(base,{suggestion:idea,currentScope:"first/default",activeScope:"second/default"});
+  await switchedAccount.ready();
+  switchedAccount.nodes.get("topic").value="";
+  await switchedAccount.nodes.get("suggest-topic").handlers.click();
+  assert.equal(switchedAccount.nodes.get("topic").value,"");
+  assert.match(switchedAccount.nodes.get("suggest-status").textContent,/workspace changed/i);
+  console.log("PASS: trend-based and original topic suggestions fill an empty field, preserve concurrent edits, reject stale workspace, and never queue a Short");
   console.log("PASS: lost acknowledgement + reload, canonical retry, changed-settings fence, intentional repeat, read-only recovery, storage fail-closed, input correction");
 })().catch(error=>{console.error(error); process.exitCode=1});
