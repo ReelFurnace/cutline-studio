@@ -193,6 +193,16 @@ async function checkOnboarding() {
   assert.equal(blank.nodes.get("topic").value,idea.description);
   assert.equal(blank.nodes.get("suggest-signal").textContent,idea.signal);
   assert.deepEqual(blank.visited,[]);
+  const original={description:"What if daylight lasted two months? Follow a traveler on Mercury.",signal:null,source:null};
+  const evergreen=page(base,{suggestion:original});
+  await evergreen.ready();
+  evergreen.nodes.get("topic").value="";
+  await evergreen.nodes.get("suggest-topic").handlers.click();
+  assert.deepEqual(evergreen.sent,[{confirmed:true}]);
+  assert.equal(evergreen.nodes.get("topic").value,original.description);
+  assert.equal(evergreen.nodes.get("suggest-evidence").hidden,true);
+  assert.match(evergreen.nodes.get("suggest-status").textContent,/Original workspace prompt added/);
+  assert.deepEqual(evergreen.visited,[]);
   const edited=page(base,{suggestion:idea,editWhileWaiting:true});
   await edited.ready();
   edited.nodes.get("topic").value="";
@@ -214,6 +224,6 @@ async function checkOnboarding() {
   await switchedAccount.nodes.get("suggest-topic").handlers.click();
   assert.equal(switchedAccount.nodes.get("topic").value,"");
   assert.match(switchedAccount.nodes.get("suggest-status").textContent,/workspace changed/i);
-  console.log("PASS: topic suggestions fill an empty field, preserve concurrent edits, reject stale workspace, and never queue a Short");
+  console.log("PASS: trend-based and original topic suggestions fill an empty field, preserve concurrent edits, reject stale workspace, and never queue a Short");
   console.log("PASS: lost acknowledgement + reload, canonical retry, changed-settings fence, intentional repeat, read-only recovery, storage fail-closed, input correction");
 })().catch(error=>{console.error(error); process.exitCode=1});

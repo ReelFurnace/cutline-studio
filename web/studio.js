@@ -26,7 +26,9 @@ function suggestionControls() {
 }
 function setSuggestedBrief(draft) {
   $("topic").value=draft.description;
-  $("suggest-status").textContent="Added to your brief. You can edit it before creating a Short.";
+  $("suggest-status").textContent=draft.signal
+    ? "Trend-based prompt added. You can edit it before creating a Short."
+    : "Original workspace prompt added. You can edit it before creating a Short.";
   $("apply-suggestion").hidden=true;
   $("suggest-preview").hidden=true;
   $("topic").focus();
@@ -57,27 +59,32 @@ $("suggest-topic")?.addEventListener("click",async () => {
   $("suggest-evidence").hidden=true;
   $("suggest-preview").hidden=true;
   $("suggest-preview").textContent="";
-  $("suggest-status").textContent="Looking for a trend that fits this workspace…";
+  $("suggest-status").textContent="Writing a Short idea for this workspace…";
   try {
     const response=await req("/api/topic-suggestion",{confirmed:true});
     if (suggestionScope(response)!==scope||suggestionScope(await req("/api/workspaces"))!==scope)
       throw Error("The active workspace changed. Reload before asking for a suggestion.");
     if (!response.suggestion) {
-      $("suggest-status").textContent="No fresh, distinct trend fit this workspace. Your brief wasn’t changed.";
+      $("suggest-status").textContent="Gemini didn’t return a new usable idea. Your brief wasn’t changed.";
       return;
     }
     const draft=response.suggestion;
-    const source=new URL(draft.source);
-    if (source.origin!=="https://trends.google.com"||source.pathname!=="/trending")
-      throw Error("The trend source could not be verified.");
+    let source;
+    if (draft.source!==null || draft.signal!==null) {
+      source=new URL(draft.source);
+      if (!draft.signal||source.origin!=="https://trends.google.com"||source.pathname!=="/trending")
+        throw Error("The trend source could not be verified.");
+    }
     if (locked||submission) {
       $("suggest-status").textContent="The draft was not applied while a Short submission was in progress.";
       return;
     }
     suggestedBrief=draft;
-    $("suggest-source").href=source.href;
-    $("suggest-signal").textContent=draft.signal;
-    $("suggest-evidence").hidden=false;
+    if (source) {
+      $("suggest-source").href=source.href;
+      $("suggest-signal").textContent=draft.signal;
+      $("suggest-evidence").hidden=false;
+    }
     if (topic.value===started&&(!started.trim()||started===loadedBrief)) setSuggestedBrief(draft);
     else {
       $("apply-suggestion").hidden=false;
