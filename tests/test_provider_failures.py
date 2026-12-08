@@ -10,7 +10,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from cutline import media, providers
-from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REASON, SCRIPT_CONTINUITY_FAILURE, SCRIPT_TOKEN_LIMIT, Store
+from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REASON, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES, SCRIPT_TOKEN_LIMIT, Store
 from cutline.engine import Engine
 from cutline.server import Studio
 
@@ -237,7 +237,7 @@ class ProviderContracts(unittest.TestCase):
                     store.replace_rejected(rid,10)
 
     def test_historical_output_failure_can_retry_once_without_losing_exposure(self):
-        for reason in (SCRIPT_TOKEN_LIMIT, SCRIPT_CONTINUITY_FAILURE):
+        for reason in (SCRIPT_TOKEN_LIMIT, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES["action"]):
             with self.subTest(reason=reason), TemporaryDirectory() as d:
                 store=Store(d)
                 rid=store.create("Why tides change","Kore","live",550)

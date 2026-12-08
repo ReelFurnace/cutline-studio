@@ -38,10 +38,10 @@ class PromptContractTests(unittest.TestCase):
             ("visual multiline", lambda p: p["beats"][0].update(action="Move\nthen cut")),
             ("label", lambda p: p["beats"][0].update(narration="Hook: " + p["beats"][0]["narration"])),
             ("placeholder", lambda p: p["beats"][0].update(end_state="TBD")),
-            ("duplicate narration", lambda p: p["beats"][1].update(narration=p["beats"][0]["narration"])),
-            ("duplicate action", lambda p: p["beats"][1].update(action=p["beats"][0]["action"] + "!")),
-            ("too many words", lambda p: p["beats"][0].update(narration="go " * 29)),
-            ("too few words", lambda p: p["beats"][0].update(narration="Unnecessarily complicated terminology dominates this explanation.")),
+            ("all narration duplicated", lambda p: [b.update(narration=p["beats"][0]["narration"]) for b in p["beats"]]),
+            ("all actions duplicated", lambda p: [b.update(action=p["beats"][0]["action"] + "!") for b in p["beats"]]),
+            ("oversize narration", lambda p: p["beats"][0].update(narration="go " * 80)),
+            ("undersize narration", lambda p: p["beats"][0].update(narration="Too brief.")),
             ("raw link", lambda p: p["beats"][0].update(action="Show https://example.invalid")),
         ]
         for name, mutate in changes:
@@ -56,11 +56,64 @@ class PromptContractTests(unittest.TestCase):
                     call.assert_called_once()
 
     def test_duplicate_json_and_nonfinite_constants_are_rejected(self):
-        for text in ('{"signal":0,"signal":1}', '{"signal":NaN}', '{} {}'):
+        for text in ('{"signal":0,"signal":1}', '{"signal":NaN}', '{"x":1e999}', '{} {}',
+                     '[' * 2_000 + '0' + ']' * 2_000, '"' + 'a' * 100_000 + '"'):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 structured_output([{"text": text}])
         self.assertEqual(structured_output([{"text":"ignored", "thought":True},
                                              {"text":'{"signal":'}, {"text":"0}"}]), {"signal":0})
+
+    def test_every_advertised_max_fits_compiled_video_prompt(self):
+        plan = copy.deepcopy(PLAN)
+        for field, limit in providers.VISUAL_ANCHOR_LIMITS.items():
+            plan["continuity"][field] = field[0] * limit
+        for index, beat in enumerate(plan["beats"]):
+            for field, limit in providers.SHOT_FIELD_LIMITS.items():
+                beat[field] = str(index) + field[0] * (limit - 1)
+        beats = providers._compile_script(plan)
+        self.assertTrue(all(len(shot) <= media.MAX_VISUAL_PROMPT_CHARS for _, shot in beats))
+        self.assertIn(plan["beats"][0]["end_state"], beats[1][1])
+        self.assertIn(plan["beats"][1]["end_state"], beats[1][1])
+
+    def test_refrain_and_long_specialized_words_are_not_structural_failures(self):
+        plan = copy.deepcopy(PLAN)
+        plan["beats"][1]["narration"] = "Electromagnetic induction transfers energy without physical contact."
+        plan["beats"][3]["narration"] = plan["beats"][1]["narration"]
+        plan["beats"][3]["action"] = plan["beats"][1]["action"]
+        result = providers._compile_script(plan)
+        self.assertEqual(result[1][0], result[3][0])
+
+    def test_nested_provider_json_does_not_escape_as_worker_error(self):
+        with patch("cutline.providers.body", return_value=b"[" * 2_000 + b"0" + b"]" * 2_000):
+            with self.assertRaises(providers.ProviderError):
+                providers.json_body("fixture")
+
+    def test_multigenre_offline_benchmark(self):
+        from cutline.db import SCRIPT_FIELD_FAILURES
+        dataset = json.loads((Path(__file__).parent / "fixtures" / "short_quality.json").read_text())
+        self.assertEqual(len({row["id"] for row in dataset}), 10)
+        for row in dataset:
+            with self.subTest(case=row["id"]), TemporaryDirectory() as tmp:
+                path = Path(tmp) / "script.json"
+                valid = row["valid"]
+                with patch("cutline.providers.json_body", return_value=text_response(valid)) as response:
+                    providers.Live(key="fixture").script(path,row["brief"],creative_context={"genre":row["genre"]})
+                    response.assert_called_once()
+                    req = response.call_args.args[1]
+                    self.assertEqual(json.loads(req["contents"][0]["parts"][0]["text"]),{
+                        "brief":row["brief"], "creative_preferences":{"genre":row["genre"]},
+                    })
+                self.assertEqual([line for line,_ in media.read_plan(path)],
+                                 [beat["narration"] for beat in valid["beats"]])
+                path.unlink()
+                malformed = copy.deepcopy(valid)
+                del malformed["beats"][2]["end_state"]
+                with patch("cutline.providers.json_body", return_value=text_response(malformed)) as response:
+                    with self.assertRaises(providers.InvalidOutput) as caught:
+                        providers.Live(key="fixture").script(path,row["brief"])
+                    response.assert_called_once()
+                self.assertEqual(str(caught.exception),SCRIPT_FIELD_FAILURES["shape"])
+                self.assertFalse(path.exists())
 
     def test_suggestion_text_preserves_non_latin_writing(self):
         self.assertEqual(plain_text("  एक नई कहानी  ", wrap=True), "एक नई कहानी")

@@ -18,10 +18,11 @@ RSS = "https://trends.google.com/trending/rss"
 ATTRIBUTION = "https://trends.google.com/trending"
 SCHEMA = {
     "type": "object",
+    "additionalProperties": False,
     "properties": {
         "signal": {"type": "integer", "description": "1-based signal index, or 0 for an original, non-trending idea."},
-        "title": {"type": "string"},
-        "description": {"type": "string"},
+        "title": {"type": "string", "description": "4–120 characters, concrete subject or question."},
+        "description": {"type": "string", "description": "At least 25 characters, with a visible hook and payoff."},
     },
     "required": ["signal", "title", "description"],
 }
@@ -40,7 +41,7 @@ DIRECTION = (
     "statistics, dates, citations or factual certainty not supported by the brief. If no trend fits, choose signal=0 "
     "and create a complete evergreen idea without claiming it is trending. "
     "Return only the exact JSON fields signal (integer), title and description. No links, markup, speaker labels, "
-    "extra keys, hashtags or calls to subscribe. Keep the combined title and description within 750 UTF-16 code units. "
+    "extra keys, hashtags or calls to subscribe. Keep the combined title and description within 740 UTF-16 code units to leave room for the display separator. "
     "Check channel fit, novelty, truthful framing, visual feasibility and payoff before returning."
 )
 
