@@ -14,6 +14,19 @@ MONTHLY_CAP = 18000
 RETIRED_PROVIDER = "This run used a retired video provider. Saved files and charges were kept; it will not be repurchased automatically."
 SCRIPT_BILLING_REJECTION = "Gemini billing or prepaid credits prevented the request"
 SCRIPT_BILLING_REASON = f"HTTP 402: {SCRIPT_BILLING_REJECTION}."
+SCRIPT_TOKEN_LIMIT = "Gemini did not complete generation (MAX_TOKENS)."
+SCRIPT_JSON_FAILURE = "Gemini responded, but the script was not valid structured JSON."
+SCRIPT_CONTINUITY_FAILURE = "Gemini responded, but its script did not meet the four-beat visual continuity contract."
+# Match the exact persisted reasons, including from older running releases.
+# Safety/policy refusals, arbitrary provider errors and lost responses stay blocked.
+SCRIPT_OUTPUT_RETRY_REASONS = (SCRIPT_TOKEN_LIMIT, SCRIPT_JSON_FAILURE, SCRIPT_CONTINUITY_FAILURE)
+
+
+def replacement_kind(step):
+    if step["name"] == "script":
+        return "script_billing" if step["reason"] == SCRIPT_BILLING_REASON else "script_output"
+    return None
+
 NARRATION_FORMAT_FAILURE = "Gemini responded, but the narration audio was invalid or unsupported."
 
 
@@ -232,8 +245,9 @@ class Store:
             candidate=None if data["retired_provider"] else self.rejected_for_replacement(cx,rid)
             if data["state"]=="hold" and candidate is not None:
                 data["replacement"]={"name":candidate["name"],"ceiling":candidate["ceiling"]}
-                if candidate["name"]=="script":
-                    data["replacement"]["kind"]="script_billing"
+                kind = replacement_kind(candidate)
+                if kind:
+                    data["replacement"]["kind"] = kind
             data["events"] = [dict(x) for x in cx.execute(
                 "SELECT stage,message,created FROM events WHERE run_id=? ORDER BY id DESC LIMIT 25", (rid,))]
             data["exposure"] = cx.execute(
@@ -330,10 +344,10 @@ class Store:
                           "(s.provider='gemini' AND s.name IN ('narration 1','narration 2','narration 3','narration 4') "
                           "AND s.reason=? AND s.artifact IS NULL AND NOT EXISTS (SELECT 1 FROM replaced_narration_attempts a "
                           "WHERE a.run_id=s.run_id AND a.step=s.name)) OR "
-                          "(s.provider='gemini' AND s.name='script' AND s.reason=? AND s.request_id IS NULL "
+                          "(s.provider='gemini' AND s.name='script' AND s.reason IN (?,?,?,?) AND s.request_id IS NULL "
                           "AND s.artifact IS NULL AND NOT EXISTS (SELECT 1 FROM replaced_script_attempts a "
                           "WHERE a.run_id=s.run_id AND a.step=s.name))) ORDER BY s.ordinal LIMIT 1",
-                          (rid,NARRATION_FORMAT_FAILURE,SCRIPT_BILLING_REASON)).fetchone()
+                          (rid,NARRATION_FORMAT_FAILURE,SCRIPT_BILLING_REASON,*SCRIPT_OUTPUT_RETRY_REASONS)).fetchone()
 
     def replace_rejected(self,rid,ceiling,*,kind=None):
         if type(ceiling) is not int:
@@ -350,7 +364,7 @@ class Store:
             old = self.rejected_for_replacement(cx,rid)
             if not old or old["ceiling"]!=ceiling:
                 raise Conflict("There is no failed step matching this replacement quote.")
-            expected_kind = "script_billing" if old["name"]=="script" else None
+            expected_kind = replacement_kind(old)
             if kind != expected_kind:
                 raise Conflict("This replacement quote changed. Refresh the run before confirming.")
             completed = {x[0] for x in cx.execute("SELECT name FROM steps WHERE run_id=? AND state='done'",(rid,))}

@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from .db import NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REJECTION
+from .db import NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REJECTION, SCRIPT_CONTINUITY_FAILURE, SCRIPT_JSON_FAILURE
 from .media import MediaError, validate_plan, wav_pcm
 
 from .provider_settings import DEFAULT_MODELS, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VOICE_CEILING
@@ -72,8 +72,8 @@ VISUAL_ANCHOR_LIMITS = {"subject":160,"world":150,"style":100}
 SHOT_FIELD_LIMITS = {"action":220,"end_state":130}
 # Leave room for four complete beats after thinking. At the supported Flash
 # model's published Standard rate of $7.50/M output tokens (including thinking),
-# 8192 tokens cost about 6.15 cents before bounded input, within TEXT_CEILING.
-SCRIPT_MAX_OUTPUT_TOKENS = 8192
+# 10,240 tokens cost about 7.68 cents before bounded input, within TEXT_CEILING.
+SCRIPT_MAX_OUTPUT_TOKENS = 10_240
 SCRIPT_SCHEMA = {
     "type":"object",
     "properties":{
@@ -92,7 +92,8 @@ SCRIPT_SCHEMA = {
 }
 SCRIPT_DIRECTION = (
     "Create a factual 30-second vertical explainer based on the brief. Produce four consecutive beats. "
-    "Write spoken narration in English, 18 to 20 words per beat, plain punctuation and no headings. "
+    "Write spoken narration in English, 18 to 20 short words per beat and under 165 characters. "
+    "Use single-line strings with plain punctuation and no headings. Keep descriptions comfortably below their maximum lengths. "
     "Write for the ear: use concrete language, natural contractions and varied sentence lengths. "
     "Let brief sentence breaks create breathing room. Make each beat follow from the last: hook, setup, reveal, payoff. "
     "Open with a visible question, surprise or stakes. Plant a recognizable visual cue and use its change "
@@ -126,13 +127,21 @@ SHOT_DIRECTION = (
 )
 
 
+def _single_line(value):
+    if not isinstance(value, str) or any(ord(c)<32 and c not in "\t\r\n" for c in value):
+        raise ValueError("Expected plain script text.")
+    # A narration line wrap does not change what is spoken. Keep the visual
+    # anchors strict; a second line must not add a different subject.
+    return " ".join(value.split())
+
+
 def _visual_fields(data, limits):
     if not isinstance(data,dict):
         raise ValueError()
     fields = []
     for name,limit in limits.items():
         value = data.get(name)
-        if (not isinstance(value,str) or not value.strip() or len(value)>limit
+        if (not isinstance(value,str) or not value.strip() or len(value.strip())>limit
                 or any(ord(c)<32 for c in value)):
             raise ValueError()
         fields.append(value.strip())
@@ -150,7 +159,7 @@ def _compile_script(plan):
         opening = f"Continue this story state from the preceding shot (framing may change): {previous}" if previous else (
             "Establish these anchors in the opening frame."
         )
-        beats.append([beat["narration"],f"{anchors} | {opening} | Action: {action} | End state: {end} | {SHOT_DIRECTION}"])
+        beats.append([_single_line(beat["narration"]),f"{anchors} | {opening} | Action: {action} | End state: {end} | {SHOT_DIRECTION}"])
         previous = end
     # Validate before writing any artifact. Old saved [narration, prompt] pairs
     # are handled by the same reader and are never recompiled on resume.
@@ -265,12 +274,12 @@ class Live:
         try:
             plan = json.loads("".join(p["text"] for p in parts if "text" in p and not p.get("thought")))
         except (TypeError,ValueError):
-            raise InvalidOutput("Gemini responded, but the script was not valid structured JSON.") from None
+            raise InvalidOutput(SCRIPT_JSON_FAILURE) from None
         try:
             beats = _compile_script(plan)
             artifact = json.dumps(beats,ensure_ascii=False).encode("utf-8")
         except (KeyError,TypeError,ValueError,MediaError):
-            raise InvalidOutput("Gemini responded, but its script did not meet the four-beat visual continuity contract.") from None
+            raise InvalidOutput(SCRIPT_CONTINUITY_FAILURE) from None
         path.write_bytes(artifact)
 
     def narrate(self,path,text,voice,*,beat=None):
