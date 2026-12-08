@@ -198,11 +198,49 @@ class TopicSuggestions(TestCase):
              "description":"Show a close-up of bubbles and explain the chemistry of yeast."})}]
         self.assertIsNone(self.invoke())
 
-    def test_missing_feed_never_calls_gemini(self):
-        self.fetch.side_effect=ProviderError("should not leak")
-        with self.assertRaisesRegex(suggestions.SuggestionUnavailable,"trend feed is unavailable"):
-            self.invoke()
-        self.adapter.gemini.assert_not_called()
+    def original_reply(self):
+        return [{"text":json.dumps(
+            {"signal":0,"title":"A sunrise that takes months",
+             "description":"Follow an astronaut on Mercury as daylight creeps across a crater. Use a simple orbit animation to explain why the wait is so long."})}]
+
+    def test_original_idea_when_feed_missing_stale_or_invalid_through_endpoint(self):
+        draft=suggestions.draft
+        for raw in (ProviderError("private diagnostic"), rss(datetime.now(timezone.utc)-timedelta(days=5)),
+                    b"<!DOCTYPE x><rss></rss>"):
+            with self.subTest(raw=type(raw).__name__):
+                self.adapter.gemini.reset_mock()
+                self.adapter.gemini.return_value=self.original_reply()
+                self.fetch.side_effect=[raw]
+                with self.root.tx() as cx:
+                    cx.execute("DELETE FROM topic_suggestion_attempts")
+                with patch("cutline.server.suggestions.draft",
+                           side_effect=lambda *a, **kw: draft(*a, **kw, fetch=self.fetch, live=self.provider)):
+                    status,response=self.req()
+                self.assertEqual(status,200)
+                idea=response["suggestion"]
+                self.assertIn("A sunrise that takes months",idea["description"])
+                self.assertIsNone(idea["signal"])
+                self.assertIsNone(idea["source"])
+                self.adapter.gemini.assert_called_once()
+                self.assertEqual(json.loads(self.adapter.gemini.call_args.args[1])["signals"],{})
+                self.assertEqual(self.root.list(),[])
+        with self.root.tx(False) as cx:
+            self.assertEqual([tuple(row) for row in cx.execute(
+                "SELECT ceiling,disposition FROM account_suggestion_spend")],[(TEXT_CEILING,"exposure")]*3)
+
+    def test_original_idea_allowed_even_when_trends_exist(self):
+        self.adapter.gemini.return_value=self.original_reply()
+        result=self.invoke()
+        self.assertIsNone(result["source"])
+        self.assertIn("Mercury",result["description"])
+        self.adapter.gemini.assert_called_once()
+        self.assertEqual(json.loads(self.adapter.gemini.call_args.args[1])["signals"],{"1":"Exoplanet weather"})
+
+    def test_original_idea_still_checks_for_duplicate_and_does_not_retry(self):
+        self.root.create("A sunrise that takes months","Kore","live",400)
+        self.adapter.gemini.return_value=self.original_reply()
+        self.assertIsNone(self.invoke())
+        self.adapter.gemini.assert_called_once()
 
     def test_other_workspace_cannot_inherit_a_legacy_environment_key(self):
         other=self.studio.workspaces.create("Research")

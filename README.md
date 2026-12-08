@@ -108,15 +108,14 @@ Set `CUTLINE_ENABLE_TOPIC_SUGGESTIONS=1` to enable **Suggest a topic** on Create
 `CUTLINE_TRENDS_REGION` to the Google Trends country code (default `IN`).
 Save a channel brief and enable a workspace Gemini key. Only the owner's default
 workspace can use its configured legacy key. Public members can use suggestions
-only after onboarding and when public live mode is enabled, using their own key. Gemini drafts
-from the regional [Google Trends Trending Now feed](https://support.google.com/trends/answer/3076011),
-workspace preferences, and recent Short briefs. Saved and in-progress live topics
+only after onboarding and when public live mode is enabled, using their own key. Gemini drafts from workspace preferences and recent Short briefs, using the regional
+[Google Trends Trending Now feed](https://support.google.com/trends/answer/3076011) when a suitable signal is available.
+Otherwise it drafts an original workspace idea without trend attribution. Saved and in-progress live topics
 are screened before returning a suggestion. Reworded near matches are filtered,
 but novelty and factual claims still need editorial review.
 
 A click can incur one Gemini text charge. It cannot create a video run or use a
 Short's budget. Requests are opt-in, limited to one per minute per workspace,
 three per workspace per UTC day, and six studio-wide per UTC day; errors count
-toward the attempt limit and are never automatically retried. No relevant,
-distinct trend means no fabricated suggestion. Existing typed text isn't replaced
+toward the attempt limit and are never automatically retried. Existing typed text isn't replaced
 unless you choose to use the draft.
