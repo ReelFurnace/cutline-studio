@@ -10,7 +10,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from cutline import media, providers
-from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REASON, Store
+from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REASON, SCRIPT_CONTINUITY_FAILURE, SCRIPT_TOKEN_LIMIT, Store
 from cutline.engine import Engine
 from cutline.server import Studio
 
@@ -130,7 +130,7 @@ class ProviderContracts(unittest.TestCase):
             config=request["generationConfig"]
             self.assertIn("/gemini-3.8-flash:generateContent",call.call_args.args[0])
             self.assertEqual(config["thinkingConfig"],{"thinkingLevel":"LOW"})
-            self.assertEqual(config["maxOutputTokens"],8192)
+            self.assertEqual(config["maxOutputTokens"],10_240)
             self.assertEqual(config["responseMimeType"],"application/json")
             schema=config["responseJsonSchema"]
             self.assertEqual(schema["properties"]["beats"]["minItems"],4)
@@ -235,6 +235,65 @@ class ProviderContracts(unittest.TestCase):
                     store.resume(rid)
                 with self.assertRaises(Conflict):
                     store.replace_rejected(rid,10)
+
+    def test_historical_output_failure_can_retry_once_without_losing_exposure(self):
+        for reason in (SCRIPT_TOKEN_LIMIT, SCRIPT_CONTINUITY_FAILURE):
+            with self.subTest(reason=reason), TemporaryDirectory() as d:
+                store=Store(d)
+                rid=store.create("Why tides change","Kore","live",550)
+                path=store.root/rid
+                path.mkdir()
+                def start():
+                    with store.tx() as cx:
+                        cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
+                def fail(_):
+                    raise providers.InvalidOutput(reason)
+                def attempt():
+                    with self.assertRaises(providers.InvalidOutput):
+                        Engine(store).stage({"id":rid},path,"script",0,"script.json",fail,provider="gemini",ceiling=10)
+                    store.hold(rid,reason)
+                start()
+                attempt()
+                self.assertEqual(store.view(rid)["replacement"],{"name":"script","ceiling":10,"kind":"script_output"})
+                with self.assertRaises(Conflict):
+                    store.resume(rid)
+                with self.assertRaises(Conflict):
+                    store.replace_rejected(rid,10,kind="script_billing")
+                store.replace_rejected(rid,10,kind="script_output")
+                self.assertEqual(store.view(rid)["cap"],550)
+                self.assertEqual(store.view(rid)["exposure"],10)
+                start()
+                attempt()
+                self.assertEqual(store.view(rid)["exposure"],20)
+                self.assertNotIn("replacement",store.view(rid))
+                with self.assertRaises(Conflict):
+                    store.replace_rejected(rid,10,kind="script_output")
+
+    def test_script_safety_refusal_is_not_eligible_for_paid_retry(self):
+        with TemporaryDirectory() as d:
+            store=Store(d)
+            rid=store.create("Fixture","Kore","live",400)
+            with store.tx() as cx:
+                cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
+            store.step(rid,"script",0,"gemini",10)
+            store.dispatch(rid,"script")
+            reason="Gemini did not complete generation (SAFETY)."
+            store.transition(rid,"script","rejected",reason=reason)
+            store.hold(rid,reason)
+            self.assertNotIn("replacement",store.view(rid))
+
+    def test_narration_line_wrap_is_normalized_without_another_call(self):
+        text=json.dumps({
+            "continuity":{"subject":"A ribbon of sunlight","world":"The solar system","style":"Orbital documentary"},
+            "beats":[{"narration":n.replace(" ", "\n", 1),"action":v,"end_state":f"Sunlight reaches mark {i}"}
+                     for i,(n,v) in enumerate(media.FIXTURE,1)],
+        })
+        response={"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":text}]}}]}
+        with TemporaryDirectory() as d, patch("cutline.providers.json_body",return_value=response) as call:
+            p=Path(d)/"script.json"
+            providers.Live().script(p,"test brief")
+            self.assertEqual([n for n,_ in media.read_plan(p)],[n for n,_ in media.FIXTURE])
+            call.assert_called_once()
 
     def test_billing_rejected_script_can_retry_once_with_confirmation_and_ledger(self):
         with TemporaryDirectory() as d, patch.dict("os.environ",{"CUTLINE_ENABLE_LIVE":"1"}):

@@ -1,0 +1,242 @@
+{
+  "schema_version": "cutline.v3",
+  "stage": "draft",
+  "revision_id": "revision_1",
+  "duration_policy": {
+    "minimum_frames": null,
+    "target_frames": 900,
+    "maximum_frames": 1800
+  },
+  "entities": [
+    {
+      "id": "subject",
+      "description": "A fictional moth whose life cycle is depicted."
+    }
+  ],
+  "events": [
+    {
+      "id": "event_0",
+      "description": "Observe distinct life-cycle development 1.",
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "event_1",
+      "description": "Observe distinct life-cycle development 2.",
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "event_2",
+      "description": "Observe distinct life-cycle development 3.",
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "event_3",
+      "description": "Observe distinct life-cycle development 4.",
+      "repeat_of": null,
+      "repeat_reason": null
+    }
+  ],
+  "scenes": [
+    {
+      "id": "scene_0",
+      "event_ids": [
+        "event_0",
+        "event_1"
+      ],
+      "description": "Naturalistic chapter 1 in the subject life cycle."
+    },
+    {
+      "id": "scene_1",
+      "event_ids": [
+        "event_2",
+        "event_3"
+      ],
+      "description": "Naturalistic chapter 2 in the subject life cycle."
+    }
+  ],
+  "shots": [
+    {
+      "id": "shot_0",
+      "scene_id": "scene_0",
+      "event_ids": [
+        "event_0"
+      ],
+      "purpose": "Cover the distinct narrative development 1.",
+      "prompt": "Full-motion close view of distinct life-cycle behavior 1.",
+      "entity_states": [
+        {
+          "entity_id": "subject",
+          "start_state": "larva",
+          "end_state": "larva",
+          "change_reason": null
+        }
+      ],
+      "generation": {
+        "capability_id": "fixture-video",
+        "mode": "text_to_video",
+        "duration_frames": 180,
+        "width": 720,
+        "height": 1280,
+        "reference_asset_ids": []
+      },
+      "depends_on": [],
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "shot_1",
+      "scene_id": "scene_0",
+      "event_ids": [
+        "event_1"
+      ],
+      "purpose": "Cover the distinct narrative development 2.",
+      "prompt": "Full-motion close view of distinct life-cycle behavior 2.",
+      "entity_states": [
+        {
+          "entity_id": "subject",
+          "start_state": "larva",
+          "end_state": "larva",
+          "change_reason": null
+        }
+      ],
+      "generation": {
+        "capability_id": "fixture-video",
+        "mode": "text_to_video",
+        "duration_frames": 210,
+        "width": 720,
+        "height": 1280,
+        "reference_asset_ids": []
+      },
+      "depends_on": [],
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "shot_2",
+      "scene_id": "scene_1",
+      "event_ids": [
+        "event_2"
+      ],
+      "purpose": "Cover the distinct narrative development 3.",
+      "prompt": "Full-motion close view of distinct life-cycle behavior 3.",
+      "entity_states": [
+        {
+          "entity_id": "subject",
+          "start_state": "larva",
+          "end_state": "larva",
+          "change_reason": null
+        }
+      ],
+      "generation": {
+        "capability_id": "fixture-video",
+        "mode": "text_to_video",
+        "duration_frames": 240,
+        "width": 720,
+        "height": 1280,
+        "reference_asset_ids": []
+      },
+      "depends_on": [],
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "shot_3",
+      "scene_id": "scene_1",
+      "event_ids": [
+        "event_3"
+      ],
+      "purpose": "Cover the distinct narrative development 4.",
+      "prompt": "Full-motion close view of distinct life-cycle behavior 4.",
+      "entity_states": [
+        {
+          "entity_id": "subject",
+          "start_state": "larva",
+          "end_state": "larva",
+          "change_reason": null
+        }
+      ],
+      "generation": {
+        "capability_id": "fixture-video",
+        "mode": "text_to_video",
+        "duration_frames": 270,
+        "width": 720,
+        "height": 1280,
+        "reference_asset_ids": []
+      },
+      "depends_on": [],
+      "repeat_of": null,
+      "repeat_reason": null
+    }
+  ],
+  "audio": [
+    {
+      "id": "voice",
+      "kind": "narration",
+      "text": "The subject changes over time. The narration continues naturally across visual cuts.",
+      "planned_duration_frames": 600,
+      "measured_duration_frames": null,
+      "depends_on": []
+    },
+    {
+      "id": "quiet",
+      "kind": "silence",
+      "text": "",
+      "planned_duration_frames": 300,
+      "measured_duration_frames": null,
+      "depends_on": []
+    }
+  ],
+  "assets": [],
+  "timeline": {
+    "duration_frames": 900,
+    "video": [
+      {
+        "id": "video_0",
+        "shot_id": "shot_0",
+        "start_frame": 0,
+        "duration_frames": 180,
+        "source_in_frame": 0
+      },
+      {
+        "id": "video_1",
+        "shot_id": "shot_1",
+        "start_frame": 180,
+        "duration_frames": 210,
+        "source_in_frame": 0
+      },
+      {
+        "id": "video_2",
+        "shot_id": "shot_2",
+        "start_frame": 390,
+        "duration_frames": 240,
+        "source_in_frame": 0
+      },
+      {
+        "id": "video_3",
+        "shot_id": "shot_3",
+        "start_frame": 630,
+        "duration_frames": 270,
+        "source_in_frame": 0
+      }
+    ],
+    "audio": [
+      {
+        "id": "voice_placement",
+        "audio_id": "voice",
+        "start_frame": 0,
+        "duration_frames": 600,
+        "source_in_frame": 0
+      },
+      {
+        "id": "quiet_placement",
+        "audio_id": "quiet",
+        "start_frame": 600,
+        "duration_frames": 300,
+        "source_in_frame": 0
+      }
+    ]
+  }
+}

@@ -256,24 +256,26 @@ function action(label,id,verb,style="secondary") {
 const dialog=$("replacement");
 $("replace-cancel")?.addEventListener("click",()=>dialog.close());
 function offerReplacement(data,failed) {
-  const billing=failed.kind==="script_billing";
-  const button=el("button",billing?"Retry after fixing Gemini billing":"Review paid replacement","secondary");
+  const billing=failed.kind==="script_billing", script=failed.kind==="script_output";
+  const button=el("button",billing?"Retry after fixing Gemini billing":script?"Retry script…":"Review paid replacement","secondary");
   button.type="button";
   button.onclick=()=>{
     const key=data.id+"replace";
     if(controls.has(key)) return;
     const quote="$"+(failed.ceiling/100).toFixed(2);
-    $("replace-heading").textContent=billing?"Retry the script?":"Replace failed step?";
-    $("replace-confirm").textContent=billing?"Confirm paid retry":"Confirm replacement";
+    $("replace-heading").textContent=billing||script?"Retry the script and resume?":"Replace failed step?";
+    $("replace-confirm").textContent=billing||script?"Confirm paid retry":"Confirm replacement";
     $("replacement-quote").textContent=billing
-      ? "Restore billing or credits for the Gemini project used by this run first. Retrying the script adds up to "+quote+" in estimated exposure. Your original run cap and any earlier exposure still apply."
-      : "Up to "+quote+" to replace "+failed.name+". Earlier provider charges still count. All other saved outputs are kept.";
+      ? "Restore billing or credits for the Gemini project used by this run first. Retrying the script adds up to "+quote+" in estimated exposure. If it succeeds, generation resumes within your original run cap. Earlier exposure still counts."
+      : script
+        ? "Gemini returned a script the studio couldn’t use. One new script attempt adds up to "+quote+" in estimated exposure. If it succeeds, generation continues within your original run cap. Earlier exposure and saved work stay in place."
+        : "Up to "+quote+" to replace "+failed.name+". Earlier provider charges still count. All other saved outputs are kept.";
     $("replace-confirm").onclick=async()=>{
       if(controls.has(key)) return;
       controls.add(key);$("replace-confirm").disabled=true;
       error();
       try {
-        await req("/api/runs/"+data.id+"/replace",{ceiling:failed.ceiling,confirmed:true,...(billing?{kind:"script_billing"}:{})});
+        await req("/api/runs/"+data.id+"/replace",{ceiling:failed.ceiling,confirmed:true,...(failed.kind?{kind:failed.kind}:{})});
         dialog.close();
         await refresh();
       } catch(err) {
@@ -481,6 +483,16 @@ function render(data) {
   if(data.state==="hold"&&data.mode==="live"&&liveEnabled&&!data.steps.some(x=>["uncertain","dispatching","accepted"].includes(x.state))) {
     const failed=data.replacement;
     if(failed) buttons.append(offerReplacement(data,failed));
+  }
+  if (data.state==="hold"&&data.mode==="live"&&!buttons.childElementCount) {
+    let reason="There’s no safe retry available for this run. Any saved work and estimated exposure are kept.";
+    if (data.retired_provider) reason="This provider is no longer supported. Saved outputs and estimated exposure are kept.";
+    else if (!liveEnabled) reason="Generation is paused or the workspace key isn’t ready. Saved work is kept.";
+    else if (data.steps.some(step=>["uncertain","dispatching"].includes(step.state)))
+      reason="Retry is blocked because Gemini may already have accepted the request. No duplicate request will be sent.";
+    else if (data.steps.some(step=>step.state==="rejected"&&step.name==="script"))
+      reason="No further script retry is available for this run. Earlier estimated exposure is kept.";
+    bottom.append(el("p",reason,"small"));
   }
   if(buttons.childElementCount) bottom.append(buttons);
   if(steps.childElementCount) bottom.append(el("h2","Generation timeline"),steps);
