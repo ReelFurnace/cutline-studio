@@ -79,7 +79,10 @@ def voice_fixture(path, text):
 
 
 def read_plan(path):
-    return validate_plan(json.loads(path.read_text(encoding="utf-8")))
+    try:
+        return validate_plan(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, UnicodeError, ValueError):
+        raise MediaError("The saved script is missing or unreadable. Restore the original artifact; do not repurchase it.") from None
 
 
 def validate_plan(data):

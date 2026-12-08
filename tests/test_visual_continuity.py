@@ -119,7 +119,8 @@ class VisualContinuity(unittest.TestCase):
             self.assertEqual([shot["text"] for shot in manifest], transcript)
             self.assertEqual([req["input"][0]["content"][0]["text"] for req in voice_posts], transcript)
             request = planning_posts[0]
-            self.assertEqual(request["contents"][0]["parts"][0]["text"], TOPIC)
+            self.assertEqual(json.loads(request["contents"][0]["parts"][0]["text"]),
+                             {"brief": TOPIC, "creative_preferences": {}})
             self.assertIn("not a different character", request["systemInstruction"]["parts"][0]["text"])
             self.assertIn("species", request["systemInstruction"]["parts"][0]["text"])
             self.assertIn("A close-up need not show the whole subject", request["systemInstruction"]["parts"][0]["text"])

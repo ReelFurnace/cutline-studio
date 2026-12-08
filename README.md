@@ -120,3 +120,7 @@ shared across an account’s workspaces in public mode and applies per workspace
 in private mode. Existing account spending caps still apply. Failed requests
 can start the cooldown; they are never automatically retried. Existing typed text
 isn't replaced unless you choose to use the draft.
+
+### Short quality contract
+
+New script responses follow a four-beat hook → setup → reveal → payoff editorial contract, with English narration, one reusable subject/world/style, a visible action and last-frame state for each shot, and mobile-safe composition. The local pre-narration gate rejects malformed or duplicate JSON fields, control characters, markup/links, placeholder fields, repeated narration/actions and out-of-range word counts. It does not rewrite saved scripts or automatically purchase another response. Actual audio duration remains the timing authority; semantic relevance, factual accuracy, character consistency and creative quality still require editorial review and a separately authorized live canary. Topic suggestions use the same strict structured-output and text checks. No additional provider calls are introduced.
