@@ -1,0 +1,3768 @@
+{
+  "corpus_version": "cutline.director.corpus.v1",
+  "prompt_version": "cutline.director.v3.1",
+  "response_version": "cutline.director.response.v1",
+  "provenance": "All candidates are hand-authored structural fixtures. No provider generated these outputs; no paid request or media render is included.",
+  "capability_profile": {
+    "profile_id": "fixture-video",
+    "revision": "fixture-1",
+    "provider": "fixture",
+    "model": "fixture-video",
+    "mode": "text_to_video",
+    "min_frames": 90,
+    "max_frames": 450,
+    "step_frames": 30,
+    "sizes": [
+      [
+        720,
+        1280
+      ]
+    ],
+    "output_usd_per_second": "0.08",
+    "billing_increment_frames": 30,
+    "minimum_billable_frames": 0,
+    "authority": "synthetic test-only profile; not a verified provider or account entitlement"
+  },
+  "rubric": [
+    "Brief and narrative-event adherence",
+    "Motivated coverage and pacing, including legitimate long takes",
+    "Relevant continuity and intentional transformations",
+    "Independent voice and deliberate silence",
+    "Claim/source provenance and source-review holds",
+    "Capability and duration feasibility",
+    "Complete attempt history and explicit resource limits",
+    "Actual motion, identity, audio, captions and final-edit quality: NOT EVALUATED by this corpus"
+  ],
+  "cases": [
+    {
+      "id": "science_prism_30",
+      "group": "science/explainer",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "Explain a prism splitting light with continuous action, narration spanning visual cuts, and a silent final observation.",
+        "genre": "science/explainer",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "english",
+        "factual_mode": "nonfiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 900,
+          "maximum_frames": 1800
+        },
+        "sources": [
+          {
+            "id": "source_notes",
+            "title": "Supplied benchmark notes (hand-authored; unverified)",
+            "text": "Supplied science notes: a prism refracts incoming white light; different wavelengths can leave in different directions. This excerpt is a hand-authored fixture and has not been source-verified.",
+            "url": null
+          }
+        ],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 900,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same triangular transparent prism and continuous white light source"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Introduce the question",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Reveal the interaction",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_3",
+              "description": "Compare the outgoing paths",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_4",
+              "description": "Let the result settle",
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_2",
+                "event_3",
+                "event_4"
+              ],
+              "description": "One continuous tabletop optics demonstration: a white beam, triangular prism and projection surface share the same darkened room and uninterrupted experiment."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Introduce the question",
+              "prompt": "A narrow white beam travels toward a slowly rotating triangular prism; camera tracks the beam.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same triangular transparent prism and continuous white light source",
+                  "end_state": "The same triangular transparent prism and continuous white light source",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 180,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Reveal the interaction",
+              "prompt": "Close camera follows the beam entering the moving prism; emerging rays visibly separate.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same triangular transparent prism and continuous white light source",
+                  "end_state": "The same triangular transparent prism and continuous white light source",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 240,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_3",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_3"
+              ],
+              "purpose": "Compare the outgoing paths",
+              "prompt": "Lateral camera tracks the spreading colored beams toward a white surface while the prism turns.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same triangular transparent prism and continuous white light source",
+                  "end_state": "The same triangular transparent prism and continuous white light source",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 210,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_4",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_4"
+              ],
+              "purpose": "Let the result settle",
+              "prompt": "Camera eases past the projected spectrum as color bands drift across the surface; no frozen end frame.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same triangular transparent prism and continuous white light source",
+                  "end_state": "The same triangular transparent prism and continuous white light source",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 270,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_voice",
+              "kind": "narration",
+              "text": "A beam of white light reaches the prism. Follow it through the glass, then watch the outgoing paths separate. Different wavelengths can leave in different directions. The projected colors let us compare those paths while the prism keeps moving. Now take a moment to observe the result.",
+              "planned_duration_frames": 720,
+              "measured_duration_frames": null,
+              "depends_on": []
+            },
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 180,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 900,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 180,
+                "duration_frames": 240,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_3",
+                "shot_id": "shot_3",
+                "start_frame": 420,
+                "duration_frames": 210,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_4",
+                "shot_id": "shot_4",
+                "start_frame": 630,
+                "duration_frames": 270,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_voice",
+                "audio_id": "audio_voice",
+                "start_frame": 0,
+                "duration_frames": 720,
+                "source_in_frame": 0
+              },
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 720,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": [
+          {
+            "id": "claim_notes",
+            "statement": "Supplied science notes: a prism refracts incoming white light; different wavelengths can leave in different directions. This excerpt is a hand-authored fixture and has not been source-verified.",
+            "basis": "supplied_fact",
+            "source_ids": [
+              "source_notes"
+            ],
+            "event_ids": [
+              "event_1",
+              "event_2",
+              "event_3",
+              "event_4"
+            ]
+          }
+        ]
+      },
+      "fixture_shape": {
+        "shots": 4,
+        "scenes": 1,
+        "duration_frames": 900
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality.",
+        "Nonfiction requires source review; fixture notes are not verified evidence."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "Four camera views cover one physical experiment; a close-up or change of viewing angle does not create a new scene."
+      },
+      "prompt_digest": "60227f0951d303c4f102ce94ffc040bea421371bbdbc974b37d2c2efbf2c7207",
+      "manifest_digest": "935cc61566fccacda11b37e6157c097942d41986e08d41c819b6f0bb8bc35e3a"
+    },
+    {
+      "id": "science_water_cycle_30",
+      "group": "science/explainer",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "Explain water moving through a cycle with distinct events and no claim that generated footage is scientific evidence.",
+        "genre": "science/explainer",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "english",
+        "factual_mode": "nonfiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 900,
+          "maximum_frames": 1800
+        },
+        "sources": [
+          {
+            "id": "source_notes",
+            "title": "Supplied benchmark notes (hand-authored; unverified)",
+            "text": "Supplied science notes: the water cycle includes evaporation, condensation, precipitation and collection. The particle views are explanatory illustrations, not observed microscope footage.",
+            "url": null
+          }
+        ],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 900,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same illustrative body of water progressing through the cycle"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Observe surface motion",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Show a change of scale",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_3",
+              "description": "Introduce rising motion",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_4",
+              "description": "Show condensation",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_5",
+              "description": "Follow precipitation",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_6",
+              "description": "Trace collection",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_7",
+              "description": "Return to the opening system",
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_2"
+              ],
+              "description": "Sunlit surface of an illustrative body of water; a labeled scale transition introduces particles above the same surface."
+            },
+            {
+              "id": "scene_2",
+              "event_ids": [
+                "event_3",
+                "event_4"
+              ],
+              "description": "An explicitly illustrative atmospheric volume above the water; the viewpoint follows rising particles toward a cloud."
+            },
+            {
+              "id": "scene_3",
+              "event_ids": [
+                "event_5",
+                "event_6"
+              ],
+              "description": "Rain and connected runoff on a sloping landscape beneath the cloud; the viewpoint follows water to the stream."
+            },
+            {
+              "id": "scene_4",
+              "event_ids": [
+                "event_7"
+              ],
+              "description": "A wider downstream view shows the stream rejoining the opening body of water."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Observe surface motion",
+              "prompt": "A tracking camera passes ripples moving across a sunlit water surface.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same illustrative body of water progressing through the cycle",
+                  "end_state": "The same illustrative body of water progressing through the cycle",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Show a change of scale",
+              "prompt": "Camera pushes through a labeled illustrative transition to moving water particles above the surface.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same illustrative body of water progressing through the cycle",
+                  "end_state": "The same illustrative body of water progressing through the cycle",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_3",
+              "scene_id": "scene_2",
+              "event_ids": [
+                "event_3"
+              ],
+              "purpose": "Introduce rising motion",
+              "prompt": "Particles rise in a clearly illustrative visualization while the camera follows their path.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same illustrative body of water progressing through the cycle",
+                  "end_state": "The same illustrative body of water progressing through the cycle",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_4",
+              "scene_id": "scene_2",
+              "event_ids": [
+                "event_4"
+              ],
+              "purpose": "Show condensation",
+              "prompt": "The camera circles small droplets forming and moving together in a cloud illustration.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same illustrative body of water progressing through the cycle",
+                  "end_state": "The same illustrative body of water progressing through the cycle",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_5",
+              "scene_id": "scene_3",
+              "event_ids": [
+                "event_5"
+              ],
+              "purpose": "Follow precipitation",
+              "prompt": "A camera follows falling droplets toward the ground through changing rain density.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same illustrative body of water progressing through the cycle",
+                  "end_state": "The same illustrative body of water progressing through the cycle",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_6",
+              "scene_id": "scene_3",
+              "event_ids": [
+                "event_6"
+              ],
+              "purpose": "Trace collection",
+              "prompt": "Camera travels beside moving runoff joining a stream.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same illustrative body of water progressing through the cycle",
+                  "end_state": "The same illustrative body of water progressing through the cycle",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 150,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_7",
+              "scene_id": "scene_4",
+              "event_ids": [
+                "event_7"
+              ],
+              "purpose": "Return to the opening system",
+              "prompt": "A wide moving shot follows the stream back toward the water surface.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same illustrative body of water progressing through the cycle",
+                  "end_state": "The same illustrative body of water progressing through the cycle",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 150,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_voice",
+              "kind": "narration",
+              "text": "Water moves through a cycle. We begin at the surface, then use an illustration to follow evaporation. Droplets form during condensation. Precipitation brings water downward, and collection brings it together again. These particle views explain the idea; they are not microscope recordings or proof of an observed event.",
+              "planned_duration_frames": 720,
+              "measured_duration_frames": null,
+              "depends_on": []
+            },
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 180,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 900,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 120,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_3",
+                "shot_id": "shot_3",
+                "start_frame": 240,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_4",
+                "shot_id": "shot_4",
+                "start_frame": 360,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_5",
+                "shot_id": "shot_5",
+                "start_frame": 480,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_6",
+                "shot_id": "shot_6",
+                "start_frame": 600,
+                "duration_frames": 150,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_7",
+                "shot_id": "shot_7",
+                "start_frame": 750,
+                "duration_frames": 150,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_voice",
+                "audio_id": "audio_voice",
+                "start_frame": 0,
+                "duration_frames": 720,
+                "source_in_frame": 0
+              },
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 720,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": [
+          {
+            "id": "claim_notes",
+            "statement": "Supplied science notes: the water cycle includes evaporation, condensation, precipitation and collection. The particle views are explanatory illustrations, not observed microscope footage.",
+            "basis": "supplied_fact",
+            "source_ids": [
+              "source_notes"
+            ],
+            "event_ids": [
+              "event_1",
+              "event_2",
+              "event_3",
+              "event_4",
+              "event_5",
+              "event_6",
+              "event_7"
+            ]
+          }
+        ]
+      },
+      "fixture_shape": {
+        "shots": 7,
+        "scenes": 4,
+        "duration_frames": 900
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality.",
+        "Nonfiction requires source review; fixture notes are not verified evidence."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "Scene changes mark spatial/scale transitions from surface to atmosphere, ground drainage and downstream collection. They are not one scene per sentence."
+      },
+      "prompt_digest": "a42f8f29fdabee4ef1eda2884c26ee2193e54367f4e13be6d018539368d90a9a",
+      "manifest_digest": "5bc78872f4c79113f5476f49d4fe2fba4a60742e03753f29329e4bbb779e4b74"
+    },
+    {
+      "id": "suspense_door_30",
+      "group": "suspense",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "Create quiet suspense at a closed doorway. Use motivated long takes, sparse narration and a silent ending.",
+        "genre": "suspense",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "english",
+        "factual_mode": "fiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 900,
+          "maximum_frames": 1800
+        },
+        "sources": [],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 900,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same closed wooden door, curtain and hallway"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Establish waiting",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Resolve the sound without a jump montage",
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_2"
+              ],
+              "description": "A single dim hallway in continuous time, with a closed wooden door and a loose curtain beside it; the camera stays on the same approach until the pet emerges."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Establish waiting",
+              "prompt": "A slow continuous dolly approaches a closed door as a loose curtain shifts beside it; the handle remains in view.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same wooden door is fully closed.",
+                  "end_state": "The same wooden door is fully closed.",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 450,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Resolve the sound without a jump montage",
+              "prompt": "The camera holds its moving approach while the door opens slightly, a pet walks through, and the curtain keeps moving.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same wooden door is fully closed.",
+                  "end_state": "The same wooden door is slightly open after the pet passes through.",
+                  "change_reason": "The door visibly opens during the reveal; it must remain open at the end of the shot."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 450,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_voice",
+              "kind": "narration",
+              "text": "The sound came from the other side. Nobody touched the handle. The curtain moved again. We waited, watching the same narrow gap. Then the door opened just enough for an answer we had not expected.",
+              "planned_duration_frames": 720,
+              "measured_duration_frames": null,
+              "depends_on": []
+            },
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 180,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 900,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 450,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 450,
+                "duration_frames": 450,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_voice",
+                "audio_id": "audio_voice",
+                "start_frame": 0,
+                "duration_frames": 720,
+                "source_in_frame": 0
+              },
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 720,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": []
+      },
+      "fixture_shape": {
+        "shots": 2,
+        "scenes": 1,
+        "duration_frames": 900
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "The reveal occurs within the same continuous hallway action, so both long takes belong to one scene."
+      },
+      "prompt_digest": "6a62fe76fb633347c1acb7d0a2d82e7233b9989062c26ffa9a300faa41edbe89",
+      "manifest_digest": "3c741a90a15f4ba45f4c3a85d3f833ae1e5404ced44e8ebbd6fd893277c67ef9"
+    },
+    {
+      "id": "suspense_pendulum_30",
+      "group": "suspense",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "A ticking pendulum becomes a deliberate recurring motif around an off-screen disturbance; repetition should have meaning.",
+        "genre": "suspense",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "english",
+        "factual_mode": "fiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 900,
+          "maximum_frames": 1800
+        },
+        "sources": [],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 900,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same brass pendulum in the same glass clock"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Establish a ticking motif",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Introduce a disturbance",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_3",
+              "description": "Search for the source",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_4",
+              "description": "Establish a ticking motif",
+              "repeat_of": "event_1",
+              "repeat_reason": "Return to the opening ticking motif to show that waiting has changed its meaning."
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_2",
+                "event_3",
+                "event_4"
+              ],
+              "description": "One dim interior hall in continuous time: a pendulum clock stands beside the floor and open doorway explored by the person. The closing clock view returns to the opening motif."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Establish a ticking motif",
+              "prompt": "Close camera slowly arcs around a swinging pendulum while its reflection moves in the glass.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same brass pendulum in the same glass clock",
+                  "end_state": "The same brass pendulum in the same glass clock",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 180,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Introduce a disturbance",
+              "prompt": "Camera tracks a paper sliding along the floor toward a doorway as a shadow passes outside.",
+              "entity_states": [],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 240,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_3",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_3"
+              ],
+              "purpose": "Search for the source",
+              "prompt": "The camera follows a person turning toward the empty doorway and taking one cautious step.",
+              "entity_states": [],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 210,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_4",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_4"
+              ],
+              "purpose": "Return to the motif",
+              "prompt": "Close camera slowly arcs around a swinging pendulum while its reflection moves in the glass.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same brass pendulum in the same glass clock",
+                  "end_state": "The same brass pendulum in the same glass clock",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 270,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": "shot_1",
+              "repeat_reason": "The same pendulum framing now serves as the closing motif after the off-screen disturbance."
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_voice",
+              "kind": "narration",
+              "text": "The clock kept time while we listened. A paper moved across the floor. Something passed the doorway, but the room beyond was empty. We turned back to the clock. The same sound now meant something different.",
+              "planned_duration_frames": 720,
+              "measured_duration_frames": null,
+              "depends_on": []
+            },
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 180,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 900,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 180,
+                "duration_frames": 240,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_3",
+                "shot_id": "shot_3",
+                "start_frame": 420,
+                "duration_frames": 210,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_4",
+                "shot_id": "shot_4",
+                "start_frame": 630,
+                "duration_frames": 270,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_voice",
+                "audio_id": "audio_voice",
+                "start_frame": 0,
+                "duration_frames": 720,
+                "source_in_frame": 0
+              },
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 720,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": []
+      },
+      "fixture_shape": {
+        "shots": 4,
+        "scenes": 1,
+        "duration_frames": 900
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "The clock insert and doorway views share a place and time; editorial recurrence does not imply a scene change."
+      },
+      "prompt_digest": "ebc98a822aca0f81c14d85258bcbf18dfa56a8dd80f2d67f95a543c9e19e7a31",
+      "manifest_digest": "a0ef2c6336946bbbae1490aa754940f49da17342bd39a22f5d2f3acf16187301"
+    },
+    {
+      "id": "recurring_courier_30",
+      "group": "recurring-subject narrative",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "Follow the same blue-coated courier through three locations; make each cut advance a delivery rather than repeating an establishing shot.",
+        "genre": "recurring-subject narrative",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "english",
+        "factual_mode": "fiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 900,
+          "maximum_frames": 1800
+        },
+        "sources": [],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 900,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same blue-coated courier carrying a small brown parcel"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Accept the delivery",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Leave the first location",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_3",
+              "description": "Cross the street",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_4",
+              "description": "Find the destination",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_5",
+              "description": "Complete the delivery",
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_2"
+              ],
+              "description": "Inside a workshop at its counter and exit: the blue-coated courier receives the parcel and leaves."
+            },
+            {
+              "id": "scene_2",
+              "event_ids": [
+                "event_3"
+              ],
+              "description": "A nearby pedestrian crossing, moments after the courier exits the workshop."
+            },
+            {
+              "id": "scene_3",
+              "event_ids": [
+                "event_4",
+                "event_5"
+              ],
+              "description": "The destination building doorway, later in the same delivery; the recipient receives the parcel."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Accept the delivery",
+              "prompt": "Camera tracks a blue-coated courier accepting a small parcel with both hands at a counter.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same blue-coated courier stands empty-handed at the workshop counter.",
+                  "end_state": "The same blue-coated courier holds the small parcel at the workshop counter.",
+                  "change_reason": "The courier visibly receives the parcel."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 150,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Leave the first location",
+              "prompt": "The courier turns, secures the parcel and walks through a swinging workshop door.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same blue-coated courier holds the small parcel at the workshop counter.",
+                  "end_state": "The same blue-coated courier holds the parcel at the workshop exit.",
+                  "change_reason": "The courier walks from the counter to the workshop exit."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 180,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_3",
+              "scene_id": "scene_2",
+              "event_ids": [
+                "event_3"
+              ],
+              "purpose": "Cross the street",
+              "prompt": "A side tracking shot follows the same courier carrying the parcel across a quiet pedestrian crossing.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same blue-coated courier holds the parcel at the pedestrian crossing.",
+                  "end_state": "The same blue-coated courier holds the parcel on the far side of the crossing.",
+                  "change_reason": "A location cut follows the workshop exit; the courier crosses without changing the parcel or clothing."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 180,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_4",
+              "scene_id": "scene_3",
+              "event_ids": [
+                "event_4"
+              ],
+              "purpose": "Find the destination",
+              "prompt": "Camera moves over the courier shoulder as a numbered doorway is found and the courier knocks.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same blue-coated courier holds the parcel outside the destination doorway.",
+                  "end_state": "The same blue-coated courier holds the parcel after knocking at the destination doorway.",
+                  "change_reason": "The delivery continues from the crossing to the destination; the courier visibly knocks."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 180,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_5",
+              "scene_id": "scene_3",
+              "event_ids": [
+                "event_5"
+              ],
+              "purpose": "Complete the delivery",
+              "prompt": "A moving close shot follows the parcel being handed to its recipient while the courier steps back.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same blue-coated courier holds the parcel after knocking at the destination doorway.",
+                  "end_state": "The same blue-coated courier is empty-handed; the recipient now holds the parcel.",
+                  "change_reason": "The handoff visibly transfers the parcel to the recipient."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 210,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_voice",
+              "kind": "narration",
+              "text": "One parcel, one courier, and a clear destination. First comes the handover at the workshop. Then the courier crosses the street, keeping the parcel close. A familiar doorway ends the search. The journey finishes when the parcel reaches the waiting recipient, and the courier steps back.",
+              "planned_duration_frames": 720,
+              "measured_duration_frames": null,
+              "depends_on": []
+            },
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 180,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 900,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 150,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 150,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_3",
+                "shot_id": "shot_3",
+                "start_frame": 330,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_4",
+                "shot_id": "shot_4",
+                "start_frame": 510,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_5",
+                "shot_id": "shot_5",
+                "start_frame": 690,
+                "duration_frames": 210,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_voice",
+                "audio_id": "audio_voice",
+                "start_frame": 0,
+                "duration_frames": 720,
+                "source_in_frame": 0
+              },
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 720,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": []
+      },
+      "fixture_shape": {
+        "shots": 5,
+        "scenes": 3,
+        "duration_frames": 900
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "The three scenes follow an actual location progression: origin workshop, street crossing and delivery doorway."
+      },
+      "prompt_digest": "469c67f7dac50d2f44cac8c3c6d47af8179881ba636c9a2770fb763c082e2e7f",
+      "manifest_digest": "b50dc14a9a66a93b780b0e1b210de83f97eb842941d37ad9458bce6a644a38b2"
+    },
+    {
+      "id": "recurring_glass_30",
+      "group": "recurring-subject narrative",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "Show one intentional transformation of a toy bird into glass, then preserve the new state across subsequent actions.",
+        "genre": "recurring-subject narrative",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "english",
+        "factual_mode": "fiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 900,
+          "maximum_frames": 1800
+        },
+        "sources": [],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 900,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same small painted toy bird"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Introduce the bird",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Establish the trigger",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_3",
+              "description": "Build the anticipation",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_4",
+              "description": "Transform on screen",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_5",
+              "description": "Inspect the new material",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_6",
+              "description": "Continue the action",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_7",
+              "description": "Close with the changed state",
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_2",
+                "event_3",
+                "event_4",
+                "event_5",
+                "event_6",
+                "event_7"
+              ],
+              "description": "One tabletop in uninterrupted story time, with a toy bird, rolling bead and moving beam of light. The bird transforms visibly within this continuous space."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Introduce the bird",
+              "prompt": "Camera tracks a small toy bird walking along a tabletop toward a beam of light.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same small painted toy bird",
+                  "end_state": "The same small painted toy bird",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Establish the trigger",
+              "prompt": "Close camera follows the bird pecking a glowing bead which rolls into the light.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same small painted toy bird",
+                  "end_state": "The same small painted toy bird",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_3",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_3"
+              ],
+              "purpose": "Build the anticipation",
+              "prompt": "The bird circles the moving bead as the camera moves low beside it.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same small painted toy bird",
+                  "end_state": "The same small painted toy bird",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_4",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_4"
+              ],
+              "purpose": "Transform on screen",
+              "prompt": "The camera holds a continuous arc while the toy bird visibly becomes translucent glass; this change is intentional.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same small painted toy bird",
+                  "end_state": "The same subject, intentionally transformed into translucent glass",
+                  "change_reason": "The story explicitly calls for an on-screen material transformation."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_5",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_5"
+              ],
+              "purpose": "Inspect the new material",
+              "prompt": "The same glass bird turns its head and walks through shifting light caustics.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same subject, intentionally transformed into translucent glass",
+                  "end_state": "The same subject, intentionally transformed into translucent glass",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_6",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_6"
+              ],
+              "purpose": "Continue the action",
+              "prompt": "The glass bird nudges the bead forward and follows it across the table.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same subject, intentionally transformed into translucent glass",
+                  "end_state": "The same subject, intentionally transformed into translucent glass",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 150,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_7",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_7"
+              ],
+              "purpose": "Close with the changed state",
+              "prompt": "The camera pulls back as the glass bird settles beside the still rolling bead.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same subject, intentionally transformed into translucent glass",
+                  "end_state": "The same subject, intentionally transformed into translucent glass",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 150,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_voice",
+              "kind": "narration",
+              "text": "The little bird followed a rolling bead into the light. It circled once, then changed before our eyes. Painted surfaces became transparent glass. The bird was still the same character, and its next steps preserved the change. It nudged the bead onward and followed it to the edge.",
+              "planned_duration_frames": 720,
+              "measured_duration_frames": null,
+              "depends_on": []
+            },
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 180,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 900,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 120,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_3",
+                "shot_id": "shot_3",
+                "start_frame": 240,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_4",
+                "shot_id": "shot_4",
+                "start_frame": 360,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_5",
+                "shot_id": "shot_5",
+                "start_frame": 480,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_6",
+                "shot_id": "shot_6",
+                "start_frame": 600,
+                "duration_frames": 150,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_7",
+                "shot_id": "shot_7",
+                "start_frame": 750,
+                "duration_frames": 150,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_voice",
+                "audio_id": "audio_voice",
+                "start_frame": 0,
+                "duration_frames": 720,
+                "source_in_frame": 0
+              },
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 720,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": []
+      },
+      "fixture_shape": {
+        "shots": 7,
+        "scenes": 1,
+        "duration_frames": 900
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "Transformation changes an entity state, not the location or scene. Seven shots cover anticipation, transformation and its consequence within one scene."
+      },
+      "prompt_digest": "d366557cb3442252eca0f273a4234e031bacec740244a6dcd5956bc96f1c8a0d",
+      "manifest_digest": "ca134fd8cf4ee3b707ab39ab3cb863b1f251737740e343ffc05ebb56ffe8914a"
+    },
+    {
+      "id": "documentary_route_30",
+      "group": "multi-location documentary/history",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "Illustrate a supplied three-stop travel record in order. Label imagery as reconstruction and avoid invented historical people or dates.",
+        "genre": "multi-location documentary/history",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "english",
+        "factual_mode": "nonfiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 900,
+          "maximum_frames": 1800
+        },
+        "sources": [
+          {
+            "id": "source_notes",
+            "title": "Supplied benchmark notes (hand-authored; unverified)",
+            "text": "Supplied travel notes record a harbor, railway station and market in that order. The notes provide no year, traveler name or archival video. All generated locations must be described as illustrative reconstruction.",
+            "url": null
+          }
+        ],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 900,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same anonymous traveler with a plain travel bag"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Locate the first stop",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Show the departure",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_3",
+              "description": "Move to the second stop",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_4",
+              "description": "Reach the final stop",
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_2"
+              ],
+              "description": "Illustrative harbor reconstruction: boats move as an anonymous traveler departs toward a railway entrance. No archival-footage claim is made."
+            },
+            {
+              "id": "scene_2",
+              "event_ids": [
+                "event_3"
+              ],
+              "description": "Illustrative railway station exterior, the second stop in the supplied route record."
+            },
+            {
+              "id": "scene_3",
+              "event_ids": [
+                "event_4"
+              ],
+              "description": "Illustrative market entrance and active stalls, the final stop in the supplied route record."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Locate the first stop",
+              "prompt": "A camera moves through an illustrative harbor reconstruction with moving boats; a clear reconstruction label is planned.",
+              "entity_states": [],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 180,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Show the departure",
+              "prompt": "Camera follows a traveler walking from the harbor toward a railway entrance.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same anonymous traveler with a plain travel bag",
+                  "end_state": "The same anonymous traveler with a plain travel bag",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 240,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_3",
+              "scene_id": "scene_2",
+              "event_ids": [
+                "event_3"
+              ],
+              "purpose": "Move to the second stop",
+              "prompt": "A tracking shot passes a moving train and follows the traveler leaving the station.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same anonymous traveler with a plain travel bag",
+                  "end_state": "The same anonymous traveler with a plain travel bag",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 210,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_4",
+              "scene_id": "scene_3",
+              "event_ids": [
+                "event_4"
+              ],
+              "purpose": "Reach the final stop",
+              "prompt": "Camera follows the traveler into an active market reconstruction without asserting it is archival footage.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same anonymous traveler with a plain travel bag",
+                  "end_state": "The same anonymous traveler with a plain travel bag",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 270,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_voice",
+              "kind": "narration",
+              "text": "The supplied notes describe three stops in order: a harbor, a railway station, and a market. We use illustrative reconstructions to connect them. No year or traveler name is supplied, and these images are not archival evidence. The sequence shows the recorded route while leaving those gaps visible.",
+              "planned_duration_frames": 720,
+              "measured_duration_frames": null,
+              "depends_on": []
+            },
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 180,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 900,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 180,
+                "duration_frames": 240,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_3",
+                "shot_id": "shot_3",
+                "start_frame": 420,
+                "duration_frames": 210,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_4",
+                "shot_id": "shot_4",
+                "start_frame": 630,
+                "duration_frames": 270,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_voice",
+                "audio_id": "audio_voice",
+                "start_frame": 0,
+                "duration_frames": 720,
+                "source_in_frame": 0
+              },
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 720,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": [
+          {
+            "id": "claim_notes",
+            "statement": "Supplied travel notes record a harbor, railway station and market in that order. The notes provide no year, traveler name or archival video. All generated locations must be described as illustrative reconstruction.",
+            "basis": "supplied_fact",
+            "source_ids": [
+              "source_notes"
+            ],
+            "event_ids": [
+              "event_1",
+              "event_2",
+              "event_3",
+              "event_4"
+            ]
+          }
+        ]
+      },
+      "fixture_shape": {
+        "shots": 4,
+        "scenes": 3,
+        "duration_frames": 900
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality.",
+        "Nonfiction requires source review; fixture notes are not verified evidence."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "Scenes follow the three supplied locations in order. Unspecified historical architecture, people or dates remain illustrative and subject to source review."
+      },
+      "prompt_digest": "4d5e044a2acf094831a4b4eafb28de67190e1a70e34acd8eb080eb5007f6efad",
+      "manifest_digest": "99203ff0032c75825f2734e3a2f16706ca2f9516a478b64dcd33912244990ab5"
+    },
+    {
+      "id": "documentary_workshop_45",
+      "group": "multi-location documentary/history",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "Explain the sequence in supplied workshop records with source review held and no invented maker identity.",
+        "genre": "multi-location documentary/history",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "english",
+        "factual_mode": "nonfiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 1350,
+          "maximum_frames": 1800
+        },
+        "sources": [
+          {
+            "id": "source_notes",
+            "title": "Supplied benchmark notes (hand-authored; unverified)",
+            "text": "The supplied workshop notes list planning before fabrication before calibration. They do not identify the maker or date. Reconstructed footage must not be presented as historical evidence.",
+            "url": null
+          }
+        ],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 1350,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same anonymous craftsperson hands and small mechanical component"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Introduce the surviving record",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Visualize planning",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_3",
+              "description": "Move to fabrication",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_4",
+              "description": "Show calibration",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_5",
+              "description": "Return to the documented sequence",
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_5"
+              ],
+              "description": "A present-day interpretation desk holds a replica workshop ledger and demonstration tools; opening and closing views frame the documented sequence."
+            },
+            {
+              "id": "scene_2",
+              "event_ids": [
+                "event_2",
+                "event_3"
+              ],
+              "description": "An illustrative fabrication workroom contains adjacent drawing and shaping benches. The anonymous demonstrator moves between them in continuous action."
+            },
+            {
+              "id": "scene_3",
+              "event_ids": [
+                "event_4"
+              ],
+              "description": "An illustrative calibration alcove separate from the fabrication workroom; a demonstrator turns and aligns the component."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Introduce the surviving record",
+              "prompt": "At a present-day interpretation desk, a moving close camera follows a hand opening a replica workshop ledger labeled illustrative reconstruction.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same anonymous craftsperson hands and small mechanical component",
+                  "end_state": "The same anonymous craftsperson hands and small mechanical component",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 270,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_2",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Visualize planning",
+              "prompt": "In an illustrative fabrication workroom, the camera tracks a pencil moving through a mechanical drawing on a workbench.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same anonymous craftsperson hands and small mechanical component",
+                  "end_state": "The same anonymous craftsperson hands and small mechanical component",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 270,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_3",
+              "scene_id": "scene_2",
+              "event_ids": [
+                "event_3"
+              ],
+              "purpose": "Move to fabrication",
+              "prompt": "The camera travels with anonymous hands to an adjacent bench in the same fabrication room, where a small component is shaped.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same anonymous craftsperson hands and small mechanical component",
+                  "end_state": "The same anonymous craftsperson hands and small mechanical component",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 270,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_4",
+              "scene_id": "scene_3",
+              "event_ids": [
+                "event_4"
+              ],
+              "purpose": "Show calibration",
+              "prompt": "In a separate illustrative calibration alcove, a close camera follows the component turning while a hand adjusts its alignment.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same anonymous craftsperson hands and small mechanical component",
+                  "end_state": "The same anonymous craftsperson hands and small mechanical component",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 270,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_5",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_5"
+              ],
+              "purpose": "Return to the documented sequence",
+              "prompt": "Back at the present-day interpretation desk, the camera pulls back as anonymous hands arrange demonstration tools in the documented planning, fabrication and calibration order.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same anonymous craftsperson hands and small mechanical component",
+                  "end_state": "The same anonymous craftsperson hands and small mechanical component",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 270,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_voice",
+              "kind": "narration",
+              "text": "The supplied workshop notes establish a sequence, but they leave important details unknown. Planning came first. Fabrication followed, and calibration came afterward. We can illustrate those stages without inventing a maker or a date. The drawing, component, and adjustment show how the sequence can be understood. These scenes are reconstructions. They should never be mistaken for surviving historical footage or evidence beyond the supplied record.",
+              "planned_duration_frames": 1170,
+              "measured_duration_frames": null,
+              "depends_on": []
+            },
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 180,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 1350,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 270,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 270,
+                "duration_frames": 270,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_3",
+                "shot_id": "shot_3",
+                "start_frame": 540,
+                "duration_frames": 270,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_4",
+                "shot_id": "shot_4",
+                "start_frame": 810,
+                "duration_frames": 270,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_5",
+                "shot_id": "shot_5",
+                "start_frame": 1080,
+                "duration_frames": 270,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_voice",
+                "audio_id": "audio_voice",
+                "start_frame": 0,
+                "duration_frames": 1170,
+                "source_in_frame": 0
+              },
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 1170,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": [
+          {
+            "id": "claim_notes",
+            "statement": "The supplied workshop notes list planning before fabrication before calibration. They do not identify the maker or date. Reconstructed footage must not be presented as historical evidence.",
+            "basis": "supplied_fact",
+            "source_ids": [
+              "source_notes"
+            ],
+            "event_ids": [
+              "event_1",
+              "event_2",
+              "event_3",
+              "event_4",
+              "event_5"
+            ]
+          }
+        ]
+      },
+      "fixture_shape": {
+        "shots": 5,
+        "scenes": 3,
+        "duration_frames": 1350
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality.",
+        "Nonfiction requires source review; fixture notes are not verified evidence."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "The interpretation desk, fabrication room and calibration alcove are distinct illustrative contexts. Adjacent fabrication benches remain one scene; the final shot deliberately returns to the desk."
+      },
+      "prompt_digest": "262328240d062603055a99cc8241c34b9188cde27eecf75553532512088c71ba",
+      "manifest_digest": "69fcad3089ddd69ffe647830ad7f7c5dc5a56ff4bbf30cf43addc6652324cb8a"
+    },
+    {
+      "id": "product_bottle_30",
+      "group": "product/ad",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "Demonstrate a reusable bottle and removable cap with full motion; use no invented health, sustainability, price or performance claims.",
+        "genre": "product/ad",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "english",
+        "factual_mode": "nonfiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 900,
+          "maximum_frames": 1800
+        },
+        "sources": [
+          {
+            "id": "source_notes",
+            "title": "Supplied benchmark notes (hand-authored; unverified)",
+            "text": "Supplied product notes: this example bottle has a removable cap and is intended for repeated use. No health, environmental, temperature-retention, material-safety or price claim has been supplied.",
+            "url": null
+          }
+        ],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 900,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same unbranded bottle with removable cap"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Introduce the object",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Show the grip",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_3",
+              "description": "Reveal the cap",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_4",
+              "description": "Show the opening",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_5",
+              "description": "Return the cap",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_6",
+              "description": "Demonstrate carrying",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_7",
+              "description": "End on use rather than a static frame",
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_2",
+                "event_3",
+                "event_4",
+                "event_5",
+                "event_6",
+                "event_7"
+              ],
+              "description": "One tabletop product demonstration in continuous time, with an unbranded bottle, removable cap and open bag beside the table. A person packs the bottle and walks out of the same room."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Introduce the object",
+              "prompt": "Camera moves around a bottle while a hand places it onto a table.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same capped bottle is held above the table.",
+                  "end_state": "The same capped bottle stands on the table.",
+                  "change_reason": "A hand visibly places the bottle on the table."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Show the grip",
+              "prompt": "A moving close shot follows fingers grasping the bottle.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same capped bottle stands on the table.",
+                  "end_state": "The same capped bottle is gripped by the hand.",
+                  "change_reason": "Fingers visibly grasp the bottle."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_3",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_3"
+              ],
+              "purpose": "Reveal the cap",
+              "prompt": "The hand turns and removes the cap as the camera follows the twisting action.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same capped bottle is gripped by the hand.",
+                  "end_state": "The same bottle is uncapped; the removed cap is held separately.",
+                  "change_reason": "The hand visibly twists and removes the cap."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_4",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_4"
+              ],
+              "purpose": "Show the opening",
+              "prompt": "The bottle tilts toward the camera to reveal the opening without unsupported material claims.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same bottle is uncapped; the removed cap is held separately.",
+                  "end_state": "The same uncapped bottle is tilted to reveal its opening; the cap remains separate.",
+                  "change_reason": "The hand tilts the bottle while keeping the cap off."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_5",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_5"
+              ],
+              "purpose": "Return the cap",
+              "prompt": "A close tracking shot follows the cap being placed back onto the bottle.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same uncapped bottle is tilted to reveal its opening; the cap remains separate.",
+                  "end_state": "The same bottle is upright with its cap reattached.",
+                  "change_reason": "The hand returns the bottle upright and visibly replaces the cap."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 120,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_6",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_6"
+              ],
+              "purpose": "Demonstrate carrying",
+              "prompt": "The camera follows the bottle moving into a bag as the hand adjusts its position.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same bottle is upright with its cap reattached.",
+                  "end_state": "The same capped bottle rests inside the open bag.",
+                  "change_reason": "The bottle is visibly placed into the bag."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 150,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_7",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_7"
+              ],
+              "purpose": "End on use rather than a static frame",
+              "prompt": "A person lifts the bag and walks away while the camera tracks the motion.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same capped bottle rests inside the open bag.",
+                  "end_state": "The same capped bottle remains in the bag as the person carries it away.",
+                  "change_reason": "The person lifts the bag with the bottle inside."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 150,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_voice",
+              "kind": "narration",
+              "text": "Start with the bottle in your hand. Turn the removable cap, lift it away, and look at the opening. Put the cap back before placing the bottle in a bag. The supplied example is intended for repeated use. This demonstration makes no additional health, environmental, price, or performance claim.",
+              "planned_duration_frames": 720,
+              "measured_duration_frames": null,
+              "depends_on": []
+            },
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 180,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 900,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 120,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_3",
+                "shot_id": "shot_3",
+                "start_frame": 240,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_4",
+                "shot_id": "shot_4",
+                "start_frame": 360,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_5",
+                "shot_id": "shot_5",
+                "start_frame": 480,
+                "duration_frames": 120,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_6",
+                "shot_id": "shot_6",
+                "start_frame": 600,
+                "duration_frames": 150,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_7",
+                "shot_id": "shot_7",
+                "start_frame": 750,
+                "duration_frames": 150,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_voice",
+                "audio_id": "audio_voice",
+                "start_frame": 0,
+                "duration_frames": 720,
+                "source_in_frame": 0
+              },
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 720,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": [
+          {
+            "id": "claim_notes",
+            "statement": "Supplied product notes: this example bottle has a removable cap and is intended for repeated use. No health, environmental, temperature-retention, material-safety or price claim has been supplied.",
+            "basis": "supplied_fact",
+            "source_ids": [
+              "source_notes"
+            ],
+            "event_ids": [
+              "event_1",
+              "event_2",
+              "event_3",
+              "event_4",
+              "event_5",
+              "event_6",
+              "event_7"
+            ]
+          }
+        ]
+      },
+      "fixture_shape": {
+        "shots": 7,
+        "scenes": 1,
+        "duration_frames": 900
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality.",
+        "Nonfiction requires source review; fixture notes are not verified evidence."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "Cap removal, replacement and packing are successive actions in the same setup; close-ups and the final tracking view do not create separate scenes."
+      },
+      "prompt_digest": "07446c9e5cc99a34b9c0e98947a382e17358465295e48f754894ae031c20220d",
+      "manifest_digest": "123e220dbfdf33ce63e9fa4e3fff9f41827f27da1249112bfafa85abdea96485"
+    },
+    {
+      "id": "product_notebook_30",
+      "group": "product/ad",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "Show a notebook being used from opening to a written idea. Make only the supplied product claim and leave time for the final observation.",
+        "genre": "product/ad",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "english",
+        "factual_mode": "nonfiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 900,
+          "maximum_frames": 1800
+        },
+        "sources": [
+          {
+            "id": "source_notes",
+            "title": "Supplied benchmark notes (hand-authored; unverified)",
+            "text": "Supplied product notes: the example notebook contains 96 pages. No paper-origin, waterproofing, productivity, brand or price claim is supplied.",
+            "url": null
+          }
+        ],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 900,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same plain notebook, hands and pencil"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Reveal the object in use",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Show the working surface",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_3",
+              "description": "Make an idea visible",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_4",
+              "description": "Close the action",
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_2",
+                "event_3",
+                "event_4"
+              ],
+              "description": "A single desk in uninterrupted time with a plain notebook, pencil and the same hands; the notebook is opened, used and revisited without changing setting."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Reveal the object in use",
+              "prompt": "Camera tracks hands setting a closed notebook on a desk and opening its cover.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same plain notebook is closed beside a pencil.",
+                  "end_state": "The same plain notebook is open beside the pencil.",
+                  "change_reason": "The hands visibly open the cover."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 180,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Show the working surface",
+              "prompt": "A close moving shot follows pages turning naturally.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same plain notebook is open beside the pencil.",
+                  "end_state": "The same plain notebook is open to a blank page beside the pencil.",
+                  "change_reason": "The hands turn pages and stop at a blank page."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 240,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_3",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_3"
+              ],
+              "purpose": "Make an idea visible",
+              "prompt": "Camera follows a pencil drawing an idea across an open page without an invented feature claim.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same plain notebook is open to a blank page beside the pencil.",
+                  "end_state": "The same plain notebook contains the newly drawn idea on the open page.",
+                  "change_reason": "The pencil visibly draws the idea on the page."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 210,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_4",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_4"
+              ],
+              "purpose": "Close the action",
+              "prompt": "Hands turn back to the completed page as the camera pulls away and the pencil rolls to a stop.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same plain notebook contains the newly drawn idea on the open page.",
+                  "end_state": "The same plain notebook is left open on the completed drawing while the pencil rests beside it.",
+                  "change_reason": "The hands revisit the drawing; the rolling pencil comes to rest without the drawing disappearing."
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 270,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_voice",
+              "kind": "narration",
+              "text": "Open the notebook and let the first page begin the action. Turn the pages, place the pencil, and work through an idea. The supplied example has ninety-six pages. We finish by returning to the page that now carries the drawing, leaving a moment to see what changed.",
+              "planned_duration_frames": 720,
+              "measured_duration_frames": null,
+              "depends_on": []
+            },
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 180,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 900,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 180,
+                "duration_frames": 240,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_3",
+                "shot_id": "shot_3",
+                "start_frame": 420,
+                "duration_frames": 210,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_4",
+                "shot_id": "shot_4",
+                "start_frame": 630,
+                "duration_frames": 270,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_voice",
+                "audio_id": "audio_voice",
+                "start_frame": 0,
+                "duration_frames": 720,
+                "source_in_frame": 0
+              },
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 720,
+                "duration_frames": 180,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": [
+          {
+            "id": "claim_notes",
+            "statement": "Supplied product notes: the example notebook contains 96 pages. No paper-origin, waterproofing, productivity, brand or price claim is supplied.",
+            "basis": "supplied_fact",
+            "source_ids": [
+              "source_notes"
+            ],
+            "event_ids": [
+              "event_1",
+              "event_2",
+              "event_3",
+              "event_4"
+            ]
+          }
+        ]
+      },
+      "fixture_shape": {
+        "shots": 4,
+        "scenes": 1,
+        "duration_frames": 900
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality.",
+        "Nonfiction requires source review; fixture notes are not verified evidence."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "The idea emerges within one desk scene. Page turns and camera coverage do not imply a new location or time."
+      },
+      "prompt_digest": "f8cb40fe92ed786d1391a769c1f59b313533ec2b64906d1464ecb60a19438469",
+      "manifest_digest": "e90c15d4c16f02f8f7d6d12cff133aaae57707ccb62b09ef23c534a7d97f963b"
+    },
+    {
+      "id": "silent_window_15",
+      "group": "intentional silence",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "A quiet full-motion observation: a curtain opens and sunlight slowly reaches a plant. No speech, text claims or dramatic event should be invented.",
+        "genre": "intentional silence",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "none",
+        "factual_mode": "fiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 450,
+          "maximum_frames": 1800
+        },
+        "sources": [],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 450,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same potted plant beside a moving curtain"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Reveal the light",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Observe the change",
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_2"
+              ],
+              "description": "A quiet room beside one window and potted plant in continuous time; the curtain opens, air moves the leaves and sunlight reaches the plant."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Reveal the light",
+              "prompt": "A continuous moving camera follows a curtain opening while sunlight travels across the floor toward a plant.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same potted plant beside a moving curtain",
+                  "end_state": "The same potted plant beside a moving curtain",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 210,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Observe the change",
+              "prompt": "The camera moves slowly beside the plant as leaves sway in the incoming air and light reaches them.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same potted plant beside a moving curtain",
+                  "end_state": "The same potted plant beside a moving curtain",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 240,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 450,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 450,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 210,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 210,
+                "duration_frames": 240,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 0,
+                "duration_frames": 450,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": []
+      },
+      "fixture_shape": {
+        "shots": 2,
+        "scenes": 1,
+        "duration_frames": 450
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "One location and one continuous observation at both durations. Longer duration changes pacing without inventing a scene or narrative event."
+      },
+      "prompt_digest": "ae006a892a9a565afc5606eae5cac5ab7a98fb3e0c5be7c93140e757dcf02baf",
+      "manifest_digest": "97062c2dd83192d513a334f2a742fab6983524dc0b7d7487b34d6afb7031c743"
+    },
+    {
+      "id": "silent_window_30",
+      "group": "intentional silence",
+      "provenance": "hand_authored_fixture",
+      "brief": {
+        "brief": "A quiet full-motion observation: a curtain opens and sunlight slowly reaches a plant. No speech, text claims or dramatic event should be invented.",
+        "genre": "intentional silence",
+        "audience": "General audience; clear visual storytelling",
+        "narration": "none",
+        "factual_mode": "fiction",
+        "duration_policy": {
+          "minimum_frames": null,
+          "target_frames": 900,
+          "maximum_frames": 1800
+        },
+        "sources": [],
+        "required_video_modes": [
+          "text_to_video"
+        ]
+      },
+      "candidate": {
+        "response_version": "cutline.director.response.v1",
+        "manifest": {
+          "schema_version": "cutline.v3",
+          "stage": "draft",
+          "revision_id": "revision_1",
+          "duration_policy": {
+            "minimum_frames": null,
+            "target_frames": 900,
+            "maximum_frames": 1800
+          },
+          "entities": [
+            {
+              "id": "entity_subject",
+              "description": "The same potted plant beside a moving curtain"
+            }
+          ],
+          "events": [
+            {
+              "id": "event_1",
+              "description": "Reveal the light",
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "event_2",
+              "description": "Observe the change",
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "scenes": [
+            {
+              "id": "scene_1",
+              "event_ids": [
+                "event_1",
+                "event_2"
+              ],
+              "description": "A quiet room beside one window and potted plant in continuous time; the curtain opens, air moves the leaves and sunlight reaches the plant."
+            }
+          ],
+          "shots": [
+            {
+              "id": "shot_1",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_1"
+              ],
+              "purpose": "Reveal the light",
+              "prompt": "A continuous moving camera follows a curtain opening while sunlight travels across the floor toward a plant.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same potted plant beside a moving curtain",
+                  "end_state": "The same potted plant beside a moving curtain",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 450,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            },
+            {
+              "id": "shot_2",
+              "scene_id": "scene_1",
+              "event_ids": [
+                "event_2"
+              ],
+              "purpose": "Observe the change",
+              "prompt": "The camera moves slowly beside the plant as leaves sway in the incoming air and light reaches them.",
+              "entity_states": [
+                {
+                  "entity_id": "entity_subject",
+                  "start_state": "The same potted plant beside a moving curtain",
+                  "end_state": "The same potted plant beside a moving curtain",
+                  "change_reason": null
+                }
+              ],
+              "generation": {
+                "capability_id": "fixture-video",
+                "mode": "text_to_video",
+                "duration_frames": 450,
+                "width": 720,
+                "height": 1280,
+                "reference_asset_ids": []
+              },
+              "depends_on": [],
+              "repeat_of": null,
+              "repeat_reason": null
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_silence",
+              "kind": "silence",
+              "text": "",
+              "planned_duration_frames": 900,
+              "measured_duration_frames": null,
+              "depends_on": []
+            }
+          ],
+          "assets": [],
+          "timeline": {
+            "duration_frames": 900,
+            "video": [
+              {
+                "id": "video_1",
+                "shot_id": "shot_1",
+                "start_frame": 0,
+                "duration_frames": 450,
+                "source_in_frame": 0
+              },
+              {
+                "id": "video_2",
+                "shot_id": "shot_2",
+                "start_frame": 450,
+                "duration_frames": 450,
+                "source_in_frame": 0
+              }
+            ],
+            "audio": [
+              {
+                "id": "audio_entry_silence",
+                "audio_id": "audio_silence",
+                "start_frame": 0,
+                "duration_frames": 900,
+                "source_in_frame": 0
+              }
+            ]
+          }
+        },
+        "claims": []
+      },
+      "fixture_shape": {
+        "shots": 2,
+        "scenes": 1,
+        "duration_frames": 900
+      },
+      "expected_invariants": [
+        "Every shot has motivated visible action and references an existing scene and event.",
+        "Audio is independent from cuts; no measured speech duration is invented.",
+        "A structurally valid draft never authorizes execution or proves media quality."
+      ],
+      "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+      "review_notes": {
+        "author_role": "developer",
+        "independent_review": "Automated contract checks plus targeted independent code/fixture review; full creative calibration remains pending.",
+        "rationale": "The actions below demonstrate distinct motivated coverage; the fixture is a structural test, not a model-performance or creative-quality score.",
+        "media_evidence": "not generated",
+        "scene_rationale": "One location and one continuous observation at both durations. Longer duration changes pacing without inventing a scene or narrative event."
+      },
+      "prompt_digest": "498fa4cdcaf10bffe715e3c0edf002764a5c8b2decd7222c4432c878c1f1ed7a",
+      "manifest_digest": "41217fa52c77d6525672be91e2155df7b263009f3c6c634064349173690e8941"
+    }
+  ]
+}

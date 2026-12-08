@@ -1,0 +1,506 @@
+{
+  "schema_version": "cutline.provider_research.v1",
+  "evidence_id": "google-public-docs-2026-12-09",
+  "purpose": "Research proposal only; not a runtime capability profile or spending authorization",
+  "retrieved_date": "2026-12-09",
+  "date_timezone": "Asia/Calcutta",
+  "issue_url": "https://github.com/ReelFurnace/cutline-studio/issues/63",
+  "upstream_inventory_commit": "7d4911ee335c86933289ed2e15ee16c059f35253",
+  "account_verification": "not_performed",
+  "paid_provider_calls_performed": 0,
+  "source_snapshot_scope": "Dated extracted facts; complete remote-page content was not archived or hashed",
+  "sources": [
+    {
+      "id": "text_model",
+      "url": "https://aistudio.google.com/docs/models/gemini-3.8-flash"
+    },
+    {
+      "id": "speech_model",
+      "url": "https://aistudio.google.com/docs/models/gemini-3.8-flash-tts"
+    },
+    {
+      "id": "speech",
+      "url": "https://aistudio.google.com/docs/speech-generation"
+    },
+    {
+      "id": "video_model",
+      "url": "https://aistudio.google.com/docs/models/gemini-omni-flash"
+    },
+    {
+      "id": "video_overview",
+      "url": "https://aistudio.google.com/docs/video"
+    },
+    {
+      "id": "omni",
+      "url": "https://aistudio.google.com/docs/omni"
+    },
+    {
+      "id": "interactions",
+      "url": "https://aistudio.google.com/docs/interactions-overview"
+    },
+    {
+      "id": "interactions_create",
+      "url": "https://aistudio.google.com/api-reference/interactions-api/create-interaction"
+    },
+    {
+      "id": "background",
+      "url": "https://aistudio.google.com/docs/background-execution"
+    },
+    {
+      "id": "files",
+      "url": "https://aistudio.google.com/docs/files"
+    },
+    {
+      "id": "pricing",
+      "url": "https://aistudio.google.com/docs/pricing"
+    },
+    {
+      "id": "billing",
+      "url": "https://aistudio.google.com/docs/billing#am-i-charged-for-failed-requests"
+    },
+    {
+      "id": "quotas",
+      "url": "https://aistudio.google.com/docs/rate-limits"
+    },
+    {
+      "id": "regions",
+      "url": "https://aistudio.google.com/docs/available-regions"
+    }
+  ],
+  "models": [
+    {
+      "role": "planning",
+      "identifier": "gemini-3.8-flash",
+      "evidence_status": "documented",
+      "sources": [
+        "text_model"
+      ],
+      "repository_endpoint": "POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+      "inputs": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "outputs": [
+        "text"
+      ],
+      "structured_output": "documented_supported",
+      "input_token_limit": 1048576,
+      "output_token_limit": 65536,
+      "thinking_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "minimal_thinking": "documented_unsupported",
+      "repository_observations": {
+        "output_token_bound": 10240,
+        "beat_count": 4,
+        "reservation_usd": "0.10"
+      }
+    },
+    {
+      "role": "speech",
+      "identifier": "gemini-3.8-flash-tts",
+      "evidence_status": "documented",
+      "sources": [
+        "speech_model",
+        "speech"
+      ],
+      "repository_endpoint": "POST https://generativelanguage.googleapis.com/v1beta/interactions",
+      "required_api_version_for_current_features": "v1beta",
+      "input_token_limit": 8192,
+      "output_token_limit": 16384,
+      "unary_wav": {
+        "sample_rate_hz": 24000,
+        "channels": 1,
+        "pcm_bits": 16
+      },
+      "prebuilt_single_speaker": "documented_supported_account_unverified",
+      "two_speaker": "documented_supported_distinct_request_shape_account_unverified",
+      "style_annotation": "speech_metadata",
+      "rest_audio_path": "steps[type=model_output].content[type=audio]",
+      "repository_observations": {
+        "minimum_measured_seconds": 2,
+        "maximum_measured_seconds": 14,
+        "reservation_usd": "0.10",
+        "limit_origin": "application_not_provider"
+      }
+    },
+    {
+      "role": "video",
+      "identifier": "gemini-omni-1.2-flash",
+      "evidence_status": "documented",
+      "sources": [
+        "video_model",
+        "omni",
+        "interactions_create"
+      ],
+      "repository_endpoint": "POST https://generativelanguage.googleapis.com/v1beta/interactions",
+      "inputs": [
+        "text",
+        "image",
+        "video"
+      ],
+      "native_audio": "documented_supported",
+      "output_fps": 24,
+      "aspects": [
+        "9:16",
+        "16:9"
+      ],
+      "resolutions": [
+        "360p",
+        "720p",
+        "1080p",
+        "4k"
+      ],
+      "upscaled_resolutions": [
+        "1080p",
+        "4k"
+      ],
+      "durations": {
+        "new_generation": {
+          "minimum_seconds": 3,
+          "maximum_seconds": 15,
+          "whole_seconds": true,
+          "provider_default_seconds": 10
+        },
+        "first_last_interpolation": {
+          "minimum_seconds": 3,
+          "maximum_seconds": 10,
+          "whole_seconds": true
+        },
+        "extension": {
+          "minimum_added_seconds": 3,
+          "maximum_added_seconds": 10,
+          "maximum_total_seconds": 30,
+          "context_seconds": 10,
+          "append_only": true
+        },
+        "edit": {
+          "maximum_input_seconds": 15
+        }
+      },
+      "references": {
+        "maximum_images": 6,
+        "subject_reference_images_per_character": 3,
+        "subject_reference_characters": 2,
+        "reference_video_maximum_seconds_each": 3,
+        "reference_video_count_for_output_up_to_10_seconds": 3,
+        "reference_video_count_for_output_11_to_15_seconds": 1,
+        "reference_video_modes": [
+          "new_generation"
+        ],
+        "reference_video_audio": "ignored",
+        "image_reference_modes": [
+          "new_generation",
+          "edit",
+          "prompt_based_extension"
+        ],
+        "repository_exactly_two_jpegs": "application_restriction"
+      },
+      "unsupported": [
+        "audio_input_reference",
+        "voice_editing",
+        "prepend_extension",
+        "middle_extension",
+        "provisioned_throughput",
+        "system_instruction",
+        "temperature",
+        "top_p",
+        "stop_sequence",
+        "separate_negative_prompt"
+      ],
+      "seed": "unknown_for_this_model_despite_generic_api_field",
+      "regional_edit_extension_restrictions": "uploaded_video_restricted_in_eea_switzerland_uk",
+      "safety": "input_and_output_filters_apply",
+      "watermark": "SynthID",
+      "model_card_output_token_limit": {
+        "value": 65536,
+        "scope": "ambiguous_for_video_do_not_derive_duration_from_this"
+      },
+      "repository_observations": {
+        "resolution": "720p",
+        "aspect": "9:16",
+        "reservation_usd_per_requested_second": "0.08"
+      }
+    }
+  ],
+  "lifecycle": {
+    "sources": [
+      "background",
+      "interactions",
+      "omni",
+      "files"
+    ],
+    "background_requires_store": true,
+    "poll_endpoint": "GET https://generativelanguage.googleapis.com/v1beta/interactions/{id}",
+    "cancel_endpoint": "POST https://generativelanguage.googleapis.com/v1beta/interactions/{id}/cancel",
+    "states": [
+      "in_progress",
+      "requires_action",
+      "completed",
+      "failed",
+      "cancelled"
+    ],
+    "cancel_state_may_lag_request": true,
+    "rest_video_path": "steps[type=model_output].content[type=video]",
+    "output_video": "sdk_convenience_not_rest_contract",
+    "get_delivery": "inline_base64_even_when_create_requested_uri",
+    "file_readiness": "ACTIVE_required_before_download",
+    "paid_interaction_default_retention_days": 55,
+    "paid_interaction_retention_options_days": [
+      7,
+      14,
+      28,
+      55
+    ],
+    "free_interaction_retention_days": 1,
+    "files_retention_hours": 48,
+    "files_project_storage_gb": 20,
+    "files_maximum_file_gb": 2,
+    "previous_interaction_inherits_all_generation_settings": false,
+    "provider_idempotency_guarantee_for_create": "not_established"
+  },
+  "pricing": {
+    "source": "pricing",
+    "currency": "USD",
+    "service_tier": "Standard",
+    "unit": "per_1000000_tokens",
+    "effective_boundary_timezone": "not_established",
+    "rates": [
+      {
+        "model": "gemini-3.8-flash",
+        "effective_through": "2026-12-31",
+        "input": "0.75",
+        "output_including_thinking": "3.75"
+      },
+      {
+        "model": "gemini-3.8-flash",
+        "effective_from": "2027-01-01",
+        "input": "1.50",
+        "output_including_thinking": "7.50"
+      },
+      {
+        "model": "gemini-3.8-flash-tts",
+        "effective_through": "2026-12-31",
+        "text_input": "0.50",
+        "audio_output": "9.00"
+      },
+      {
+        "model": "gemini-3.8-flash-tts",
+        "effective_from": "2027-01-01",
+        "text_input": "1.00",
+        "audio_output": "18.00"
+      },
+      {
+        "model": "gemini-omni-1.2-flash",
+        "verified_on": "2026-12-09",
+        "text_image_video_input": "1.50",
+        "text_output": "9.00",
+        "video_output": "12.00",
+        "announced_future_change": "none_found"
+      }
+    ],
+    "tts_audio_tokens_per_second": 25,
+    "video_output_tokens_per_second": {
+      "360p": 1931,
+      "720p": 5792,
+      "1080p": 8688,
+      "4k": 17376
+    },
+    "derived_video_output_usd_per_second": {
+      "360p": "0.023172",
+      "720p": "0.069504",
+      "1080p": "0.104256",
+      "4k": "0.208512"
+    },
+    "invoice_minimum": "unknown",
+    "invoice_rounding": "unknown",
+    "negotiated_account_rates": "unknown",
+    "reference_generation": "no_model_selected_or_priced",
+    "critic": "no_adapter_selected_or_verified_paid_usage_must_be_separate"
+  },
+  "billing_evidence": {
+    "sources": [
+      "billing",
+      "files"
+    ],
+    "http_4xx_5xx": "documented_unbilled_quota_still_consumed",
+    "prompt_blocked_without_candidates": "documented_unbilled",
+    "streaming_or_safety_finish": "may_charge_inputs_or_prior_chunks_as_documented",
+    "usage_metadata_is_invoice": false,
+    "gettokens": "documented_free",
+    "files_api": "documented_free",
+    "accepted_async_omni_later_failed_or_cancelled": "unknown",
+    "interaction_get_polling": "unknown"
+  },
+  "quota_evidence": {
+    "source": "quotas",
+    "scope": "provider_project_not_api_key",
+    "request_day_reset": "midnight_Pacific",
+    "omni_free_tier": "unsupported",
+    "omni_standard_public_tiers": [
+      {
+        "tier": 1,
+        "requests_per_minute": 8,
+        "requests_per_day": 40
+      },
+      {
+        "tier": 2,
+        "requests_per_minute": 16,
+        "requests_per_day": 200
+      },
+      {
+        "tier": 3,
+        "requests_per_minute": 40,
+        "requests_per_day": 2000
+      }
+    ],
+    "actual_account_tier": "unknown",
+    "actual_project_quotas": "unknown",
+    "omni_concurrent_jobs": "unknown",
+    "text_and_tts_active_quotas": "unknown",
+    "rpm_implies_concurrent_jobs": false
+  },
+  "unresolved": [
+    {
+      "id": "account_entitlement",
+      "owner": "account_owner_and_release_engineer",
+      "hold": "live_dispatch",
+      "evidence": "redacted_model_project_paid_tier_and_region_access"
+    },
+    {
+      "id": "quota_mapping",
+      "owner": "platform_engineer",
+      "hold": "claim_of_shared_project_quota_enforcement",
+      "evidence": "safe_project_identity_mapping_and_active_quotas"
+    },
+    {
+      "id": "async_billing",
+      "owner": "billing_owner",
+      "hold": "release_of_uncertain_exposure",
+      "evidence": "applicable_billing_policy_or_redacted_receipt_reconciliation"
+    },
+    {
+      "id": "polling_billing",
+      "owner": "billing_owner",
+      "hold": "bounded_live_quote",
+      "evidence": "interaction_get_charging_evidence"
+    },
+    {
+      "id": "seed",
+      "owner": "provider_adapter_owner",
+      "hold": "seed_dependent_requests",
+      "evidence": "model_specific_support"
+    },
+    {
+      "id": "api_revision",
+      "owner": "provider_adapter_owner",
+      "hold": "untested_adapter_contract",
+      "evidence": "exact_endpoint_header_contract"
+    },
+    {
+      "id": "tts_voice_access",
+      "owner": "audio_owner",
+      "hold": "advertising_unverified_voices",
+      "evidence": "approved_single_voice_request_response"
+    },
+    {
+      "id": "model_token_scope",
+      "owner": "provider_adapter_owner",
+      "hold": "deriving_video_duration_from_model_card_token_limit",
+      "evidence": "clarified_media_token_limit_scope"
+    },
+    {
+      "id": "live_quality",
+      "owner": "qa_and_creative_reviewer",
+      "hold": "production_quality_claim",
+      "evidence": "approved_full_video_benchmark_and_independent_review"
+    }
+  ],
+  "proposed_paid_validation": {
+    "status": "draft_not_authorized",
+    "scope": "minimal_provider_contract_check_not_final_video_acceptance",
+    "maximum_new_paid_creates": 4,
+    "maximum_paid_retries": 0,
+    "proposed_application_exposure_cap_usd": "2.50",
+    "cap_is_provider_invoice_guarantee": false,
+    "requires_bounded_quote_before_approval": true,
+    "must_count_within_separately_approved_t18_budget": true,
+    "requests": [
+      {
+        "role": "planner",
+        "count": 1
+      },
+      {
+        "role": "single_voice_speech",
+        "count": 1
+      },
+      {
+        "role": "text_video",
+        "count": 1,
+        "requested_seconds": 3,
+        "resolution": "720p",
+        "aspect": "9:16"
+      },
+      {
+        "role": "two_subject_reference_image_video",
+        "count": 1,
+        "requested_seconds": 3,
+        "resolution": "720p",
+        "aspect": "9:16"
+      }
+    ],
+    "video_output_only_estimate_usd": "0.417024",
+    "additional_critic_and_reference_generation_calls": 0,
+    "application_poll_bounds_per_video": {
+      "interaction_gets": 60,
+      "file_readiness_gets": 12,
+      "wall_seconds": 600,
+      "initial_interval_seconds": 5
+    },
+    "poll_bounds_are_provider_limits": false,
+    "stop_on": [
+      "unknown_submission",
+      "receipt_mismatch",
+      "unsupported_parameter",
+      "shape_mismatch",
+      "unexpected_charge_or_exposure",
+      "safety_rejection",
+      "corrupt_output",
+      "account_prerequisite_failure"
+    ],
+    "timeout_behavior": "retain_receipt_and_exposure_for_reconciliation_no_resubmission"
+  },
+  "closure": {
+    "issue_should_remain_open": true,
+    "remaining": [
+      "account_evidence",
+      "independent_review",
+      "approved_smoke_evidence",
+      "billing_uncertainties"
+    ]
+  },
+  "inventory_files": [
+    {
+      "path": "cutline/provider_settings.py",
+      "sha256": "c61cbb7ce79e800ebbdf4c232e65371bb971e7bbbb584ccdb0e44368df2f3e7e"
+    },
+    {
+      "path": "cutline/providers.py",
+      "sha256": "73e532eb175abdf35d4b98a1d3cbc03a294a166d0789c1ad648a99bc9d56cef6"
+    },
+    {
+      "path": "docs/google-and-settings.md",
+      "sha256": "57ac06bc3e0ab2dac2996b60027b36d972d9312aad12a45227afe9a48e1bfbc5"
+    }
+  ],
+  "content_digest": {
+    "algorithm": "sha256",
+    "scope": "UTF-8 canonical JSON with sorted keys and compact separators, excluding content_digest",
+    "value": "0894627998506653c679db33c8e139fabd99a628d5082b59670654ebe5f2001b"
+  }
+}
