@@ -35,6 +35,7 @@
 .composer .create {min-width:0}
 .composer .field-note {margin:.45rem 0 1.1rem;font-size:.82rem;color:var(--muted)}
 .composer textarea {line-height:1.5;min-height:9rem}
+.composer textarea[aria-busy="true"] {cursor:wait;border-style:dashed}
 .composer-options {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .composer-submit {display:flex;align-items:center;gap:16px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:18px;margin-top:18px}
 .composer-submit a,.production-guide a,.breadcrumb a {color:var(--accent);font-size:.88rem}
