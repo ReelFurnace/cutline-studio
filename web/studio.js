@@ -8,6 +8,7 @@ const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
 let previewCaptions = false, captionExport = null;
 let preview = null, locked = false, polling = false, submission = null, lastRunView = null;
 let latestRuns=[], lastCollectionView=new WeakMap();
+let storyboardView=null;
 const controls = new Set();
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const submissionKey = () => {
@@ -265,6 +266,103 @@ function offerReplacement(data,failed) {
   };
   return button;
 }
+function mediaEvent(video,name,start) {
+  return new Promise((resolve,reject)=>{
+    const finish=(ok)=>{
+      clearTimeout(timer);
+      video.removeEventListener(name,ready);
+      video.removeEventListener("error",failed);
+      if (ok) resolve(); else reject();
+    };
+    const ready=()=>finish(true), failed=()=>finish(false);
+    const timer=setTimeout(failed,5000);
+    video.addEventListener(name,ready,{once:true});
+    video.addEventListener("error",failed,{once:true});
+    try { start(); } catch { failed(); }
+  });
+}
+async function storyboardFrames(board,src,cards) {
+  // One bounded, muted decoder for the same authorized MP4. The visible
+  // player never changes position just because thumbnails are loading.
+  if (navigator.connection?.saveData || !board.isConnected) return;
+  const sample=el("video");
+  sample.muted=true;sample.playsInline=true;sample.preload="auto";
+  try {
+    await mediaEvent(sample,"loadeddata",()=>{sample.src=src;});
+    for(const {beat,canvas} of cards) {
+      if (!board.isConnected || !board.open || !Number.isFinite(sample.duration)) return;
+      const midpoint=Math.min((beat.start+beat.end)/2,Math.max(0,sample.duration-.05));
+      if (Math.abs(sample.currentTime-midpoint)>.02)
+        await mediaEvent(sample,"seeked",()=>{sample.currentTime=midpoint;});
+      if (!board.isConnected || !board.open || sample.readyState<2) return;
+      const context=canvas.getContext("2d");
+      if(!context) return;
+      context.drawImage(sample,0,0,canvas.width,canvas.height);
+      canvas.hidden=false;
+    }
+  } catch {
+    // Decode or network errors leave the beat list and player usable.
+  } finally {
+    sample.removeAttribute("src");
+    sample.load();
+  }
+}
+function reviewStoryboard(data,player) {
+  const beats=data.storyboard;
+  if (!Array.isArray(beats)||!beats.length) return null;
+  const key=JSON.stringify([data.id,beats]);
+  if (storyboardView?.key===key) return storyboardView.board;
+  const board=el("details",null,"storyboard"), cards=[];
+  const frameStatus=el("p",null,"small storyboard-frame-status");
+  frameStatus.setAttribute("role","status");
+  frameStatus.hidden=true;
+  board.append(el("summary","Storyboard"),el("p","Compare what’s said with what’s shown. Select a beat to jump to it in the video.","small"),frameStatus);
+  const list=el("ol",null,"storyboard-beats");
+  let pending=null;
+  const seek=()=>{
+    if(pending===null||!player.readyState) return;
+    const start=Number.isFinite(player.duration)?Math.min(pending,player.duration):pending;
+    pending=null;
+    player.currentTime=start;
+  };
+  player.addEventListener("loadedmetadata",seek);
+  for(const beat of beats) {
+    if (!Number.isFinite(beat.start)||!Number.isFinite(beat.end)||beat.start<0||beat.end<=beat.start) continue;
+    const item=el("li"), button=el("button",null,"secondary storyboard-jump");
+    button.type="button";
+    button.setAttribute("aria-controls","run-video-preview");
+    const t=Math.floor(beat.start), timestamp=Math.floor(t/60)+":"+String(t%60).padStart(2,"0");
+    button.append(el("span","Beat "+beat.beat),el("span",timestamp,"storyboard-time"));
+    button.onclick=()=>{
+      pending=beat.start;seek();
+      player.scrollIntoView({block:"nearest"});
+      player.focus({preventScroll:true});
+    };
+    const canvas=el("canvas");canvas.width=144;canvas.height=256;canvas.hidden=true;
+    canvas.setAttribute("aria-hidden","true");
+    item.append(canvas,button,el("p",beat.narration,"storyboard-narration"));
+    if(beat.action) item.append(el("p",beat.action,"small"));
+    cards.push({beat,canvas});
+    list.append(item);
+  }
+  if(!cards.length) return null;
+  let loading=false;
+  board.addEventListener("toggle",async()=>{
+    if (!board.open || loading || cards.every(({canvas})=>!canvas.hidden)) return;
+    loading=true;
+    frameStatus.textContent="Loading frames from the finished video…";
+    frameStatus.hidden=false;
+    try { await storyboardFrames(board,player.src,cards.filter(({canvas})=>canvas.hidden)); }
+    finally {
+      loading=false;
+      frameStatus.hidden=cards.every(({canvas})=>!canvas.hidden);
+      frameStatus.textContent=frameStatus.hidden?"":"Some thumbnails are unavailable. You can still jump to any beat.";
+    }
+  });
+  board.append(list);
+  storyboardView={key,board};
+  return board;
+}
 function render(data) {
   if (data.id!==current) return;
   // An unchanged response should not reset playback, focus, or open disclosures.
@@ -290,15 +388,16 @@ function render(data) {
   top.append(summary);
   if (ready) {
     if (!preview) {
-      preview=el("video");preview.controls=true;preview.playsInline=true;preview.preload="metadata";
+      preview=el("video");preview.id="run-video-preview";preview.controls=true;preview.playsInline=true;preview.preload="metadata";
       preview.src="/api/runs/"+data.id+"/video";
       const track=el("track");
       track.kind="captions";track.label="English";track.srclang="en";track.src="/api/runs/"+data.id+"/captions";
       preview.append(track);
       if (preview.textTracks[0]) preview.textTracks[0].mode=previewCaptions?"showing":"hidden";
     }
-  } else preview=null;
+  } else { preview=null; storyboardView=null; }
   const bottom=el("div",null,"run-controls");
+  const storyboardFocus=storyboardView?.board.contains(document.activeElement)?document.activeElement:null;
   const buttons=el("div",null,"buttons");
   if (ready) {
     const download=el("a","Download MP4","link-button "+(data.state==="review"?"run-tool secondary":"run-tool"));
@@ -351,7 +450,10 @@ function render(data) {
     const exportTools=el("div",null,"review-action-list");
     exportTools.append(download,captionExport,vtt);
     exports.append(el("h2","Export","review-action-label"),exportTools);
-    toolbar.append(review,exports);bottom.append(toolbar);
+    toolbar.append(review,exports);
+    const board=reviewStoryboard(data,preview);
+    if(board) bottom.append(board);
+    bottom.append(toolbar);
   }
   if (data.state==="hold"&&(data.mode==="live"&&liveEnabled)&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
     if(!data.retired_provider)buttons.append(action("Resume saved run",data.id,"resume"));
@@ -363,6 +465,7 @@ function render(data) {
   if(steps.childElementCount) bottom.append(el("h2","Generation timeline"),steps);
   if(data.events.length) {
     const recent=el("details");
+    recent.className="run-history";
     recent.append(el("summary","Activity history"));
     const entries=el("ul",null,"small");
     for (const e of data.events) entries.append(el("li",new Date(e.created*1000).toLocaleTimeString()+" · "+e.message));
@@ -373,10 +476,11 @@ function render(data) {
     if(body.firstElementChild!==preview) body.firstElementChild.replaceWith(top);
     if(body.lastElementChild!==preview) {
       const old=body.lastElementChild;
-      if (old.querySelector("details[open]")) bottom.querySelector("details")?.setAttribute("open","");
+      if (old.querySelector(".run-history[open]")) bottom.querySelector(".run-history")?.setAttribute("open","");
       old.replaceWith(bottom);
     }
   } else body.replaceChildren(top,...(preview?[preview]:[]),bottom);
+  if (storyboardFocus?.isConnected) storyboardFocus.focus({preventScroll:true});
 }
 const groupMatches=(state,filter)=>filter==="all" || (filter==="active" && ["queued","running"].includes(state)) ||
   (filter==="hold" && state==="hold") || (filter==="finished" && ["review","approved"].includes(state));

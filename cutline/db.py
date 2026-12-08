@@ -17,6 +17,33 @@ SCRIPT_BILLING_REASON = f"HTTP 402: {SCRIPT_BILLING_REJECTION}."
 NARRATION_FORMAT_FAILURE = "Gemini responded, but the narration audio was invalid or unsupported."
 
 
+
+def storyboard(manifest):
+    """Allowlist timing and editorial text, never pass through a whole manifest."""
+    try:
+        shots = json.loads(manifest or "[]")
+    except (TypeError,ValueError):
+        return []
+    if not isinstance(shots,list) or not 1 <= len(shots) <= 4:
+        return []
+    output, frames = [], 0
+    for index,shot in enumerate(shots,1):
+        if not isinstance(shot,dict) or type(shot.get("beat")) is not int or shot["beat"] != index:
+            return []
+        n, text, prompt = shot.get("frames"), shot.get("text"), shot.get("prompt")
+        if type(n) is not int or not 0 < n <= 450 or not isinstance(text,str) or not text.strip() or len(text)>500:
+            return []
+        action = ""
+        if isinstance(prompt,str) and prompt.startswith("Subject: "):
+            action = prompt.partition(" | Action: ")[2].partition(" | End state: ")[0].strip()
+            if len(action)>220:
+                action = ""
+        output.append({"beat":index,"start":frames/30,"end":(frames+n)/30,
+                       "narration":text,"action":action})
+        frames += n
+    return output
+
+
 class Conflict(Exception):
     """An action cannot change state under its current preconditions."""
 
@@ -193,6 +220,8 @@ class Store:
             if not row:
                 return None
             data = dict(row)
+            if data["state"] in ("review","approved"):
+                data["storyboard"] = storyboard(data.get("manifest"))
             for private in ("manifest","provider_key_version","provider_models","creative_context"):
                 data.pop(private,None)
             data["steps"] = [dict(x) for x in cx.execute(
