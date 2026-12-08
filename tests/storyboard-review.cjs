@@ -23,11 +23,11 @@ function element(tag) {
     get currentTime(){return this._time;},
     getContext(){return {drawImage:video=>{this.thumbnailTime=video.currentTime;}};},
     contains(node){return this===node||this.children.some(child=>child.contains(node));},
-    load(){this.unloaded=true;},scrollIntoView(){},focus(){this.hasFocus=true;}
+    load(){this.unloaded=true;},scrollIntoView(){},focus(){this.hasFocus=true;},showModal(){this.open=true;},close(){this.open=false;}
   };
   return e;
 }
-const nodes=Object.fromEntries(["connection","run-title","run-detail","error"].map(id=>[id,element("native")]));
+const nodes=Object.fromEntries(["connection","run-title","run-detail","error","replacement","replace-cancel","replace-heading","replace-confirm","replacement-quote"].map(id=>[id,element("native")]));
 const videos=[], requests=[];
 const context={document:{getElementById:id=>nodes[id],createElement:tag=>{
       const node=element(tag);if(tag==="video") videos.push(node);return node;}},
@@ -82,6 +82,19 @@ const context={document:{getElementById:id=>nodes[id],createElement:tag=>{
   vm.runInNewContext("render(result)",context);
   assert.equal(body.lastElementChild.children.find(x=>x.className==="storyboard"),board);
   assert.equal(board.open,true);
+  context.held={...data,state:"hold",mode:"live",exposure:10,cap:550,
+      public_error:"Script output invalid",steps:[{name:"script",state:"rejected"}],
+      replacement:{name:"script",ceiling:10,kind:"script_output"}};
+  vm.runInNewContext("liveEnabled=true; render(held)",context);
+  const retry=body.lastElementChild.children.find(n=>n.className==="buttons").children[0];
+  assert.match(retry.textContent,/Retry script/);
+  retry.onclick();
+  assert.equal(nodes.replacement.open,true);
+  assert.match(nodes["replacement-quote"].textContent,/\$0\.10/);
+  assert.match(nodes["replacement-quote"].textContent,/continues within your original run cap/);
+  vm.runInNewContext('render({...held,replacement:null,steps:[{name:"script",state:"uncertain"}]})',context);
+  assert.ok(body.lastElementChild.children.some(n=>/Retry is blocked/.test(n.textContent)));
+  assert.ok(!body.lastElementChild.children.some(n=>n.className==="buttons"));
   assert.ok(requests.every(([,method])=>method==="GET"));
   console.log("PASS: completed storyboard points, same protected video source, independent thumbnails, seek and persistence.");
 })().catch(e=>{console.error(e);process.exitCode=1;});
