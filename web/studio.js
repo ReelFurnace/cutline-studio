@@ -8,6 +8,7 @@ const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
 let previewCaptions = false, captionExport = null;
 let preview = null, locked = false, polling = false, submission = null, lastRunView = null;
 let latestRuns=[], lastCollectionView=new WeakMap();
+let libraryRuns=[], libraryBefore=null, libraryLoading=false;
 let storyboardView=null;
 const controls = new Set();
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -468,7 +469,8 @@ function render(data) {
     review.append(el("h2","Review","review-action-label"),reviewTools);
     const exportTools=el("div",null,"review-action-list");
     exportTools.append(download,captionExport,vtt);
-    exports.append(el("h2","Export","review-action-label"),exportTools);
+    exports.append(el("h2","Export","review-action-label"),exportTools,
+      el("p","Preview captions affects playback here only. Download the clean MP4 and add the .vtt in YouTube Studio for captions viewers can toggle. A captioned MP4 keeps the text always visible.","small"));
     toolbar.append(review,exports);
     const board=reviewStoryboard(data,preview);
     if(board) bottom.append(board);
@@ -548,6 +550,41 @@ $("runs-filter")?.addEventListener("change",event=>{
   const list=$("runs");
   if (list && lastCollectionView.has(list)) listing(list,latestRuns,false,event.target.value);
 });
+async function loadLibrary(before=null) {
+  const list=$("library"), button=$("library-more"), status=$("library-page-status");
+  if (libraryLoading) return;
+  libraryLoading=true;
+  button.disabled=true;
+  list.setAttribute("aria-busy","true");
+  if (before) status.textContent="Loading older Shorts…";
+  try {
+    const data=await req("/api/library"+(before?"?before="+encodeURIComponent(before):""));
+    if ((data.workspace_scope||data.workspace_id)!==pageScope)
+      throw Error("The active workspace changed. Reload before continuing.");
+    const known=new Set(before?libraryRuns.map(run=>run.id):[]);
+    const added=data.runs.filter(run=>!known.has(run.id));
+    libraryRuns=before?[...libraryRuns,...added]:added;
+    libraryBefore=data.next_before||null;
+    listing(list,libraryRuns,true);
+    const wasFocused=document.activeElement===button||document.activeElement===document.body;
+    if (before&&wasFocused&&added.length)
+      [...list.querySelectorAll(".library-title")].find(link=>link.getAttribute("href")==="/runs/"+added[0].id)?.focus();
+    button.hidden=!libraryBefore;
+    status.textContent=before
+      ? (libraryBefore?added.length+" more Shorts loaded.":"You’ve reached the oldest saved Short.")
+      : "";
+  } catch (err) {
+    if (!before) throw err;
+    status.textContent=err.message||"Couldn’t load older Shorts. Try again.";
+  } finally {
+    libraryLoading=false;
+    button.disabled=false;
+    list.removeAttribute("aria-busy");
+  }
+}
+$("library-more")?.addEventListener("click",()=>{
+  if (libraryBefore&&!libraryLoading) void loadLibrary(libraryBefore);
+});
 async function refresh() {
   if (polling) return;
   polling=true;
@@ -620,11 +657,7 @@ async function refresh() {
       latestRuns=data.runs;
       listing($("runs"),latestRuns,false,$("runs-filter")?.value||"all");
     }
-    if ($("library")) {
-      const data=await req("/api/library");
-      if ((data.workspace_scope||data.workspace_id)!==pageScope) throw Error("The active workspace changed. Reload before continuing.");
-      listing($("library"),data.runs,true);
-    }
+    if ($("library")) await loadLibrary();
     if ($("key-status")) {
       const settings=await req("/api/settings");
       $("key-status").textContent=settings.key_configured?"Configured":"Not configured";

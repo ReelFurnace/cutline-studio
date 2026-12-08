@@ -247,6 +247,23 @@ class Store:
                 + (" WHERE state IN ('review','approved')" if finished else "")
                 + " ORDER BY created DESC,rowid DESC LIMIT 30")]
 
+    def library_page(self, before=None):
+        with self.tx(False) as cx:
+            clause, values = "", ()
+            if before is not None:
+                marker = cx.execute(
+                    "SELECT created,rowid FROM runs WHERE id=? AND state IN ('review','approved')", (before,)
+                ).fetchone()
+                if marker is None:
+                    return None
+                clause = " AND (created,rowid) < (?,?)"
+                values = tuple(marker)
+            rows = [dict(row) for row in cx.execute(
+                "SELECT id,topic,state,mode,created FROM runs WHERE state IN ('review','approved')"
+                + clause + " ORDER BY created DESC,rowid DESC LIMIT 31", values
+            )]
+            return rows[:30], rows[29]["id"] if len(rows) > 30 else None
+
     def step(self, rid, name, ordinal, provider, ceiling):
         with self.tx() as cx:
             cx.execute("INSERT OR IGNORE INTO steps(run_id,name,ordinal,state,provider,ceiling) "

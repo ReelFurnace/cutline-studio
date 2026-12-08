@@ -294,7 +294,19 @@ class Studio:
                                  (submission.group(1),)).fetchone()
             return respond("200 OK",{"id":row["run_id"] if row else None})
         if method=="GET" and path=="/api/library":
-            return respond("200 OK",{"runs":store.list(finished=True),"workspace_id":workspace_id,"workspace_scope":scope})
+            try:
+                options=parse_qs(e.get("QUERY_STRING",""),max_num_fields=1,keep_blank_values=True)
+                before=options.get("before",[None])[0]
+                if before is not None and not re.fullmatch(RUN,before):
+                    raise ValueError()
+            except ValueError:
+                return respond("400 Bad Request",{"error":"Invalid library page. Reload the Library to start again."})
+            page=store.library_page(before)
+            if page is None:
+                return respond("404 Not Found",{"error":"This library page is no longer available. Reload to start again."})
+            runs,next_before=page
+            return respond("200 OK",{"runs":runs,"next_before":next_before,
+                                     "workspace_id":workspace_id,"workspace_scope":scope})
         if method in ("GET","HEAD") and path in ASSETS:
             file,kind = ASSETS[path]
             return respond("200 OK",(WEB/file).read_bytes(),kind+"; charset=utf-8")
