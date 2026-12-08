@@ -20,9 +20,13 @@ const submissionKey = () => {
 let recoveryAvailable = true;
 const suggestionScope = data => data.workspace_scope || data.active || data.workspace_id;
 let suggestionReady=false, suggesting=false, suggestedBrief=null, loadedBrief=null, workspaceChanged=false;
+let pendingSuggestion=null;
 function suggestionControls() {
   if (!$("suggest-topic")) return;
-  $("suggest-topic").disabled=!suggestionReady||suggesting||locked||!!submission||workspaceChanged;
+  const button=$("suggest-topic");
+  const label=pendingSuggestion?"Check saved suggestion":"✦ Suggest a topic";
+  if(button.textContent!==label) button.textContent=label;
+  button.disabled=(!suggestionReady&&!pendingSuggestion)||suggesting||locked||!!submission||workspaceChanged;
   $("apply-suggestion").disabled=suggesting||locked||!!submission||workspaceChanged;
   $("topic").disabled=suggesting;
   $("topic").setAttribute("aria-busy",String(suggesting));
@@ -31,6 +35,7 @@ function suggestionControls() {
 function requireSuggestionScope(data, scope) {
   if (!workspaceChanged&&suggestionScope(data)===scope) return;
   workspaceChanged=true;
+  pendingSuggestion=null;
   throw Error("The active workspace changed. Reload this page to continue.");
 }
 function setSuggestedBrief(draft) {
@@ -68,32 +73,44 @@ $("apply-suggestion")?.addEventListener("click",async () => {
   }
 });
 $("suggest-topic")?.addEventListener("click",async () => {
-  if (!pageWorkspace||!suggestionReady||suggesting||locked||submission||workspaceChanged) return;
-  const topic=$("topic"), started=topic.value, scope=pageScope, focusBefore=document.activeElement;
+  if (!pageWorkspace||(!suggestionReady&&!pendingSuggestion)||suggesting||locked||submission||workspaceChanged) return;
+  const topic=$("topic"), focusBefore=document.activeElement;
   let target=$("suggest-topic");
   suggesting=true;
-  suggestedBrief=null;
   suggestionControls();
-  $("apply-suggestion").hidden=true;
-  $("suggest-evidence").hidden=true;
-  $("suggest-preview").hidden=true;
-  $("suggest-preview").textContent="";
-  $("suggest-status").textContent="Writing a Short idea for this workspace…";
   try {
-    const response=await req("/api/topic-suggestion",{confirmed:true});
-    requireSuggestionScope(response,scope);
+    if (!pendingSuggestion) {
+      const started=topic.value, scope=pageScope;
+      suggestedBrief=null;
+      $("apply-suggestion").hidden=true;
+      $("suggest-evidence").hidden=true;
+      $("suggest-preview").hidden=true;
+      $("suggest-preview").textContent="";
+      $("suggest-status").textContent="Writing a Short idea for this workspace…";
+      let response;
+      try { response=await req("/api/topic-suggestion",{confirmed:true}); }
+      catch (err) {
+        if (err.status) throw err;
+        throw Error("The suggestion response was lost. Gemini may already have been called. Your brief wasn’t changed.");
+      }
+      requireSuggestionScope(response,scope);
+      if (!response.suggestion) {
+        $("suggest-status").textContent="Gemini didn’t return a new usable idea. Your brief wasn’t changed.";
+        return;
+      }
+      const draft=response.suggestion;
+      let source;
+      if (draft.source!==null || draft.signal!==null) {
+        source=new URL(draft.source);
+        if (!draft.signal||source.origin!=="https://trends.google.com"||source.pathname!=="/trending")
+          throw Error("The trend source could not be verified.");
+      }
+      pendingSuggestion={draft,source,started,scope};
+    }
+    $("suggest-status").textContent="Checking that the suggestion belongs to this workspace…";
+    const {draft,source,started,scope}=pendingSuggestion;
     requireSuggestionScope(await req("/api/workspaces"),scope);
-    if (!response.suggestion) {
-      $("suggest-status").textContent="Gemini didn’t return a new usable idea. Your brief wasn’t changed.";
-      return;
-    }
-    const draft=response.suggestion;
-    let source;
-    if (draft.source!==null || draft.signal!==null) {
-      source=new URL(draft.source);
-      if (!draft.signal||source.origin!=="https://trends.google.com"||source.pathname!=="/trending")
-        throw Error("The trend source could not be verified.");
-    }
+    pendingSuggestion=null;
     if (locked||submission) {
       $("suggest-status").textContent="The draft was not applied while a Short submission was in progress.";
       return;
@@ -115,7 +132,9 @@ $("suggest-topic")?.addEventListener("click",async () => {
       target=$("apply-suggestion");
     }
   } catch (err) {
-    $("suggest-status").textContent=err.message||"Couldn’t suggest a topic. Your brief wasn’t changed.";
+    $("suggest-status").textContent=pendingSuggestion
+      ? "Your idea was received, but we couldn’t verify the workspace. Check the saved suggestion in this tab without calling Gemini again."
+      : err.message||"Couldn’t suggest a topic. Your brief wasn’t changed.";
   } finally {
     finishSuggestion(focusBefore,target);
   }
@@ -538,6 +557,7 @@ async function refresh() {
     const scope=data.workspace_scope||workspace;
     if (pageScope&&pageScope!==scope) {
       workspaceChanged=true;
+      pendingSuggestion=null;
       suggestionReady=false;
       suggestionControls();
       error("The active workspace changed in another tab. Reload this page to continue.");
@@ -554,7 +574,7 @@ async function refresh() {
     liveEnabled=data.live;
     accountConnected=!!data.account_connected;
     if ($("topic-suggestions")) {
-      $("topic-suggestions").hidden=!data.topic_suggestions_enabled;
+      $("topic-suggestions").hidden=!data.topic_suggestions_enabled&&!pendingSuggestion;
       suggestionReady=!!data.topic_suggestions;
       $("suggest-note").textContent=suggestionReady
         ? "Drafts a Short prompt for this workspace. Uses one Gemini text request, which may incur a charge. It won’t start a video."
