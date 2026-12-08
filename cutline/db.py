@@ -19,7 +19,19 @@ SCRIPT_JSON_FAILURE = "Gemini responded, but the script was not valid structured
 SCRIPT_CONTINUITY_FAILURE = "Gemini responded, but its script did not meet the four-beat visual continuity contract."
 # Match the exact persisted reasons, including from older running releases.
 # Safety/policy refusals, arbitrary provider errors and lost responses stay blocked.
-SCRIPT_OUTPUT_RETRY_REASONS = (SCRIPT_TOKEN_LIMIT, SCRIPT_JSON_FAILURE, SCRIPT_CONTINUITY_FAILURE)
+SCRIPT_FIELD_FAILURES = {
+    "beats": "Gemini did not return exactly four storyboard beats.",
+    "subject": "Gemini returned an unusable storyboard subject anchor.",
+    "world": "Gemini returned an unusable storyboard setting anchor.",
+    "style": "Gemini returned an unusable storyboard style anchor.",
+    "narration": "Gemini returned a missing or invalid narration line.",
+    "action": "Gemini returned a missing or invalid storyboard action.",
+    "end_state": "Gemini returned a missing or invalid final-frame description.",
+}
+SCRIPT_OUTPUT_RETRY_REASONS = (
+    SCRIPT_TOKEN_LIMIT, SCRIPT_JSON_FAILURE, SCRIPT_CONTINUITY_FAILURE, *SCRIPT_FIELD_FAILURES.values()
+)
+SCRIPT_REPLACEMENT_REASON_MARKERS = ",".join("?" for _ in (SCRIPT_BILLING_REASON,*SCRIPT_OUTPUT_RETRY_REASONS))
 
 
 def replacement_kind(step):
@@ -344,7 +356,7 @@ class Store:
                           "(s.provider='gemini' AND s.name IN ('narration 1','narration 2','narration 3','narration 4') "
                           "AND s.reason=? AND s.artifact IS NULL AND NOT EXISTS (SELECT 1 FROM replaced_narration_attempts a "
                           "WHERE a.run_id=s.run_id AND a.step=s.name)) OR "
-                          "(s.provider='gemini' AND s.name='script' AND s.reason IN (?,?,?,?) AND s.request_id IS NULL "
+                          f"(s.provider='gemini' AND s.name='script' AND s.reason IN ({SCRIPT_REPLACEMENT_REASON_MARKERS}) AND s.request_id IS NULL "
                           "AND s.artifact IS NULL AND NOT EXISTS (SELECT 1 FROM replaced_script_attempts a "
                           "WHERE a.run_id=s.run_id AND a.step=s.name))) ORDER BY s.ordinal LIMIT 1",
                           (rid,NARRATION_FORMAT_FAILURE,SCRIPT_BILLING_REASON,*SCRIPT_OUTPUT_RETRY_REASONS)).fetchone()

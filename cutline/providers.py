@@ -9,8 +9,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
-from .db import NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REJECTION, SCRIPT_CONTINUITY_FAILURE, SCRIPT_JSON_FAILURE
-from .media import MediaError, validate_plan, wav_pcm
+from .db import NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REJECTION, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES, SCRIPT_JSON_FAILURE
+from .media import MAX_NARRATION_CHARS, MIN_NARRATION_CHARS, MediaError, validate_plan, wav_pcm
 
 from .provider_settings import DEFAULT_MODELS, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VOICE_CEILING
 VIDEO_PROVIDER = "gemini_omni"
@@ -74,26 +74,48 @@ SHOT_FIELD_LIMITS = {"action":220,"end_state":130}
 # model's published Standard rate of $7.50/M output tokens (including thinking),
 # 10,240 tokens cost about 7.68 cents before bounded input, within TEXT_CEILING.
 SCRIPT_MAX_OUTPUT_TOKENS = 10_240
+# Gemini's JSON Schema subset supports descriptions but not string-length constraints.
+# The same hard limits drive the descriptions and the local compiler.
+NARRATION_DESCRIPTION = (
+    f"One English spoken line, {MIN_NARRATION_CHARS}–{MAX_NARRATION_CHARS} characters. "
+    "Aim for about 18 short words and 80–150 characters. No labels or stage directions."
+)
+VISUAL_DESCRIPTIONS = {
+    "subject": "Recognizable recurring subject with concrete appearance details.",
+    "world": "Recurring location, lighting, and scale cues.",
+    "style": "Recurring medium, palette, and camera style.",
+    "action": "One continuous visible action that illustrates this beat’s narration.",
+    "end_state": "Concrete final-frame state the next beat can pick up.",
+}
+
+
+def _script_schema_fields(limits):
+    return {name:{"type":"string", "description":f"{VISUAL_DESCRIPTIONS[name]} Up to {limit} characters."}
+            for name,limit in limits.items()}
+
+
 SCRIPT_SCHEMA = {
     "type":"object",
     "properties":{
         "continuity":{
             "type":"object",
-            "properties":{name:{"type":"string"} for name in VISUAL_ANCHOR_LIMITS},
+            "properties":_script_schema_fields(VISUAL_ANCHOR_LIMITS),
             "required":list(VISUAL_ANCHOR_LIMITS),
         },
         "beats":{"type":"array","minItems":4,"maxItems":4,"items":{
             "type":"object",
-            "properties":{name:{"type":"string"} for name in ("narration",*SHOT_FIELD_LIMITS)},
+            "properties":{"narration":{"type":"string","description":NARRATION_DESCRIPTION}, **_script_schema_fields(SHOT_FIELD_LIMITS)},
             "required":["narration",*SHOT_FIELD_LIMITS],
         }},
     },
     "required":["continuity","beats"],
 }
 SCRIPT_DIRECTION = (
-    "Create a factual 30-second vertical explainer based on the brief. Produce four consecutive beats. "
-    "Write spoken narration in English, 18 to 20 short words per beat and under 165 characters. "
-    "Use single-line strings with plain punctuation and no headings. Keep descriptions comfortably below their maximum lengths. "
+    "Create a factual 30-second vertical explainer based on the brief. Return exactly four consecutive beats. "
+    f"{NARRATION_DESCRIPTION} "
+    "Use plain punctuation and single-line strings. For each visual field, use a short phrase or sentence. "
+    "Before returning JSON, check that every required field is present, nonempty and within the schema’s character limits. "
+    "If a line is too long, simplify it while preserving its meaning; if narration is too short, add a relevant detail. "
     "Write for the ear: use concrete language, natural contractions and varied sentence lengths. "
     "Let brief sentence breaks create breathing room. Make each beat follow from the last: hook, setup, reveal, payoff. "
     "Open with a visible question, surprise or stakes. Plant a recognizable visual cue and use its change "
@@ -102,15 +124,14 @@ SCRIPT_DIRECTION = (
     "Use creative preferences as editorial direction within these constraints. For what-if stories, distinguish the "
     "hypothetical premise from factual consequences. "
     "Direct the whole video as one visual sequence that shows what the matching narration says. First define "
-    "continuity: subject (up to 160 characters: the same recognizable person, object, group or mechanism, with "
-    "concrete appearance details including clothing if applicable), world (up to 150: location, lighting and "
-    "scale cues), style (up to 100: medium, palette and camera language). Choose these anchors from the brief, "
+    "continuity: subject (same recognizable person, object, group or mechanism), world (location and scale), "
+    "and style (medium and camera language). Choose these anchors from the brief, "
     "not unrelated spectacle. Do not change the central subject's identity, species, appearance or wardrobe unless "
     "the brief explicitly calls for that exact change. Keep the same world and style; a scale or state change "
     "should retain recognizable visual cues. For example, a person growing taller stays the same person; use "
     "a familiar object or landmark to show the change, not a different character. "
-    "For each beat write one full-motion action (up to 220 characters) that visibly illustrates that beat's "
-    "narration, and one concrete last-frame state (end_state, up to 130 characters) the next beat can pick up. "
+    "For each beat write one full-motion action that visibly illustrates its narration, and one concrete "
+    "last-frame state (end_state) the next beat can pick up. "
     "Have the next beat pick up that story state and advance it. Vary framing with purpose: establish geography "
     "wide, follow the same subject closer, or cut to an anchored prop or mechanism to explain a specific line."
     " A close-up need not show the whole subject. Supporting people or objects must have a clear role in the "
@@ -127,31 +148,35 @@ SHOT_DIRECTION = (
 )
 
 
-def _single_line(value):
-    if not isinstance(value, str) or any(ord(c)<32 and c not in "\t\r\n" for c in value):
-        raise ValueError("Expected plain script text.")
-    # A narration line wrap does not change what is spoken. Keep the visual
-    # anchors strict; a second line must not add a different subject.
-    return " ".join(value.split())
+class ScriptContractError(ValueError):
+    def __init__(self, field):
+        super().__init__(SCRIPT_FIELD_FAILURES[field])
+
+
+def _script_text(data, name, minimum, maximum):
+    value = data.get(name) if isinstance(data,dict) else None
+    allowed = "\t\r\n" if name=="narration" else "\t"
+    if not isinstance(value,str) or any(
+        (ord(c)<32 and c not in allowed) or 0xd800<=ord(c)<=0xdfff for c in value
+    ):
+        raise ScriptContractError(name)
+    if name!="narration" and len(value.splitlines())!=1:
+        raise ScriptContractError(name)
+    # Collapse formatting only. Never cut words or invent a missing anchor.
+    value = " ".join(value.split())
+    if not minimum<=len(value)<=maximum:
+        raise ScriptContractError(name)
+    return value
 
 
 def _visual_fields(data, limits):
-    if not isinstance(data,dict):
-        raise ValueError()
-    fields = []
-    for name,limit in limits.items():
-        value = data.get(name)
-        if (not isinstance(value,str) or not value.strip() or len(value.strip())>limit
-                or any(ord(c)<32 for c in value)):
-            raise ValueError()
-        fields.append(value.strip())
-    return fields
+    return [_script_text(data,name,1,limit) for name,limit in limits.items()]
 
 
 def _compile_script(plan):
     if not isinstance(plan,dict) or not isinstance(plan.get("beats"),list) or len(plan["beats"])!=4:
-        raise ValueError()
-    subject, world, style = _visual_fields(plan["continuity"],VISUAL_ANCHOR_LIMITS)
+        raise ScriptContractError("beats")
+    subject, world, style = _visual_fields(plan.get("continuity"),VISUAL_ANCHOR_LIMITS)
     anchors = f"Subject: {subject} | World: {world} | Visual style: {style}"
     beats, previous = [], None
     for beat in plan["beats"]:
@@ -159,7 +184,7 @@ def _compile_script(plan):
         opening = f"Continue this story state from the preceding shot (framing may change): {previous}" if previous else (
             "Establish these anchors in the opening frame."
         )
-        beats.append([_single_line(beat["narration"]),f"{anchors} | {opening} | Action: {action} | End state: {end} | {SHOT_DIRECTION}"])
+        beats.append([_script_text(beat,"narration",MIN_NARRATION_CHARS,MAX_NARRATION_CHARS),f"{anchors} | {opening} | Action: {action} | End state: {end} | {SHOT_DIRECTION}"])
         previous = end
     # Validate before writing any artifact. Old saved [narration, prompt] pairs
     # are handled by the same reader and are never recompiled on resume.
@@ -278,7 +303,9 @@ class Live:
         try:
             beats = _compile_script(plan)
             artifact = json.dumps(beats,ensure_ascii=False).encode("utf-8")
-        except (KeyError,TypeError,ValueError,MediaError):
+        except ScriptContractError as error:
+            raise InvalidOutput(str(error)) from None
+        except (ValueError,MediaError):
             raise InvalidOutput(SCRIPT_CONTINUITY_FAILURE) from None
         path.write_bytes(artifact)
 

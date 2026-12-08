@@ -10,7 +10,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from cutline import media, providers
-from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REASON, SCRIPT_CONTINUITY_FAILURE, SCRIPT_TOKEN_LIMIT, Store
+from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REASON, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES, SCRIPT_TOKEN_LIMIT, Store
 from cutline.engine import Engine
 from cutline.server import Studio
 
@@ -237,7 +237,7 @@ class ProviderContracts(unittest.TestCase):
                     store.replace_rejected(rid,10)
 
     def test_historical_output_failure_can_retry_once_without_losing_exposure(self):
-        for reason in (SCRIPT_TOKEN_LIMIT, SCRIPT_CONTINUITY_FAILURE):
+        for reason in (SCRIPT_TOKEN_LIMIT, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES["action"]):
             with self.subTest(reason=reason), TemporaryDirectory() as d:
                 store=Store(d)
                 rid=store.create("Why tides change","Kore","live",550)
@@ -284,16 +284,78 @@ class ProviderContracts(unittest.TestCase):
 
     def test_narration_line_wrap_is_normalized_without_another_call(self):
         text=json.dumps({
-            "continuity":{"subject":"A ribbon of sunlight","world":"The solar system","style":"Orbital documentary"},
-            "beats":[{"narration":n.replace(" ", "\n", 1),"action":v,"end_state":f"Sunlight reaches mark {i}"}
+            "continuity":{"subject":"A ribbon   of sunlight","world":"The solar system","style":"Orbital documentary"},
+            "beats":[{"narration":n.replace(" ", "\n", 1),"action":v.replace(" ", "\t", 1),"end_state":f"Sunlight reaches mark {i}"}
                      for i,(n,v) in enumerate(media.FIXTURE,1)],
         })
         response={"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":text}]}}]}
         with TemporaryDirectory() as d, patch("cutline.providers.json_body",return_value=response) as call:
             p=Path(d)/"script.json"
             providers.Live().script(p,"test brief")
-            self.assertEqual([n for n,_ in media.read_plan(p)],[n for n,_ in media.FIXTURE])
+            saved = media.read_plan(p)
+            self.assertEqual([n for n,_ in saved],[n for n,_ in media.FIXTURE])
+            self.assertTrue(all("Subject: A ribbon of sunlight" in prompt for _,prompt in saved))
+            self.assertTrue(all(action in prompt for (_,action),(_,prompt) in zip(media.FIXTURE,saved)))
             call.assert_called_once()
+
+    def test_storyboard_contract_is_visible_to_gemini(self):
+        cfg=providers.SCRIPT_SCHEMA
+        beats=cfg["properties"]["beats"]
+        self.assertEqual((beats["minItems"],beats["maxItems"]),(4,4))
+        narration=beats["items"]["properties"]["narration"]["description"]
+        self.assertIn(f"{media.MIN_NARRATION_CHARS}–{media.MAX_NARRATION_CHARS}",narration)
+        self.assertIn(narration,providers.SCRIPT_DIRECTION)
+        for limits,properties in (
+            (providers.VISUAL_ANCHOR_LIMITS,cfg["properties"]["continuity"]["properties"]),
+            (providers.SHOT_FIELD_LIMITS,beats["items"]["properties"]),
+        ):
+            for field,limit in limits.items():
+                self.assertIn(f"Up to {limit} characters",properties[field]["description"])
+
+    def test_rogue_plan_keeps_one_planet_and_four_distinct_actions(self):
+        subject="One frozen blue rogue planet with a pale, cracked ice shell"
+        beats=[
+            ("A planet can drift between stars without orbiting one. Astronomers call it a rogue planet.",
+             "A wide shot follows the frozen world across a dark star field.", "A faint blue rim traces the planet."),
+            ("Without nearby starlight, the surface can freeze, even while the rocky interior releases a little heat.",
+             "The view moves toward the same shell and reveals thin cracks in the blue ice.", "A crack reaches a darker layer."),
+            ("A thick ice shell could trap some internal heat, but whether this particular world has water is unknown.",
+             "A cutaway reveals layers beneath that same crack without showing an ocean as fact.", "The pale shell closes back over the cutaway."),
+            ("A passing rogue planet can betray its presence by briefly bending light from a more distant star.",
+             "The camera pulls back as background starlight briefly brightens beside the same blue rim.", "The rim returns to darkness."),
+        ]
+        plan={"continuity":{"subject":subject,"world":"Dark interstellar space","style":"Scientific documentary"},
+              "beats":[dict(zip(("narration","action","end_state"),beat)) for beat in beats]}
+        response={"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":json.dumps(plan)}]}}]}
+        with TemporaryDirectory() as d, patch("cutline.providers.json_body",return_value=response) as call:
+            path=Path(d)/"script.json"
+            providers.Live().script(path,"Explain a rogue planet without presenting speculation as fact.")
+            saved=media.read_plan(path)
+        self.assertEqual([n for n,_ in saved],[n for n,_,_ in beats])
+        for i,(_,prompt) in enumerate(saved):
+            self.assertIn(subject,prompt)
+            self.assertIn(beats[i][1],prompt)
+            if i:
+                self.assertIn(f"preceding shot (framing may change): {beats[i-1][2]}",prompt)
+        call.assert_called_once()
+
+    def test_rogue_plan_reports_invalid_field_without_leaking_model_text(self):
+        for field,value in (("narration","Too short"),("action","sentinel " * 30),("end_state","bad\x00frame")):
+            with self.subTest(field=field), TemporaryDirectory() as d:
+                plan={
+                    "continuity":{"subject":"A frozen rogue planet","world":"Interstellar space","style":"Scientific documentary"},
+                    "beats":[{"narration":n,"action":v,"end_state":"The frozen planet drifts right."}
+                             for n,v in media.FIXTURE],
+                }
+                plan["beats"][1][field]=value
+                response={"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":json.dumps(plan)}]}}]}
+                path=Path(d)/"script.json"
+                with patch("cutline.providers.json_body",return_value=response) as call:
+                    with self.assertRaises(providers.InvalidOutput) as caught:
+                        providers.Live().script(path,"Rogue Planet fixture")
+                self.assertEqual(str(caught.exception),SCRIPT_FIELD_FAILURES[field])
+                self.assertFalse(path.exists())
+                call.assert_called_once()
 
     def test_billing_rejected_script_can_retry_once_with_confirmation_and_ledger(self):
         with TemporaryDirectory() as d, patch.dict("os.environ",{"CUTLINE_ENABLE_LIVE":"1"}):

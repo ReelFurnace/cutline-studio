@@ -163,7 +163,7 @@ class VisualContinuity(unittest.TestCase):
             with self.subTest(value=invalid), TemporaryDirectory() as tmp:
                 path = Path(tmp) / "script.json"
                 with patch("cutline.providers.json_body", return_value=text_response({**PLAN, field: invalid})) as http:
-                    with self.assertRaisesRegex(providers.InvalidOutput, "visual continuity contract"):
+                    with self.assertRaisesRegex(providers.InvalidOutput, "storyboard (subject|style) anchor"):
                         providers.Live(key="fixture").script(path, TOPIC)
                     self.assertFalse(path.exists())
                     http.assert_called_once()
