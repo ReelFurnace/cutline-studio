@@ -1,9 +1,11 @@
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from io import BytesIO
 import json
 from tempfile import TemporaryDirectory
+from threading import Barrier
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -269,18 +271,48 @@ class TopicSuggestions(TestCase):
             self.assertEqual(self.req(),(200,{"suggestion":None,"workspace_id":"default","workspace_scope":"default"}))
             draft.assert_called_once_with(self.root,self.root,"default",allow_legacy=True,inherited_key=None,account=self.root)
 
-    def test_daily_limit_survives_new_app_instance(self):
+    def test_daily_volume_does_not_block_a_scope_outside_its_cooldown(self):
         with self.root.tx() as cx:
             cx.executemany("INSERT INTO topic_suggestion_attempts VALUES (?,unixepoch())",
-                           [("other-workspace",)]*suggestions.MAX_DAILY)
-        restarted=Studio(Store(self.root.root),"owner-fixture-only")
-        with patch("cutline.suggestions.reserve", wraps=suggestions.reserve) as reserve:
-            with self.assertRaises(suggestions.SuggestionLimited):
-                suggestions.reserve(restarted.store,"default")
-            reserve.assert_called_once()
+                           [("other-workspace",)]*7)
+            cx.executemany("INSERT INTO topic_suggestion_attempts VALUES (?,unixepoch()-?)",
+                           [("default",60+i*61) for i in range(7)])
+        saved_draft=suggestions.draft
+        with patch("cutline.server.suggestions.draft",
+                   side_effect=lambda *a, **kw: saved_draft(*a, **kw, fetch=self.fetch, live=self.provider)):
+            status, result = self.req()
+        self.assertEqual(status,200)
+        self.assertIsNotNone(result["suggestion"])
+        self.adapter.gemini.assert_called_once()
+
+    def test_cooldown_survives_new_app_instance_and_blocks_before_gemini(self):
+        self.invoke()
+        self.studio=Studio(Store(self.root.root),"owner-fixture-only")
+        saved_draft=suggestions.draft
+        with patch("cutline.server.suggestions.draft",
+                   side_effect=lambda *a, **kw: saved_draft(*a, **kw, fetch=self.fetch, live=self.provider)):
+            status,result=self.req()
+        self.assertEqual(status,429)
+        self.assertIn("Wait a minute",result["error"])
+        self.adapter.gemini.assert_called_once()
+
+
+    def test_parallel_requests_in_one_scope_admit_only_one_attempt(self):
+        stores=(self.root,Store(self.root.root))
+        gate=Barrier(2)
+        def request(store):
+            gate.wait(timeout=5)
+            try:
+                suggestions.reserve(store,"account/shared")
+            except suggestions.SuggestionLimited:
+                return "cooldown"
+            return "accepted"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes=list(pool.map(request,stores))
+        self.assertCountEqual(outcomes,["accepted","cooldown"])
 
 class PublicTopicSuggestions(TestCase):
-    def test_account_scoped_access_quota_and_history(self):
+    def test_account_scoped_access_cooldown_and_history(self):
         harness = test_public_accounts.PublicAccountsTests()
         self.addCleanup(harness.doCleanups)
         harness.setUp()

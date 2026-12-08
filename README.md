@@ -115,8 +115,8 @@ are screened before returning a suggestion. Reworded near matches are filtered,
 but novelty and factual claims still need editorial review.
 
 A click can incur one Gemini text charge. It cannot create a video run or use a
-Short's budget. Requests are opt-in. In public mode, the one-minute cooldown and
-three attempts per UTC day are shared across an account’s workspaces; in private
-mode they apply per workspace. The deployment has six attempts per UTC day.
-Errors count toward the attempt limit and are never automatically retried. Existing typed text isn't replaced
-unless you choose to use the draft.
+Short's budget. There are no daily attempt quotas. The one-minute cooldown is
+shared across an account’s workspaces in public mode and applies per workspace
+in private mode. Existing account spending caps still apply. Failed requests
+can start the cooldown; they are never automatically retried. Existing typed text
+isn't replaced unless you choose to use the draft.

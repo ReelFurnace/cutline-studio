@@ -12,8 +12,6 @@ from .db import Conflict
 from .providers import DefiniteRejection, InvalidOutput, Live, ProviderError, body
 from .provider_settings import TEXT_CEILING, public_settings, resolve_for_request
 
-MAX_DAILY = 6
-MAX_WORKSPACE_DAILY = 3
 COOLDOWN = 60
 RSS = "https://trends.google.com/trending/rss"
 ATTRIBUTION = "https://trends.google.com/trending"
@@ -105,12 +103,6 @@ def reserve(root, workspace):
         now = cx.execute("SELECT unixepoch()").fetchone()[0]
         start = now - now % 86400
         cx.execute("DELETE FROM topic_suggestion_attempts WHERE created < ?", (start - 86400,))
-        count, local = cx.execute(
-            "SELECT COUNT(*), COUNT(CASE WHEN workspace_id=? THEN 1 END) "
-            "FROM topic_suggestion_attempts WHERE created>=?", (workspace, start),
-        ).fetchone()
-        if count >= MAX_DAILY or local >= MAX_WORKSPACE_DAILY:
-            raise SuggestionLimited("Today’s topic suggestion limit has been reached. Try again tomorrow (UTC).")
         if cx.execute("SELECT 1 FROM topic_suggestion_attempts WHERE workspace_id=? AND created>? LIMIT 1",
                       (workspace, now - COOLDOWN)).fetchone():
             raise SuggestionLimited("Wait a minute before asking for another suggestion.")
