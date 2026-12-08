@@ -165,6 +165,28 @@ class PublicAccountsTests(TestCase):
             with self.assertRaises(ProviderSettingsError):
                 load_for_run(db,{},allow_legacy=False)
 
+    def test_library_paginates_finished_shorts_in_stable_workspace_order(self):
+        owner = self.login(SUB_OWNER)
+        runs = [self.root.create(f"Finished Short {index}", "Kore", "fixture", 0) for index in range(62)]
+        with self.root.tx() as cx:
+            cx.executemany("UPDATE runs SET state='review',created=100 WHERE id=?", [(run,) for run in runs])
+            cx.execute("UPDATE runs SET created=101 WHERE id=?", (self.owner_run,))
+        expected = list(reversed(runs))
+        cursor = None
+        actual = []
+        for count in (30, 30, 2):
+            status, _, result = self.call("/api/library" + ("?before="+cursor if cursor else ""), cookie=owner)
+            self.assertEqual(status, 200)
+            self.assertEqual(result["workspace_id"], "default")
+            self.assertEqual(len(result["runs"]), count)
+            actual.extend(run["id"] for run in result["runs"])
+            cursor = result["next_before"]
+            self.assertEqual(cursor, actual[-1] if count==30 else None)
+        self.assertEqual(actual, expected)
+        self.assertEqual(self.call("/api/library?before=invalid", cookie=owner)[0], 400)
+        member = self.login("library-member")
+        self.assertEqual(self.call("/api/library?before="+expected[29], cookie=member)[0], 404)
+
     def test_provider_mask_is_authenticated_and_workspace_scoped(self):
         me=self.login("alice-sub")
         other=self.login("bob-sub")
