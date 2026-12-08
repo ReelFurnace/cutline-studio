@@ -70,6 +70,10 @@ FINISH_REASONS = {"MAX_TOKENS","SAFETY","RECITATION","BLOCKLIST","PROHIBITED_CON
 # independent text-to-video prompt before saving it.
 VISUAL_ANCHOR_LIMITS = {"subject":160,"world":150,"style":100}
 SHOT_FIELD_LIMITS = {"action":220,"end_state":130}
+# Leave room for four complete beats after thinking. At the supported Flash
+# model's published Standard rate of $7.50/M output tokens (including thinking),
+# 8192 tokens cost about 6.15 cents before bounded input, within TEXT_CEILING.
+SCRIPT_MAX_OUTPUT_TOKENS = 8192
 SCRIPT_SCHEMA = {
     "type":"object",
     "properties":{
@@ -251,8 +255,10 @@ class Live:
         prompt = topic
         if creative_context:
             prompt = json.dumps({"brief": topic, "creative_preferences": creative_context}, ensure_ascii=False)
-        parts = self.gemini(self.models["text"],prompt,{"maxOutputTokens":4096,"responseMimeType":"application/json",
-                                                      "responseJsonSchema":SCRIPT_SCHEMA},SCRIPT_DIRECTION)
+        config = {"maxOutputTokens":SCRIPT_MAX_OUTPUT_TOKENS,
+                  "thinkingConfig":{"thinkingLevel":"LOW"},
+                  "responseMimeType":"application/json","responseJsonSchema":SCRIPT_SCHEMA}
+        parts = self.gemini(self.models["text"],prompt,config,SCRIPT_DIRECTION)
         try:
             plan = json.loads("".join(p["text"] for p in parts if "text" in p and not p.get("thought")))
         except (TypeError,ValueError):
