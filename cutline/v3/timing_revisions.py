@@ -454,7 +454,12 @@ class TimingService:
                            request_digest, encoded, digest_json(document), created))
         return self.get(plan_id, replayed=previous is not None)
 
-    def admit(self, plan_id, data):
+    def admit(self, plan_id, data, *, lineage_precondition=None):
+        """Admit an edit; optional trusted lineage work shares the transaction.
+
+        Public request fields cannot supply this hook. Direct timing callers
+        omit it and retain their existing behavior and historical replay rules.
+        """
         _fields(data, ("request_id", "confirmed_offline"))
         if not isinstance(data["request_id"], str) or not _REQUEST.fullmatch(data["request_id"]):
             raise TimingError(400, "TIMING_REQUEST_ID", "Use a bounded admission request identifier.")
@@ -483,6 +488,8 @@ class TimingService:
             _, assets = self._parent(cx, document["parent"]["run_id"], document["parent"]["execution_digest"])
             if saved["document_sha256"] != row["document_sha256"] or current_document != document or self._inventory(assets) != document["sources"]:
                 raise TimingError(409, "TIMING_SOURCE_CHANGED", "The original timing proposal or source inventory changed before admission.")
+            if lineage_precondition is not None:
+                lineage_precondition(cx)
         with self.admission(data["request_id"], revision.digest, new_run=True) as ticket:
             run_id = self.store.create(revision, request_id=data["request_id"], precondition=precondition)
             ticket.confirm(run_id=run_id, active=True)

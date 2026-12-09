@@ -7,7 +7,8 @@ from contextlib import contextmanager
 import os
 import uuid
 
-from ..admission import AuthorityUnavailable
+from ..admission import AuthorityUnavailable, ConfirmedNonAdmission
+from ..db import Conflict
 from ..engine import Engine
 from .api import V3API
 from .execution import TrustedScope
@@ -48,13 +49,36 @@ def install(studio):
 
 def api_for(studio, member, workspace_id, store):
     @contextmanager
-    def admission(request_id, revision_digest, *, new_run, run_id=None):
+    def admission(request_id, revision_digest, *, new_run, run_id=None, rejection_check=None):
         # Revision ownership and replay equality are checked by V3API/V3Store;
         # queue capacity is independently fenced by the shared authority.
-        with studio.tenants.admission.slot(member, workspace_id, reservation_id(request_id),
-                kind="v3", version=1, hosted=studio.accounts.public_signup,
-                new_run=new_run, run_id=run_id) as ticket:
-            yield ticket
+        authority = studio.tenants.admission
+        # The optional check is supplied only by a trusted lineage service.
+        # Keep the same writer fence across reconciliation and absence checks;
+        # an HTTP conflict alone never proves that another request is safe.
+        with authority.guard():
+            try:
+                with authority.slot(member, workspace_id, reservation_id(request_id),
+                        kind="v3", version=1, hosted=studio.accounts.public_signup,
+                        new_run=new_run, run_id=run_id) as ticket:
+                    yield ticket
+            except AuthorityUnavailable:
+                raise
+            except Conflict:
+                if rejection_check is None or not new_run or run_id is not None:
+                    raise
+                authority.sync_workspace(member, workspace_id, store)
+                with authority.root.tx(False) as cx:
+                    row = cx.execute("SELECT version,state,run_id,new_run FROM admission_slots "
+                        "WHERE account=? AND workspace=? AND kind='v3' AND reservation_id=?",
+                        (member or "owner", workspace_id, reservation_id(request_id))).fetchone()
+                if row is None or tuple(row) != (1, "rejected", None, 1):
+                    raise
+                with store.tx(False) as cx:
+                    if cx.execute("SELECT 1 FROM v3_runs WHERE request_id=?", (request_id,)).fetchone():
+                        raise AuthorityUnavailable("The rejected request conflicts with retained work. Preserve the original request.")
+                    rejection_check(cx)
+                raise ConfirmedNonAdmission(request_id, member or "owner", workspace_id) from None
     return V3API(store, TrustedScope(member or "owner", workspace_id),
                  enabled=studio.v3_offline_enabled, admission=admission,
                  director_enabled=studio.v3_director_journal_enabled)

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<!-- director-context -->
+<title>Plan review | ReelFurnace</title>
+<link rel="icon" href="/home-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/studio.css">
+<link rel="stylesheet" href="/director.css">
+<script defer src="/director.js"></script>
+</head>
+<body class="director-page">
+<a href="#director-main" class="skip">Skip to plan review</a>
+<header class="mast">
+<a href="/runs" class="wordmark"><img src="/home-mark.svg" alt="" width="28" height="28"><span>Reel<span class="wordmark-accent">Furnace</span></span></a>
+<nav aria-label="Studio"><a href="/director" aria-current="page">Plan review</a><a href="/runs">Runs</a><a href="/reviews">Video reviews</a></nav>
+</header>
+<main id="director-main">
+<p class="eyebrow">OFFLINE PLAN REVIEW</p>
+<h1>Review the story before its preview</h1>
+<p>Inspect a saved structured plan, its source material and its editorial choices. Local previews use moving calibration footage and local speech; they do not depict the requested scenes.</p>
+<p>Workspace: <strong><!-- director-workspace --></strong></p>
+<p id="director-status" role="status" aria-live="polite">Checking saved plans…</p>
+<div id="director-error" class="notice" role="alert" tabindex="-1" hidden></div>
+<div class="buttons"><button id="director-refresh" type="button" class="secondary">Refresh saved state</button><a id="director-index-link" href="/director">All imported plans</a></div>
+<section id="director-pending" class="panel" hidden aria-labelledby="director-pending-title">
+<h2 id="director-pending-title" tabindex="-1">Check an unfinished save</h2>
+<p>The last save may already have completed. Retry sends the identical saved request. Edited fields will not replace its original brief, response or decision.</p>
+<button id="director-retry" type="button">Retry the same save</button>
+<button id="director-revise" type="button" class="secondary" hidden>Keep the rejection and start a revised request</button>
+<p id="director-pending-note" class="small"></p>
+</section>
+<section id="director-index" class="panel" aria-labelledby="director-list-title">
+<h2 id="director-list-title">Imported plans</h2>
+<ul id="director-jobs" class="director-list"></ul>
+</section>
+<section id="director-import" class="panel" aria-labelledby="director-import-title">
+<h2 id="director-import-title">Import a structured response</h2>
+<p>This saves and checks a response you already have. It does not call an AI model or start a video. Imported facts and citations remain unverified.</p>
+<form id="director-import-form">
+<fieldset id="director-import-fields">
+<legend>Original creative brief</legend>
+<label for="director-brief">What should happen?</label>
+<textarea id="director-brief" rows="4" maxlength="8192" required></textarea>
+<div class="director-grid">
+<div><label for="director-genre">Genre or tone</label><input id="director-genre" maxlength="128" placeholder="Unspecified"></div>
+<div><label for="director-audience">Audience</label><input id="director-audience" maxlength="512" placeholder="Unspecified"></div>
+<div><label for="director-narration">Narration</label><select id="director-narration"><option value="english">English speech</option><option value="none">Intentional silence</option></select></div>
+<div><label for="director-factual">Factual intent</label><select id="director-factual" required><option value="">Choose explicitly</option><option value="fiction">Fiction</option><option value="nonfiction">Nonfiction or factual claims</option></select></div>
+<div><label for="director-target">Preferred length, seconds</label><input id="director-target" type="number" min="15" max="60" step="1" value="30" required></div>
+<div><label for="director-maximum">Maximum length, seconds</label><input id="director-maximum" type="number" min="15" max="60" step="1" value="60" required></div>
+<div><label for="director-minimum">Optional minimum, seconds</label><input id="director-minimum" type="number" min="15" max="60" step="1" placeholder="No minimum"></div>
+</div>
+<p class="small">Minimum, preferred length and maximum are separate. A minimum does not force an exact output length.</p>
+<details><summary>Supplied sources and required modes</summary>
+<label for="director-sources">Source records</label>
+<textarea id="director-sources" rows="5" spellcheck="false">[]</textarea>
+<p class="small">Paste up to eight source objects with id, title, text and url (HTTPS or null). These are saved excerpts; the application does not fetch or verify the links.</p>
+<label for="director-modes">Explicitly required generation modes</label>
+<textarea id="director-modes" rows="2" spellcheck="false">[]</textarea>
+<p class="small">Leave the list empty if the brief does not require a particular mode. Unsupported requirements stop planning.</p>
+</details>
+<label for="director-response">Saved director response</label>
+<textarea id="director-response" rows="8" spellcheck="false" required></textarea>
+<p class="small">Paste the complete structured response envelope. Its original text and any rejection remain in the saved history. This page imports one response per request; it does not invent a correction.</p>
+<button id="director-import-save" type="submit">Save and check imported plan</button>
+</fieldset>
+</form>
+</section>
+<div id="director-detail" hidden>
+<section class="panel" aria-labelledby="director-state-title">
+<h2 id="director-state-title" tabindex="-1">Saved plan</h2>
+<dl id="director-state" class="director-facts"></dl>
+<p id="director-brief-view"></p>
+<ul id="director-issues" class="director-issues"></ul>
+</section>
+<div class="director-grid">
+<section class="panel"><h2>Events and scenes</h2><ol id="director-scenes"></ol></section>
+<section class="panel"><h2>Shot coverage</h2><ol id="director-shots"></ol></section>
+</div>
+<section class="panel"><h2>Speech, silence and placements</h2><ol id="director-audio"></ol></section>
+<section class="panel"><h2>Sources and claims</h2><p>Supplied material and linked claims remain unverified. A valid plan or local preview does not establish factual truth or approve an export.</p><div id="director-sources-view"></div><ol id="director-claims"></ol></section>
+<section class="panel"><h2>Retained attempts</h2><ol id="director-attempts"></ol></section>
+<section class="panel" aria-labelledby="director-preview-title">
+<h2 id="director-preview-title">Prepare a local preview</h2>
+<p>The exact saved plan will select the sources and placements. The preview uses local calibration imagery and local speech, with zero provider requests. This does not approve factual claims, scene quality or production release.</p>
+<label class="check"><input id="director-local-confirm" type="checkbox"> I understand this preview uses local test media and does not generate the requested AI footage.</label>
+<div class="buttons"><button id="director-prepare" type="button">Save this preview decision</button><button id="director-admit" type="button" disabled>Start the saved local preview</button></div>
+<p id="director-plan-status" role="status"></p>
+<ul id="director-plans" class="director-list"></ul>
+</section>
+<section id="director-run-section" class="panel" hidden aria-labelledby="director-run-title">
+<h2 id="director-run-title">Local preview progress</h2>
+<dl id="director-run-state" class="director-facts"></dl>
+<div id="director-run-links" class="buttons"></div>
+<video id="director-video" controls preload="metadata" playsinline aria-label="Local calibration preview" hidden></video>
+<div id="director-timing" hidden>
+<h3>Resolve measured timing using saved sources</h3>
+<p>The original speech and moving sources remain saved. Their measured timing needs an explicit edit. Opening the timing evidence does not regenerate or buy another take.</p>
+<button id="director-timing-read" type="button" class="secondary">Read original timing bounds</button>
+<pre id="director-timing-evidence" tabindex="0"></pre>
+<form id="director-timing-form" hidden>
+<fieldset id="director-timing-fields">
+<legend>Explicit edit of the saved sources</legend>
+<p>Enter whole frames at 30 frames per second. Keep every original placement. Speech remains complete at its original rate; video and declared silence must cover the same total. No extra footage, freeze frame or automatic padding is added.</p>
+<div id="director-video-edits"></div>
+<div id="director-silence-edits"></div>
+<label for="director-timing-reason">Reason for this timing decision</label>
+<textarea id="director-timing-reason" rows="3" maxlength="512" required></textarea>
+<button id="director-timing-save" type="submit">Save and check this edit</button>
+</fieldset>
+</form>
+<p id="director-timing-status" role="status"></p>
+<button id="director-edit-admit" type="button" disabled>Start this saved edit with original sources</button>
+</div>
+</section>
+</div>
+</main>
+<footer>ReelFurnace <span><a href="/privacy">Privacy</a></span></footer>
+</body>
+</html>

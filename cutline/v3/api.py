@@ -12,9 +12,11 @@ import time
 import uuid
 
 from ..db import Conflict
+from ..admission import ConfirmedNonAdmission
 from .assets import AssetStore
 from .costing import BudgetLedger
 from .director_journal import DirectorJournal, JournalError
+from .director_execution import DirectorExecution, LineageError
 from .execution import ExecutionRevision, TrustedScope, canonical, compile_execution
 from .manifest import parse_and_validate_manifest
 from .registry import REGISTRY_VERSION, offline_profiles, public_registry
@@ -196,6 +198,8 @@ class V3API:
             raise APIError(404, "RUN_UNAVAILABLE", "The run is unavailable in this workspace.")
         revision = self.store.load_revision(run_id)
         manifest = revision.manifest
+        result["scope"] = self.scope.to_dict()
+        result["execution_digest"] = revision.digest
         result["storyboard"] = [{"id": shot["id"], "scene_id": shot["scene_id"],
                                  "purpose": shot["purpose"], "events": shot["event_ids"],
                                  "generation_frames": shot["generation"]["duration_frames"]}
@@ -245,7 +249,27 @@ class V3API:
         except TimingError as error:
             raise APIError(error.status, error.code, error.message, details=error.details) from None
 
+    def _lineage(self, method, *args):
+        if not self.director_enabled:
+            raise APIError(404, "DIRECTOR_DISABLED", "The offline director review is not enabled in this environment.")
+        try:
+            return {"api_version": API_VERSION, **getattr(
+                DirectorExecution(self.store, admission=self.admission), method)(*args)}
+        except ConfirmedNonAdmission as error:
+            raise APIError(409, "ADMISSION_NOT_COMMITTED", str(error), details=[error.outcome]) from None
+        except (LineageError, JournalError, TimingError) as error:
+            raise APIError(error.status, error.code, error.message) from None
+
     def get(self, path):
+        director_review = re.fullmatch(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})/review", path)
+        if director_review:
+            return self._lineage("review", director_review.group(1))
+        director_plan = re.fullmatch(r"/api/v3/director/execution-plans/(director_plan_[a-f0-9]{32})", path)
+        if director_plan:
+            return self._lineage("plan", director_plan.group(1))
+        lineage = re.fullmatch(rf"/api/v3/runs/({_RUN})/director-lineage", path)
+        if lineage:
+            return self._lineage("lineage", lineage.group(1))
         if path == "/api/v3/director/jobs":
             return self._director("history")
         context = re.fullmatch(r"/api/v3/director/contexts/(source_context_[a-f0-9]{32})", path)
@@ -279,6 +303,19 @@ class V3API:
         raise APIError(404, "NOT_FOUND", "This V3 resource is unavailable.")
 
     def post(self, path, data):
+        director_edit = re.fullmatch(r"/api/v3/director/timing-plans/(timing_plan_[a-f0-9]{32})/admit", path)
+        if director_edit:
+            fields(data, {"api_version", "request_id", "confirmed_offline"})
+            value = self._lineage("admit_edit", director_edit.group(1),
+                                  {k: v for k, v in data.items() if k != "api_version"})
+            return (200 if value["replayed"] else 201), value
+        director_plan = re.fullmatch(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})/execution-plans", path)
+        director_admit = re.fullmatch(r"/api/v3/director/execution-plans/(director_plan_[a-f0-9]{32})/admit", path)
+        if director_plan or director_admit:
+            fields(data, {"api_version", "request_id", "confirmed_offline"})
+            value = self._lineage("prepare" if director_plan else "admit", (director_plan or director_admit).group(1),
+                                  {k: v for k, v in data.items() if k != "api_version"})
+            return (200 if value["replayed"] else 201), value
         if path == "/api/v3/director/contexts":
             fields(data, {"api_version", "request_id", "sources"}, {"parent_revision_id"})
             value = self._director("create_context", {k: v for k, v in data.items() if k != "api_version"})
