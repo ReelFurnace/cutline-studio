@@ -96,3 +96,42 @@ PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s tests -p 'test_v3_affor
 
 Use a disposable local account database. These commands do not execute the full
 application verification suite or a real dispatch-boundary test.
+
+## Additional atomic reference (offline only)
+
+`tests/test_v3_affordability_atomic.py` exercises a separate, narrower question:
+can the existing accounting store reserve a pristine graph's known purchases
+without a lock gap, new schema, or duplicate exposure? Its deliberately limited
+fixture resolves an immutable saved offline graph through `V3Store`, then prices
+each motion request at one **invented** rate. It is not a real provider quote.
+Two requests at 720.0001 cents require **1,442 cents**, not the 1,441 cents
+obtained by rounding the combined quote. A prepared row per planned purchase
+represents its portion of the hold. All are inserted under the same real account
+file lock and SQLite transaction, using the existing ledger with a test-only
+borrowed-transaction adapter. Subsequent synthetic dispatch uses the *same* row;
+there is no umbrella exposure or second reservation. Approval results never
+confer dispatch permission.
+
+The tests start two independent workspace processes with database connections
+they open themselves, then contend for exactly one plan's remaining UTC-day
+allowance. They check the winner's entire hold and the loser's empty ledger.
+Other cases cover rollback after the first insert, persisted receipts, uncertain
+exposure, replay and pin/cap mismatch after restart, stale and revised quotes,
+scope mismatch and already-started graph refusal. The existing graph's saved
+fixture receipt is still pollable, unchanged, after refusal. These are disposable
+SQLite records and synthetic operations, not live receipts or measured prices.
+
+**Boundary:** This does not change the API, worker, production accounting, schema
+or dispatch authority. The fixture prices only an already-compiled, fresh
+offline graph with video and explicitly local nodes. It refuses to convert a
+partially purchased or retimed run, infer transferable authority from an asset,
+or automatically release expired/unused portions. Real per-node materialized
+inputs, expiry/cancellation at dispatch, durable operator authorization and
+release/requote, and provider/model/credential mapping still need a production
+design. No crash-kill, live/staging, billing, or production-readiness claim.
+
+Run all three focused modules in one offline discovery invocation:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=tests python -m unittest -v test_v3_affordability_atomic test_v3_affordability_preflight test_v3_costing
+```
