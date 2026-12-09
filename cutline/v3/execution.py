@@ -178,6 +178,21 @@ class ExecutionCompilation:
                 "provider_dispatch_authorized": False, "production_qualified": False}
 
 
+def narration_placement_issues(manifest):
+    """Return whole-utterance constraints on a validated offline draft."""
+    issues = []
+    # The draft may describe a source edit, but the current offline speech
+    # adapter only places complete utterances. Video trims and silence are independent.
+    narration = {item["id"] for item in manifest["audio"] if item["kind"] == "narration"}
+    for index, placement in enumerate(manifest["timeline"]["audio"]):
+        if placement["audio_id"] in narration and placement["source_in_frame"] != 0:
+            issues.append(ValidationIssue("SPEECH_TRIM_UNVERIFIED", f"$.timeline.audio[{index}].source_in_frame",
+                "The offline audio track cannot start partway through a narration source.",
+                "Use the whole utterance from source frame 0, or keep the trimmed version as a creative draft.",
+                placement["id"]))
+    return issues
+
+
 def compile_execution(payload: str | bytes, *, capabilities: Mapping[str, CapabilityProfile],
                       scope: TrustedScope, mode="offline", limits=Limits(),
                       asset_bindings: Mapping[str, str] | None = None) -> ExecutionCompilation:
@@ -212,6 +227,7 @@ def compile_execution(payload: str | bytes, *, capabilities: Mapping[str, Capabi
             issues.append(ValidationIssue("OFFLINE_CONDITIONING_UNSUPPORTED", "$.shots",
                 "The offline moving-media adapter does not implement reference conditioning.",
                 "Keep this plan as a draft until a tested conditioning adapter is available.", shot["id"]))
+    issues.extend(narration_placement_issues(manifest))
     if issues:
         return ExecutionCompilation(False, None, tuple(issues))
 
