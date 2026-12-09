@@ -1,9 +1,8 @@
-"""Unactivated #146 service-factory seam.
+"""Shared #146 service factory for isolated fixtures and protected native binding.
 
-There is deliberately no managed host binding yet. The managed constructor
-always refuses. Only the explicitly isolated fixture builder composes real
-Store/Studio/Supervisor with a supplied test lease driver. No threads, listener,
-Gunicorn settings, deployment protocol or environment flags are installed.
+The native factory accepts only a concrete root-authenticated START-authorized
+binding. A marker, dictionary or environment value cannot grant authority. The
+fixture path retains its original strict offline configuration checks.
 """
 from contextlib import AbstractContextManager
 import os
@@ -21,7 +20,7 @@ class LeaseBinding(Protocol):
 
     operation must hold the shared release lease through context exit; drain
     must retain lifetime ownership until active operations finish AND finalizer
-    succeeds. No production implementation of this protocol is installed here.
+    succeeds. The native implementation is separate from the fixture lease driver.
     """
     root: Path
     def begin(self): ...
@@ -32,10 +31,15 @@ class LeaseBinding(Protocol):
     def drain(self, finalizer, timeout: float) -> bool: ...
 
 
-def create_managed_lifecycle(*args, **kwargs):
-    # Not environment-controlled. A marker file or injected dictionary alone
-    # must not activate an unqualified managed host/protocol path.
-    raise ManagedBindingUnavailable("PAIRED_HOST_LIFECYCLE_CONTRACT_UNIMPLEMENTED")
+def create_managed_lifecycle(binding=None, *, password=None, **untrusted):
+    # The concrete binding verifies protected policy and root peer credentials;
+    # environment values, fixture bindings and arbitrary dictionaries cannot grant it.
+    from .managed_lifecycle import ManagedLifecycle
+    if untrusted or type(binding) is not ManagedLifecycle or not binding.authorized:
+        raise ManagedBindingUnavailable("PAIRED_HOST_LIFECYCLE_CONTRACT_UNIMPLEMENTED")
+    binding.validate()
+    return _ServiceFactory(binding.root, binding, validator=binding.validate,
+                           data_path=binding.data, password=password)
 
 
 def _require_fixture_configuration(root):
@@ -67,12 +71,22 @@ def create_isolated_fixture_lifecycle(root, binding: LeaseBinding):
 
 
 class _ServiceFactory:
-    def __init__(self, root, binding):
+    def __init__(self, root, binding, *, validator=None, data_path=None,
+                 password="isolated-lifecycle-fixture"):
         self.root, self.binding = root, binding
+        self._validate = validator or self._fixture_validate
+        self._data = data_path or root / "data"
+        self._password = password
         self.store = self.studio = self.supervisor = None
         self._worker_fence = None
         self._cycle_lock = Lock()
         self._maintenance_lock = Lock()
+
+    def _fixture_validate(self):
+        _require_fixture_configuration(self.root)
+        if getattr(self.binding, "root", None) != self.root:
+            raise ManagedBindingUnavailable("FIXTURE_BINDING_ROOT_MISMATCH")
+        _require_existing_fixture_data(self.root)
 
     def begin_control(self):
         self.binding.begin()
@@ -85,18 +99,15 @@ class _ServiceFactory:
 
     def poll_services(self):
         def construct():
-            _require_fixture_configuration(self.root)
-            if getattr(self.binding, "root", None) != self.root:
-                raise ManagedBindingUnavailable("FIXTURE_BINDING_ROOT_MISMATCH")
-            _require_existing_fixture_data(self.root)
+            self._validate()
             # Imports and all mutating constructors occur inside the startup
             # lease, not at module import/control-ready acquisition time.
             from .db import Store
             from .server import Studio
             from .worker_supervisor import Supervisor
             from .v3.integration import worker_factory
-            store = Store(self.root / "data", require_existing=True)
-            studio = Studio(store, "isolated-lifecycle-fixture")
+            store = Store(self._data, require_existing=True)
+            studio = Studio(store, self._password)
             supervisor = Supervisor(studio, engine_factory=worker_factory(studio))
             fence = supervisor.fence()
             fence.__enter__()
@@ -116,9 +127,7 @@ class _ServiceFactory:
         return self.binding.poll_startup(construct)
 
     def _services(self):
-        _require_fixture_configuration(self.root)
-        if getattr(self.binding, "root", None) != self.root:
-            raise ManagedBindingUnavailable("FIXTURE_BINDING_ROOT_MISMATCH")
+        self._validate()
         if self.studio is None:
             raise ManagedBindingUnavailable("SERVICES_NOT_CONSTRUCTED")
 

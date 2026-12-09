@@ -9,6 +9,7 @@ import re
 import select
 import sys
 import time
+from types import ModuleType
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +21,11 @@ DEPENDENCIES = {
     "cutline/lifecycle_services.py": "d5fa2db11c2976e5c205955a4f48b4cf28e289d3e09a3c5e249b1f83a0e44247",
     "tests/test_lifecycle_services.py": "8c7aa0d017e2b0c2faffec9a18b410fe4d5c251c5a034beca83af36292158a99",
 }
+# Original canonical path and SHA in DEPENDENCIES are unchanged. Only this
+# historical test resolves that path to the byte-for-byte reviewed source.
+_FACTORY = "cutline/lifecycle_services.py"
+_BINDING = "tests/test_lifecycle_services.py"
+_ARCHIVED_FACTORY = "tests/fixtures/paired_5968acb6/lifecycle_services.py.fixture"
 CONTRACTS = frozenset(("cutline.execution.v1", "cutline.director-execution.v1"))
 POLICY_ID = "fixture-authority-a-generation-3-v1-director-v1"
 
@@ -28,10 +34,49 @@ class ProtocolError(RuntimeError):
     pass
 
 
+def _reviewed_bytes(name):
+    path = ROOT / (_ARCHIVED_FACTORY if name == _FACTORY else name)
+    if not path.is_file() or path.is_symlink():
+        raise ProtocolError("Reviewed dependency unavailable: " + name)
+    source = path.read_bytes()
+    if hashlib.sha256(source).hexdigest() != DEPENDENCIES[name]:
+        raise ProtocolError("Reviewed dependency mismatch: " + name)
+    return path, source
+
+
 def verify_dependencies():
-    for path, digest in DEPENDENCIES.items():
-        if hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != digest:
-            raise ProtocolError("Reviewed dependency mismatch")
+    for name in DEPENDENCIES:
+        _reviewed_bytes(name)
+
+
+def _historical_bindings():
+    """Load only reviewed bytes in the private, single-threaded pipe candidate.
+
+    The old service factory uses normal relative imports for Store/Studio/etc.
+    Those application services are deliberately still exercised. The original
+    reference binding imports cutline.lifecycle_services by its public name;
+    resolve it to this exact factory only while compiling that test module.
+    Never install the archive into the application or leave it in sys.modules.
+    """
+    source_path, source = _reviewed_bytes(_FACTORY)
+    binding_path, binding = _reviewed_bytes(_BINDING)
+    factory = ModuleType("cutline._paired_factory_5968acb6")
+    factory.__package__, factory.__file__ = "cutline", str(source_path)
+    exec(compile(source, str(source_path), "exec"), factory.__dict__)
+    reference = ModuleType("_paired_reference_5968acb6")
+    reference.__package__, reference.__file__ = "", str(binding_path)
+    public_name = "cutline.lifecycle_services"
+    missing = object()
+    previous = sys.modules.get(public_name, missing)
+    sys.modules[public_name] = factory
+    try:
+        exec(compile(binding, str(binding_path), "exec"), reference.__dict__)
+    finally:
+        if previous is missing:
+            del sys.modules[public_name]
+        else:
+            sys.modules[public_name] = previous
+    return factory.create_isolated_fixture_lifecycle, reference.FixtureBinding
 
 
 def policy():
@@ -145,8 +190,7 @@ def candidate(root, cleanup_fault=False):
     verify_dependencies()
     from tools.v3_lifecycle_handshake_fixture import fixture_root
     from cutline.reader_authority import inspect_authority
-    from cutline.lifecycle_services import create_isolated_fixture_lifecycle
-    from test_lifecycle_services import FixtureBinding
+    create_isolated_fixture_lifecycle, FixtureBinding = _historical_bindings()
     from cutline import db
     from cutline.v3.store import V3Store
     import sqlite3

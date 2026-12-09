@@ -703,21 +703,32 @@ def main():
     p.add_argument("--host",default="127.0.0.1")
     p.add_argument("--port",type=int,default=8078)
     p.add_argument("--data",default="data")
-    # Refusal-only foundation: no environment value grants managed authority.
-    # Legacy absence is NOT a substitute for a future activated-host launch floor.
-    mode_key = "CUTLINE_LIFECYCLE_MODE"
-    managed_controls = any(
-        name != mode_key and name.startswith(("CUTLINE_LIFECYCLE_", "CUTLINE_MANAGED_", "CUTLINE_READER_"))
-        for name in os.environ
-    )
-    if managed_controls or (mode_key in os.environ and os.environ[mode_key] != "legacy"):
-        p.error("MANAGED_LIFECYCLE_UNAVAILABLE: this release cannot start with managed lifecycle controls. "
-                "A qualified paired host release is required; do not remove controls on an activated host.")
+    # Protected host mounts remain authoritative when environment is stripped.
+    managed_present = any(Path(x).exists() or Path(x).is_symlink() for x in
+                          ("/run/cutline-managed", "/run/cutline-reader"))
+    reserved = {name for name in os.environ if name.startswith(
+                ("CUTLINE_LIFECYCLE_", "CUTLINE_MANAGED_", "CUTLINE_READER_"))}
+    managed = os.environ.get("CUTLINE_LIFECYCLE_MODE") == "managed"
+    if managed:
+        if (reserved != {"CUTLINE_LIFECYCLE_MODE", "CUTLINE_MANAGED_LAUNCH"}
+                or os.environ.get("CUTLINE_MANAGED_LAUNCH") != "/run/cutline-managed/ticket.json"):
+            p.error("MANAGED_LIFECYCLE_UNAVAILABLE: incomplete managed host configuration.")
+    elif (managed_present or reserved - {"CUTLINE_LIFECYCLE_MODE"}
+          or ("CUTLINE_LIFECYCLE_MODE" in reserved and os.environ["CUTLINE_LIFECYCLE_MODE"] != "legacy")):
+        p.error("MANAGED_LIFECYCLE_UNAVAILABLE: managed host controls cannot be removed or bypassed.")
     options = p.parse_args()
     password = os.getenv("CUTLINE_OWNER_PASSWORD")
     public=os.getenv("CUTLINE_PUBLIC_SIGNUP")=="1"
     if not public and (options.host not in ("127.0.0.1","::1","localhost") or Live().deployment_enabled) and (not password or len(password)<24):
         p.error("Set CUTLINE_OWNER_PASSWORD (24+ characters) before binding publicly or enabling paid providers.")
+    if managed:
+        from .managed_lifecycle import run_managed
+        try:
+            run_managed(options,password)
+        except Exception:
+            # Fixed diagnostic; protected policy contents and credentials never log.
+            p.error("MANAGED_LIFECYCLE_UNAVAILABLE: paired host authority or startup failed.")
+        return
     require_existing=os.getenv("CUTLINE_REQUIRE_EXISTING_DATA")=="1"
     try:
         db = Store(options.data,require_existing=require_existing)

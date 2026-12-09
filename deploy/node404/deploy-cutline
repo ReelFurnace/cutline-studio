@@ -2,9 +2,14 @@
 """Root-owned Cutline-only deployment entrypoint; never executes repository code on node404."""
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 import re
+import secrets
+import signal
+import socket
+import struct
 import sqlite3
 import subprocess
 import sys
@@ -14,7 +19,7 @@ from pathlib import Path
 from contextlib import contextmanager
 import stat
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 DOCKER = "/usr/bin/docker"
 BASE = Path("/opt/cutline-studio")
@@ -521,19 +526,21 @@ def probe(route):
         return error.code
 
 
-def verify(runtime):
+def verify(runtime, *, probe_fn=None):
+    if probe_fn is None:
+        probe_fn = probe
     for _ in range(36):
         try:
-            if probe("/healthz") == 200:
+            if probe_fn("/healthz") == 200:
                 break
         except (URLError, ConnectionError, TimeoutError):
             pass
         time.sleep(1)
     else:
         raise RuntimeError("Worker/web health check failed.")
-    if probe("/sign-in") != 200 or probe("/api/runs") != 401:
+    if probe_fn("/sign-in") != 200 or probe_fn("/api/runs") != 401:
         raise RuntimeError("Sign-in or anonymous data boundary failed.")
-    if runtime["CUTLINE_PUBLIC_SIGNUP"] == "1" and probe("/sign-up") != 200:
+    if runtime["CUTLINE_PUBLIC_SIGNUP"] == "1" and probe_fn("/sign-up") != 200:
         raise RuntimeError("Enabled public sign-up is unavailable.")
 
 
@@ -603,6 +610,517 @@ def switch(image, previous, runtime, *, prior_budget_compatible, budget_activate
             raise
 
 
+# Managed release protocol. This code is part of the root-installed helper.
+# Never import a module from the release checkout or from the container.
+M_READER = "/run/cutline-reader"
+M_LAUNCH = "/run/cutline-managed"
+M_OWNER = "/run/cutline-owner.lock"
+M_OFF = {**PAID_OFF, "CUTLINE_PUBLIC_SIGNUP": "0"}
+M_VOCAB = {"cutline.execution.v1", "cutline.timeline.v1", "cutline.render.v1",
+           "cutline.director-execution.v1", "cutline.timing-revision.v1"}
+M_CMD = ["python", "-m", "cutline.server", "--host", "0.0.0.0", "--data", "/data"]
+
+
+def require(value, message):
+    if not value:
+        raise RuntimeError(message)
+
+
+def obj(raw):
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(pairs) == len(result), "Duplicate managed protocol field.")
+        return result
+    def reject(_):
+        raise ValueError("Nonfinite managed protocol number.")
+    try:
+        return json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=reject)
+    except (UnicodeError, ValueError, RecursionError):
+        raise RuntimeError("Invalid managed protocol JSON.") from None
+
+
+def keys(value, names):
+    require(type(value) is dict and set(value) == set(names.split()), "Incorrect managed protocol fields.")
+
+
+def hexadecimal(value, size):
+    return type(value) is str and re.fullmatch(r"[0-9a-f]{%d}" % size, value) is not None
+
+
+def stamp(info):
+    return [info.st_dev, info.st_ino, info.st_uid, stat.S_IMODE(info.st_mode)]
+
+
+def trusted_dir(path):
+    # Every ancestor, including /, must be a real root-controlled directory.
+    # Descendants can only be renamed by the host administrator.
+    require(path.is_absolute() and ".." not in path.parts, "Invalid protected directory.")
+    for part in [*reversed(path.parents), path]:
+        info = part.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022,
+                "Untrusted managed directory.")
+    return path
+
+
+@contextmanager
+def protected_open(path):
+    trusted_dir(path.parent)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+                and info.st_nlink == 1 and os.path.samestat(info, path.lstat()), "Untrusted managed file.")
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def read_protected(path, limit=8192):
+    with protected_open(path) as fd:
+        before = os.fstat(fd)
+        require(0 < before.st_size <= limit, "Invalid managed policy size.")
+        raw = os.read(fd, limit + 1)
+        after = os.fstat(fd)
+        signature = lambda st: (stamp(st), st.st_size, st.st_nlink, st.st_mtime_ns, st.st_ctime_ns)
+        require(len(raw) == before.st_size and signature(before) == signature(after) == signature(path.lstat()),
+                "Managed policy changed during read.")
+        return raw, signature(before)
+
+
+def contracts(value):
+    require(type(value) is list and 0 < len(value) <= len(M_VOCAB)
+            and all(isinstance(v, str) and v in M_VOCAB for v in value)
+            and len(value) == len(set(value)), "Unsupported reader contract.")
+    return set(value)
+
+
+def managed_policy(image):
+    # An OCI self-label or the mutable floor itself cannot qualify an image.
+    # The independent root-owned policy binds image digest, reviewed source,
+    # minimum floor generation/contract set and explicit per-image capabilities.
+    require(isinstance(image, str) and image.startswith(REGISTRY + "@") and image_allowed(image),
+            "Only a qualified immutable reader image can start.")
+    raw, psig = read_protected(CONFIG / "managed-images.json", 32768)
+    praw, fsig = read_protected(CONFIG / "managed-reader" / "reader-floor.json")
+    policy, floor = obj(raw), obj(praw)
+    keys(policy, "schema authority_id minimum_generation minimum_contracts images")
+    keys(floor, "schema_version authority_id generation required_contracts")
+    require(policy["schema"] == "cutline.managed-images.v1" and floor["schema_version"] == "cutline.reader-authority.v1"
+            and hexadecimal(policy["authority_id"], 32) and policy["authority_id"] == floor["authority_id"]
+            and type(policy["minimum_generation"]) is int and type(floor["generation"]) is int
+            and 0 < policy["minimum_generation"] <= floor["generation"] < 2**63, "Reader floor identity or generation refused.")
+    images = policy["images"]
+    require(type(images) is dict and 0 < len(images) <= 32 and image in images, "Reader image is not qualified.")
+    for ref, item in images.items():
+        require(ref.startswith(REGISTRY + "@") and image_allowed(ref), "Invalid qualified reader digest.")
+        keys(item, "source_sha256 supported_contracts")
+        require(hexadecimal(item["source_sha256"], 64), "Invalid qualified reader source.")
+        contracts(item["supported_contracts"])
+    minimum, required = contracts(policy["minimum_contracts"]), contracts(floor["required_contracts"])
+    require(minimum <= required <= contracts(images[image]["supported_contracts"]), "Reader cannot satisfy the active floor.")
+    return ({"candidate_id": image, "source_sha256": images[image]["source_sha256"], "authority_id": floor["authority_id"],
+             "generation": floor["generation"], "authority_sha256": hashlib.sha256(praw).hexdigest(),
+             "contracts": sorted(required)}, psig, fsig)
+
+
+def pinned(path, kind):
+    info = path.lstat()
+    if kind == "data":
+        trusted_dir(path.parent)
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid in (0, 10001) and not info.st_mode & 0o022,
+                "Untrusted data mount.")
+    elif kind == "control":
+        trusted_dir(path.parent)
+        require(stat.S_ISSOCK(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
+                and stat.S_IMODE(info.st_mode) == 0o622, "Untrusted managed socket.")
+    else:
+        with protected_open(path) as fd:
+            require(os.path.samestat(info, os.fstat(fd)), "Managed file identity changed.")
+    return stamp(info)
+
+
+def encoded(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+def control_frame(kind, invocation, digest):
+    return {"schema": "cutline.managed-control.v1", "type": kind,
+            "invocation_id": invocation, "manifest_sha256": digest}
+
+
+def remaining(deadline):
+    delay = deadline - time.monotonic()
+    require(delay > 0, "Managed launch handshake expired.")
+    return delay
+
+
+def receive(sock, deadline):
+    # No makefile/readline: partial input cannot extend the absolute deadline;
+    # no read-ahead can discard bytes belonging to the next protocol message.
+    raw = bytearray()
+    while len(raw) < 1024:
+        sock.settimeout(remaining(deadline))
+        char = sock.recv(1)
+        require(char, "Managed peer disconnected before acknowledgement.")
+        if char == b"\n":
+            return obj(raw)
+        raw += char
+    raise RuntimeError("Managed protocol frame exceeds limit.")
+
+
+def send(sock, frame, deadline):
+    sock.settimeout(remaining(deadline))
+    sock.sendall(encoded(frame) + b"\n")
+
+
+class ManagedGate:
+    def __init__(self, fd, path):
+        self.fd, self.path, self.held = fd, path, False
+
+    def acquire(self):
+        require(not self.held and os.path.samestat(os.fstat(self.fd), self.path.lstat()), "Admission gate changed.")
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Admission gate busy: stop before replacement.") from None
+        self.held = True
+
+    def release(self):
+        require(self.held and os.path.samestat(os.fstat(self.fd), self.path.lstat()), "Admission gate changed.")
+        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        self.held = False
+
+
+def paired_session(listener, *, uid, peer_pid, gate, check, health, invocation, digest, deadline):
+    # Only the reviewed process is allowed to acknowledge control readiness.
+    # Fixture callers may specify a mapped UID; deployed caller hardcodes 10001.
+    require(gate.held, "Admission EX required before control negotiation.")
+    listener.settimeout(remaining(deadline))
+    with listener.accept()[0] as peer:
+        pid, peer_uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        require(pid > 0 and peer_uid == uid and pid == peer_pid(), "Managed peer is not the actual candidate PID and UID.")
+        frame = lambda kind: control_frame(kind, invocation, digest)
+        require(receive(peer, deadline) == frame("CONTROL_READY"), "Wrong control-ready acknowledgement.")
+        check()
+        require(peer_pid() == pid, "Candidate identity changed.")
+        gate.release()  # Outer release mutex remains held across the handoff.
+        send(peer, frame("START"), deadline)
+        require(receive(peer, deadline) == frame("DATA_READY"), "Wrong data-ready acknowledgement.")
+        check()
+        health()
+        check()
+        require(peer_pid() == pid, "Candidate identity changed before commit.")
+        send(peer, frame("COMMIT"), deadline)
+        require(receive(peer, deadline) == frame("COMMITTED"), "Managed commit acknowledgement unavailable.")
+        check()
+        require(peer_pid() == pid, "Candidate exited during commit.")
+
+
+def managed_override(path, image, session):
+    env = dict(M_OFF, CUTLINE_ADMISSION_LOCK=GATE_TARGET, CUTLINE_REQUIRE_EXISTING_DATA="1",
+               CUTLINE_LIFECYCLE_MODE="managed", CUTLINE_MANAGED_LAUNCH=M_LAUNCH + "/ticket.json")
+    mounts = [(CONFIG / "admission.lock", GATE_TARGET), (CONFIG / "managed-owner.lock", M_OWNER),
+              (CONFIG / "managed-reader", M_READER), (session, M_LAUNCH)]
+    write_production_file(path, json.dumps({"services":{"studio":{"image":image, "restart":"no", "init":False,
+        "environment":env, "volumes":[{"type":"bind","source":str(src),"target":dest,"read_only":True,
+                                       "bind":{"create_host_path":False}} for src,dest in mounts]}}}))
+    return mounts
+
+
+def cid_named():
+    raw = output(DOCKER, "container", "ls", "--all", "--no-trunc", "--filter", "name=^/" + CONTAINER + "$", "--format", "{{.ID}}")
+    require(not raw or hexadecimal(raw, 64), "Cannot identify the single Cutline container.")
+    return raw
+
+
+def inspect(cid, pattern):
+    return output(DOCKER, "container", "inspect", "--format", pattern, cid)
+
+
+def stop_verified(*, retire=False, expected=None):
+    current = cid_named()
+    cid = expected or current
+    if not cid:
+        return
+    # Use the captured container ID even if a later name lookup has changed.
+    # Never retire a different container on a candidate's behalf.
+    # Disable any inherited restart policy before requesting a graceful stop.
+    invoke(DOCKER, "update", "--restart=no", cid, stdout=subprocess.DEVNULL)
+    invoke(DOCKER, "stop", "--time", "20", cid, timeout=40, stdout=subprocess.DEVNULL)
+    require(inspect(cid, "{{.State.Running}}/{{.State.Pid}}/{{.State.Restarting}}")
+            == "false/0/false" and current == cid and cid_named() == cid, "Cannot verify candidate termination; do not start any fallback.")
+    if retire:
+        # Retire the immutable ID too. A delayed start cannot later execute a
+        # failed candidate under the old ID after a successor has been admitted.
+        invoke(DOCKER, "rm", cid, stdout=subprocess.DEVNULL)
+        require(not cid_named(), "Failed candidate still present; no fallback is allowed.")
+
+
+# Compose inputs may include private values. Inspect ONLY names, then the
+# explicitly nonsecret PATH, never dump .Config.Env. An allowlist also rejects
+# PYTHONPATH, LD_PRELOAD, etc. that could run code before the Python gate.
+_M_ENV = set("""PATH LANG GPG_KEY PYTHON_VERSION PYTHON_SHA256 PYTHONDONTWRITEBYTECODE PYTHONUNBUFFERED
+CUTLINE_OWNER_PASSWORD CUTLINE_PUBLIC_SIGNUP CUTLINE_PUBLIC_LIVE CUTLINE_ENABLE_TOPIC_SUGGESTIONS
+CUTLINE_TRENDS_REGION CUTLINE_REFERENCE_PILOT_RUN CUTLINE_ENABLE_LIVE CUTLINE_V3_OFFLINE
+CUTLINE_V3_REVIEW_UI CUTLINE_V3_DIRECTOR_JOURNAL CUTLINE_GEMINI_KEY CUTLINE_PUBLIC_ORIGIN
+CUTLINE_GOOGLE_CLIENT_ID CUTLINE_GOOGLE_CLIENT_SECRET CUTLINE_GOOGLE_OWNER_SUB CUTLINE_GOOGLE_OWNER_EMAIL
+CUTLINE_STORAGE_ENCRYPTION_KEY CUTLINE_ENABLE_YOUTUBE_LINKING CUTLINE_YOUTUBE_CLIENT_ID CUTLINE_YOUTUBE_CLIENT_SECRET
+CUTLINE_ADMISSION_LOCK CUTLINE_REQUIRE_EXISTING_DATA CUTLINE_LIFECYCLE_MODE CUTLINE_MANAGED_LAUNCH""".split())
+_ENV_NAMES = '{{range .Config.Env}}{{println (index (split . "=") 0)}}{{end}}'
+_ENV_PATH = '{{range .Config.Env}}{{if eq (index (split . "=") 0) "PATH"}}{{println .}}{{end}}{{end}}'
+
+
+def managed_ports(cid, field):
+    # Only the fixed loopback endpoint (and optional protected private bridge
+    # addresses on that same port) can identify our probe. Do not accept a
+    # wildcard, dynamic port or network-mode inference. Pin the entire mapping.
+    ports = json.loads(inspect(cid, field))
+    require(type(ports) is dict and set(ports) == {"8078/tcp"} and type(ports["8078/tcp"]) is list
+            and 1 <= len(ports["8078/tcp"]) <= 8, "Unexpected managed HTTP port publication.")
+    pairs = []
+    private_networks = tuple(ipaddress.ip_network(n) for n in
+                             ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","fc00::/7"))
+    for binding in ports["8078/tcp"]:
+        keys(binding, "HostIp HostPort")
+        require(type(binding["HostIp"]) is str and binding["HostPort"] == "8078", "Unexpected host port for managed HTTP.")
+        try:
+            ip = ipaddress.ip_address(binding["HostIp"])
+        except ValueError:
+            raise RuntimeError("Invalid managed HTTP bind address.") from None
+        require(str(ip) == binding["HostIp"] and (ip.is_loopback or any(ip in net for net in private_networks)),
+                "Managed HTTP cannot publish wildcard or public addresses.")
+        pairs.append((str(ip),"8078"))
+    require(len(pairs) == len(set(pairs)) and ("127.0.0.1","8078") in pairs,
+            "Pinned container must own the exact loopback HTTP endpoint.")
+    return tuple(sorted(pairs))
+
+
+def direct_managed_probe(route):
+    require(route in ("/healthz","/sign-in","/api/runs","/sign-up"), "Unexpected managed health route.")
+    try:
+        # Explicitly avoid inherited http(s)_proxy or a redirect to a different
+        # origin. No credentials or customer data are used for these checks.
+        with build_opener(ProxyHandler({}), StopRedirect()).open("http://127.0.0.1:8078" + route, timeout=4) as response:
+            return response.status
+    except HTTPError as error:
+        return error.code
+
+
+def prestart(cid, image, image_id, mounts, data):
+    security = json.loads(output(DOCKER, "info", "--format", "{{json .SecurityOptions}}"))
+    require(type(security) is list and all(type(option) is str for option in security)
+            and not any(any(word in option.lower() for word in ("rootless","userns")) for option in security),
+            "Rootless and user-namespace-remapped engines are not qualified.")
+    require(cid and cid_named() == cid and inspect(cid, "{{.Image}}") == image_id
+            and inspect(cid, "{{.Config.Image}}") == image and inspect(cid, "{{.State.Status}}") == "created"
+            and inspect(cid, "{{.HostConfig.RestartPolicy.Name}}") == "no"
+            and inspect(cid, "{{.Config.User}}") == "10001:10001" and inspect(cid, "{{.HostConfig.Privileged}}") == "false"
+            and inspect(cid, "{{.HostConfig.ReadonlyRootfs}}") == "true"
+            and inspect(cid, "{{.Config.WorkingDir}}") == "/app"
+            and json.loads(inspect(cid, "{{json .HostConfig.Init}}")) is False
+            and json.loads(inspect(cid, "{{json .HostConfig.CapAdd}}")) in (None, [])
+            and json.loads(inspect(cid, "{{json .HostConfig.CapDrop}}")) == ["ALL"]
+            and inspect(cid, "{{.HostConfig.NetworkMode}}") not in ("host","none") and
+            not inspect(cid, "{{.HostConfig.NetworkMode}}").startswith("container:")
+            and inspect(cid, "{{.HostConfig.PidMode}}") == "" and inspect(cid, "{{.HostConfig.UsernsMode}}") == ""
+            and json.loads(inspect(cid, "{{json .HostConfig.SecurityOpt}}")) in
+                (["no-new-privileges"], ["no-new-privileges:true"], ["no-new-privileges=true"])
+            and json.loads(inspect(cid, "{{json .Config.Entrypoint}}")) in (None, [])
+            and json.loads(inspect(cid, "{{json .Config.Cmd}}")) == M_CMD,
+            "Created container is not the reviewed stopped native entry point.")
+    env_keys = inspect(cid, _ENV_NAMES).splitlines()
+    require(len(env_keys) == len(set(env_keys)) and set(env_keys) <= _M_ENV and "PATH" in env_keys,
+            "Unexpected, duplicate or code-loading managed environment key.")
+    path_value = inspect(cid, _ENV_PATH)
+    require(path_value.startswith("PATH=") and set(path_value[5:].split(":")) <=
+            {"/usr/local/bin","/usr/local/sbin","/usr/bin","/usr/sbin","/bin","/sbin"},
+            "Untrusted executable search path.")
+    actual = json.loads(inspect(cid, "{{json .Mounts}}"))
+    expected = {target:("bind",str(src),False) for src,target in mounts}
+    expected["/data"] = ("volume",str(data),True)
+    # No extra host path, code overlay, Docker socket, or shadowed child mount.
+    tmpfs = json.loads(inspect(cid, "{{json .HostConfig.Tmpfs}}")) or {}
+    require(isinstance(tmpfs, dict) and set(tmpfs) <= {"/tmp"}, "Unexpected tmpfs overlay.")
+    observed = {m["Destination"]:(m["Type"],m["Source"],m["RW"]) for m in actual if m.get("Type") != "tmpfs"}
+    require(len(observed) == sum(m.get("Type") != "tmpfs" for m in actual) and expected == observed
+            and all(m["Destination"] == "/tmp" for m in actual if m.get("Type") == "tmpfs"), "Unexpected managed container mounts.")
+    for key, val in {**M_OFF, "CUTLINE_LIFECYCLE_MODE":"managed", "CUTLINE_MANAGED_LAUNCH":M_LAUNCH+"/ticket.json",
+                     "CUTLINE_ADMISSION_LOCK":GATE_TARGET, "CUTLINE_REQUIRE_EXISTING_DATA":"1"}.items():
+        # Never read the complete environment (it may contain credentials).
+        fmt = '{{range .Config.Env}}{{if eq . "' + key + '=' + val + '"}}yes{{end}}{{end}}'
+        require(inspect(cid, fmt) == "yes", "Created container lacks a required managed setting.")
+    return managed_ports(cid,"{{json .HostConfig.PortBindings}}")
+
+
+def managed_attempt(image, data, gate, outer, identity):
+    policy = managed_policy(image)
+    image_id = output(DOCKER, "image", "inspect", "--format", "{{.Id}}", image)
+    require(bool(DIGEST.fullmatch(image_id)) and
+            output(DOCKER, "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}",image) == "linux/arm64",
+            "Cannot pin immutable ARM64 container image ID.")
+    for label in (GATE_LABEL, ACCOUNT_BUDGET_LABEL, BUDGET_CONTRACT_LABEL, ASSET_HISTORY_LABEL):
+        require(image_label(image, label) == "1", "Qualified image lacks an existing safety contract.")
+    invocation = secrets.token_hex(16)
+    directory = CONFIG / "managed-sessions"
+    directory.mkdir(mode=0o755, exist_ok=True)
+    trusted_dir(directory)
+    session = directory / invocation
+    session.mkdir(mode=0o755)
+    session.chmod(0o755)  # containers traverse the (read-only mounted) session itself
+    path = session / "control.sock"
+    require(len(os.fsencode(path)) < 108, "Managed Unix socket path too long.")
+    paths = {"data":data, "owner":CONFIG/"managed-owner.lock", "release":CONFIG/"admission.lock",
+             "authority":CONFIG/"managed-reader"/"reader-floor.json", "control":path}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(path))
+        path.chmod(0o622)
+        listener.listen(1)
+        pins = {k:pinned(v,k) for k,v in paths.items()}
+        def check():
+            require(os.path.samestat(os.fstat(outer), (CONFIG/"release.lock").lstat())
+                    and managed_policy(image) == policy and all(pinned(v,k) == pins[k] for k,v in paths.items()),
+                    "Managed authority, gate, or qualified image changed.")
+        ids = [tuple(pins[k][:2]) for k in ("owner","release","authority","control","data")]
+        outer_stat = os.fstat(outer)
+        require(len(set(ids + [(outer_stat.st_dev, outer_stat.st_ino)])) == 6, "Aliased managed authority or lock.")
+        deadline = time.monotonic() + 110
+        ticket = encoded(dict(policy[0], schema="cutline.managed-launch.v1", invocation_id=invocation,
+                              expires_at=int(time.time())+110, pins=pins))
+        ticket_path = session/"ticket.json"
+        write_production_file(ticket_path,ticket.decode("ascii"))
+        ticket_path.chmod(0o444)
+        digest = hashlib.sha256(ticket).hexdigest()
+        current = CONFIG/"current.image.json"
+        mounts = managed_override(current,image,session)  # safe on crash: no restart, expired or absent host cannot START.
+        invoke(*compose(current,"config","--quiet"))
+        invoke(*compose(current,"up","--no-start","--force-recreate","--no-build","--pull","never","--no-deps","studio"))
+        cid = cid_named()
+        require(cid, "Managed container was not created.")
+        identity["cid"] = cid
+        publication = prestart(cid,image,image_id,mounts,data)
+        check()
+        invoke(DOCKER,"start",cid,stdout=subprocess.DEVNULL)
+        def peer_pid():
+            require(cid_named() == cid and inspect(cid,"{{.Image}}") == image_id
+                    and inspect(cid,"{{.State.Running}}") == "true", "Managed candidate no longer running.")
+            require(managed_ports(cid, "{{json .NetworkSettings.Ports}}") == publication,
+                    "Effective managed HTTP publication differs from the pinned candidate.")
+            return int(inspect(cid,"{{.State.Pid}}"))
+        def health():
+            original_pid = peer_pid()
+            verify(M_OFF,probe_fn=direct_managed_probe)
+            require(peer_pid() == original_pid, "HTTP probe did not stay bound to the same candidate.")
+        paired_session(listener,uid=10001,peer_pid=peer_pid,gate=gate,check=check,health=health,
+                       invocation=invocation,digest=digest,deadline=deadline)
+
+
+class StopUnverified(RuntimeError):
+    pass
+
+
+def managed_switch(image, previous, data, gate, outer):
+    # Keep the outer EX throughout. No fallback or START on cancellation or
+    # failure to stop. EX must be reacquired after a previously issued START.
+    for attempt in (image, previous):
+        if attempt is None:
+            break
+        managed_policy(attempt)  # Reject historical unsupported fallback BEFORE any create/start.
+        if not gate.held:
+            gate.acquire()
+        assert_idle(data,require_contract=True)
+        # Before stopping the old process make the durable restart config
+        # harmless on host death: this protected subdirectory does not exist,
+        # bind source creation is disabled, and restart policy is "no".
+        denied = CONFIG / "managed-sessions" / "not-authorized"
+        require(not os.path.lexists(denied), "Unexpected launch material for denied restart.")
+        managed_override(CONFIG/"current.image.json",attempt,denied)
+        stop_verified()
+        identity = {}
+        try:
+            managed_attempt(attempt,data,gate,outer,identity)
+        except BaseException as error:
+            try:
+                stop_verified(retire=True,expected=identity.get("cid"))
+            except BaseException as stop_error:
+                raise StopUnverified("Cannot confirm candidate stopped; no fallback was attempted.") from stop_error
+            if isinstance(error, (KeyboardInterrupt, SystemExit, InterruptedError)) or attempt != image or previous == image:
+                raise
+            if previous is None:
+                raise
+            continue
+        if attempt != image:
+            raise RuntimeError("Candidate failed; a separately qualified paid-off predecessor was restored.")
+        return
+
+
+def managed_deploy(sha, image, username, token, outer):
+    trusted_dir(CONFIG)
+    managed_policy(image)
+    require(account_budget_activated() and budget_contract_activated() and asset_history_activated(),
+            "Managed launch requires established budget and asset epochs.")
+    previous = None
+    cid = cid_named()
+    if cid:
+        previous = inspect(cid, "{{.Config.Image}}")
+        require(image_allowed(previous), "Previous image is outside the release namespace.")
+        running_id = inspect(cid, "{{.Image}}")
+        require(bool(DIGEST.fullmatch(running_id)) and running_id == output(DOCKER,"image","inspect","--format","{{.Id}}",previous),
+                "Previous image reference changed.")
+        assert_gate_mounted()
+    else:
+        # An earlier failed startup may have retired its immutable container.
+        # Recover forward only; never select an old image from backup or disk.
+        raw, _ = read_protected(CONFIG / "current.image.json")
+        held = obj(raw).get("services", {}).get("studio", {})
+        require(held.get("restart") == "no" and held.get("environment", {}).get("CUTLINE_LIFECYCLE_MODE") == "managed",
+                "No retained managed recovery configuration; controlled bootstrap is required.")
+    if previous != image:
+        with tempfile.TemporaryDirectory(prefix="cutline-ghcr-") as auth:
+            invoke(DOCKER,"--config",auth,"login","ghcr.io","--username",username,"--password-stdin",
+                   input=token+"\n",text=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            invoke(DOCKER,"--config",auth,"pull","--platform","linux/arm64",image,timeout=240)
+    require(image_label(image,"org.opencontainers.image.revision") == sha, "Managed image revision mismatch.")
+    data = Path(output(DOCKER,"volume","inspect","--format","{{.Mountpoint}}",VOLUME))
+    pinned(data,"data")
+    def cancel(_sig,_frame):
+        raise InterruptedError("Managed deployment cancelled.")
+    prev = signal.signal(signal.SIGTERM,cancel)
+    try:
+        with protected_open(CONFIG/"admission.lock") as fd:
+            gate = ManagedGate(fd,CONFIG/"admission.lock")
+            managed_switch(image,previous,data,gate,outer)
+    finally:
+        signal.signal(signal.SIGTERM,prev)
+    print("Managed candidate committed with paid features held: " + sha)
+
+
+@contextmanager
+def host_release_mutex():
+    path = CONFIG / "release.lock"
+    fd = os.open(path, os.O_NOFOLLOW | os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+    try:
+        protected(path)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not os.path.samestat(info, path.lstat()):
+            raise RuntimeError("Invalid outer deployment mutex.")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def managed_config_present():
+    # Root installs the directory and independent qualified-image policy
+    # outside the restorable volume. Either fragment mandates fail-closed.
+    for name in ("managed-reader", "managed-images.json", "managed-sessions", "managed-owner.lock"):
+        try:
+            (CONFIG / name).lstat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
 def deploy(sha, digest, username, token):
     if os.geteuid() != 0:
         raise RuntimeError("Run only as the installed root-owned deployment helper.")
@@ -610,8 +1128,12 @@ def deploy(sha, digest, username, token):
     protected(CONFIG)
     runtime = runtime_config()
     image = REGISTRY + "@" + digest
-    with (CONFIG / "release.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with host_release_mutex() as lock:
+        if managed_config_present():
+            # All attempts, including same-image retries and fallbacks, must run
+            # the new protocol. Never fall through to the legacy health path.
+            return managed_deploy(sha, image, username, token, lock)
+
         previous = output(DOCKER, "inspect", "--format", "{{.Config.Image}}", CONTAINER)
         if not image_allowed(previous):
             raise RuntimeError("Current image is outside Cutline’s release namespace.")

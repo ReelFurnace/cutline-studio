@@ -136,3 +136,25 @@ slice does not convert them into native process-manager acceptance.
 
 #76/#146, staging and production activation remain gated. No remote write, merge,
 deployment, real host/production data access or paid provider call is included.
+
+## Historical-source isolation after the managed adapter change
+
+The pipe fixture is still evidence for the four reviewed inputs above, not
+the present native managed server or Docker. Once the reviewed adapter changed
+the canonical lifecycle factory, its new bytes correctly failed the historical
+manifest. The old digest was **not** updated. For this historical fixture
+only, the source identified as `cutline/lifecycle_services.py` is preserved
+at `tests/fixtures/paired_5968acb6/lifecycle_services.py.fixture`, exactly
+as returned by Git object
+`5968acb6cbbb0ecc172c5e46d9ff98fc4dba398a:cutline/lifecycle_services.py`
+(blob `e55538dfe4ec1ccda69477b07ab3280daeb6b2c7`). The SHA256 remains
+`d5fa2db11c2976e5c205955a4f48b4cf28e289d3e09a3c5e249b1f83a0e44247`.
+
+The pipe candidate compiles those verified source bytes and the original
+verified reference binding, ensuring their imports select the same old
+factory. Missing/modified inputs fail; there is no current-code fallback.
+Normal application imports continue to resolve to the current module. The
+original 11 parent/child cases and their real Store/SQLite,
+control/cleanup/lease assertions are retained unchanged. Three other source
+pins retain their original paths and digests. These checks do not replace
+current app/native peer transport, Docker image, or production qualification.
