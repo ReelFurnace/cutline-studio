@@ -38,6 +38,7 @@ PAID_ACTIVATION_MARKER = "paid-activation-required-v1"
 REVIEW_SCHEMA_FINGERPRINT = "b3c306052e586be0cb1aa3a70c946edb62fe67990e3dc3613398377838255f04"
 ASSET_HISTORY_FINGERPRINT = "84743db8db8dfb6554367274522ede50cea61169752f297d62fb2b540f82a4da"
 DIRECTOR_SCHEMA_FINGERPRINT = "57ee85bb4c15ae69892b9ffb1c19ab5df0dc903dad5986cddcd9b9f57c016d5c"
+TIMING_SCHEMA_FINGERPRINT = "9b4b9dec592efed9a6d285be93d89a0918e4c9da7ce703d3981fdea466120f37"
 PAID_OFF = {
     "CUTLINE_ENABLE_LIVE": "0",
     "CUTLINE_PUBLIC_LIVE": "0",
@@ -305,6 +306,36 @@ def _assert_director_history(db):
     # provider queue or retry it. The service revalidates content on access.
 
 
+def _assert_timing_history(db):
+    # These proposals are inert local edit history, not a provider queue. Pin
+    # every persisted object, including automatic indexes and unprefixed
+    # attachments. Inspect metadata only; never import the timing service.
+    objects = sorted((name, kind, table, " ".join(sql.strip().rstrip(";").split()) if sql else None)
+                     for name, kind, table, sql in db.execute(
+                         "SELECT name,type,tbl_name,sql FROM sqlite_master "
+                         "WHERE lower(name) GLOB 'v3_timing_*' OR lower(tbl_name) GLOB 'v3_timing_*'"))
+    fingerprint = hashlib.sha256(json.dumps(objects, separators=(",", ":")).encode()).hexdigest()
+    if fingerprint != TIMING_SCHEMA_FINGERPRINT:
+        raise RuntimeError("Unknown or incomplete V3 timing contract; restore compatible history before rollout.")
+    scopes = list(db.execute("SELECT account_id,workspace_id FROM v3_workspace WHERE singleton=1"))
+    if (len(scopes) != 1 or any(not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", value)
+                                for value in scopes[0])):
+        raise RuntimeError("The V3 timing workspace identity is unavailable.")
+    scope = json.dumps({"account_id": scopes[0][0], "workspace_id": scopes[0][1]},
+                       sort_keys=True, separators=(",", ":"))
+    metadata = list(db.execute("SELECT singleton,version,contract,scope FROM v3_timing_schema"))
+    if metadata != [(1, 1, "cutline.timing-revision.v1", scope)]:
+        raise RuntimeError("The saved V3 timing version or workspace is unsupported.")
+    if db.execute("SELECT 1 FROM v3_timing_plans p "
+                  "LEFT JOIN v3_runs r ON r.id=p.parent_run_id "
+                  "LEFT JOIN v3_execution_revisions e ON e.id=r.revision_id "
+                  "WHERE r.id IS NULL OR e.id IS NULL LIMIT 1").fetchone():
+        raise RuntimeError("The saved V3 timing history has missing owners; restore compatible evidence.")
+    # Current eligibility, original-source bytes, policy and document hashes
+    # remain service checks. Rejected/stale proposals stay history. An admitted
+    # edit is a normal V3 run and is still subject to every queue/receipt hold.
+
+
 def _assert_database_idle(db, directory, *, require_contract):
     # The helper never imports application code. Only the explicitly reviewed
     # schema versions below may participate in an unattended image switch.
@@ -315,16 +346,19 @@ def _assert_database_idle(db, directory, *, require_contract):
     review = {"v3_review_schema", "v3_review_sessions", "v3_review_evidence", "v3_review_decisions"}
     director = {"v3_director_schema", "v3_director_contexts", "v3_director_jobs", "v3_director_intents",
                 "v3_director_responses", "v3_director_assessments", "v3_director_results"}
+    timing = {"v3_timing_schema", "v3_timing_plans"}
     has_review_objects = db.execute(
         "SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_review_*' LIMIT 1").fetchone() is not None
     has_asset_objects = db.execute(
         "SELECT 1 FROM sqlite_master WHERE tbl_name='v3_assets' OR name GLOB 'v3_asset*' LIMIT 1").fetchone() is not None
     has_director_objects = db.execute(
         "SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_director_*' OR tbl_name GLOB 'v3_director_*' LIMIT 1").fetchone() is not None
-    known = spend | graph | provider | review | director | {"v3_api_plans"}
+    has_timing_objects = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE lower(name) GLOB 'v3_timing_*' OR lower(tbl_name) GLOB 'v3_timing_*' LIMIT 1").fetchone() is not None
+    known = spend | graph | provider | review | director | timing | {"v3_api_plans"}
     if {name for name in tables if name.startswith("v3_")} - known:
         raise RuntimeError("Unknown V3 schema; compatible forward repair is required.")
-    for group in (spend, graph, provider, review, director):
+    for group in (spend, graph, provider, review, director, timing):
         if tables & group and not group <= tables:
             raise RuntimeError("Incomplete V3 schema; restore compatible evidence before rollout.")
     if has_review_objects and not review <= tables:
@@ -333,9 +367,11 @@ def _assert_database_idle(db, directory, *, require_contract):
         raise RuntimeError("Incomplete V3 asset-history schema; restore compatible evidence before rollout.")
     if has_director_objects and not director <= tables:
         raise RuntimeError("Incomplete V3 director schema; restore compatible evidence before rollout.")
-    if tables & (graph | provider | review | director | {"v3_api_plans"}) and not spend <= tables:
+    if has_timing_objects and not timing <= tables:
+        raise RuntimeError("Incomplete V3 timing schema; restore compatible evidence before rollout.")
+    if tables & (graph | provider | review | director | timing | {"v3_api_plans"}) and not spend <= tables:
         raise RuntimeError("The V3 spending history is incomplete.")
-    if tables & (provider | review | director | {"v3_api_plans"}) and not graph <= tables:
+    if tables & (provider | review | director | timing | {"v3_api_plans"}) and not graph <= tables:
         raise RuntimeError("The V3 execution history is incomplete.")
     marker = directory / BUDGET_CONTRACT_MARKER
     marked = os.path.lexists(marker)
@@ -376,6 +412,8 @@ def _assert_database_idle(db, directory, *, require_contract):
         _assert_review_history(db)
     if has_director_objects:
         _assert_director_history(db)
+    if has_timing_objects:
+        _assert_timing_history(db)
 
 
 def assert_idle(mount, *, require_contract=False):

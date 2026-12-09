@@ -127,7 +127,14 @@ class V3Store:
         cx.execute("INSERT INTO v3_events(run_id,node_id,kind,detail) VALUES (?,?,?,?)",
                    (run_id, node_id, kind, detail))
 
-    def create(self, revision: ExecutionRevision, *, request_id: str) -> str:
+    def create(self, revision: ExecutionRevision, *, request_id: str, precondition=None) -> str:
+        """Admit through the existing immutable graph boundary.
+
+        A trusted service may supply a database-only precondition, evaluated
+        inside the final write transaction before any new run is inserted.
+        It cannot be supplied by a public request. Identical admitted replays
+        return their historical result without re-admitting cancelled parents.
+        """
         if not isinstance(revision, ExecutionRevision) or revision.scope != self.scope:
             raise Conflict("The execution revision belongs to another workspace.")
         revision.verify()
@@ -155,6 +162,8 @@ class V3Store:
                 if previous["request_digest"] != revision.digest:
                     raise Conflict("That submission identifier was used for a different execution revision.")
                 return previous["id"]
+            if precondition is not None:
+                precondition(cx)
             cx.execute("INSERT OR IGNORE INTO v3_execution_revisions(id,digest,document) VALUES (?,?,?)",
                        (revision.revision_id, revision.digest, document))
             saved = cx.execute("SELECT document FROM v3_execution_revisions WHERE id=?", (revision.revision_id,)).fetchone()

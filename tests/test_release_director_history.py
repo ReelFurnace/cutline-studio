@@ -5,27 +5,22 @@ The helper is not installed and no container, registry or provider is contacted.
 """
 import builtins
 import hashlib
-import importlib.util
 import json
-from pathlib import Path
 import sqlite3
-import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from historical_v3_reader import predecessor_modules
 
 from cutline.db import Store
 from cutline.v3.director_journal import DirectorJournal, OfflineImportedResponses, _OBJECTS, _expected_schema
 from cutline.v3.review_service import ReviewService
-from cutline.v3.store import V3Store
 import test_release_deploy as release
 import test_v3_director_journal as journal
 import test_v3_runtime as runtime
 
 
-ROOT = Path(__file__).resolve().parents[1]
-PREDECESSOR = ROOT / "tests/fixtures/director_predecessor_cf460ca"
 TABLES = tuple(name for name, (kind, _) in _OBJECTS.items() if kind == "table")
 
 
@@ -260,46 +255,24 @@ class DirectorHistoryPreflight(unittest.TestCase):
                     cx.execute("DROP TRIGGER " + trigger)
                 self.assert_held_unchanged(case.legacy, "asset-history contract|review contract")
 
-    def predecessor_modules(self):
-        record = json.loads((PREDECESSOR / "sha256.json").read_text())
-        self.assertEqual(record["commit"], "cf460ca6fecb66b89ab6065f825752e204fa2328")
-        for name, entry in record["copied"].items():
-            self.assertEqual(hashlib.sha256((PREDECESSOR / name).read_bytes()).hexdigest(), entry["sha256"])
-        for name, expected in record["unchanged"].items():
-            self.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), expected,
-                             "The tested predecessor dependency changed; preserve its historical source before extending compatibility: " + name)
-
-        def load(name, filename):
-            spec = importlib.util.spec_from_file_location(name, PREDECESSOR / filename)
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[name] = module
-            self.addCleanup(sys.modules.pop, name, None)
-            spec.loader.exec_module(module)
-            return module
-
-        api = load("cutline.v3._director_predecessor_api", "api.py")
-        with patch.dict(sys.modules, {"cutline.v3.api": api}):
-            integration = load("cutline.v3._director_predecessor_integration", "integration.py")
-        return api, integration
-
     def test_exact_predecessor_readers_preserve_complete_journal_and_omit_its_routes(self):
         case = self.case()
         job_id = case.job()
         case.service.execute(job_id)
-        old_api, _ = self.predecessor_modules()
         before = self.snapshot(case.legacy)
         legacy = Store(case.legacy.root, require_existing=True)
-        V3Store(legacy, case.store.scope)
-        api = old_api.V3API(legacy, case.store.scope, enabled=True)
-        for method, path in (("get", "/api/v3/director/jobs"),
-                             ("get", "/api/v3/director/jobs/" + job_id),
-                             ("post", "/api/v3/director/jobs/" + job_id + "/resume")):
-            with self.subTest(method=method, path=path), self.assertRaises(old_api.APIError) as caught:
-                getattr(api, method)(path, {}) if method == "post" else api.get(path)
-            self.assertEqual(caught.exception.code, "NOT_FOUND")
-            self.assertEqual(caught.exception.status, 404)
+        with predecessor_modules(self) as (old_api, _):
+            old_api.V3Store(legacy, case.store.scope)
+            api = old_api.V3API(legacy, case.store.scope, enabled=True)
+            for method, path in (("get", "/api/v3/director/jobs"),
+                                 ("get", "/api/v3/director/jobs/" + job_id),
+                                 ("post", "/api/v3/director/jobs/" + job_id + "/resume")):
+                with self.subTest(method=method, path=path), self.assertRaises(old_api.APIError) as caught:
+                    getattr(api, method)(path, {}) if method == "post" else api.get(path)
+                self.assertEqual(caught.exception.code, "NOT_FOUND")
+                self.assertEqual(caught.exception.status, 404)
+            self.assertEqual(api.get("/api/v3/runs")["runs"], [])
         self.assertEqual(self.snapshot(legacy), before)
-        self.assertEqual(api.get("/api/v3/runs")["runs"], [])
 
     def test_exact_predecessor_worker_does_not_dispatch_or_replay_retained_local_intent(self):
         class Interrupted(BaseException):
@@ -309,15 +282,15 @@ class DirectorHistoryPreflight(unittest.TestCase):
         with patch.object(OfflineImportedResponses, "__call__", side_effect=Interrupted):
             with self.assertRaises(Interrupted):
                 case.service.execute(job_id)
-        _, old_integration = self.predecessor_modules()
         before = self.snapshot(case.legacy)
         studio = SimpleNamespace(live=SimpleNamespace(deployment_enabled=False), v3_offline_enabled=True)
-        worker = old_integration.WorkspaceWorker(studio, None, "default", case.legacy)
-        with patch.object(OfflineImportedResponses, "__call__", side_effect=AssertionError("Do not replay")), \
-                patch.object(worker.legacy, "run", side_effect=AssertionError("No run was admitted")):
-            self.assertFalse(worker.tick())
-            self.assertFalse(worker.tick())
-        self.assertEqual(old_integration.capacity_snapshot(case.legacy), {})
+        with predecessor_modules(self) as (_, old_integration):
+            worker = old_integration.WorkspaceWorker(studio, None, "default", case.legacy)
+            with patch.object(OfflineImportedResponses, "__call__", side_effect=AssertionError("Do not replay")), \
+                    patch.object(worker.legacy, "run", side_effect=AssertionError("No run was admitted")):
+                self.assertFalse(worker.tick())
+                self.assertFalse(worker.tick())
+            self.assertEqual(old_integration.capacity_snapshot(case.legacy), {})
         self.assertEqual(self.snapshot(case.legacy), before)
         self.assertEqual(case.counts()["v3_runs"], 0)
         self.assertEqual(case.counts()["budget_records"], 0)

@@ -71,14 +71,19 @@ different from the corrected asset-history reader, whose interpretation of
 existing shared records required its own protected capability and epoch.
 
 The tested predecessor is the exact pre-journal composition
-`cf460ca6fecb66b89ab6065f825752e204fa2328`. Its API and worker bridge are retained
-as byte-for-byte test fixtures. The Store, V3Store, Worker, asset and spending
-dependencies exercised by those fixtures are unchanged and hash-checked against
-that commit. Ordinary reopen and worker ticks leave every journal row and
+`cf460ca6fecb66b89ab6065f825752e204fa2328`. Its API, worker bridge and V3Store are
+retained as byte-for-byte test fixtures. The later timing integration extends
+the current V3Store admission method; the tests retain and load the original
+`store.py` with its original hash rather than treating new code as historical.
+The remaining shared dependencies are unchanged and hash-checked against that
+commit. Ordinary reopen and worker ticks leave every journal row and
 schema object intact. The old API returns `NOT_FOUND` for director endpoints;
 the old worker reads the separate admitted legacy/V3 queues and does not
 dispatch or replay journal intents. The journal's immutability guards remain
 present after those older constructors run.
+
+The bounded historical-loader and additional measured-execution compatibility
+evidence are described in the [timing host contract](timing-history-deployment-contract.md).
 
 | Candidate or predecessor | Compatibility boundary |
 | --- | --- |

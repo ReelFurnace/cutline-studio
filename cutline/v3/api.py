@@ -19,6 +19,7 @@ from .execution import ExecutionRevision, TrustedScope, canonical, compile_execu
 from .manifest import parse_and_validate_manifest
 from .registry import REGISTRY_VERSION, offline_profiles, public_registry
 from .review_service import ReviewError, ReviewService
+from .timing_revisions import TimingError, TimingService
 from .store import V3Store
 
 API_VERSION = "cutline.api.v3"
@@ -237,6 +238,13 @@ class V3API:
         except JournalError as error:
             raise APIError(error.status, error.code, error.message) from None
 
+    def _timing(self, method, *args):
+        try:
+            return {"api_version": API_VERSION, **getattr(
+                TimingService(self.store, admission=self.admission), method)(*args)}
+        except TimingError as error:
+            raise APIError(error.status, error.code, error.message, details=error.details) from None
+
     def get(self, path):
         if path == "/api/v3/director/jobs":
             return self._director("history")
@@ -250,6 +258,15 @@ class V3API:
             return public_registry()
         if path == "/api/v3/runs":
             return {"api_version": API_VERSION, "runs": self.store.list_runs(), "mode": "offline"}
+        timing_inputs = re.fullmatch(rf"/api/v3/runs/({_RUN})/timing-inputs", path)
+        if timing_inputs:
+            return self._timing("inputs", timing_inputs.group(1))
+        timing_history = re.fullmatch(rf"/api/v3/runs/({_RUN})/timing-plans", path)
+        if timing_history:
+            return self._timing("history", timing_history.group(1))
+        timing_plan = re.fullmatch(r"/api/v3/timing-plans/(timing_plan_[a-f0-9]{32})", path)
+        if timing_plan:
+            return self._timing("get", timing_plan.group(1))
         review = re.fullmatch(rf"/api/v3/runs/({_RUN})/(?:reviews|review-sessions/(review_session_[a-f0-9]{{32}}))", path)
         if review:
             run_id, session_id = review.groups()
@@ -279,6 +296,16 @@ class V3API:
             return 200, self.preview(data)
         if path == "/api/v3/runs":
             return 201, self.admit(data)
+        timing = re.fullmatch(rf"/api/v3/runs/({_RUN})/timing-plans", path)
+        if timing:
+            fields(data, {"api_version", "request_id", "parent_execution_digest", "reason", "video", "silence"})
+            value = self._timing("preview", timing.group(1), {k: v for k, v in data.items() if k != "api_version"})
+            return (200 if value["replayed"] else 201), value
+        timing_admit = re.fullmatch(r"/api/v3/timing-plans/(timing_plan_[a-f0-9]{32})/admit", path)
+        if timing_admit:
+            fields(data, {"api_version", "request_id", "confirmed_offline"})
+            value = self._timing("admit", timing_admit.group(1), {k: v for k, v in data.items() if k != "api_version"})
+            return (200 if value["replayed"] else 201), value
         review = re.fullmatch(rf"/api/v3/runs/({_RUN})/review-sessions(?:/(review_session_[a-f0-9]{{32}})/(evidence|submit))?", path)
         if review:
             fields(data, {"api_version"}, {"request_id", "kind", "start_frame", "end_frame", "attestation", "note", "dimensions"})
