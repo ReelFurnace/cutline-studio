@@ -20,6 +20,21 @@ jobs:
         run: python -m cutline.v3.preflight
       - run: python -m unittest discover -s tests -v
       - run: python tests/run-create-recovery.py
+      - name: Retain actual offline exports for this source candidate
+        id: evidence
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/development' || github.ref == 'refs/heads/staging'
+        run: |
+          python tools/v3_candidate_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/cutline-v3-evidence"
+          python tools/v3_candidate_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/cutline-v3-evidence" --verify
+      - name: Upload candidate evidence including held cases
+        if: always() && steps.evidence.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/cutline-v3-evidence/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
       - run: docker compose config --quiet && docker build --tag cutline-v3-ci:local .
         env:
           CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
