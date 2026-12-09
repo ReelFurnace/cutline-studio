@@ -49,11 +49,15 @@ class WorkspaceNames(unittest.TestCase):
         self.assertEqual(Store(self.catalog.store(other).root,require_existing=True).workspace()["name"],"cAFÉ Stories")
 
     def test_settings_name_controls_accept_server_normalized_unicode_limit(self):
-        html = (Path(__file__).resolve().parents[1] / "web" / "settings.html").read_text()
-        inputs = re.findall(r'<input\b[^>]*\bid="workspace-(?:name|new-name)"[^>]*>', html)
-        self.assertEqual(len(inputs), 2)
-        for element in inputs:
-            self.assertNotIn("maxlength", element.lower())
+        web = Path(__file__).resolve().parents[1] / "web"
+        for filename, name in (("settings.html", "workspace-name"),
+                               ("settings.html", "workspace-new-name"),
+                               ("onboarding.html", "setup-name")):
+            with self.subTest(control=name):
+                html = (web / filename).read_text(encoding="utf-8")
+                inputs = re.findall(rf'<input\b[^>]*\bid="{name}"[^>]*>', html)
+                self.assertEqual(len(inputs), 1)
+                self.assertNotIn("maxlength", inputs[0].lower())
 
         status, created = self.request("/api/workspaces", {"name": "  " + "e\u0301" * 80 + "  "})
         self.assertEqual(status, 200, created)
