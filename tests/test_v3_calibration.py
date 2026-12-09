@@ -1,5 +1,8 @@
 from dataclasses import replace
 import unittest
+from pathlib import Path
+import subprocess
+import tempfile
 
 from cutline.v3.calibration import Case, Vote, Observation, summarize, temporal_coverage
 
@@ -73,3 +76,27 @@ class CalibrationTests(unittest.TestCase):
         for indices in ((0, 0), (90,), (True,)):
             with self.assertRaises(ValueError):
                 temporal_coverage(90, indices, 15, 18)
+
+    def test_decoded_transient_fixture_exposes_sparse_sampling_gap(self):
+        # Real, lossless synthetic video: a three-frame flash at 0.5 seconds.
+        # Inspect decoded pixels rather than assuming the injected defect exists.
+        with tempfile.TemporaryDirectory() as directory:
+            clip = Path(directory) / "flash.mkv"
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                "color=c=black:s=64x64:r=30:d=3", "-vf",
+                "drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='between(n,15,17)'",
+                "-c:v", "ffv1", "-threads", "1", str(clip),
+            ], check=True, timeout=20)
+            pixels = subprocess.run([
+                "ffmpeg", "-v", "error", "-nostdin", "-i", str(clip),
+                "-f", "rawvideo", "-pix_fmt", "gray", "-threads", "1", "pipe:1",
+            ], capture_output=True, check=True, timeout=20).stdout
+        stride = 64 * 64
+        self.assertEqual(len(pixels), 90 * stride)
+        bright = [i for i in range(90) if pixels[i * stride + 32 * 64 + 32] > 200]
+        self.assertEqual(bright, [15, 16, 17])
+        sparse = tuple(range(0, 90, 30))
+        self.assertTrue(all(i not in bright for i in sparse))
+        self.assertEqual(temporal_coverage(90, sparse, 15, 18)["defect_observed"], 0)
+        self.assertEqual(temporal_coverage(90, range(90), 15, 18)["defect_observed"], 3)

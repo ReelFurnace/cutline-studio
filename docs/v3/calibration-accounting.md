@@ -30,10 +30,11 @@ Google's [video-understanding guide](https://ai.google.dev/gemini-api/docs/video
 optional adaptive/adjustable processing. Default sampling may miss brief
 defects; adaptive sampling does not guarantee coverage. The coverage helper
 counts observed frame indices against a known injected interval, independent
-of a critic verdict. The unit test simulates a 3-frame transient between
-1-FPS samples in a 30-FPS timeline. It is not decoded video or detection
-evidence. Actual decoded fixture coverage and human full playback remain
-required. No provider calls are made.
+of a critic verdict. A regression also creates and decodes an actual lossless 90-frame synthetic
+video with a three-frame flash. The local 1-FPS sampling simulation misses
+all three bright frames; exhaustive decoding observes all three. This is
+software-level coverage evidence, not actual provider sampling, critic
+detection, or human full playback. No provider calls are made.
 
 Still open: actual media corpus linked to #74/#92, immutable authenticated
 review records, per-dimension adjudication, independent reviewer calibration,
