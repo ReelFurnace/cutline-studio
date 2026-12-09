@@ -8,10 +8,10 @@ import time
 from . import continuity, media
 from .db import Conflict, RETIRED_PROVIDER
 from .admission import AuthorityUnavailable
+from .legacy_polling import RecoveryCursor, StageDeferred
 from .provider_settings import ProviderSettingsError, load_for_run
-from .providers import AssetPending, DefiniteRejection, InvalidOutput, Live, ProviderError, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VIDEO_PROVIDER, VOICE_CEILING
+from .providers import AssetPending, ReadPending, DefiniteRejection, InvalidOutput, Live, ProviderError, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VIDEO_PROVIDER, VOICE_CEILING
 
-MAX_POLL_SECONDS = 10 * 60
 UNCERTAIN = "A provider may have accepted the request. This step is on hold to avoid charging twice."
 
 
@@ -29,11 +29,13 @@ def script_preferences(run):
 
 
 class Engine:
-    def __init__(self, store, live=None, poll_delay=5, *, allow_live=True,claim_timeout=0.1):
+    def __init__(self, store, live=None, poll_delay=5, *, allow_live=True,claim_timeout=0.1,clock=time.time):
         self.store, self.live, self.poll_delay = store, live, poll_delay
         self.allow_live=allow_live
         self.claim_timeout=claim_timeout
         self.dispatch_guard=None
+        self.recovery=RecoveryCursor(store,clock=clock,poll_delay=poll_delay)
+        self._tick_active=False
 
     def serve(self, quit_event):
         with (self.store.root / "worker.lock").open("a") as lock:
@@ -46,14 +48,22 @@ class Engine:
 
     def tick(self):
         with self.store.tx(timeout=self.claim_timeout) as cx:
-            row = cx.execute("SELECT * FROM runs WHERE state='queued' ORDER BY created,rowid LIMIT 1").fetchone()
+            row = cx.execute("SELECT * FROM runs WHERE state='queued' AND NOT EXISTS ("
+                "SELECT 1 FROM legacy_video_poll_cursor p JOIN steps s ON s.run_id=p.run_id AND s.name=p.step "
+                "AND s.request_id=p.receipt WHERE p.run_id=runs.id AND s.state='accepted' AND p.next_due>?) "
+                "ORDER BY updated,created,rowid LIMIT 1",(self.recovery.now(),)).fetchone()
             if not row:
                 return False
             rid = row["id"]
             cx.execute("UPDATE runs SET state='running',updated=unixepoch() WHERE id=?", (rid,))
             self.store.event(cx,rid,"worker","Worker picked up this Short")
         try:
+            self._tick_active=True
             self.run(dict(row))
+        except StageDeferred as deferred:
+            with self.store.tx() as cx:
+                cx.execute("UPDATE runs SET state='queued',updated=unixepoch() WHERE id=? AND state='running'",(rid,))
+            return deferred.progressed
         except AuthorityUnavailable:
             raise
         except (Conflict,media.MediaError,ProviderError,ProviderSettingsError) as error:
@@ -61,10 +71,14 @@ class Engine:
         except Exception as error:
             logging.error("Run %s failed unexpectedly (%s)",rid,type(error).__name__)
             self.store.hold(rid,"A local processing error stopped this run. Saved outputs were kept.")
+        finally:
+            self._tick_active=False
         return True
 
     def stage(self,run,directory,name,ordinal,filename,make,*,provider=None,ceiling=0,validate=None,shot=None,adapter=None,prepare_shot=None):
         rid = run["id"]
+        if provider:
+            self.recovery.validate()
         slot = self.store.step(rid,name,ordinal,provider,ceiling)
         path = directory / filename
         state = slot["state"]
@@ -115,9 +129,10 @@ class Engine:
                 raise ProviderError(UNCERTAIN) from None
         else:
             adapter = adapter if adapter is not None else self.live
-            if adapter is None:
-                raise ProviderSettingsError("This run has no available Gemini adapter.")
             receipt = slot["request_id"]
+            local_cursor = self.recovery.ensure(rid,name,receipt) if state=="accepted" else None
+            if adapter is None and not (local_cursor and local_cursor["phase"] in ("inline_pending","inline")):
+                raise ProviderSettingsError("This run has no available Gemini adapter.")
             if state == "ready":
                 if prepare_shot:
                     shot = prepare_shot()
@@ -125,43 +140,112 @@ class Engine:
                     self.dispatch_guard(rid)
                 self.store.dispatch(rid,name)
                 try:
-                    receipt = adapter.submit(shot)
+                    capture=getattr(adapter,"submit_with_observation",None)
+                    if callable(capture):
+                        receipt,initial=capture(shot)
+                    else:
+                        receipt,initial=adapter.submit(shot),None
                 except DefiniteRejection as error:
                     self.store.transition(rid,name,"rejected",reason=str(error))
                     raise
                 except ProviderError:
                     self.store.transition(rid,name,"uncertain",reason=UNCERTAIN)
                     raise ProviderError(UNCERTAIN) from None
-                self.store.transition(rid,name,"accepted",receipt=receipt)
-            until = time.monotonic()+MAX_POLL_SECONDS
-            while True:
-                result = adapter.poll(receipt)
-                status = result.get("status")
-                if status == "completed":
-                    def download(candidate):
-                        adapter.download(candidate,result)
-                        if validate:
-                            validate(candidate)
-                    try:
-                        media.atomic(path,download)
-                    except AssetPending:
-                        if time.monotonic()>=until:
-                            raise ProviderError("Gemini is still preparing the accepted video. Resume will check the same interaction.") from None
-                        time.sleep(self.poll_delay)
-                        continue
-                    break
-                if status in ("failed","cancelled","canceled"):
-                    self.store.transition(rid,name,"rejected",reason="Provider reported failure for the saved request.")
-                    raise ProviderError("A shot failed at the provider. Saved shots and narration were kept.")
-                if status not in ("pending","processing","queued","running","in_progress"):
-                    raise ProviderError("Unrecognized provider status. Resume will check the same request.")
-                if time.monotonic()>=until:
-                    raise ProviderError("The provider is still processing. Resume will check the same request.")
-                time.sleep(self.poll_delay)
+                row=self.recovery.accept(rid,name,receipt,initial)
+                self._restore_initial(row,adapter,directory)
+                raise StageDeferred()
+            row=self.recovery.ensure(rid,name,receipt)
+            if self._restore_initial(row,adapter,directory):
+                raise StageDeferred()
+            if self.recovery.now()<row["next_due"]:
+                raise StageDeferred(progressed=False)
+            phase=row["phase"]
+            try:
+                if phase=="poll":
+                    self.recovery.before_read(row,"poll")
+                    result=adapter.poll(receipt)
+                    self._observe(row,adapter,result,directory)
+                    raise StageDeferred()
+                if phase=="file":
+                    self.recovery.before_read(row,"file")
+                    status=adapter.file_status(row["locator"])
+                    if status=="ACTIVE":
+                        self.recovery.update(row,phase="download",immediate=True)
+                    elif status not in ("PROCESSING","STATE_UNSPECIFIED",None):
+                        raise ProviderError("Gemini could not prepare the original accepted file. Its receipt and exposure were kept.")
+                    raise StageDeferred()
+                if phase=="download":
+                    self.recovery.before_read(row,"download")
+                    make_output=lambda candidate:adapter.download_file(candidate,row["locator"])
+                elif phase in ("inline_pending","inline"):
+                    saved=self.recovery.inline_path(row,directory)
+                    make_output=lambda candidate:shutil.copyfile(saved,candidate)
+                elif phase=="adapter":
+                    self.recovery.before_read(row,"download")
+                    result=json.loads(row["result_json"])
+                    make_output=lambda candidate:adapter.download(candidate,result)
+                else:
+                    raise ProviderError("The accepted provider recovery phase is unsupported.")
+                def download(candidate):
+                    make_output(candidate)
+                    if validate:
+                        validate(candidate)
+                try:
+                    media.atomic(path,download)
+                except AssetPending:
+                    self.recovery.update(row,phase="poll")
+                    raise StageDeferred()
+                except media.MediaError:
+                    if phase=="adapter":
+                        self.recovery.update(row,phase="poll",immediate=True)
+                    raise
+            except ReadPending as pending:
+                self.recovery.retry(row,pending.retry_after)
+                raise StageDeferred() from None
         self.store.transition(rid,name,"done",artifact=filename)
         if validate and provider:
             validate(path)
+        if provider and shot is not None:
+            self.recovery.update(row,phase="done",immediate=True)
+        if provider and self._tick_active:
+            raise StageDeferred()
         return path
+
+    def _restore_initial(self,row,adapter,directory):
+        pending,initial=self.recovery.pending_initial(row)
+        if not pending:
+            return False
+        if initial is not None:
+            row=self._observe(row,adapter,initial,directory,initial=True)
+        self.recovery.finish_initial(row)
+        if row["phase"]=="poll":
+            self.recovery.initial_delay(row)
+        return True
+
+    def _observe(self,row,adapter,result,directory,*,initial=False):
+        if not isinstance(result,dict) or ("id" in result and result["id"]!=row["receipt"]):
+            raise ProviderError("Gemini did not confirm the original saved interaction.")
+        describe=getattr(adapter,"describe_result",None)
+        value=describe(result) if callable(describe) else None
+        if value and value["locator"] is not None:
+            row=self.recovery.update(row,locator=value["locator"])
+        status=result.get("status")
+        if status in ("failed","cancelled","canceled"):
+            self.store.transition(row["run_id"],row["step"],"rejected",reason="Provider reported failure for the saved request.")
+            raise ProviderError("A shot failed at the provider. Saved shots and narration were kept.")
+        if status in ("pending","processing","queued","running","in_progress") or (initial and status is None):
+            return self.recovery.update(row,phase="poll")
+        if status!="completed":
+            raise ProviderError("Unrecognized provider status. Resume will check the same request.")
+        if value:
+            if value["inline"] is not None:
+                return self.recovery.save_inline(row,directory,value["inline"])
+            if row["locator"] is not None:
+                return self.recovery.update(row,phase="file",immediate=True)
+            raise InvalidOutput("Gemini did not return a usable media result. The original operation was retained.")
+        # Explicit injected legacy adapters used by existing local fixtures.
+        # Production Live uses the separate file/read/download methods above.
+        return self.recovery.update(row,phase="adapter",result=result,immediate=True)
 
     def run(self, run):
         rid = run["id"]

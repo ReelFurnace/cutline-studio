@@ -12,6 +12,7 @@ from wsgiref.util import setup_testing_defaults
 
 from cutline import media
 from cutline.db import Conflict, Store
+from cutline.legacy_polling import StageDeferred
 from cutline.engine import Engine
 from cutline.providers import Live, ProviderError
 from cutline.server import Studio
@@ -121,14 +122,25 @@ class State(unittest.TestCase):
             if p.read_bytes()!=b"valid":
                 raise media.MediaError("not yet valid")
         with self.assertRaisesRegex(media.MediaError,"not yet"):
-            Engine(self.store,Adapter()).stage(run,work,"shot",1,"shot.mp4",None,
-                provider="gemini_omni",ceiling=80,shot=shot,validate=validate)
+            for _ in range(3):
+                try:
+                    Engine(self.store,Adapter(),poll_delay=0).stage(run,work,"shot",1,"shot.mp4",None,
+                        provider="gemini_omni",ceiling=80,shot=shot,validate=validate)
+                except StageDeferred:
+                    continue
         self.assertFalse((work/"shot.mp4").exists())
         self.store.hold(rid,"Try same result URL")
         self.store.resume(rid)
         self.running(rid)
-        Engine(self.store,Adapter()).stage(run,work,"shot",1,"shot.mp4",None,
-            provider="gemini_omni",ceiling=80,shot=shot,validate=validate)
+        for _ in range(3):
+            try:
+                Engine(self.store,Adapter(),poll_delay=0).stage(run,work,"shot",1,"shot.mp4",None,
+                    provider="gemini_omni",ceiling=80,shot=shot,validate=validate)
+                break
+            except StageDeferred:
+                pass
+        else:
+            self.fail("Accepted output did not recover within bounded units")
         self.assertEqual(calls,["submit","receipt-001","receipt-001"])
         self.assertEqual(self.store.view(rid)["exposure"],80)
 
@@ -180,9 +192,14 @@ class State(unittest.TestCase):
             work=self.store.root/rid
             work.mkdir()
             (work/"preflight.mp4").touch()
-            Engine(self.store,Adapter()).tick()
+            engine=Engine(self.store,Adapter())
+            for _ in range(7):
+                if self.store.view(rid)["state"]!="queued":
+                    break
+                engine.tick()
         data=self.store.view(rid)
         self.assertIn("safe pacing limits",data["public_error"])
+        self.assertEqual(data["exposure"],50)
         self.assertTrue(all("shot" not in s["name"] for s in data["steps"]))
 
     @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg")
@@ -219,7 +236,11 @@ class State(unittest.TestCase):
                 return {"status":"completed"}
             def download(self,p,result):
                 media.fixture_clip(p,probed[-1])
-        self.assertTrue(Engine(self.store,Adapter(),poll_delay=0).tick())
+        engine=Engine(self.store,Adapter(),poll_delay=0)
+        for _ in range(20):
+            if self.store.view(rid)["state"]!="queued":
+                break
+            self.assertTrue(engine.tick())
         view=self.store.view(rid)
         self.assertEqual(view["state"],"review",view["public_error"])
         self.assertTrue(all(1<s["pace"]<=1.12 for s in probed))

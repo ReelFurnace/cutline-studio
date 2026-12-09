@@ -75,7 +75,11 @@ class RunActions(unittest.TestCase):
         def original_adapter(*,key,models):
             calls.append(("credential",key));return SavedOperation()
         with patch("cutline.engine.Live",side_effect=original_adapter),patch("cutline.media.checked_clip"),patch("cutline.engine.shutil.which",return_value="fixture"):
-            self.assertTrue(Engine(self.store()).tick())
+            engine=Engine(self.store(),poll_delay=0)
+            for _ in range(4):
+                if self.store().view(rid)["state"]!="queued":
+                    break
+                self.assertTrue(engine.tick())
         self.assertIn(("credential","offline-not-a-real-provider-key"),calls)
         self.assertEqual(calls.count(("poll","original-operation-123")),1)
         view=self.store().view(rid)
