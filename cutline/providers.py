@@ -48,6 +48,13 @@ class DefiniteRejection(ProviderError):
     """A documented client-error response; this is not billing proof."""
 
 
+class ReadPending(ProviderError):
+    """A transient read failed; it is never permission to submit again."""
+    def __init__(self, message="The accepted provider operation needs another bounded read.", retry_after=0):
+        self.retry_after = min(60, max(0, retry_after)) if type(retry_after) is int else 0
+        super().__init__(message)
+
+
 class AssetPending(ProviderError):
     """The accepted interaction finished before its media became downloadable."""
 
@@ -203,7 +210,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def body(url, payload=None, headers=None, limit=8_000_000, *, timeout=100):
+def body(url, payload=None, headers=None, limit=8_000_000, *, timeout=100, retry_reads=False):
     data = None if payload is None else json.dumps(payload).encode()
     req = Request(url,data,{"Content-Type":"application/json",**(headers or {})})
     try:
@@ -214,11 +221,17 @@ def body(url, payload=None, headers=None, limit=8_000_000, *, timeout=100):
             return data
     except HTTPError as error:
         status=error.code
+        retry = (error.headers or {}).get("Retry-After", "")
         error.close()
+        if retry_reads and payload is None and (status == 429 or 500 <= status <= 599):
+            seconds = int(retry) if isinstance(retry, str) and re.fullmatch(r"[0-9]{1,8}", retry) else 0
+            raise ReadPending(retry_after=seconds) from None
         if status in REJECTION:
             raise DefiniteRejection(f"HTTP {status}: {REJECTION[status]}.") from None
         raise ProviderError(f"Provider returned HTTP {status}; submission outcome could not be verified.") from None
     except (OSError, ValueError, HTTPException):
+        if retry_reads and payload is None:
+            raise ReadPending() from None
         raise ProviderError("The provider request could not be verified.") from None
 
 
@@ -344,6 +357,10 @@ class Live:
                 raise InvalidOutput("Gemini returned a narration beat outside the 2–14 second window; no later beats or video were requested.")
 
     def submit(self,shot):
+        receipt, _ = self.submit_with_observation(shot)
+        return receipt
+
+    def submit_with_observation(self,shot):
         prompt = shot["prompt"]+" No dialogue, narration, music or on-screen text."
         inputs = prompt
         if shot.get("reference_mode"):
@@ -370,42 +387,89 @@ class Live:
         receipt = response.get("id")
         if not isinstance(receipt,str) or not RECEIPT.fullmatch(receipt):
             raise ProviderError("Gemini did not return a usable interaction ID.")
-        return receipt
+        return receipt, response
 
     def poll(self,receipt):
         if not isinstance(receipt,str) or not RECEIPT.fullmatch(receipt):
             raise ProviderError("The saved Gemini interaction ID is invalid.")
         result=json_body(f"{GOOGLE_INTERACTIONS}/{receipt}",headers={"x-goog-api-key":self.google},
-                         limit=MAX_VIDEO_BYTES*4//3+1_000_000)
+                         limit=MAX_VIDEO_BYTES*4//3+1_000_000,timeout=10,retry_reads=True)
         if result.get("id")!=receipt:
             raise ProviderError("Gemini did not confirm the saved interaction ID.")
         return result
 
-    def download(self,path,result):
+    @staticmethod
+    def canonical_video_uri(value):
         try:
-            videos=[part for step in result["steps"] if step["type"]=="model_output"
+            if not isinstance(value,str) or len(value)>512:
+                raise ValueError()
+            url=urlsplit(value)
+            match=re.fullmatch(r"/(?:v1beta/)?files/([a-zA-Z0-9_-]{1,128})(?::download)?",url.path)
+            if ((url.scheme,url.netloc)!=("https","generativelanguage.googleapis.com") or not match or url.fragment
+                    or (url.query and not (url.path.endswith(":download") and url.query=="alt=media"))):
+                raise ValueError()
+            return f"https://generativelanguage.googleapis.com/v1beta/files/{match[1]}"
+        except (TypeError,ValueError):
+            raise InvalidOutput("Gemini returned an unsupported video location. The original operation was retained.") from None
+
+    def describe_result(self,result):
+        """Pure normalization: never polls a file or starts a download."""
+        try:
+            if not isinstance(result,dict):
+                raise ValueError()
+            status=result.get("status")
+            if "model" in result and result["model"]!=self.models["video"]:
+                raise ValueError()
+            videos=[part for step in result.get("steps",[]) if step["type"]=="model_output"
                     for part in step["content"] if part["type"]=="video"]
-            if len(videos)!=1 or videos[0].get("mime_type")!="video/mp4":
-                raise ValueError
-            video=videos[0]
-            if "data" in video:
-                raw=base64.b64decode(video["data"],validate=True)
-            else:
-                url=urlsplit(video["uri"])
-                match=re.fullmatch(r"/(?:v1beta/)?files/([a-zA-Z0-9_-]{1,128})(?::download)?",url.path)
-                if (url.scheme,url.netloc)!=("https","generativelanguage.googleapis.com") or not match:
-                    raise ValueError
-                canonical=f"https://generativelanguage.googleapis.com/v1beta/files/{match[1]}"
-                headers={"x-goog-api-key":self.google}
-                state=json_body(canonical,headers=headers).get("state")
-                if state in ("PROCESSING","STATE_UNSPECIFIED",None):
-                    raise AssetPending("Gemini is still preparing the accepted video file.")
-                if state!="ACTIVE":
-                    raise ProviderError("Gemini video is not available to download. Resume will check the same interaction.")
-                raw=body(canonical+":download?alt=media",headers=headers,limit=MAX_VIDEO_BYTES)
-            if not 16<=len(raw)<=MAX_VIDEO_BYTES:
-                raise ValueError
+            if len(videos)>1 or (videos and videos[0].get("mime_type")!="video/mp4"):
+                raise ValueError()
+            raw,locator=None,None
+            if videos:
+                video=videos[0]
+                if "uri" in video:
+                    locator=self.canonical_video_uri(video["uri"])
+                if "data" in video:
+                    encoded=video["data"]
+                    if not isinstance(encoded,str) or len(encoded)>((MAX_VIDEO_BYTES+2)//3)*4:
+                        raise ValueError()
+                    raw=base64.b64decode(encoded,validate=True)
+                    if not 16<=len(raw)<=MAX_VIDEO_BYTES:
+                        raise ValueError()
+            return {"status":status,"locator":locator,"inline":raw}
         except (IndexError,KeyError,TypeError,ValueError,AttributeError):
-            raise InvalidOutput("Gemini did not return a usable MP4. Resume will check the same interaction.") from None
+            raise InvalidOutput("Gemini did not return a usable video result. Resume will check the same interaction.") from None
+
+    def file_status(self,locator):
+        canonical=self.canonical_video_uri(locator)
+        info=json_body(canonical,headers={"x-goog-api-key":self.google},timeout=10,retry_reads=True)
+        if "name" in info and info["name"]!="files/"+canonical.rsplit("/",1)[1]:
+            raise InvalidOutput("Gemini returned a different file identity. The original operation was retained.")
+        state=info.get("state")
+        if state not in ("PROCESSING","STATE_UNSPECIFIED","ACTIVE","FAILED",None):
+            raise InvalidOutput("Gemini returned an unknown file state. The original operation was retained.")
+        return state
+
+    def download_file(self,path,locator):
+        canonical=self.canonical_video_uri(locator)
+        raw=body(canonical+":download?alt=media",headers={"x-goog-api-key":self.google},
+                 limit=MAX_VIDEO_BYTES,timeout=10,retry_reads=True)
+        if not 16<=len(raw)<=MAX_VIDEO_BYTES:
+            raise InvalidOutput("Gemini did not return a usable MP4. Resume will check the same interaction.")
         path.write_bytes(raw)
 
+    def download(self,path,result):
+        # Compatibility helper for direct callers. Engine's cooperative path
+        # uses describe_result, file_status and download_file on separate ticks.
+        value=self.describe_result(result)
+        if value["inline"] is not None:
+            path.write_bytes(value["inline"])
+            return
+        if value["locator"] is None:
+            raise InvalidOutput("Gemini did not return a usable MP4. Resume will check the same interaction.")
+        state=self.file_status(value["locator"])
+        if state in ("PROCESSING","STATE_UNSPECIFIED",None):
+            raise AssetPending("Gemini is still preparing the accepted video file.")
+        if state!="ACTIVE":
+            raise ProviderError("Gemini video is not available to download. Resume will check the same interaction.")
+        self.download_file(path,value["locator"])
