@@ -1,0 +1,25 @@
+{
+  "commit": "cf460ca6fecb66b89ab6065f825752e204fa2328",
+  "copied": {
+    "api.py": {
+      "sha256": "d18b411b1b2591570ef05ab6fa56e4c6445937ea0325284ccbfcaa6198189707",
+      "source": "cutline/v3/api.py"
+    },
+    "integration.py": {
+      "sha256": "391aeee360c43baa6ebbd93e91cabbf284b0f8313c0efdb12558bb3810788bbc",
+      "source": "cutline/v3/integration.py"
+    }
+  },
+  "unchanged": {
+    "cutline/budget_contract.py": "db2d6e61429261ad3b08126d9fe2c3d340752eb9a5761841d755137b1b38bb20",
+    "cutline/db.py": "d25955211671b614c63f65a7815daa73ecca10725142013d6b999e6147165db7",
+    "cutline/engine.py": "1990eab691786cd5693acdddf69c8e5a9d6820c4633f89181055993e852ea0d1",
+    "cutline/legacy_polling.py": "0bacbf9a954bef3ea9c64be5e04b670efd9113c450489d2043018cd868ab8905",
+    "cutline/schema.sql": "468b1ab39d4bfa8ccc38fa261e4eab89c96a2629350c40a3e0421693ec59fcaf",
+    "cutline/v3/asset_history.py": "1c3c162cba9dd920761037f0375b8ddfd08168b2087f6752e5d5ec19f6578fc0",
+    "cutline/v3/assets.py": "3d9162101bb4d68e1985b018fdb0c86b256096b306407b6255c44740c1948c42",
+    "cutline/v3/costing.py": "0dfccab052149a15137770e21e438aa786e41aca653d9dd13d5e63ac4603ea9d",
+    "cutline/v3/store.py": "32b10e83669c3851ee89cb61a26b715c1bc23fe09020c7c06aa0e8b6f1fdd847",
+    "cutline/v3/worker.py": "24193c049f09fbf15678d68fb3e8d905f123c035bb0363a644b752d3b263eeca"
+  }
+}

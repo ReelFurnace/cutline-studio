@@ -24,6 +24,8 @@ Use `plan_draft(brief, model=callback, capabilities=profiles)` for the director 
 
 `DirectorResult.to_dict()` produces a bounded summary without raw response or source statements. `include_content=True` deliberately exposes retained private evidence and the full draft; persist that only in an appropriately protected tenant store. Prompt and response digests identify the evidence used in each attempt. `dispatch_authorized` remains false for every outcome.
 
+The separately gated [durable director journal](durable-director-journal.md) persists authenticated source-context revisions, imported response attempts, rejections and source/claims/execution bindings. It commits intent before the fixed local callback, retains uncertainty across restart, and never labels imported material as newly model-generated. `CUTLINE_V3_DIRECTOR_JOURNAL` defaults off. The [standalone deployment allowance](director-history-deployment-contract.md) checks its exact retained schema and preserves the existing release holds. Measured timing, factual source approval, complete paid feasibility, installed-helper review and full restore/rollback qualification remain separate gates.
+
 ## Offline checks
 
 From the repository root, with Python 3.12 and `requirements.txt` installed:

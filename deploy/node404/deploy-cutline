@@ -37,6 +37,7 @@ ASSET_HISTORY_MARKER = "asset-history-v1"
 PAID_ACTIVATION_MARKER = "paid-activation-required-v1"
 REVIEW_SCHEMA_FINGERPRINT = "b3c306052e586be0cb1aa3a70c946edb62fe67990e3dc3613398377838255f04"
 ASSET_HISTORY_FINGERPRINT = "84743db8db8dfb6554367274522ede50cea61169752f297d62fb2b540f82a4da"
+DIRECTOR_SCHEMA_FINGERPRINT = "57ee85bb4c15ae69892b9ffb1c19ab5df0dc903dad5986cddcd9b9f57c016d5c"
 PAID_OFF = {
     "CUTLINE_ENABLE_LIVE": "0",
     "CUTLINE_PUBLIC_LIVE": "0",
@@ -252,6 +253,58 @@ def _assert_asset_history(db):
         raise RuntimeError("Unknown or incomplete V3 asset-history contract; a reviewed offline upgrade or forward repair is required.")
 
 
+def _assert_director_history(db):
+    # Pin this additive offline-only family, including every automatic index
+    # and any attached object regardless of its name. The literal fingerprint
+    # is reviewed host policy, never obtained by importing application code.
+    objects = sorted((name, kind, table, " ".join(sql.strip().rstrip(";").split()) if sql else None)
+                     for name, kind, table, sql in db.execute(
+                         "SELECT name,type,tbl_name,sql FROM sqlite_master "
+                         "WHERE name GLOB 'v3_director_*' OR tbl_name GLOB 'v3_director_*'"))
+    fingerprint = hashlib.sha256(json.dumps(objects, separators=(",", ":")).encode()).hexdigest()
+    if fingerprint != DIRECTOR_SCHEMA_FINGERPRINT:
+        raise RuntimeError("Unknown or incomplete V3 director contract; restore compatible history before rollout.")
+    scopes = list(db.execute("SELECT account_id,workspace_id FROM v3_workspace WHERE singleton=1"))
+    if (len(scopes) != 1 or any(not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", value)
+                                for value in scopes[0])):
+        raise RuntimeError("The V3 director workspace identity is unavailable.")
+    scope = json.dumps({"account_id": scopes[0][0], "workspace_id": scopes[0][1]},
+                       sort_keys=True, separators=(",", ":"))
+    metadata = list(db.execute("SELECT singleton,version,contract,scope FROM v3_director_schema"))
+    if metadata != [(1, 1, "cutline.director-journal.v1", scope)]:
+        raise RuntimeError("The saved V3 director version or workspace is unsupported.")
+    parents = (
+        ("v3_director_contexts", "parent_id", "v3_director_contexts", "id"),
+        ("v3_director_jobs", "context_id", "v3_director_contexts", "id"),
+        ("v3_director_intents", "job_id", "v3_director_jobs", "id"),
+        ("v3_director_responses", "attempt_id", "v3_director_intents", "id"),
+        ("v3_director_assessments", "attempt_id", "v3_director_intents", "id"),
+        ("v3_director_assessments", "attempt_id", "v3_director_responses", "attempt_id"),
+        ("v3_director_results", "job_id", "v3_director_jobs", "id"),
+    )
+    for table, column, parent, key in parents:
+        # Only the root source context may omit its parent. All identifiers in
+        # this SQL are the fixed reviewed constants above, never request data.
+        nullable = "c.parent_id IS NOT NULL AND " if column == "parent_id" else ""
+        if db.execute(f"SELECT 1 FROM {table} c LEFT JOIN {parent} p ON p.{key}=c.{column} "
+                      f"WHERE {nullable}p.{key} IS NULL LIMIT 1").fetchone():
+            raise RuntimeError("The saved V3 director history has missing owners; restore compatible evidence.")
+    if db.execute("SELECT 1 FROM v3_director_intents GROUP BY job_id "
+                  "HAVING min(ordinal)!=1 OR max(ordinal)!=count(*) LIMIT 1").fetchone():
+        raise RuntimeError("The saved V3 director attempt order is incomplete.")
+    if db.execute("SELECT 1 FROM v3_director_intents i "
+                  "LEFT JOIN v3_director_responses r ON r.attempt_id=i.id "
+                  "LEFT JOIN v3_director_assessments a ON a.attempt_id=i.id "
+                  "WHERE (r.attempt_id IS NULL OR a.attempt_id IS NULL) AND ("
+                  "EXISTS(SELECT 1 FROM v3_director_results t WHERE t.job_id=i.job_id) OR "
+                  "EXISTS(SELECT 1 FROM v3_director_intents n WHERE n.job_id=i.job_id AND n.ordinal>i.ordinal)) "
+                  "LIMIT 1").fetchone():
+        raise RuntimeError("The saved V3 director result or correction is missing earlier evidence.")
+    # A final local intent may remain uncertain after interruption. This family
+    # has no background consumer or spending authority; do not turn it into a
+    # provider queue or retry it. The service revalidates content on access.
+
+
 def _assert_database_idle(db, directory, *, require_contract):
     # The helper never imports application code. Only the explicitly reviewed
     # schema versions below may participate in an unattended image switch.
@@ -260,23 +313,29 @@ def _assert_database_idle(db, directory, *, require_contract):
     graph = {"v3_workspace", "v3_runs", "v3_nodes", "v3_attempts", "v3_assets", "v3_events", "v3_execution_revisions"}
     provider = {"v3_provider_attempts", "v3_provider_events"}
     review = {"v3_review_schema", "v3_review_sessions", "v3_review_evidence", "v3_review_decisions"}
+    director = {"v3_director_schema", "v3_director_contexts", "v3_director_jobs", "v3_director_intents",
+                "v3_director_responses", "v3_director_assessments", "v3_director_results"}
     has_review_objects = db.execute(
         "SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_review_*' LIMIT 1").fetchone() is not None
     has_asset_objects = db.execute(
         "SELECT 1 FROM sqlite_master WHERE tbl_name='v3_assets' OR name GLOB 'v3_asset*' LIMIT 1").fetchone() is not None
-    known = spend | graph | provider | review | {"v3_api_plans"}
+    has_director_objects = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_director_*' OR tbl_name GLOB 'v3_director_*' LIMIT 1").fetchone() is not None
+    known = spend | graph | provider | review | director | {"v3_api_plans"}
     if {name for name in tables if name.startswith("v3_")} - known:
         raise RuntimeError("Unknown V3 schema; compatible forward repair is required.")
-    for group in (spend, graph, provider, review):
+    for group in (spend, graph, provider, review, director):
         if tables & group and not group <= tables:
             raise RuntimeError("Incomplete V3 schema; restore compatible evidence before rollout.")
     if has_review_objects and not review <= tables:
         raise RuntimeError("Incomplete V3 review schema; restore compatible evidence before rollout.")
     if has_asset_objects and not graph <= tables:
         raise RuntimeError("Incomplete V3 asset-history schema; restore compatible evidence before rollout.")
-    if tables & (graph | provider | review | {"v3_api_plans"}) and not spend <= tables:
+    if has_director_objects and not director <= tables:
+        raise RuntimeError("Incomplete V3 director schema; restore compatible evidence before rollout.")
+    if tables & (graph | provider | review | director | {"v3_api_plans"}) and not spend <= tables:
         raise RuntimeError("The V3 spending history is incomplete.")
-    if tables & (provider | review | {"v3_api_plans"}) and not graph <= tables:
+    if tables & (provider | review | director | {"v3_api_plans"}) and not graph <= tables:
         raise RuntimeError("The V3 execution history is incomplete.")
     marker = directory / BUDGET_CONTRACT_MARKER
     marked = os.path.lexists(marker)
@@ -315,6 +374,8 @@ def _assert_database_idle(db, directory, *, require_contract):
             raise RuntimeError("A retained V3 provider operation needs reconciliation before replacement.")
     if has_review_objects:
         _assert_review_history(db)
+    if has_director_objects:
+        _assert_director_history(db)
 
 
 def assert_idle(mount, *, require_contract=False):
