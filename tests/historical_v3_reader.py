@@ -36,6 +36,7 @@ def predecessor_modules(case):
                 stack.enter_context(patch.dict(sys.modules, {canonical: module}))
             return module
 
+        old_costing = load("cutline.v3._predecessor_costing", PREDECESSOR / "costing.py", "cutline.v3.costing")
         old_store = load("cutline.v3._predecessor_store", PREDECESSOR / "store.py", "cutline.v3.store")
         # These bytes are unchanged and hash-checked above. Reload modules that
         # bind V3Store at import time, so no modern constructor is substituted.
@@ -43,6 +44,8 @@ def predecessor_modules(case):
         load("cutline.v3._predecessor_worker", ROOT / "cutline/v3/worker.py", "cutline.v3.worker")
         api = load("cutline.v3._predecessor_api", PREDECESSOR / "api.py", "cutline.v3.api")
         integration = load("cutline.v3._predecessor_integration", PREDECESSOR / "integration.py")
+        case.assertIs(api.BudgetLedger, old_costing.BudgetLedger)
+        case.assertEqual(Path(sys.modules[api.BudgetLedger.__module__].__file__), PREDECESSOR / 'costing.py')
         case.assertIs(api.V3Store, old_store.V3Store)
         case.assertIs(integration.V3Store, old_store.V3Store)
         case.assertEqual(Path(sys.modules[old_store.V3Store.__module__].__file__), PREDECESSOR / "store.py")

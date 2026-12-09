@@ -28,7 +28,7 @@ class TimingHostReaderReview(unittest.TestCase):
         self.enterContext(patch("socket.socket", side_effect=AssertionError("No network in independent reader checks")))
 
     def test_historical_loader_restores_canonical_imports_after_success_or_exception(self):
-        names = ("store", "worker", "review_service", "api", "integration")
+        names = ("costing", "store", "worker", "review_service", "api", "integration")
         package = importlib.import_module("cutline.v3")
         originals = {name: importlib.import_module("cutline.v3." + name) for name in names}
         attributes = {name: getattr(package, name) for name in names}
@@ -38,6 +38,8 @@ class TimingHostReaderReview(unittest.TestCase):
             with self.subTest(interrupted=fail):
                 try:
                     with predecessor_modules(self) as (api, integration):
+                        self.assertIs(api.BudgetLedger, sys.modules["cutline.v3.costing"].BudgetLedger)
+                        self.assertIsNot(api.BudgetLedger, originals["costing"].BudgetLedger)
                         old_store = sys.modules["cutline.v3.store"]
                         old_worker = sys.modules["cutline.v3.worker"]
                         old_review = sys.modules["cutline.v3.review_service"]
