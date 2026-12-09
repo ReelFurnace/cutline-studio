@@ -1,0 +1,4 @@
+.inspector-preserve { white-space: pre-wrap; overflow-wrap: anywhere; }
+.inspector-digest { overflow-wrap: anywhere; }
+#plan-inspector-root .panel li + li { margin-top: 1.25rem; }
+#plan-inspector-root .panel li p { overflow-wrap: anywhere; }

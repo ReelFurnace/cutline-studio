@@ -5,6 +5,33 @@ on:
 permissions:
   contents: read
 jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.3"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm install --global npm@11.21.3 --ignore-scripts
+      - run: python -m pip install -r requirements.txt
+      - name: Locked install and strict type check
+        working-directory: frontend
+        run: npm ci --ignore-scripts && npm run typecheck
+      - name: Component and scoped read contract tests using actual WSGI responses
+        working-directory: frontend
+        run: npm test
+      - name: Build twice and compare output inventory
+        run: |
+          npm --prefix frontend run build
+          python -m cutline.frontend_preflight --inventory "$RUNNER_TEMP/inspector-build.json"
+          npm --prefix frontend run build
+          python -m cutline.frontend_preflight --compare "$RUNNER_TEMP/inspector-build.json"
   offline:
     runs-on: ubuntu-latest
     # The 695-test media gate used 8 minutes before retained exports and image
@@ -44,6 +71,8 @@ jobs:
         run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.v3.preflight
         env:
           CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
+      - name: Verify the built inspector through real WSGI in the isolated Python image
+        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.frontend_preflight --require-no-node
   staging_image_arm64:
     if: github.ref == 'refs/heads/staging' || github.base_ref == 'staging'
     runs-on: ubuntu-24.04-arm
@@ -54,4 +83,6 @@ jobs:
         run: docker build --tag cutline-v3-arm64:local .
       - name: Exercise actual video and speech tools in the isolated image
         run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-arm64:local python -m cutline.v3.preflight
+      - name: Verify the built inspector on the production architecture
+        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-arm64:local python -m cutline.frontend_preflight --require-no-node
 

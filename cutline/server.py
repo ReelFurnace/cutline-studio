@@ -32,6 +32,7 @@ from .v3 import integration as v3_integration
 from .v3.api import APIError, Artifact, MAX_BODY as V3_MAX_BODY, read_json as read_v3_json
 from . import actions
 from .worker_supervisor import Supervisor
+from .frontend_assets import InspectorBuild, BuildUnavailable, PREFIX as INSPECTOR_ASSETS, known_path_shape
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -126,6 +127,8 @@ class Studio:
         method,path = e["REQUEST_METHOD"],e["PATH_INFO"]
         review_page = path == "/reviews" or bool(re.fullmatch(rf"/reviews/{RUN}", path))
         director_page = path == "/director" or bool(re.fullmatch(r"/director/director_job_[a-f0-9]{32}", path))
+        inspector_page = path == "/plan-inspector" or bool(re.fullmatch(r"/plan-inspector/director_job_[a-f0-9]{32}", path))
+        inspector_asset = path.startswith(INSPECTOR_ASSETS)
         if path=="/healthz" and method in ("HEAD","GET"):
             with self.store.tx(False) as cx:
                 cx.execute("SELECT 1 FROM runs LIMIT 1").fetchone()
@@ -199,12 +202,12 @@ class Studio:
         member=None if owner_session else self.accounts.member(cookie)
         if not (owner_session or member) and (public or self.credential or self.accounts.login_enabled or self.live.deployment_enabled):
             if public and method in ("GET","HEAD") and (path in PAGES or path=="/onboarding"
-                                                       or re.fullmatch(rf"/runs/({RUN})",path) or review_page or director_page):
+                                                       or re.fullmatch(rf"/runs/({RUN})",path) or review_page or director_page or inspector_page):
                 return redirect("/sign-in")
             more=() if public else [("WWW-Authenticate",'Basic realm="ReelFurnace", charset="UTF-8"')]
             return respond("401 Unauthorized",{"error":"Sign in at /sign-in."},more=more)
         is_v3 = path.startswith("/api/v3/")
-        if (is_v3 or review_page or director_page) and not (owner_session or member):
+        if (is_v3 or review_page or director_page or inspector_page or inspector_asset) and not (owner_session or member):
             return respond("401 Unauthorized",{"error":"Sign in before using V3 generation."})
         try:
             catalog=self.tenants.workspaces(member)
@@ -314,10 +317,38 @@ class Studio:
                 if not needs_setup:
                     return redirect("/create")
                 return respond("200 OK",(WEB/"onboarding.html").read_bytes(),"text/html; charset=utf-8")
-            if needs_setup and (path in PAGES or re.fullmatch(rf"/runs/({RUN})",path) or review_page or director_page):
+            if needs_setup and (path in PAGES or re.fullmatch(rf"/runs/({RUN})",path) or review_page or director_page or inspector_page):
                 return redirect("/onboarding")
 
         if method in ("GET","HEAD"):
+            if inspector_page or inspector_asset:
+                if not self.v3_director_journal_enabled:
+                    return respond("404 Not Found", {"error": "Offline plan inspection is not enabled."}, private=True)
+                if inspector_asset and not known_path_shape(path):
+                    return respond("404 Not Found", {"error": "Inspector asset not found."}, private=True)
+                try:
+                    if inspector_page:
+                        query = verify_read_scope()
+                        if set(query) - {"workspace_scope", "review_scope"}:
+                            raise APIError(400, "REQUEST_FIELDS", "Use a saved inspector link.")
+                    build = InspectorBuild.open(WEB / "plan-inspector-build")
+                    if inspector_asset:
+                        asset = build.asset(path)
+                        if asset is None:
+                            return respond("404 Not Found", {"error": "Inspector asset not found."}, private=True)
+                        return respond("200 OK", asset[0], asset[1], private=True)
+                    context = {"scope": scope, "account": member or "owner", "workspace": workspace_id,
+                               "job": path.removeprefix("/plan-inspector/") if path != "/plan-inspector" else ""}
+                    tags = "".join('<meta name="inspector-' + key + '" content="' + html.escape(value, quote=True) + '">'
+                                   for key, value in context.items())
+                    page = (WEB / "plan-inspector.html").read_text().replace("<!-- inspector-context -->", tags)
+                    page = page.replace("<!-- inspector-workspace -->", html.escape(store.workspace()["name"]))
+                    page = page.replace("<!-- inspector-build -->", build.tags())
+                    return respond("200 OK", page.encode(), "text/html; charset=utf-8", private=True)
+                except APIError as error:
+                    return respond(f"{error.status} {HTTPStatus(error.status).phrase}", error.public(), private=True)
+                except (BuildUnavailable, OSError):
+                    return respond("503 Service Unavailable", {"error": "The read-only inspector build is unavailable. Original plan review remains available."}, private=True)
             if director_page:
                 if not self.v3_director_journal_enabled:
                     return respond("404 Not Found", {"error": "Offline plan review is not enabled."}, private=True)
