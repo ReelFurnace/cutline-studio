@@ -703,6 +703,16 @@ def main():
     p.add_argument("--host",default="127.0.0.1")
     p.add_argument("--port",type=int,default=8078)
     p.add_argument("--data",default="data")
+    # Refusal-only foundation: no environment value grants managed authority.
+    # Legacy absence is NOT a substitute for a future activated-host launch floor.
+    mode_key = "CUTLINE_LIFECYCLE_MODE"
+    managed_controls = any(
+        name != mode_key and name.startswith(("CUTLINE_LIFECYCLE_", "CUTLINE_MANAGED_", "CUTLINE_READER_"))
+        for name in os.environ
+    )
+    if managed_controls or (mode_key in os.environ and os.environ[mode_key] != "legacy"):
+        p.error("MANAGED_LIFECYCLE_UNAVAILABLE: this release cannot start with managed lifecycle controls. "
+                "A qualified paired host release is required; do not remove controls on an activated host.")
     options = p.parse_args()
     password = os.getenv("CUTLINE_OWNER_PASSWORD")
     public=os.getenv("CUTLINE_PUBLIC_SIGNUP")=="1"
