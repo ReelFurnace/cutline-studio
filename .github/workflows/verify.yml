@@ -55,3 +55,201 @@ jobs:
       - name: Exercise actual video and speech tools in the isolated image
         run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-arm64:local python -m cutline.v3.preflight
 
+  # Temporary, same-repository PR-only qualification. Existing gates above are unchanged.
+  # No required-check cutover, branch-protection, release, or deployment change.
+  ci151_plan:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Reject rerun attempts until full-attempt provenance is supported
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - name: Syntax and actual media prerequisites
+        run: |
+          python -m compileall -q cutline
+          node --check web/studio.js && node --check web/settings.js && node --check web/publishing.js && node --check web/home.js && node --check web/review.js && node --check web/director.js
+          python -m cutline.v3.preflight
+      - name: Discover the exact checkout and partition four safe module shards
+        run: python tools/v3_ci_inventory.py plan --root . --expected-commit "$GITHUB_SHA" --shards 4 --output "$RUNNER_TEMP/ci151-plan.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci151-plan-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ci151-plan.json
+          if-no-files-found: error
+          retention-days: 3
+
+  ci151_shards:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: ci151_plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci151-plan-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ci151-plan
+      - name: Require actual media tools on every shard runner
+        run: python -m cutline.v3.preflight
+      - name: Execute every assigned test occurrence
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python tools/v3_ci_inventory.py run --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci151-plan/ci151-plan.json" --shard "$SHARD" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/result-$SHARD.json"
+      - name: Retain success or failure diagnostics, never infer success from upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci151-shard-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/result-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 3
+
+  ci151_media_recovery:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - run: python -m cutline.v3.preflight
+      - name: Actual Create recovery gate
+        run: python tests/run-create-recovery.py
+      - name: Generate and verify actual retained offline exports
+        id: evidence
+        run: |
+          python tools/v3_candidate_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/ci151-media"
+          python tools/v3_candidate_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/ci151-media" --verify
+      - name: Retain shadow media independently of the legacy gate
+        if: always() && steps.evidence.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci151-media-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ci151-media/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  ci151_image:
+    if: github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require the exact merge-test checkout
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - run: docker compose config --quiet && docker build --tag cutline-ci151-shadow:local .
+        env:
+          CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
+      - name: Actual isolated image media preflight
+        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-ci151-shadow:local python -m cutline.v3.preflight
+        env:
+          CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
+
+  # Independent completion point for measuring prospective sharded critical path.
+  # It does NOT replace offline, and is not the parity verdict below.
+  ci151_candidate:
+    if: always() && github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [ci151_plan, ci151_shards, ci151_media_recovery, ci151_image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fail closed before fetching any source or artifacts
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          required = {"ci151_plan", "ci151_shards", "ci151_media_recovery", "ci151_image"}
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          if os.environ["GITHUB_RUN_ATTEMPT"] != "1" or set(needs) != required or any(needs[j]["result"] != "success" for j in required):
+              raise SystemExit("Incomplete or nonpassing same-attempt shadow dependencies; start a new run, not a partial rerun")
+          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci151-plan-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ci151-plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci151-shard-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/ci151-results
+      - name: Reject missing, extra, or unexpected artifact layout
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "ci151-results"
+          prefix = "ci151-shard-{}-{}-{}-".format(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"], os.environ["GITHUB_SHA"])
+          expected = {prefix + str(i) for i in range(4)}
+          if {p.name for p in root.iterdir()} != expected:
+              raise SystemExit("Missing or unexpected shard artifacts")
+          for i in range(4):
+              directory = root / (prefix + str(i))
+              entries = list(directory.iterdir())
+              if len(entries) != 1 or entries[0].name != f"result-{i}.json" or not entries[0].is_file() or entries[0].is_symlink():
+                  raise SystemExit("Unexpected shard artifact content")
+          PY
+      - name: Verify exact inventory, checkout, run, attempt, and executed multiset
+        run: |
+          python tools/v3_ci_inventory.py verify --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci151-plan/ci151-plan.json" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --results "$RUNNER_TEMP"/ci151-results/*/result-*.json
+          echo 'Candidate passed deterministic offline checks. Not a speedup claim, release approval, or creative-quality proof.' >> "$GITHUB_STEP_SUMMARY"
+
+  sharded_offline_shadow:
+    if: always() && github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [offline, staging_image_arm64, ci151_candidate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require both unchanged legacy gates and independently qualified candidate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          python - <<'PY'
+          import json, os
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          expected = {"offline": "success", "ci151_candidate": "success",
+                      "staging_image_arm64": "success" if os.environ["BASE_REF"] == "staging" else "skipped"}
+          if os.environ["GITHUB_RUN_ATTEMPT"] != "1" or set(needs) != set(expected) or any(needs[j]["result"] != state for j, state in expected.items()):
+              raise SystemExit("Shadow parity not established; legacy failure, missing gate, cancellation, or stale attempt")
+          PY
