@@ -58,3 +58,89 @@ class DriverContractTests(unittest.TestCase):
         for records in ([],[record,record]):
             with self.assertRaises(ValueError):module.validate_authority_evidence(records,123,'a'*64,'b'*64)
         with self.assertRaises(ValueError):module.validate_authority_evidence([record],123,'a'*64,'a'*64)
+
+class PreflightTests(unittest.TestCase):
+    def probe(self, *, rc=0, out='', err='', error=None):
+        import subprocess
+        from unittest.mock import patch
+        fixture = subprocess.CompletedProcess([],rc,out,err)
+        with patch.object(module,'run_owned',return_value=fixture,side_effect=error) as runner:
+            result = module.native_namespace_preflight()
+        argv = runner.call_args.args[0]
+        self.assertEqual(tuple(argv[:len(module.NATIVE_NAMESPACE)]), module.NATIVE_NAMESPACE)
+        self.assertEqual(tuple(argv[:5]), ('unshare','-Urnm','--pid','--fork','--kill-child=SIGKILL'))
+        self.assertNotIn('cutline.server', ' '.join(argv))
+        return result
+
+    def test_namespace_refusal_is_bounded_and_not_ready(self):
+        reason = 'unshare: write failed /proc/self/uid_map: Operation not permitted'
+        result = self.probe(rc=1,err=reason+' '*500+'tail')
+        self.assertEqual((result['status'],result['capability'],result['returncode']),
+                         ('blocked','mapped-root-private-namespaces',1))
+        self.assertLessEqual(len(result['diagnostic']),400)
+        self.assertTrue(result['diagnostic'].startswith(reason))
+
+    def test_socket_denial_is_distinct_from_unshare_failure(self):
+        self.assertEqual(self.probe(rc=77,out='AF_UNIX 1\n'),
+                         {'capability':'AF_UNIX','status':'blocked','errno':1})
+
+    def test_ready_requires_success_and_exact_marker(self):
+        ready=module.PREFLIGHT_READY+'\n'
+        self.assertEqual(self.probe(out=ready)['status'],'ready')
+        for rc,out in ((1,ready),(0,''),(0,ready+'spoof'),(77,'AF_UNIX xyz'),(77,'AF_UNIX 12345')):
+            with self.subTest(rc=rc,out=out):self.assertEqual(self.probe(rc=rc,out=out)['status'],'blocked')
+
+    def test_procfs_disappearance_during_group_cleanup_is_not_a_live_member(self):
+        from unittest.mock import patch
+        for error in (FileNotFoundError(2,'vanished'),ProcessLookupError(3,'vanished')):
+            with self.subTest(error=type(error).__name__), \
+                 patch.object(Path,'iterdir',return_value=[Path('/proc/12345')]), \
+                 patch.object(Path,'read_text',side_effect=error):
+                module._wait_owned_group_quiescent(12345,timeout=0)
+        with patch.object(Path,'iterdir',return_value=[Path('/proc/12345')]), \
+             patch.object(Path,'read_text',side_effect=PermissionError(13,'not a disappearance')), \
+             self.assertRaises(PermissionError):
+            module._wait_owned_group_quiescent(12345,timeout=0)
+
+    def test_missing_command_and_timeout_do_not_start_cases(self):
+        import subprocess
+        for error in (FileNotFoundError(),subprocess.TimeoutExpired(['unshare'],5)):
+            self.assertEqual(self.probe(error=error)['cause'],type(error).__name__)
+
+    def cli(self, probe, case_results, scope='native-peer'):
+        from contextlib import redirect_stdout
+        import io
+        import sys
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); binding=root/'binding.json'; evidence=root/'evidence'
+            binding.write_text(json.dumps({'source_files':module.source_binding()}))
+            with patch.object(sys,'argv',['qualify','--evidence-dir',str(evidence),'--binding',str(binding),'--scope',scope]), \
+                 patch.object(module,'native_namespace_preflight',return_value=probe) as cap, \
+                 patch.object(module,'run_case',side_effect=({'status':s} for s in case_results)) as cases, \
+                 redirect_stdout(io.StringIO()):
+                rc=module.main()
+            report=json.loads((evidence/'integration.json').read_bytes())
+            self.assertFalse(report['full_integration_qualified'])
+            return rc,report,cap.call_count,[c.args[0] for c in cases.call_args_list],sorted(p.name for p in evidence.iterdir())
+
+    def test_blocked_cli_is_nonzero_without_candidate_or_per_case_evidence(self):
+        denied={'status':'blocked','capability':'AF_UNIX','errno':1}
+        rc,report,cap,cases,files=self.cli(denied,[])
+        self.assertEqual((rc,report['status'],report['preflight'],cap,cases,report['cases'],files),
+                         (1,'blocked',denied,1,[],[],['integration.json']))
+        self.assertIn('approved isolated Linux', report['reason'])
+
+    def test_ready_still_runs_all_five_and_propagates_failed_case(self):
+        for final,expected_rc in (('passed',0),('failed',1),('blocked',1)):
+            with self.subTest(final=final):
+                rc,report,cap,cases,files=self.cli({'status':'ready'},['passed']*4+[final])
+                self.assertEqual((rc,report['status'],cap,cases),(expected_rc,final,1,list(module.CASES)))
+                self.assertEqual(len(report['cases']),5)
+                self.assertEqual(len(files),6)
+
+    def test_docker_scope_remains_blocked_without_probe_or_cases(self):
+        rc,report,cap,cases,_=self.cli({'status':'ready'},[],'docker-host')
+        self.assertEqual((rc,report['status'],cap,cases),(1,'blocked',0,[]))
+        self.assertNotIn('preflight',report)

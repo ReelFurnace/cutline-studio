@@ -4,6 +4,11 @@
 Uses the exact host paired_session (no monkeypatch) and actual native command.
 Namespace UID0 is an explicit mapped-root fixture, not production UID10001.
 No registry, Docker mutations, providers, installed host or production data.
+
+A blocked namespace preflight writes integration.json, returns nonzero, and
+runs no candidate cases. Use an approved isolated Linux qualification runner;
+do not loosen host policy or interpret the preflight as acceptance. A ready
+preflight still requires all five cases; Docker/ARM evidence remains separate.
 """
 import argparse
 import hashlib
@@ -12,6 +17,9 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import signal
+import threading
+import time
 import subprocess
 import sys
 import tempfile
@@ -19,6 +27,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ('positive', 'wrong_peer', 'rejected_control', 'changed_authority', 'health_failure')
 SCHEMA = 'cutline.managed-pair.integration.v1'
+NATIVE_NAMESPACE = ('unshare', '-Urnm', '--pid', '--fork', '--kill-child=SIGKILL')
+PREFLIGHT_READY = 'cutline.native-namespace.ready.v1'
+
 
 
 def digest(path):
@@ -230,17 +241,142 @@ exec /usr/sbin/chroot "$ROOT" "$PYTHON" /probe.py "$CASE"
 '''
 
 
+class FixtureCancelled(RuntimeError):
+    """An owned fixture was interrupted; never an acceptance result."""
+
+
+def _wait_owned_group_quiescent(group, timeout=3):
+    """Observe only process metadata; do not reap the leader until none run.
+
+    The leader remains an unreaped child, pinning its group/session identifier.
+    Zombies no longer execute or own file descriptors; Popen reaps our child.
+    """
+    deadline=time.monotonic()+timeout
+    while True:
+        live=[]
+        for path in Path('/proc').iterdir():
+            if not path.name.isdecimal():continue
+            try:
+                fields=(path/'stat').read_text().rsplit(')',1)[1].split()
+            except (FileNotFoundError, ProcessLookupError):
+                # procfs may report either ENOENT or ESRCH as a listed PID exits.
+                continue
+            # Fields after comm: state, ppid, pgrp, session. No command line,
+            # environment, credentials or unrelated process contents are read.
+            if int(fields[2])==group and int(fields[3])==group and fields[0] not in ('Z','X'):
+                live.append(int(path.name))
+        if not live:return
+        if time.monotonic()>=deadline:
+            raise RuntimeError('owned fixture process group did not quiesce')
+        time.sleep(.01)
+
+
+def run_owned(command, *, env, timeout, terminate_grace=0.3):
+    """Run in a new session; terminate the entire owned group on interruption.
+
+    The native command additionally owns a child PID namespace whose init is
+    killed by unshare on parent death. No PID read from fixture data is signaled.
+    Only the process group created by this Popen is ever targeted.
+    """
+    process = None
+    old_handlers = {}
+    pending_signal = None
+    def cancel(signum, frame):
+        # Never throw asynchronously across ownership acquisition or cleanup.
+        # communicate is polled with a short bound during ordinary execution.
+        nonlocal pending_signal
+        if pending_signal is None:pending_signal=signum
+    def check_cancelled():
+        if pending_signal is not None:
+            raise FixtureCancelled('fixture interrupted by signal '+str(pending_signal))
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGTERM, signal.SIGINT):
+                old_handlers[signum] = signal.signal(signum, cancel)
+        process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, start_new_session=True)
+        # The real Popen handle is assigned before a buffered signal can raise.
+        # No blocked signal mask is inherited and no preexec_fn is used.
+        deadline=time.monotonic()+timeout
+        while True:
+            check_cancelled()
+            remaining=deadline-time.monotonic()
+            if remaining<=0:raise subprocess.TimeoutExpired(command,timeout)
+            try:
+                stdout, stderr = process.communicate(timeout=min(.1,remaining))
+                check_cancelled()
+                return subprocess.CompletedProcess(command,process.returncode,stdout,stderr)
+            except subprocess.TimeoutExpired as error:
+                check_cancelled()
+                if time.monotonic()>=deadline:
+                    raise subprocess.TimeoutExpired(command,timeout,output=error.output,stderr=error.stderr) from None
+    except BaseException:
+        if process is None or process.returncode is not None:
+            raise
+        # The same nonthrowing handler stays installed throughout cleanup; a
+        # second signal cannot interrupt the TERM/KILL/quiescence/reap sequence.
+        try:
+            try:os.killpg(process.pid,signal.SIGTERM)
+            except ProcessLookupError:pass
+            # Do not reap the leader before the final group signal: retaining
+            # its PID prevents this group identifier being reused in cleanup.
+            time.sleep(terminate_grace)
+            try:os.killpg(process.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            _wait_owned_group_quiescent(process.pid)
+            process.communicate(timeout=3)
+        finally:
+            # Popen.wait reaps the direct child. The kernel PID-namespace init
+            # boundary removes native descendants, even if the probe's Python
+            # finally block was never reached.
+            if process.returncode is None:
+                process.kill()
+                process.wait(timeout=3)
+        raise
+    finally:
+        for signum,handler in old_handlers.items():signal.signal(signum,handler)
+
+
+def native_namespace_preflight():
+    """Check the unprivileged namespace boundary and socket creation; never run the app."""
+    probe = """import os, socket, sys
+if (os.getuid(), os.getpid()) != (0, 1):
+    sys.exit(2)
+try:
+    socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).close()
+except OSError as error:
+    print('AF_UNIX', error.errno)
+    sys.exit(77)
+print(sys.argv[1])
+"""
+    observation = {'capability':'mapped-root-private-namespaces'}
+    try:
+        proc = run_owned([*NATIVE_NAMESPACE, sys.executable, '-I', '-S', '-c', probe, PREFLIGHT_READY],
+            env={'PATH':os.defpath, 'LANG':'C'}, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {**observation, 'status':'blocked', 'cause':type(error).__name__}
+    words = proc.stdout.split()
+    if proc.returncode == 77 and len(words) == 2 and words[0] == 'AF_UNIX' and words[1].isascii() and words[1].isdigit() and len(words[1]) <= 4:
+        return {'capability':'AF_UNIX', 'status':'blocked', 'errno':int(words[1])}
+    if proc.returncode or proc.stdout != PREFLIGHT_READY + '\n':
+        # Capture a bounded diagnostic from unshare/our fixed probe only,
+        # never from the app, account data or environment. No fallback path.
+        return {**observation, 'status':'blocked', 'returncode':proc.returncode,
+                'diagnostic':proc.stderr.strip()[:400]}
+    return {**observation, 'status':'ready'}
+
+
 def run_case(case, output):
     with tempfile.TemporaryDirectory(prefix='pair-private-') as tmp:
         root = Path(tmp) / 'root'
         root.mkdir()
         program = Path(tmp) / 'probe.py'
         program.write_text(PROBE)
-        command = ['unshare', '-Urnm', 'sh', '-c', NAMESPACE, 'probe', str(root),
+        command = [*NATIVE_NAMESPACE, 'sh', '-c', NAMESPACE, 'probe', str(root),
                    str(ROOT), str(program), sys.executable, case, sys.prefix, sys.base_prefix]
         try:
-            result = subprocess.run(command, env={'PATH':os.defpath, 'LANG':'C.UTF-8',
-                'PYTHONDONTWRITEBYTECODE':'1'}, capture_output=True, text=True, timeout=50)
+            result = run_owned(command, env={'PATH':os.defpath, 'LANG':'C.UTF-8',
+                'PYTHONDONTWRITEBYTECODE':'1'}, timeout=50)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return {'status':'blocked', 'reason':str(exc)}
         (output / (case + '.stdout')).write_text(result.stdout)
@@ -273,16 +409,20 @@ def main():
         result['reason']='Actual Docker helper driver not implemented; capabilities alone do not qualify'
         result['capabilities']={'architecture':platform.machine(),'uid':os.getuid(),'docker_binary':shutil.which('docker')}
     else:
-        for case in CASES:
-            observation=run_case(case,args.evidence_dir)
-            record={'id':case,'binding_sha256':binding_hash,'status':observation['status'],'observations':observation}
-            name=case+'.json'
-            (args.evidence_dir/name).write_text(json.dumps(record,indent=2)+'\n')
-            result['cases'].append({'id':case,'status':record['status'],'evidence':name})
-            if record['status']=='blocked':break
-        if len(result['cases'])==len(CASES) and all(x['status']=='passed' for x in result['cases']):
-            result['status']='passed'
-        elif any(x['status']=='failed' for x in result['cases']):result['status']='failed'
+        result['preflight']=native_namespace_preflight()
+        if result['preflight']['status'] != 'ready':
+            result['reason']='Required native runner capability unavailable; see preflight.capability and use an approved isolated Linux qualification runner. No candidate cases ran.'
+        else:
+            for case in CASES:
+                observation=run_case(case,args.evidence_dir)
+                record={'id':case,'binding_sha256':binding_hash,'status':observation['status'],'observations':observation}
+                name=case+'.json'
+                (args.evidence_dir/name).write_text(json.dumps(record,indent=2)+'\n')
+                result['cases'].append({'id':case,'status':record['status'],'evidence':name})
+                if record['status']=='blocked':break
+            if len(result['cases'])==len(CASES) and all(x['status']=='passed' for x in result['cases']):
+                result['status']='passed'
+            elif any(x['status']=='failed' for x in result['cases']):result['status']='failed'
     (args.evidence_dir/'integration.json').write_text(json.dumps(result,indent=2)+'\n')
     print(json.dumps(result))
     return 0 if result['status']=='passed' else 1
