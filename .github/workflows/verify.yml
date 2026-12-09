@@ -34,9 +34,9 @@ jobs:
           python -m cutline.frontend_preflight --compare "$RUNNER_TEMP/inspector-build.json"
   offline:
     runs-on: ubuntu-latest
-    # The 695-test media gate used 8 minutes before retained exports and image
-    # verification. Keep the full gate bounded without cutting off those steps.
-    timeout-minutes: 20
+    # CI 233 passed the tests but timed out during image verification.
+    # Keep time for the image and retained exports while #151 qualifies sharding.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

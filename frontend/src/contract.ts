@@ -35,7 +35,9 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 function text(value: unknown, max = 8192): string {
-  if (typeof value !== "string" || value.length > max) fail();
+  if (typeof value !== "string" || value.length > 2 * max) fail();
+  // The manifest schema measures Unicode code points, not UTF-16 code units.
+  if (value.length > max && [...value].length > max) fail();
   return value;
 }
 function identifier(value: unknown, pattern = ID): string { const found = text(value, 128); if (!pattern.test(found)) fail(); return found; }
@@ -58,7 +60,8 @@ function issue(value: unknown): Issue {
   const row = object(value);
   return {code: text(row.code, 128), message: text(row.message), path: text(row.path, 1024), action: text(row.action)};
 }
-function issues(value: unknown): Issue[] { return list(value, 64, issue); }
+// Up to three findings per claim, three brief mismatches, and correction exhaustion.
+function issues(value: unknown): Issue[] { return list(value, 64 * 3 + 4, issue); }
 function assertScope(value: unknown, scope: Scope): void {
   const row = object(value);
   if (row.account_id !== scope.account || row.workspace_id !== scope.workspace) {

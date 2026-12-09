@@ -54,6 +54,20 @@ it("retains rejection and uncertainty without presenting a generated scene or an
   expect(screen.queryByRole("heading", {name: "Shot coverage"})).toBeNull();
 });
 
+it("displays a valid draft with supplementary Unicode text within the manifest limit", async () => {
+  mount("unicode");
+  await screen.findByRole("heading", {name: "Shot coverage"});
+  expect(screen.getByRole("heading", {name: "🎬".repeat(1001)})).toBeTruthy();
+});
+
+it("displays the complete retained findings after many claim failures", async () => {
+  const {saved} = mount("many_findings");
+  expect(saved.body.state).toBe("rejected");
+  await screen.findByRole("heading", {name: "Structured plan unavailable"});
+  expect(screen.getAllByText("CLAIM_REFERENCE")).toHaveLength(64);
+  expect(screen.getByText("CORRECTION_EXHAUSTED")).toBeTruthy();
+});
+
 it("performs only GETs under StrictMode, reload-like remount and explicit refresh without touching pending saves", async () => {
   const saved = fixture("two"), page = context(String(saved.body.job_id));
   const fetcher = vi.fn<Fetch>(async () => response(saved)), storage = vi.spyOn(Storage.prototype, "setItem");
@@ -105,7 +119,7 @@ it("renders the actual saved history with pinned local links and no implicit sel
   const page = context(), fetcher = vi.fn<Fetch>(async () => response(history));
   render(<PlanInspector context={page} reads={createPlanReads(page, fetcher)}/>);
   await screen.findByRole("heading", {name: "Imported plans"});
-  expect(screen.getAllByRole("link", {name: /Imported plan ·/})).toHaveLength(4);
+  expect(screen.getAllByRole("link", {name: /Imported plan ·/})).toHaveLength(6);
   for (const link of screen.getAllByRole("link", {name: /Imported plan ·/})) {
     expect(link.getAttribute("href")).toContain("workspace_scope=default&review_scope=owner%2Fdefault");
   }
