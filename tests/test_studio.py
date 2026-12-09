@@ -304,7 +304,7 @@ class State(unittest.TestCase):
         self.assertNotIn(b"not-for-the-browser",body)
         self.assertTrue(json.loads(body)["key_configured"])
 
-    def test_paused_live_studio_preserves_previous_hold_when_resume_clicked(self):
+    def test_unauthenticated_paused_studio_preserves_hold_when_resume_clicked(self):
         rid=self.create()
         self.running(rid)
         self.store.hold(rid,"Gemini billing blocked the request.")
@@ -315,7 +315,7 @@ class State(unittest.TestCase):
         observed=[]
         body=b"".join(studio(env,lambda status,_:observed.append(status)))
         self.assertEqual(observed,["409 Conflict"])
-        self.assertIn(b"Live generation is paused",body)
+        self.assertIn(b"Sign in to recover this saved run",body)
         self.assertEqual(self.store.view(rid)["public_error"],"Gemini billing blocked the request.")
 
     @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg")

@@ -26,6 +26,11 @@ from .workspaces import Workspaces, DEFAULT
 from . import suggestions
 from .google_accounts import GoogleAccounts, OAuthError, LOGIN, YOUTUBE, YOUTUBE_TERMS_VERSION
 from .public_accounts import Tenants
+from .admission import AdmissionError, AuthorityUnavailable
+from .v3 import integration as v3_integration
+from .v3.api import APIError, Artifact, MAX_BODY as V3_MAX_BODY, read_json as read_v3_json
+from . import actions
+from .worker_supervisor import Supervisor
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -63,10 +68,12 @@ class Studio:
     def __init__(self,store,password):
         self.store, self.live = store, Live()
         self.worker = None
+        self.supervisor = None
         self.release_lock = os.getenv("CUTLINE_ADMISSION_LOCK") or None
         self.accounts = GoogleAccounts(store)
         self.workspaces = Workspaces(store)
-        self.tenants = Tenants(store,self.workspaces)
+        self.tenants = Tenants(store,self.workspaces,members=self.accounts.members,hosted=self.accounts.public_signup)
+        v3_integration.install(self)
         self.caption_export_lock = threading.Lock()
         self.credential = ("Basic "+base64.b64encode(("owner:"+password).encode()).decode()) if password and not self.accounts.public_signup else None
 
@@ -89,6 +96,7 @@ class Studio:
         path = e["PATH_INFO"]
         is_admission = e["REQUEST_METHOD"] == "POST" and (
             path in ("/api/runs","/api/topic-suggestion") or re.fullmatch(rf"/api/runs/{RUN}/(?:resume|replace)",path)
+            or path.startswith("/api/v3/")
         )
         if not is_admission:
             return self._dispatch(e,start)
@@ -118,7 +126,8 @@ class Studio:
                 cx.execute("SELECT 1 FROM runs LIMIT 1").fetchone()
             if self.worker is not None and not self.worker.is_alive():
                 return respond("503 Service Unavailable",{"status":"worker unavailable"})
-            return respond("200 OK",{"status":"ok"})
+            return respond("200 OK",{"status":"ok",**({"worker":"degraded" if self.supervisor.faults else "ready",
+                                     "deferred_workspaces":len(self.supervisor.faults)} if self.supervisor else {})})
         def redirect(location,cookies=()):
             return respond("303 See Other",b"","text/plain; charset=utf-8",
                            more=[("Location",location),*(("Set-Cookie",v) for v in cookies)])
@@ -189,6 +198,9 @@ class Studio:
                 return redirect("/sign-in")
             more=() if public else [("WWW-Authenticate",'Basic realm="ReelFurnace", charset="UTF-8"')]
             return respond("401 Unauthorized",{"error":"Sign in at /sign-in."},more=more)
+        is_v3 = path.startswith("/api/v3/")
+        if is_v3 and not (owner_session or member):
+            return respond("401 Unauthorized",{"error":"Sign in before using V3 generation."})
         try:
             catalog=self.tenants.workspaces(member)
             workspace_id=catalog.active(cookie)
@@ -228,8 +240,48 @@ class Studio:
             return paid_workspace() and not needs_setup and provider_status()["ready"]
         def topic_suggestions_enabled():
             return suggestions.enabled() and bool(owner_session or member) and not needs_setup
-        def member_admission(*,request_id=None,new_run=False):
-            return self.tenants.admit(member,self.accounts.members,store,request_id=request_id,new_run=new_run,hosted=public)
+        def member_admission(*,request_id=None,new_run=False,run_id=None):
+            return self.tenants.admit(member,self.accounts.members,store,request_id=request_id,new_run=new_run,hosted=public,run_id=run_id)
+
+        if is_v3 and method in ("GET", "HEAD"):
+            try:
+                value = v3_integration.api_for(self, member, workspace_id, store).get(path)
+                if not isinstance(value, Artifact):
+                    return respond("200 OK", value)
+                total = value.size_bytes
+                begin, end = 0, total - 1
+                etag = '"' + value.sha256 + '"'
+                supplied = e.get("HTTP_RANGE")
+                if e.get("HTTP_IF_RANGE") not in (None, etag):
+                    supplied = None
+                headers = [("Accept-Ranges", "bytes"), ("ETag", etag),
+                           ("Content-Disposition", 'attachment; filename="' + value.filename + '"')]
+                if supplied:
+                    interval = re.fullmatch(r"bytes=(\d{0,16})-(\d{0,16})", supplied)
+                    if interval and any(interval.groups()):
+                        lo, hi = interval.groups()
+                        if lo:
+                            begin, end = int(lo), min(int(hi), end) if hi else end
+                        elif int(hi) > 0:
+                            begin = max(0, total - int(hi))
+                        else:
+                            begin = total
+                    if not interval or not any(interval.groups()) or not 0 <= begin <= end < total:
+                        return respond("416 Range Not Satisfiable", {"error": "Invalid byte range."},
+                                       more=[("Content-Range", f"bytes */{total}")])
+                    headers.append(("Content-Range", f"bytes {begin}-{end}/{total}"))
+                kind = value.content_type
+                if kind == "application/json":
+                    kind += "; charset=utf-8"
+                return respond("206 Partial Content" if supplied else "200 OK",
+                               FilePart(value.path, begin, end), kind, headers)
+            except APIError as error:
+                status = HTTPStatus(error.status)
+                return respond(f"{status.value} {status.phrase}", error.public())
+            except Conflict:
+                return respond("409 Conflict", {"error": "Saved V3 evidence is unavailable or incompatible."})
+            except (OSError, sqlite3.Error):
+                return respond("503 Service Unavailable", {"error": "Saved V3 data is unavailable."})
 
         if method in ("GET","HEAD"):
             if path=="/onboarding" and member:
@@ -289,10 +341,17 @@ class Studio:
             return respond("200 OK",{"mode":"export","workspace_id":workspace_id,"workspace_scope":scope})
         submission = re.fullmatch(rf"/api/submissions/({RUN})",path)
         if method=="GET" and submission:
-            with store.tx(False) as cx:
-                row = cx.execute("SELECT run_id FROM submissions WHERE request_id=?",
-                                 (submission.group(1),)).fetchone()
-            return respond("200 OK",{"id":row["run_id"] if row else None})
+            try:
+                result=self.tenants.admission.lookup(member,workspace_id,submission.group(1),scope=scope)
+                if result["admission"]["status"]=="unknown":
+                    with store.tx(False) as cx:
+                        row=cx.execute("SELECT run_id FROM submissions WHERE request_id=?",(submission.group(1),)).fetchone()
+                    if row:
+                        result["id"]=row["run_id"]
+                        result["admission"]["status"]="admitted"
+                return respond("200 OK",result)
+            except (Conflict,sqlite3.Error,OSError):
+                return respond("503 Service Unavailable",{"error":"The submission outcome cannot be checked yet. Keep the same request ID."})
         if method=="GET" and path=="/api/library":
             try:
                 options=parse_qs(e.get("QUERY_STRING",""),max_num_fields=1,keep_blank_values=True)
@@ -318,6 +377,7 @@ class Studio:
                                      "workspace_scope":scope,"account_connected":bool(owner_session or member),
                                      "key_configured":provider["configured"],"onboarding_required":needs_setup,
                                      "generation_available":paid_workspace(),
+                                     "worker":self.supervisor.workspace_status(member,workspace_id) if self.supervisor else {"status":"not_started"},
                                      "topic_suggestions_enabled":show_suggest,"topic_suggestions":can_suggest})
         match = re.fullmatch(rf"/api/runs/({RUN})(?:/(video|captions|video-captioned|resume|replace|approve))?",path)
         if match and method in ("GET","HEAD"):
@@ -325,6 +385,13 @@ class Studio:
             view = store.view(rid)
             if view:
                 if not action:
+                    try:
+                        view["actions"]=actions.eligibility(store,rid,live_enabled=paid_workspace(),authenticated=bool(owner_session or member))
+                        if view["actions"]["replace"].get("quote"):
+                            view["replacement"]=view["actions"]["replace"]["quote"]
+                    except (Conflict,sqlite3.Error,OSError):
+                        blocked=actions.decision(False,"none","RECOVERY_AUTHORITY_UNAVAILABLE","The recovery ledger is unavailable. Restore saved account data before continuing.")
+                        view["actions"]={"resume":blocked,"replace":blocked}
                     return respond("200 OK",view)
                 if action in ("video","captions","video-captioned") and view["state"] in ("review","approved"):
                     name = {"video":"video.mp4", "captions":"captions.vtt",
@@ -355,9 +422,12 @@ class Studio:
                 return respond("403 Forbidden",{"error":"Use the studio's controls to submit a request."})
             try:
                 size = int(e.get("CONTENT_LENGTH") or 0)
-                if not 1<=size<=5000:
+                if not 1<=size<=(V3_MAX_BODY if is_v3 else 5000):
                     raise ValueError("Invalid request size.")
-                data = json.loads(e["wsgi.input"].read(size))
+                raw = e["wsgi.input"].read(size)
+                if len(raw) != size:
+                    raise ValueError("The request body is incomplete.")
+                data = read_v3_json(raw) if is_v3 else json.loads(raw)
                 if type(data) is not dict:
                     raise ValueError("Invalid request.")
                 auth_paths=("/auth/youtube/start","/api/youtube/disconnect","/api/youtube/check","/api/auth/sign-out","/api/auth/sign-out-others")
@@ -365,8 +435,18 @@ class Studio:
                     return respond("403 Forbidden",{"error":"Use this studio’s controls."})
                 if public or path not in auth_paths:
                     workspace_mutation()
-                if needs_setup and path not in ("/api/settings","/api/auth/sign-out","/api/auth/sign-out-others"):
+                if is_v3:
+                    if e.get("HTTP_X_CUTLINE_WORKSPACE") != scope:
+                        raise Conflict("This tab’s account or workspace changed. Reload, then try again.")
+                    expected_origin = self.accounts.origin or (e.get("wsgi.url_scheme", "http") + "://" + e.get("HTTP_HOST", ""))
+                    if e.get("HTTP_ORIGIN") and e["HTTP_ORIGIN"] != expected_origin:
+                        return respond("403 Forbidden", {"error": "Use this studio’s controls."})
+                if needs_setup and path not in ("/api/settings","/api/auth/sign-out","/api/auth/sign-out-others","/api/runs"):
                     raise Conflict("Finish setting up your workspace first.")
+                if is_v3:
+                    code, value = v3_integration.api_for(self, member, workspace_id, store).post(path, data)
+                    status = HTTPStatus(code)
+                    return respond(f"{status.value} {status.phrase}", value)
                 if path=="/api/topic-suggestion":
                     if not topic_suggestions_enabled():
                         return respond("403 Forbidden",{"error":"AI topic suggestions aren’t enabled for this studio."})
@@ -444,18 +524,18 @@ class Studio:
                     youtube().disconnect_youtube(cookie)
                     return respond("200 OK",{"ok":True})
                 if path=="/api/runs":
-                    mode = data.get("mode")
-                    if mode!="live":
-                        raise Conflict("Only live Gemini generation is available.")
-                    if data.get("confirmed") is not True:
-                        raise Conflict("Live mode requires explicit authorization.")
-                    if not data.get("request_id"):
-                        raise ValueError("Missing submission identifier.")
-                    with member_admission(request_id=data["request_id"],new_run=True):
-                        rid = store.create(data.get("topic"),data.get("voice"),mode,data.get("cap"),data["request_id"],
+                    def create():
+                        if needs_setup:
+                            raise Conflict("Finish setting up your workspace first.")
+                        if data.get("mode")!="live":
+                            raise Conflict("Only live Gemini generation is available.")
+                        if data.get("confirmed") is not True:
+                            raise Conflict("Live mode requires explicit authorization.")
+                        return store.create(data.get("topic"),data.get("voice"),data.get("mode"),data.get("cap"),data["request_id"],
                                            pin_provider=True,account=catalog.root,allow_legacy_key=allow_legacy,
                                            allow_new=workspace_live())
-                    return respond("201 Created",{"id":rid})
+                    outcome=self.tenants.admission.submit(member,workspace_id,store,data,create,hosted=public,scope=scope)
+                    return respond("201 Created",outcome)
                 if match:
                     rid,action = match.groups()
                     if action=="video-captioned":
@@ -473,21 +553,24 @@ class Studio:
                         return respond("200 OK",{"url":f"/api/runs/{rid}/video-captioned"})
                     if action=="resume":
                         run=store.view(rid)
-                        if run and run["mode"]!="live":
-                            raise Conflict("This older demo can’t be resumed. Its finished exports are still available.")
-                        if run and not paid_workspace():
-                            raise Conflict("Live generation is paused. The previous error and saved provider requests have been preserved.")
-                        with member_admission():
-                            store.resume(rid)
+                        if not run:
+                            return respond("404 Not Found",{"error":"This saved run is unavailable in this workspace."})
+                        permission=actions.require_action(store,rid,"resume",data,live_enabled=paid_workspace(),authenticated=bool(owner_session or member))
+                        with member_admission(run_id=rid) as ticket:
+                            store.resume(rid,recovery_only=permission["kind"] in ("poll","local"),
+                                         require_pin=permission["kind"]!="local",expected_revision=permission["revision"])
+                            ticket.confirm(run_id=rid,active=True)
                         return respond("200 OK",{"ok":True})
                     if action=="replace":
                         run=store.view(rid)
-                        if run and run["mode"]!="live":
-                            raise Conflict("Only live Shorts can replace a failed step.")
-                        if data.get("confirmed") is not True or not paid_workspace():
-                            raise Conflict("Replacement requires live credentials and explicit confirmation.")
-                        with member_admission():
-                            store.replace_rejected(rid,data.get("ceiling"),kind=data.get("kind"))
+                        if not run:
+                            return respond("404 Not Found",{"error":"This saved run is unavailable in this workspace."})
+                        if data.get("confirmed") is not True:
+                            raise Conflict("Replacement requires explicit confirmation of the current quote.")
+                        permission=actions.require_action(store,rid,"replace",data,live_enabled=paid_workspace(),authenticated=bool(owner_session or member))
+                        with member_admission(run_id=rid) as ticket:
+                            store.replace_rejected(rid,data.get("ceiling"),kind=data.get("kind"),quote_id=permission["revision"],require_pin=True)
+                            ticket.confirm(run_id=rid,active=True)
                         return respond("200 OK",{"ok":True})
                     if action=="approve":
                         with store.tx() as cx:
@@ -497,6 +580,14 @@ class Studio:
                                 raise Conflict("Only a verified export can be approved.")
                             store.event(cx,rid,"review","Approved by studio owner")
                         return respond("200 OK",{"ok":True})
+            except APIError as err:
+                status = HTTPStatus(err.status)
+                return respond(f"{status.value} {status.phrase}", err.public())
+            except AdmissionError as err:
+                status=HTTPStatus(err.status)
+                return respond(f"{status.value} {status.phrase}",{"error":str(err),**err.outcome})
+            except AuthorityUnavailable as err:
+                return respond("503 Service Unavailable",{"error":str(err)})
             except ProviderSettingsError as err:
                 return respond("409 Conflict",{"error":str(err)})
             except OAuthError as err:
@@ -508,6 +599,8 @@ class Studio:
                 return respond("400 Bad Request",{"error":str(err)})
             except Conflict as err:
                 return respond("409 Conflict",{"error":str(err)})
+            except (sqlite3.Error,OSError):
+                return respond("503 Service Unavailable",{"error":"Saved workspace data is unavailable. Keep the existing request ID and check again."})
         return respond("404 Not Found",{"error":"Not found."})
 
 
@@ -567,30 +660,8 @@ def main():
         except ProviderSettingsError:
             logging.warning("The original account must save a Gemini key in Settings.")
     with make_server(options.host,options.port,studio,server_class=Server,handler_class=Quiet) as server:
-        def supervise():
-            try:
-                # Keep the original single-worker lock while visiting isolated workspaces
-                # serially. This does not multiply FFmpeg processes or charge limits.
-                with (db.root/"worker.lock").open("a") as lock:
-                    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                    workers={}
-                    while not stop.is_set():
-                        did_work=False
-                        with admission_lock(studio.release_lock) as admitted:
-                            if admitted:
-                                for member,workspace,child in studio.tenants.worklist(studio.accounts.members(),skip_unavailable=True):
-                                    id_=(member,workspace)
-                                    if id_ not in workers:
-                                        with child.tx() as cx:
-                                            cx.execute("UPDATE runs SET state='queued' WHERE state='running'")
-                                        workers[id_]=Engine(child,allow_live=studio.live.deployment_enabled)
-                                    worker=workers[id_]
-                                    did_work=worker.tick() or did_work
-                        if not did_work:
-                            stop.wait(0.5)
-            except Exception:
-                logging.exception("Generation worker stopped")
-        thread = threading.Thread(target=supervise,daemon=True)
+        studio.supervisor=Supervisor(studio, engine_factory=v3_integration.worker_factory(studio))
+        thread = threading.Thread(target=studio.supervisor.serve,args=(stop,),daemon=True)
         studio.worker = thread
         thread.start()
         def prune_accounts():

@@ -7,6 +7,7 @@ import re
 import sqlite3
 
 from .db import Conflict
+from . import budget_contract
 
 _WORKSPACE = re.compile(r"[a-f0-9]{32}")
 _LEDGER_UNAVAILABLE = "The account spending ledger is unavailable. Restore the workspace database before trying again."
@@ -47,8 +48,13 @@ class AccountBudget:
         try:
             AccountBudget.require_database(path)
             with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=10)) as db:
+                # Pin schema validation and every subsequent ledger query to
+                # one snapshot; an old Store can otherwise replace the view
+                # between the two reads even while we hold the account lock.
+                db.execute("BEGIN")
+                budget_contract.validate(db, path.parent, allow_legacy=True)
                 yield db
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, budget_contract.BudgetContractError) as exc:
             raise Conflict(_LEDGER_UNAVAILABLE) from exc
 
     def validate_database(self, path):
@@ -76,6 +82,13 @@ class AccountBudget:
             # The catalog only publishes an initialized database. A missing old
             # entry is indistinguishable from a lost ledger, so it also blocks.
             with self._read(path) as other:
+                # Older workspaces may not have a V3 table yet; an initialized
+                # V3 discrepancy is an account-wide dispatch hold, not just a
+                # local UI warning. Never bypass it by selecting another queue.
+                if other.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                 "AND name='v3_spend_holds'").fetchone():
+                    if other.execute("SELECT 1 FROM v3_spend_holds LIMIT 1").fetchone():
+                        raise Conflict("Account spending is held for an audited billing discrepancy.")
                 total += other.execute(
                     "SELECT coalesce(sum(ceiling),0) FROM all_exposure "
                     "WHERE created>=? OR disposition='reserved'", (window,)
