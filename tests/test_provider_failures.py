@@ -245,7 +245,8 @@ class ProviderContracts(unittest.TestCase):
                     store.replace_rejected(rid,10)
 
     def test_historical_output_failure_can_retry_once_without_losing_exposure(self):
-        for reason in (SCRIPT_TOKEN_LIMIT, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES["action"], LEGACY_SCRIPT_BEATS_FAILURE):
+        for reason in (SCRIPT_TOKEN_LIMIT, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES["shape"],
+                       SCRIPT_FIELD_FAILURES["action"], LEGACY_SCRIPT_BEATS_FAILURE):
             with self.subTest(reason=reason), TemporaryDirectory() as d:
                 store=Store(d)
                 rid=store.create("Why tides change","Kore","live",550)
