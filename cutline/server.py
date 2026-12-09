@@ -35,12 +35,13 @@ from .worker_supervisor import Supervisor
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html","/publishing":"publishing.html","/reviews":"review.html"}
+PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html","/publishing":"publishing.html","/reviews":"review.html","/director":"director.html"}
 ASSETS = {"/controls.css":("controls.css","text/css"),"/controls.js":("controls.js","text/javascript"),"/edit-bay.css":("edit-bay.css","text/css"),"/shell.css":("shell.css","text/css"),"/shell.js":("shell.js","text/javascript"),
           "/auth.css":("auth.css","text/css"),"/studio.css":("studio.css","text/css"),
           "/onboarding.js":("onboarding.js","text/javascript"),
           "/studio.js":("studio.js","text/javascript"),
           "/review.js":("review.js","text/javascript"),"/review.css":("review.css","text/css"),
+          "/director.js":("director.js","text/javascript"),"/director.css":("director.css","text/css"),
           "/home.css":("home.css","text/css"),"/home.js":("home.js","text/javascript"),"/home-mark.svg":("home-mark.svg","image/svg+xml"),
           "/settings.js":("settings.js","text/javascript"),"/settings.css":("settings.css","text/css"),"/publishing.js":("publishing.js","text/javascript"),
           "/publishing.css":("publishing.css","text/css")}
@@ -124,6 +125,7 @@ class Studio:
 
         method,path = e["REQUEST_METHOD"],e["PATH_INFO"]
         review_page = path == "/reviews" or bool(re.fullmatch(rf"/reviews/{RUN}", path))
+        director_page = path == "/director" or bool(re.fullmatch(r"/director/director_job_[a-f0-9]{32}", path))
         if path=="/healthz" and method in ("HEAD","GET"):
             with self.store.tx(False) as cx:
                 cx.execute("SELECT 1 FROM runs LIMIT 1").fetchone()
@@ -197,12 +199,12 @@ class Studio:
         member=None if owner_session else self.accounts.member(cookie)
         if not (owner_session or member) and (public or self.credential or self.accounts.login_enabled or self.live.deployment_enabled):
             if public and method in ("GET","HEAD") and (path in PAGES or path=="/onboarding"
-                                                       or re.fullmatch(rf"/runs/({RUN})",path) or review_page):
+                                                       or re.fullmatch(rf"/runs/({RUN})",path) or review_page or director_page):
                 return redirect("/sign-in")
             more=() if public else [("WWW-Authenticate",'Basic realm="ReelFurnace", charset="UTF-8"')]
             return respond("401 Unauthorized",{"error":"Sign in at /sign-in."},more=more)
         is_v3 = path.startswith("/api/v3/")
-        if (is_v3 or review_page) and not (owner_session or member):
+        if (is_v3 or review_page or director_page) and not (owner_session or member):
             return respond("401 Unauthorized",{"error":"Sign in before using V3 generation."})
         try:
             catalog=self.tenants.workspaces(member)
@@ -312,10 +314,27 @@ class Studio:
                 if not needs_setup:
                     return redirect("/create")
                 return respond("200 OK",(WEB/"onboarding.html").read_bytes(),"text/html; charset=utf-8")
-            if needs_setup and (path in PAGES or re.fullmatch(rf"/runs/({RUN})",path) or review_page):
+            if needs_setup and (path in PAGES or re.fullmatch(rf"/runs/({RUN})",path) or review_page or director_page):
                 return redirect("/onboarding")
 
         if method in ("GET","HEAD"):
+            if director_page:
+                if not self.v3_director_journal_enabled:
+                    return respond("404 Not Found", {"error": "Offline plan review is not enabled."}, private=True)
+                try:
+                    query = verify_read_scope()
+                except APIError as error:
+                    return respond(f"{error.status} {HTTPStatus(error.status).phrase}", error.public(), private=True)
+                selected = query.get("plan", [""])
+                if len(selected) != 1 or (selected[0] and not re.fullmatch(r"director_plan_[a-f0-9]{32}", selected[0])):
+                    return respond("400 Bad Request", {"error": "Use a saved plan-review link."}, private=True)
+                context = {"scope": scope, "account": member or "owner", "workspace": workspace_id,
+                           "job": path.removeprefix("/director/") if path != "/director" else "", "plan": selected[0]}
+                tags = "".join('<meta name="director-' + key + '" content="' + html.escape(value, quote=True) + '">'
+                               for key, value in context.items())
+                page = (WEB / "director.html").read_text().replace("<!-- director-context -->", tags)
+                page = page.replace("<!-- director-workspace -->", html.escape(store.workspace()["name"]))
+                return respond("200 OK", page.encode(), "text/html; charset=utf-8", private=True)
             if review_page:
                 if not self.v3_review_ui_enabled:
                     return respond("404 Not Found", {"error": "Video review is not enabled."})
@@ -340,6 +359,8 @@ class Studio:
                 raw = (WEB/page).read_bytes()
                 if self.v3_review_ui_enabled:
                     raw = raw.replace(b"<!-- v3-review-link -->", b'<a class="link-button secondary" href="/reviews">Review saved videos</a>')
+                if self.v3_director_journal_enabled:
+                    raw = raw.replace(b"<!-- v3-director-link -->", b'<a class="link-button secondary" href="/director">Review an imported plan</a>')
                 return respond("200 OK",raw,"text/html; charset=utf-8")
         if method=="GET" and path=="/api/settings":
             sessions={"count":0,"sessions":[]}

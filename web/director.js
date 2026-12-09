@@ -1,0 +1,401 @@
+/* Authenticated imported-plan review. No model transport or paid authority. */
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(`director-${id}`);
+  const meta = name => document.querySelector(`meta[name="director-${name}"]`).content;
+  const account = meta("account"), workspace = meta("workspace"), scope = meta("scope"), identity = `${account}/${workspace}`;
+  const version = "cutline.api.v3", base = "/api/v3/director", storageKey = `cutline.director-ui.v1:${identity}`;
+  const patterns = {job: /^director_job_[a-f0-9]{32}$/, plan: /^director_plan_[a-f0-9]{32}$/,
+    context: /^source_context_[a-f0-9]{32}$/, timing: /^timing_plan_[a-f0-9]{32}$/,
+    run: /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, request: /^[A-Za-z0-9_-]{1,128}$/};
+  const formNames = ["brief", "genre", "audience", "narration", "factual", "target", "maximum", "minimum", "sources", "modes", "response"];
+  let saved = {version: 1, identity, form: {}, selected: {job: "", plan: "", run: "", timing: ""}, timing: {}, pending: null, rejected: null};
+  let review = null, plan = null, run = null, timing = null, timingPlan = null;
+  let checked = false, busy = false, halted = false, storageOK = true, generation = 0, controller = null, activeMedia = "";
+  const videoFields = new Map(), silenceFields = new Map();
+  const el = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = String(text); return n; };
+  const pin = path => `${path}${path.includes("?") ? "&" : "?"}workspace_scope=${encodeURIComponent(scope)}&review_scope=${encodeURIComponent(identity)}`;
+  const link = (text, href) => { const n = el("a", text); n.href = pin(href); return n; };
+  const pageLink = (job = "", id = "") => `/director${job ? `/${job}` : ""}${id ? `?plan=${id}` : ""}`;
+  const status = text => { $("status").textContent = text; };
+  const error = (text, focus = false) => { $("error").textContent = text; $("error").hidden = !text; if (text && focus) $("error").focus(); };
+  const seconds = frames => `${(frames / 30).toFixed(2)} s (${frames} frames)`;
+  const checkScope = value => {
+    if (value?.account_id !== account || value?.workspace_id !== workspace) { stopForScope(); throw new Error("The saved record belongs to a different account or workspace."); }
+  };
+  function unloadMedia() {
+    $("video").pause(); $("video").removeAttribute("src"); $("video").replaceChildren(); $("video").load(); $("video").hidden = true; activeMedia = "";
+  }
+  function stopForScope() {
+    halted = true; checked = false; generation++; controller?.abort(); unloadMedia();
+    for (const name of ["detail", "index", "import", "pending"]) $(name).hidden = true;
+    status("Plan review paused: the signed-in account or workspace changed.");
+    error("Open Plan review in the current account and workspace. The original inputs and exact unfinished save remain retained under the original scope in this tab.", true);
+    controls();
+  }
+  function persist() {
+    if (!storageOK) return false;
+    try {
+      const text = JSON.stringify(saved);
+      if (text.length > 2 * 1024 * 1024) throw new Error("Retained input limit");
+      sessionStorage.setItem(storageKey, text); return true;
+    } catch (_) {
+      storageOK = false;
+      error("This tab cannot retain a recoverable save. Your visible inputs remain here; no further save will be sent. Preserve the inputs and restore session storage before continuing.", true);
+      controls(); return false;
+    }
+  }
+  function validPending(p) {
+    if (!p || typeof p.body !== "string" || p.body.length > 768 * 1024) return false;
+    const body = JSON.parse(p.body);
+    if (body.api_version !== version || !patterns.request.test(body.request_id || "")) return false;
+    const paths = {context: `${base}/contexts`, job: `${base}/jobs`,
+      prepare: `${base}/jobs/${p.job}/execution-plans`, admit: `${base}/execution-plans/${p.plan}/admit`,
+      timing: `/api/v3/runs/${p.run}/timing-plans`, edit: `${base}/timing-plans/${p.timing}/admit`};
+    if (p.path !== paths[p.kind]) return false;
+    if (["prepare", "admit", "timing", "edit"].includes(p.kind) && !patterns.job.test(p.job || "")) return false;
+    if (["admit", "timing", "edit"].includes(p.kind) && !patterns.plan.test(p.plan || "")) return false;
+    if (["timing", "edit"].includes(p.kind) && !patterns.run.test(p.run || "")) return false;
+    if (p.kind === "edit" && !patterns.timing.test(p.timing || "")) return false;
+    if (p.kind === "context" && (!p.continuation || p.continuation.mode !== "offline_import"
+        || !patterns.request.test(p.continuation.request_id || "") || !Array.isArray(p.continuation.responses)
+        || p.continuation.responses.length !== 1 || typeof p.continuation.responses[0] !== "string")) return false;
+    if (["prepare", "admit", "edit"].includes(p.kind) && (body.confirmed_offline !== true
+        || Object.keys(body).sort().join() !== "api_version,confirmed_offline,request_id")) return false;
+    return ["context", "job", "prepare", "admit", "timing", "edit"].includes(p.kind);
+  }
+  try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (raw) {
+      if (raw.length > 2 * 1024 * 1024) throw new Error();
+      const value = JSON.parse(raw);
+      if (value.version !== 1 || value.identity !== identity || !value.form || !value.selected || !value.timing
+          || (value.pending && !validPending(value.pending))) throw new Error();
+      for (const [name, id] of Object.entries(value.selected)) if (!patterns[name] || typeof id !== "string" || (id && !patterns[name].test(id))) throw new Error();
+      for (const name of formNames) if (value.form[name] !== undefined && typeof value.form[name] !== "string") throw new Error();
+      saved = value;
+    }
+  } catch (_) { storageOK = false; error("Saved inputs in this tab could not be read safely. No save will be sent. Preserve visible inputs and open a new tab to inspect server history.", true); }
+  const initialJob = meta("job"), initialPlan = meta("plan");
+  if (initialJob && saved.selected.job !== initialJob) saved.selected = {job: initialJob, plan: initialPlan, run: "", timing: ""};
+  else if (initialPlan && initialPlan !== saved.selected.plan) saved.selected = {job: initialJob, plan: initialPlan, run: "", timing: ""};
+  // An explicit index URL remains the index. Retained requests are still offered.
+  if (!initialJob) saved.selected = {job: "", plan: "", run: "", timing: ""};
+  for (const name of formNames) if (saved.form[name] !== undefined) $(name).value = saved.form[name];
+  $("index-link").href = pin(pageLink());
+  function captureForm() { for (const name of formNames) saved.form[name] = $(name).value; persist(); }
+  function controls() {
+    const ready = checked && !halted && !busy && storageOK, fresh = ready && !saved.pending;
+    $("import-fields").disabled = !ready;
+    $("import-save").disabled = !fresh;
+    $("refresh").disabled = halted || busy;
+    $("retry").disabled = halted || busy || !storageOK || !saved.pending;
+    $("pending").hidden = halted || !saved.pending;
+    $("revise").hidden = !saved.pending?.rejected;
+    $("revise").disabled = halted || busy || !storageOK;
+    $("pending-note").textContent = saved.pending?.rejected ? `The server refused this exact request before saving it: ${saved.pending.rejected}. Retry preserves it; starting a revision keeps a copy of the rejection in this tab.` :
+      saved.pending ? `Unconfirmed stage: ${saved.pending.kind}. Refresh only reads saved state. Retry preserves its original identifiers and input.` : "";
+    $("local-confirm").disabled = !fresh;
+    $("prepare").disabled = !fresh || !review?.can_prepare || !$("local-confirm").checked;
+    $("admit").disabled = !fresh || !plan?.current_binding || !!plan?.admission || !$("local-confirm").checked;
+    $("timing-read").disabled = !fresh || !run;
+    $("timing-fields").disabled = !fresh || !timing;
+    $("edit-admit").disabled = !fresh || !timingPlan?.current_binding || !$("local-confirm").checked;
+  }
+  async function request(path, body, signal) {
+    const response = await fetch(path, {method: body === undefined ? "GET" : "POST", credentials: "same-origin", cache: "no-store", redirect: "error", signal,
+      headers: {"X-Cutline-Workspace": scope, "X-Cutline-Review-Scope": identity,
+        ...(body === undefined ? {} : {"Content-Type": "application/json", "X-Cutline-Intent": "studio"})}, ...(body === undefined ? {} : {body})});
+    if ([401, 403].includes(response.status)) { stopForScope(); throw new Error("This page's account or workspace is no longer active."); }
+    let value;
+    try { value = await response.json(); } catch (_) { throw new Error("The response could not be checked. Retain and retry the exact unfinished save."); }
+    if (value.code === "WORKSPACE_CHANGED") { stopForScope(); throw new Error("This page's account or workspace is no longer active."); }
+    if (!response.ok) {
+      const e = new Error(value.error || "Saved data is unavailable. The original inputs remain retained.");
+      e.code = value.code; e.status = response.status; e.details = value.details; throw e;
+    }
+    if (response.headers.get("X-Cutline-Workspace") !== scope || response.headers.get("X-Cutline-Review-Scope") !== identity) {
+      stopForScope(); throw new Error("The response does not match this page's account and workspace.");
+    }
+    return value;
+  }
+  function facts(target, rows) { target.replaceChildren(); for (const [key, value] of rows) target.append(el("dt", key), el("dd", value)); }
+  function renderReview(value) {
+    checkScope(value.scope);
+    if (value.job_id !== saved.selected.job) throw new Error("The returned plan does not match the selected saved job.");
+    review = value; $("detail").hidden = false;
+    const r = value.review, m = r.manifest;
+    const policy = r.brief.duration_policy;
+    facts($("state"), [["Saved state", value.state], ["Original intent", r.brief.factual_mode], ["Source support", "Unverified supplied material"],
+      ["Response origin", "Caller-supplied import; no model call"], ["Optional minimum", policy.minimum_frames === null ? "Disabled" : seconds(policy.minimum_frames)],
+      ["Preferred length", seconds(policy.target_frames)], ["Maximum", seconds(policy.maximum_frames)],
+      ["Source revision", value.source_context_revision_id]]);
+    $("brief-view").textContent = r.brief.brief;
+    $("issues").replaceChildren(...r.issues.map(i => el("li", `${i.code}: ${i.message}${i.path ? ` (${i.path})` : ""}${i.remediation ? ` — ${i.remediation}` : ""}`)));
+    for (const id of ["scenes", "shots", "audio", "claims", "sources-view", "attempts", "plans"]) $(id).replaceChildren();
+    if (m) {
+      const events = new Map(m.events.map(e => [e.id, e])), shots = new Map(m.shots.map(s => [s.id, s])), audio = new Map(m.audio.map(a => [a.id, a]));
+      for (const scene of m.scenes) { const item = el("li"); item.append(el("strong", scene.description), el("p", scene.event_ids.map(id => events.get(id)?.description || id).join(" → "))); $("scenes").append(item); }
+      for (const placement of [...m.timeline.video].sort((a, b) => a.start_frame - b.start_frame)) {
+        const shot = shots.get(placement.shot_id), item = el("li");
+        item.append(el("strong", `${seconds(placement.start_frame)} → ${seconds(placement.start_frame + placement.duration_frames)} · ${shot.purpose}`),
+          el("p", `${shot.scene_id} · ${placement.shot_id} · ${seconds(placement.duration_frames)} of planned moving footage`), el("p", shot.prompt));
+        for (const state of shot.entity_states) item.append(el("p", `${state.entity_id}: ${state.start_state} → ${state.end_state}${state.change_reason ? `; ${state.change_reason}` : ""}`));
+        if (shot.repeat_reason) item.append(el("p", `Intentional return: ${shot.repeat_reason}`));
+        $("shots").append(item);
+      }
+      for (const placement of [...m.timeline.audio].sort((a, b) => a.start_frame - b.start_frame)) {
+        const source = audio.get(placement.audio_id), item = el("li"), cuts = m.timeline.video.filter(v => v.start_frame > placement.start_frame && v.start_frame < placement.start_frame + placement.duration_frames).length;
+        item.append(el("strong", `${source.kind === "silence" ? "Intentional silence" : "English narration"} · ${seconds(placement.start_frame)} → ${seconds(placement.start_frame + placement.duration_frames)}`),
+          el("p", source.kind === "silence" ? "Explicit silent placement." : source.text), el("p", `Planned timing; crosses ${cuts} visual cut${cuts === 1 ? "" : "s"}. Actual speech timing still requires measurement.`));
+        $("audio").append(item);
+      }
+    } else $("scenes").append(el("li", "No valid structured manifest is available. The rejection is retained."));
+    for (const source of r.sources) { const item = el("section"); item.append(el("h3", `${source.title} · ${source.id}`), el("p", source.text)); if (source.url) item.append(el("p", `Supplied URL, not fetched or verified: ${source.url}`)); $("sources-view").append(item); }
+    if (!r.sources.length) $("sources-view").append(el("p", "No sources were supplied."));
+    for (const claim of r.claims) $("claims").append(el("li", `${claim.statement} · ${claim.basis} · supplied source IDs: ${claim.source_ids.join(", ") || "none"} · events: ${claim.event_ids.join(", ")}`));
+    for (const attempt of r.attempts) $("attempts").append(el("li", `Attempt ${attempt.number}: ${attempt.response_recorded ? "original response retained" : "response uncertain"}; ${attempt.issues.map(i => i.code).join(", ") || "no structural finding"}.`));
+    for (const item of value.plans) {
+      if (!patterns.plan.test(item.plan_id)) throw new Error("A saved preview link is invalid.");
+      const row = el("li"); row.append(link(`${item.admission ? "Admitted preview" : "Saved preview decision"} · ${new Date(item.created_at * 1000).toLocaleString()}`, pageLink(value.job_id, item.plan_id))); $("plans").append(row);
+    }
+  }
+  function renderPlan(value) {
+    checkScope(value.scope);
+    if (value.job_id !== saved.selected.job || value.plan_id !== saved.selected.plan) throw new Error("The returned decision does not match the selected plan.");
+    plan = value;
+    $("plan-status").textContent = value.admission ? "This exact decision already has a saved local run. Retry never creates a second one." : value.current_binding ?
+      `Current saved decision, valid until ${new Date(value.expires_at * 1000).toLocaleString()}. Starting it requires the separate button below.` : `Admission held: ${value.hold_reason}. Its original decision remains retained.`;
+  }
+  function renderRun(value, origin) {
+    checkScope(value.scope); checkScope(origin.scope);
+    if (value.id !== saved.selected.run || origin.run_id !== value.id || origin.plan_id !== saved.selected.plan || origin.job_id !== saved.selected.job) throw new Error("The run is not bound to this original director decision.");
+    run = value; $("run-section").hidden = false;
+    facts($("run-state"), [["State", value.state], ["Run", value.id], ["Original source lineage", origin.lineage_kind],
+      ["Explicit timing edits", origin.origin.edits.length], ["Factual approval", "Not established"], ["Scene quality", "Local calibration media only"]]);
+    $("run-links").replaceChildren(link("Inspect original source lineage", `/api/v3/runs/${value.id}/director-lineage`));
+    $("timing").hidden = !["review", "hold"].includes(value.state);
+    if (value.state === "review") $("run-links").append(link("Review this saved export", `/reviews/${value.id}`));
+    const exports = value.exports || [], render = exports.find(e => e.label === "Clean video"), api = `/api/v3/runs/${value.id}`;
+    if (exports.some(e => !/^asset_[a-f0-9]{32}$/.test(e.revision_id) || e.url !== `${api}/exports/${e.revision_id}`)) throw new Error("The saved export links could not be verified.");
+    if (value.state === "review" && render) {
+      const src = pin(render.url);
+      if (src !== activeMedia) { unloadMedia(); activeMedia = src; $("video").src = src; }
+      $("video").hidden = false;
+      for (const item of exports) $("run-links").append(link(`Download ${item.label.toLowerCase()}`, item.url));
+    } else unloadMedia();
+  }
+  async function refresh() {
+    if (busy || halted) return;
+    const token = ++generation; controller?.abort(); controller = new AbortController(); checked = false; controls();
+    const current = () => token === generation && !halted;
+    try {
+      const history = await request(`${base}/jobs`, undefined, controller.signal); if (!current()) return;
+      checkScope(history.scope); $("jobs").replaceChildren();
+      for (const item of history.jobs) {
+        if (!patterns.job.test(item.id)) throw new Error("A saved plan link could not be checked.");
+        const row = el("li"); row.append(link(`Imported plan · ${new Date(item.created * 1000).toLocaleString()} · ${item.request_id}`, pageLink(item.id))); $("jobs").append(row);
+      }
+      if (!history.jobs.length) $("jobs").append(el("li", "No imported plans yet."));
+      if (saved.selected.job) {
+        const value = await request(`${base}/jobs/${saved.selected.job}/review`, undefined, controller.signal); if (!current()) return; renderReview(value);
+        if (saved.selected.plan) {
+          const decision = await request(`${base}/execution-plans/${saved.selected.plan}`, undefined, controller.signal); if (!current()) return; renderPlan(decision);
+          if (!saved.selected.run && decision.admission) saved.selected.run = decision.admission.run_id;
+          if (saved.selected.run) {
+            const r = await request(`/api/v3/runs/${saved.selected.run}`, undefined, controller.signal); if (!current()) return;
+            const origin = await request(`/api/v3/runs/${saved.selected.run}/director-lineage`, undefined, controller.signal); if (!current()) return; renderRun(r, origin);
+          }
+        }
+        if (saved.selected.timing) {
+          const proposal = await request(`/api/v3/timing-plans/${saved.selected.timing}`, undefined, controller.signal); if (!current()) return;
+          renderTimingPlan(proposal);
+        }
+      }
+      checked = true; persist(); status(saved.pending ? "Saved state read. The original unfinished save still needs an explicit retry." : "Saved state checked. Imports, preview decisions and admissions each require an explicit action.");
+    } catch (e) { if (current()) { unloadMedia(); error(e.message, true); status("Saved state could not be checked. Inputs and unfinished saves are retained."); } }
+    finally { if (current()) controls(); }
+  }
+  function identityChanged() { generation++; controller?.abort(); checked = false; review = plan = run = timing = timingPlan = null; unloadMedia(); $("detail").hidden = true; $("run-section").hidden = true; $("timing-form").hidden = true; $("local-confirm").checked = false; }
+  function selectJob(job) {
+    if (!patterns.job.test(job)) throw new Error("The returned job identifier is invalid.");
+    if (saved.selected.job !== job) { saved.selected = {job, plan: "", run: "", timing: ""}; }
+    history.replaceState(null, "", pin(pageLink(job, saved.selected.plan)));
+  }
+  function queue(p) {
+    if (saved.pending) throw new Error("Retry the exact unfinished save before starting a different request.");
+    if (!validPending(p)) throw new Error("The request could not be retained safely.");
+    if (new TextEncoder().encode(p.body).length > 262144) throw new Error("The complete request exceeds the supported size. Reduce the supplied input before saving.");
+    saved.pending = p;
+    if (!persist()) return;
+    return sendPending();
+  }
+  function definitiveRejection(p, e) {
+    if (["admit", "edit"].includes(p.kind) && e.status === 409 && e.code === "ADMISSION_NOT_COMMITTED") {
+      const result = e.details?.length === 1 ? e.details[0] : null;
+      return result?.status === "rejected" && result.safe_to_start_new === true
+        && result.request_id === JSON.parse(p.body).request_id
+        && result.scope?.account_id === account && result.scope?.workspace_id === workspace;
+    }
+    // These validation responses precede insertion. 409/429/503/500 and all
+    // unknown acknowledgements remain pending and cannot be discarded here.
+    if (![400, 422].includes(e.status)) return false;
+    return (p.kind === "timing" && /^(TIMING_(FIELDS|REQUEST_ID|PARENT|REASON|DECISIONS|DECISION|PLACEMENT_SET|COVERAGE_MISMATCH|DURATION_POLICY|PLAN_INVALID|SOURCE_BOUNDS)|INVALID_PLAN)$/.test(e.code || ""))
+      || (["context", "job"].includes(p.kind) && /^(REQUEST_(FIELDS|SIZE)|DIRECTOR_(REQUEST|CONTEXT|SOURCES|SOURCE|BRIEF|RESPONSES|FIELDS|INPUT_LIMIT|REQUEST_ID|MODE|QUOTE))/.test(e.code || ""));
+  }
+  async function sendPending() {
+    if (busy || halted || !storageOK || !saved.pending) return;
+    busy = true; const token = ++generation; controller?.abort(); controller = new AbortController(); error(""); controls();
+    const current = () => token === generation && !halted;
+    let completed = false;
+    try {
+      while (saved.pending && current()) {
+        const p = saved.pending;
+        if (!persist()) return;
+        const result = await request(p.path, p.body, controller.signal); if (!current()) return;
+        if (p.kind === "context") {
+          if (!patterns.context.test(result.revision_id) || result.scope?.account_id !== account || result.scope?.workspace_id !== workspace) throw new Error("The saved source context could not be checked.");
+          // The job's original body and ID existed before the first write. Only
+          // the acknowledged immutable context identity is added to it.
+          saved.pending = {kind: "job", path: `${base}/jobs`, body: JSON.stringify({api_version: version, ...p.continuation, source_context_revision_id: result.revision_id})};
+          if (!validPending(saved.pending) || !persist()) return;
+          continue;
+        }
+        if (p.kind === "job") { checkScope(result.scope); selectJob(result.job_id); }
+        else if (p.kind === "prepare") {
+          checkScope(result.scope); if (result.job_id !== p.job || !patterns.plan.test(result.plan_id)) throw new Error("The saved decision identity could not be checked.");
+          saved.selected = {job: p.job, plan: result.plan_id, run: "", timing: ""}; selectJob(p.job);
+        } else if (p.kind === "admit") {
+          if (result.plan_id !== p.plan || !patterns.run.test(result.id)) throw new Error("The saved local run identity could not be checked.");
+          saved.selected = {job: p.job, plan: p.plan, run: result.id, timing: ""}; selectJob(p.job);
+        } else if (p.kind === "timing") {
+          checkScope(result.scope); if (result.parent?.run_id !== p.run || !patterns.timing.test(result.plan_id)) throw new Error("The saved timing decision identity could not be checked.");
+          saved.selected = {job: p.job, plan: p.plan, run: p.run, timing: result.plan_id};
+        } else if (p.kind === "edit") {
+          if (result.root_plan_id !== p.plan || result.timing_plan_id !== p.timing || !patterns.run.test(result.id)) throw new Error("The saved edit lineage identity could not be checked.");
+          saved.selected = {job: p.job, plan: p.plan, run: result.id, timing: ""}; timing = timingPlan = null; $("timing-form").hidden = true;
+        }
+        saved.pending = null;
+        if (!persist()) return;
+        completed = true;
+      }
+    } catch (e) {
+      if (current()) {
+        if (saved.pending && definitiveRejection(saved.pending, e)) { saved.pending.rejected = `${e.code}: ${e.message}`; persist(); }
+        error(e.message + (e.details ? ` ${JSON.stringify(e.details)}` : ""), true);
+        status("The exact original save remains retained. A retry never uses edited fields.");
+      }
+    } finally { if (current()) { busy = false; controls(); } }
+    if (completed && current()) {
+      review = plan = run = timing = timingPlan = null; unloadMedia();
+      $("detail").hidden = true; $("run-section").hidden = true; $("timing-form").hidden = true;
+      await refresh(); if (!halted) $("state-title").focus();
+    }
+  }
+  function requestID() { return crypto.randomUUID(); }
+  function integer(value, low, high, label) {
+    if (!/^\d+$/.test(value.trim())) throw new Error(`${label} must be a whole number.`);
+    const number = Number(value); if (!Number.isSafeInteger(number) || number < low || number > high) throw new Error(`${label} must be between ${low} and ${high}.`); return number;
+  }
+  function importPayload() {
+    const target = integer($("target").value, 15, 60, "Preferred length"), maximum = integer($("maximum").value, target, 60, "Maximum length");
+    const minimum = $("minimum").value.trim() ? integer($("minimum").value, 15, target, "Minimum length") * 30 : null;
+    if (!["fiction", "nonfiction"].includes($("factual").value)) throw new Error("Choose fiction or nonfiction explicitly.");
+    if (!$("brief").value.trim() || !$("response").value.trim()) throw new Error("Provide the original brief and the saved structured response.");
+    if (new TextEncoder().encode($("response").value).length > 262144) throw new Error("The imported response exceeds the supported size.");
+    let sources, modes;
+    try { sources = JSON.parse($("sources").value); modes = JSON.parse($("modes").value); } catch (_) { throw new Error("Sources and required modes must each be a JSON list."); }
+    if (!Array.isArray(sources) || !Array.isArray(modes)) throw new Error("Sources and required modes must each be a JSON list.");
+    const brief = {brief: $("brief").value, genre: $("genre").value.trim() || "Unspecified", audience: $("audience").value.trim() || "Unspecified",
+      narration: $("narration").value, factual_mode: $("factual").value, duration_policy: {minimum_frames: minimum, target_frames: target * 30, maximum_frames: maximum * 30}, required_video_modes: modes};
+    const continuation = {request_id: requestID(), mode: "offline_import", brief, responses: [$("response").value]};
+    if (new TextEncoder().encode(JSON.stringify({api_version: version, ...continuation, source_context_revision_id: `source_context_${"0".repeat(32)}`})).length > 262144)
+      throw new Error("The complete saved brief and response exceed the supported request size. Reduce the input before saving its context.");
+    return {kind: "context", path: `${base}/contexts`, body: JSON.stringify({api_version: version, request_id: requestID(), sources}), continuation};
+  }
+  function input(label, id, value, minimum, maximum) {
+    const group = el("div"), title = el("label", label), n = el("input"); n.id = id; title.htmlFor = id;
+    n.type = "number"; n.min = String(minimum); n.max = String(maximum); n.step = "1"; n.required = true; n.value = value;
+    group.append(title, n); return {group, n};
+  }
+  function timingDraft() {
+    if (!timing) return;
+    saved.timing[timing.run_id] = {digest: timing.parent_execution_digest, reason: $("timing-reason").value,
+      video: Object.fromEntries([...videoFields].map(([id, v]) => [id, {duration: v.duration.value, source: v.source.value, reason: v.reason.value}])),
+      silence: Object.fromEntries([...silenceFields].map(([id, v]) => [id, {duration: v.duration.value, reason: v.reason.value}]))};
+    persist();
+  }
+  function renderTiming(value) {
+    if (value.run_id !== saved.selected.run || value.parent_execution_digest !== run.execution_digest) throw new Error("The timing evidence does not match the selected source revision.");
+    timing = value; videoFields.clear(); silenceFields.clear(); $("video-edits").replaceChildren(); $("silence-edits").replaceChildren();
+    const retained = saved.timing[value.run_id]?.digest === value.parent_execution_digest ? saved.timing[value.run_id] : null;
+    $("timing-reason").value = retained?.reason || "";
+    const lines = [`Original bounds: ${JSON.stringify(value.duration_policy)}`];
+    for (const audio of value.audio) lines.push(audio.kind === "silence" ? `${audio.placement_id}: explicit silence ${seconds(audio.duration_frames)}` : `${audio.placement_id}: ${audio.sample_count} samples / ${audio.sample_rate} Hz; whole utterance uses ${seconds(audio.window_frames)}. Word alignment is not established.`);
+    $("timing-evidence").textContent = lines.join("\n");
+    for (const entry of value.video) {
+      const old = retained?.video?.[entry.placement_id], available = Math.floor(entry.available_frames_num / entry.available_frames_den), box = el("section");
+      box.append(el("h4", `${entry.placement_id} · ${entry.purpose}`), el("p", `Original source bounds: ${seconds(available)}; original placement: ${seconds(entry.original_placement.duration_frames)}.`));
+      const duration = input("Selected moving frames", `edit-${entry.placement_id}-duration`, old?.duration ?? entry.original_placement.duration_frames, 1, available);
+      const source = input("First source frame", `edit-${entry.placement_id}-source`, old?.source ?? entry.original_placement.source_in_frame, 0, available - 1);
+      const reason = el("textarea"), label = el("label", "Why this placement duration?"); reason.id = `edit-${entry.placement_id}-reason`; label.htmlFor = reason.id; reason.rows = 2; reason.maxLength = 512; reason.required = true; reason.value = old?.reason || "";
+      box.append(duration.group, source.group, label, reason); $("video-edits").append(box); videoFields.set(entry.placement_id, {duration: duration.n, source: source.n, reason, available});
+    }
+    for (const entry of value.audio.filter(a => a.kind === "silence")) {
+      const old = retained?.silence?.[entry.placement_id], box = el("section"); box.append(el("h4", `${entry.placement_id} · declared silence`));
+      const duration = input("Silent frames", `edit-${entry.placement_id}-duration`, old?.duration ?? entry.duration_frames, 1, 1800), reason = el("textarea"), label = el("label", "Why this silent observation?");
+      reason.id = `edit-${entry.placement_id}-reason`; label.htmlFor = reason.id; reason.rows = 2; reason.maxLength = 512; reason.required = true; reason.value = old?.reason || "";
+      box.append(duration.group, label, reason); $("silence-edits").append(box); silenceFields.set(entry.placement_id, {duration: duration.n, reason});
+    }
+    $("timing-form").hidden = false;
+  }
+  function renderTimingPlan(value) {
+    checkScope(value.scope);
+    if (value.plan_id !== saved.selected.timing || value.parent?.run_id !== saved.selected.run) throw new Error("The saved edit belongs to another parent run.");
+    timingPlan = value;
+    $("timing-status").textContent = value.current_binding ? `Saved explicit edit: ${seconds(value.timeline.duration_frames)}. The original source assets are bound; use the separate start button to admit it.` : `Timing edit held: ${value.hold_reason}.`;
+  }
+  async function readTiming() {
+    if (busy || halted || !checked || saved.pending || !run) return;
+    busy = true; const token = ++generation; controller?.abort(); controller = new AbortController(); controls(); error("");
+    try { const value = await request(`/api/v3/runs/${run.id}/timing-inputs`, undefined, controller.signal); if (token === generation && !halted) renderTiming(value); }
+    catch (e) { if (token === generation && !halted) error(e.message, true); }
+    finally { if (token === generation && !halted) { busy = false; controls(); } }
+  }
+  function timingPayload() {
+    const reason = $("timing-reason").value.trim(); if (!reason) throw new Error("Explain the explicit timing decision.");
+    const video = [...videoFields].map(([id, fields]) => {
+      const duration = integer(fields.duration.value, 1, fields.available, `Duration for ${id}`), source = integer(fields.source.value, 0, fields.available - 1, `First source frame for ${id}`);
+      if (source + duration > fields.available) throw new Error(`${id} exceeds its original moving source. Choose a shorter explicit placement.`);
+      if (!fields.reason.value.trim()) throw new Error(`Explain the placement for ${id}.`);
+      return {placement_id: id, duration_frames: duration, source_in_frame: source, reason: fields.reason.value.trim()};
+    });
+    const silence = [...silenceFields].map(([id, fields]) => {
+      if (!fields.reason.value.trim()) throw new Error(`Explain the silent observation for ${id}.`);
+      return {placement_id: id, duration_frames: integer(fields.duration.value, 1, 1800, `Silence for ${id}`), reason: fields.reason.value.trim()};
+    });
+    return {kind: "timing", ...saved.selected, path: `/api/v3/runs/${run.id}/timing-plans`, body: JSON.stringify({api_version: version, request_id: requestID(), parent_execution_digest: timing.parent_execution_digest, reason, video, silence})};
+  }
+  function attempt(fn) { try { const result = fn(); if (result?.catch) result.catch(e => error(e.message, true)); } catch (e) { error(e.message, true); } }
+  $("import-form").addEventListener("input", captureForm);
+  $("import-form").addEventListener("change", captureForm);
+  $("import-form").addEventListener("submit", event => { event.preventDefault(); if (!checked || busy || halted || saved.pending || !storageOK) return; attempt(() => { captureForm(); if (storageOK) return queue(importPayload()); }); });
+  $("local-confirm").addEventListener("change", controls);
+  $("prepare").addEventListener("click", () => { if ($("prepare").disabled) return; attempt(() => queue({kind: "prepare", job: review.job_id, path: `${base}/jobs/${review.job_id}/execution-plans`, body: JSON.stringify({api_version: version, request_id: requestID(), confirmed_offline: true})})); });
+  $("admit").addEventListener("click", () => { if ($("admit").disabled) return; attempt(() => queue({kind: "admit", job: review.job_id, plan: plan.plan_id, path: `${base}/execution-plans/${plan.plan_id}/admit`, body: JSON.stringify({api_version: version, request_id: requestID(), confirmed_offline: true})})); });
+  $("retry").addEventListener("click", () => attempt(sendPending));
+  $("revise").addEventListener("click", () => {
+    if (busy || halted || !storageOK || !saved.pending?.rejected) return;
+    saved.rejected = saved.pending; saved.pending = null; if (persist()) { error(""); controls(); $("import-title").focus(); }
+  });
+  $("refresh").addEventListener("click", () => { error(""); attempt(refresh); });
+  $("timing-read").addEventListener("click", () => attempt(readTiming));
+  $("timing-form").addEventListener("input", timingDraft);
+  $("timing-form").addEventListener("change", timingDraft);
+  $("timing-form").addEventListener("submit", event => { event.preventDefault(); if (!checked || busy || halted || saved.pending || !storageOK || !timing) return; attempt(() => { timingDraft(); if (storageOK) return queue(timingPayload()); }); });
+  $("edit-admit").addEventListener("click", () => { if ($("edit-admit").disabled) return; attempt(() => queue({kind: "edit", ...saved.selected, path: `${base}/timing-plans/${timingPlan.plan_id}/admit`, body: JSON.stringify({api_version: version, request_id: requestID(), confirmed_offline: true})})); });
+  window.addEventListener("focus", () => attempt(refresh));
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") attempt(refresh); });
+  window.addEventListener("pagehide", () => { identityChanged(); });
+  controls(); refresh();
+})();

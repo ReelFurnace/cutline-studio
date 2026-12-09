@@ -1,0 +1,279 @@
+"use strict";
+// Repository DOM harness for imported planning; media decoding and native dialog rendering are not a
+// browser acceptance test. Every API response comes from the real WSGI service.
+const assert = require("node:assert/strict");
+const fs = require("node:fs"), vm = require("node:vm"), readline = require("node:readline");
+const {webcrypto} = require("node:crypto");
+const [scenario, initialJob] = process.argv.slice(2);
+let counter = 0;
+const waiting = new Map(), allRequests = [];
+const input = readline.createInterface({input: process.stdin});
+input.on("line", line => { const item = JSON.parse(line); const done = waiting.get(item.id); waiting.delete(item.id); done(item); });
+function rpc(message) {
+  return new Promise(resolve => { const id = ++counter; waiting.set(id, resolve); process.stdout.write(JSON.stringify({id, ...message}) + "\n"); });
+}
+const tick = () => new Promise(resolve => setTimeout(resolve, 5));
+async function until(predicate, description) {
+  const deadline = Date.now() + 10000;
+  while (!predicate()) { if (Date.now() > deadline) throw new Error(`Timed out: ${description}`); await tick(); }
+}
+function dom() {
+  const registry = new Map(), docListeners = new Map(), windowListeners = new Map();
+  let doc;
+  class Node {
+    constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.attributes = {}; this.listeners = new Map(); this.parentNode = null;
+      this._text = ""; this._value = ""; this.hidden = false; this.disabled = false; this.checked = false; this.open = false; this.currentTime = 0; this.paused = true; this.loads = 0; this.pauses = 0; }
+    set id(value) { this.attributes.id = value; registry.set(value, this); }
+    get id() { return this.attributes.id || ""; }
+    set textContent(value) { this._text = String(value); this.children = []; }
+    get textContent() { return this._text + this.children.map(n => n.textContent).join(""); }
+    set value(value) { this._value = String(value); this.hasValue = true; }
+    get value() { return this.hasValue ? this._value : this.tagName === "SELECT" ? (this.options[0]?.value || "") : this.tagName === "TEXTAREA" ? this._text.trim() : ""; }
+    get options() { return this.querySelectorAll("option"); }
+    append(...nodes) { for (let node of nodes) { if (typeof node === "string") { const text = new Node("text"); text.textContent = node; node = text; } node.parentNode = this; this.children.push(node); } }
+    replaceChildren(...nodes) { this.children = []; this._text = ""; this.append(...nodes); }
+    setAttribute(key, value) { if (key === "id") this.id = value; else this.attributes[key] = String(value); }
+    getAttribute(key) { return this.attributes[key] ?? null; }
+    removeAttribute(key) { delete this.attributes[key]; if (key === "src") this.src = ""; }
+    addEventListener(type, fn) { const listeners = this.listeners.get(type) || []; listeners.push(fn); this.listeners.set(type, listeners); }
+    dispatch(type, extra = {}) {
+      const event = {type, target: this, defaultPrevented: false, stopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra};
+      let current = this;
+      while (current) { for (const handler of current.listeners.get(type) || []) handler(event); if (event.stopped) break; current = current.parentNode; }
+      return event;
+    }
+    click() { let node = this; while (node) { if (node.disabled) return; node = node.parentNode; } this.dispatch("click"); }
+    querySelectorAll(tag) { return this.children.flatMap(n => [...(n.tagName.toLowerCase() === tag ? [n] : []), ...n.querySelectorAll(tag)]); }
+    focus() { doc.activeElement = this; }
+    pause() { this.paused = true; this.pauses++; }
+    play() { throw new Error("The director client must not start playback automatically"); }
+    load() { this.loads++; }
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+  }
+  const root = new Node("root"), stack = [root];
+  for (const token of fs.readFileSync("web/director.html", "utf8").matchAll(/<!--[\s\S]*?-->|<![^>]*>|<\/?[^>]+>|[^<]+/g)) {
+    const text = token[0]; if (text.startsWith("<!")) continue;
+    if (text.startsWith("</")) { stack.pop(); continue; }
+    if (text.startsWith("<")) {
+      const tag = text.match(/^<([\w-]+)/)?.[1]; if (!tag) continue;
+      const node = new Node(tag);
+      for (const attr of text.slice(tag.length + 1, -1).matchAll(/([\w-]+)(?:="([^"]*)")?/g)) {
+        const [_, key, value] = attr;
+        node.setAttribute(key, value || "");
+        if (["hidden", "disabled", "checked", "required"].includes(key)) node[key] = true;
+        else if (["value", "type", "href", "src"].includes(key)) node[key] = value || "";
+      }
+      stack.at(-1).append(node);
+      if (!["meta", "link", "input", "img", "br", "hr", "track", "source"].includes(tag)) stack.push(node);
+    } else stack.at(-1)._text += text;
+  }
+  const metadata = {scope: "default", account: "owner", workspace: "default", job: initialJob || "", plan: ""};
+  doc = {activeElement: null, visibilityState: "visible", getElementById: id => registry.get(id), createElement: tag => new Node(tag),
+    querySelector(selector) { const key = selector.match(/director-(.*)"/)[1]; return {content: metadata[key]}; },
+    addEventListener(type, fn) { docListeners.set(type, fn); }};
+  return {doc, metadata, registry, windowListeners, docListeners, window: {addEventListener(type, fn) { windowListeners.set(type, fn); }}};
+}
+function page(shared = new Map(), options = {}) {
+  const state = dom(); state.storage = shared; state.requests = [];
+  state.failNextRead = false; state.loseNextWrite = false; state.delayNextRead = false; state.releases = [];
+  const storage = {getItem: key => shared.get(key) || null, setItem(key, value) { if (state.storageBroken) throw new Error("Storage full"); shared.set(key, value); }};
+  state.storageBroken = !!options.storageBroken;
+  state.metadata.job = options.job ?? initialJob ?? ""; state.metadata.plan = options.plan || "";
+  const request = async (path, opts = {}) => {
+    assert.ok(path.startsWith("/api/v3/"), "only the dedicated V3 API is reachable");
+    const message = {path, method: opts.method || "GET", body: opts.body, headers: opts.headers};
+    state.requests.push(message); allRequests.push(message);
+    assert.equal(opts.credentials, "same-origin"); assert.equal(opts.cache, "no-store");
+    assert.equal(opts.headers["X-Cutline-Review-Scope"], "owner/default");
+    if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
+    const hold = state.delayNextRead && message.method === "GET";
+    if (hold) state.delayNextRead = false;
+    const response = await rpc(message);
+    if (hold) await new Promise(resolve => state.releases.push(resolve));
+    if (state.loseNextWrite && message.method === "POST" && (!state.losePath || path === state.losePath)) { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
+    return {status: response.status, ok: response.status >= 200 && response.status < 300,
+      headers: {get: key => response.headers[key] || null}, json: async () => JSON.parse(response.body)};
+  };
+  const context = {document: state.doc, window: state.window, fetch: request, sessionStorage: storage, crypto: webcrypto,
+    AbortController, TextEncoder, URL, setTimeout, clearTimeout, console, history: {replaceState(_state, _unused, path) { state.path = path; }}};
+  vm.runInNewContext(fs.readFileSync("web/director.js", "utf8"), context);
+  state.n = id => { const node = state.doc.getElementById(`director-${id}`); assert.ok(node, id); return node; };
+  state.pending = () => JSON.parse([...shared.values()][0] || "{}").pending;
+  return state;
+}
+const postCount = p => p.requests.filter(r => r.method === "POST").length;
+const posts = p => p.requests.filter(r => r.method === "POST");
+const fill = (p, fixture) => {
+  const brief = fixture.brief;
+  for (const [id, value] of Object.entries({brief: brief.brief, genre: brief.genre, audience: brief.audience,
+    narration: brief.narration, factual: brief.factual_mode, target: String(brief.duration_policy.target_frames / 30),
+    maximum: String(brief.duration_policy.maximum_frames / 30), minimum: brief.duration_policy.minimum_frames === null ? "" : String(brief.duration_policy.minimum_frames / 30),
+    sources: JSON.stringify(brief.sources), modes: JSON.stringify(brief.required_video_modes), response: JSON.stringify(fixture.candidate)})) p.n(id).value = value;
+  p.n("brief").dispatch("input");
+};
+const ready = p => until(() => !p.n("import-fields").disabled, "authenticated plan reads complete");
+const settled = p => until(() => !p.pending() && !p.n("import-fields").disabled && !p.n("detail").hidden, "explicit save acknowledged and selected detail read");
+async function imported(p, fixture) {
+  fill(p, fixture); p.n("import-form").dispatch("submit"); await settled(p);
+  assert.match(p.n("state").textContent, /valid_draft/);
+}
+async function prepared(p) {
+  p.n("local-confirm").checked = true; p.n("local-confirm").dispatch("change");
+  assert.equal(p.n("prepare").disabled, false); p.n("prepare").click(); await settled(p);
+  assert.equal(p.n("admit").disabled, false);
+}
+async function main() {
+  const fixture = JSON.parse((await rpc({control: "fixture"})).body);
+  if (scenario === "import_review") {
+    const p = page(); await ready(p);
+    assert.equal(postCount(p), 0);
+    fill(p, fixture); p.n("factual").value = "";
+    p.n("import-form").dispatch("submit"); await tick();
+    assert.equal(postCount(p), 0); assert.equal(p.doc.activeElement, p.n("error"));
+    p.n("factual").value = fixture.brief.factual_mode; p.n("import-form").dispatch("submit"); await settled(p);
+    assert.equal(postCount(p), 2); assert.equal(p.n("shots").children.length, fixture.candidate.manifest.shots.length);
+    assert.match(p.n("audio").textContent, /crosses 3 visual cuts/);
+    assert.match(p.n("audio").textContent, /Intentional silence/);
+    assert.match(p.n("state").textContent, /Unverified supplied material/);
+    assert.match(p.n("state").textContent, /Disabled/);
+    const job = JSON.parse(posts(p)[1].body);
+    assert.equal(job.brief.duration_policy.minimum_frames, null);
+    assert.equal(job.brief.duration_policy.target_frames, 900);
+    assert.equal(job.brief.duration_policy.maximum_frames, 1800);
+    assert.deepEqual(JSON.parse(job.responses[0]), fixture.candidate);
+    assert.equal(p.n("admit").disabled, true);
+    p.n("refresh").click(); await ready(p); assert.equal(postCount(p), 2);
+    assert.equal(p.doc.activeElement, p.n("state-title"));
+    assert.equal(p.n("sources-view").querySelectorAll("script").length, 0);
+  } else if (["lost_context", "lost_job"].includes(scenario)) {
+    const storage = new Map(), p = page(storage); await ready(p); fill(p, fixture);
+    p.loseNextWrite = true; p.losePath = scenario === "lost_context" ? "/api/v3/director/contexts" : "/api/v3/director/jobs";
+    p.n("import-form").dispatch("submit"); await until(() => !p.n("error").hidden && !!p.pending(), "lost import acknowledgement retained");
+    const pending = p.pending(), originalBody = pending.body, savedStage = pending.kind;
+    p.n("brief").value = "Edited after the original request was sent."; p.n("brief").dispatch("input");
+    assert.equal(p.pending().body, originalBody);
+    assert.equal(p.n("import-save").disabled, true);
+    p.windowListeners.get("pagehide")();
+    const q = page(storage); await ready(q); assert.equal(postCount(q), 0);
+    assert.equal(q.n("brief").value, "Edited after the original request was sent.");
+    q.n("refresh").click(); await ready(q); assert.equal(postCount(q), 0);
+    assert.equal(q.pending().kind, savedStage); assert.equal(q.pending().body, originalBody);
+    q.n("retry").click(); await settled(q);
+    assert.equal(posts(q)[0].body, originalBody);
+    assert.equal(JSON.parse(posts(q).at(-1).body).brief.brief, fixture.brief.brief);
+    const counts = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(counts.contexts, 1); assert.equal(counts.jobs, 1); assert.equal(counts.runs, 0);
+    assert.match(q.n("brief-view").textContent, /Explain a prism/);
+  } else if (scenario === "lost_preview_admission") {
+    const storage = new Map(), p = page(storage); await ready(p); await imported(p, fixture);
+    p.n("local-confirm").checked = true; p.n("local-confirm").dispatch("change");
+    p.loseNextWrite = true; p.n("prepare").click(); await until(() => !p.n("error").hidden && !!p.pending(), "lost preview acknowledgement");
+    const preview = p.pending().body, job = p.pending().job;
+    p.windowListeners.get("pagehide")(); const q = page(storage, {job}); await ready(q); assert.equal(postCount(q), 0);
+    q.n("retry").click(); await settled(q); assert.equal(posts(q)[0].body, preview);
+    assert.equal(q.n("admit").disabled, true, "confirmation is not auto-restored on a new page");
+    q.n("local-confirm").checked = true; q.n("local-confirm").dispatch("change");
+    q.loseNextWrite = true; q.n("admit").click(); await until(() => !q.n("error").hidden && !!q.pending(), "lost run acknowledgement");
+    const admission = q.pending().body, plan = q.pending().plan;
+    q.windowListeners.get("pagehide")(); const r = page(storage, {job, plan}); await ready(r);
+    assert.equal(postCount(r), 0); assert.match(r.n("run-state").textContent, /queued/);
+    assert.equal(r.n("admit").disabled, true); r.n("retry").click(); await settled(r);
+    assert.equal(posts(r)[0].body, admission);
+    const counts = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(counts.plans, 1); assert.equal(counts.admissions, 1); assert.equal(counts.runs, 1); assert.equal(counts.money, 0);
+  } else if (scenario === "disabled_pending") {
+    const storage = new Map(), p = page(storage); await ready(p); fill(p, fixture);
+    p.loseNextWrite = true; p.n("import-form").dispatch("submit"); await until(() => !!p.pending() && !p.n("error").hidden, "unfinished import");
+    const original = p.pending().body; p.windowListeners.get("pagehide")();
+    await rpc({control: "disable_feature"}); const q = page(storage);
+    await until(() => !q.n("error").hidden, "feature-disabled read");
+    assert.equal(postCount(q), 0); assert.equal(q.pending().body, original);
+    q.n("retry").click(); await until(() => !q.n("retry").disabled, "disabled explicit retry returned");
+    assert.equal(q.pending().body, original); assert.equal(q.n("revise").hidden, true);
+    await rpc({control: "enable_feature"}); q.n("refresh").click(); await ready(q);
+    const before = postCount(q); q.n("refresh").click(); await ready(q); assert.equal(postCount(q), before);
+    q.n("retry").click(); await settled(q); assert.equal(posts(q)[0].body, original); assert.equal(posts(q)[1].body, original);
+  } else if (scenario === "storage_and_scope") {
+    const broken = page(new Map(), {storageBroken: true}); await until(() => !broken.n("error").hidden, "storage failure detected");
+    fill(broken, fixture); broken.n("import-form").dispatch("submit"); await tick(); assert.equal(postCount(broken), 0);
+    const storage = new Map(), p = page(storage); await ready(p); await imported(p, fixture);
+    p.delayNextRead = true; p.n("refresh").click(); await until(() => p.releases.length, "late original workspace read held");
+    await rpc({control: "switch_account_header"}); p.windowListeners.get("focus")();
+    await until(() => /account or workspace changed/.test(p.n("status").textContent), "scope mismatch halts page");
+    p.releases.shift()(); await tick(); await tick();
+    assert.equal(p.n("detail").hidden, true); assert.equal(p.n("index").hidden, true); assert.equal(p.n("import").hidden, true);
+    assert.equal(p.n("import-save").disabled, true); assert.equal(postCount(p), 2); assert.equal(p.n("video").src, "");
+    const q = page(storage); await until(() => !q.n("error").hidden, "reloaded wrong scope refused"); assert.equal(postCount(q), 0);
+  } else if (scenario === "safe_text_and_read_failure") {
+    const p = page(); await ready(p); const original = fixture.brief.sources[0].text;
+    fixture.brief.sources[0].text += ' <script>window.fixtureExecuted = true</script>';
+    await imported(p, fixture);
+    assert.ok(p.n("sources-view").textContent.includes("<script>"));
+    assert.equal(p.n("sources-view").querySelectorAll("script").length, 0);
+    const before = postCount(p); p.failNextRead = true; p.n("refresh").click(); await until(() => !p.n("error").hidden, "failed read locks editing");
+    assert.equal(p.n("prepare").disabled, true); assert.equal(postCount(p), before);
+    assert.ok(p.n("sources").value.includes(original));
+    p.n("refresh").click(); await ready(p); assert.equal(postCount(p), before);
+  } else if (scenario === "timing_edit_recovery") {
+    const selected = JSON.parse((await rpc({control: "selection"})).body), storage = new Map();
+    const p = page(storage, selected); await ready(p);
+    assert.match(p.n("run-state").textContent, /hold/); assert.equal(p.n("timing").hidden, false);
+    p.n("timing-read").click(); await until(() => !p.n("timing-form").hidden && !p.n("timing-fields").disabled, "actual source timings read");
+    assert.match(p.n("timing-evidence").textContent, /samples/);
+    const row = id => p.doc.getElementById(id);
+    fixture.candidate.manifest.timeline.video.forEach((entry, i) => {
+      row(`edit-${entry.id}-duration`).value = String(selected.lengths[i]);
+      row(`edit-${entry.id}-reason`).value = "Preserve the authored cut while retaining the complete measured speech.";
+    });
+    for (const entry of fixture.candidate.manifest.timeline.audio) if (fixture.candidate.manifest.audio.find(a => a.id === entry.audio_id).kind === "silence")
+      row(`edit-${entry.id}-reason`).value = "Retain the original deliberately silent final observation.";
+    p.n("timing-reason").value = "Use the explicit two-shot edit from this software fixture, with original source footage and whole speech.";
+    p.n("timing-form").dispatch("input");
+    p.loseNextWrite = true; p.n("timing-form").dispatch("submit");
+    await until(() => !!p.pending() && !p.n("error").hidden, "lost timing proposal acknowledgement");
+    const original = p.pending().body;
+    p.n("timing-reason").value = "Changed after the original edit was submitted."; p.n("timing-form").dispatch("input");
+    assert.equal(p.pending().body, original);
+    p.windowListeners.get("pagehide")(); const q = page(storage, selected); await ready(q);
+    assert.equal(postCount(q), 0); q.n("retry").click(); await settled(q);
+    assert.equal(posts(q)[0].body, original); assert.match(q.n("timing-status").textContent, /559 frames/);
+    q.n("local-confirm").checked = true; q.n("local-confirm").dispatch("change");
+    assert.equal(q.n("edit-admit").disabled, false);
+    q.loseNextWrite = true; q.n("edit-admit").click(); await until(() => !!q.pending() && !q.n("error").hidden, "lost measured child acknowledgement");
+    const edit = q.pending().body; q.windowListeners.get("pagehide")();
+    const r = page(storage, selected); await ready(r); assert.equal(postCount(r), 0);
+    r.n("retry").click(); await settled(r); assert.equal(posts(r)[0].body, edit);
+    assert.match(r.n("run-state").textContent, /measured_edit/); assert.match(r.n("run-state").textContent, /queued/);
+    assert.match(r.n("state").textContent, /Unverified supplied material/);
+    const counts = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(counts.runs, 2); assert.equal(counts.admissions, 1); assert.equal(counts.edits, 1); assert.equal(counts.money, 0);
+  } else if (scenario === "rejected_admission") {
+    const p = page(); await ready(p); await imported(p, fixture); await prepared(p);
+    await rpc({control: "rollback_next_admission"}); p.n("admit").click();
+    await until(() => !!p.pending()?.rejected && !p.n("error").hidden, "authoritative non-admission retained");
+    const original = p.pending().body;
+    assert.match(p.pending().rejected, /ADMISSION_NOT_COMMITTED/);
+    assert.equal(p.n("revise").hidden, false);
+    const before = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(before.runs, 0); assert.equal(before.admissions, 0);
+    await rpc({control: "clear_admission_failure"});
+    p.n("revise").click(); await ready(p);
+    assert.equal(p.pending(), null); assert.equal(p.n("admit").disabled, false);
+    p.n("admit").click(); await settled(p);
+    const admitted = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(admitted.runs, 1); assert.equal(admitted.admissions, 1);
+    assert.notEqual(JSON.parse(posts(p).at(-1).body).request_id, JSON.parse(original).request_id);
+    assert.equal(JSON.parse([...p.storage.values()][0]).rejected.body, original);
+  } else if (scenario === "validation_revision") {
+    const p = page(); await ready(p); fill(p, fixture); p.n("sources").value = '[{"bad":"shape"}]';
+    p.n("import-form").dispatch("submit"); await until(() => p.pending()?.rejected, "definitive context validation retained");
+    const original = p.pending().body; assert.equal(p.n("revise").hidden, false); p.n("revise").click();
+    await ready(p); assert.equal(p.pending(), null);
+    const stored = JSON.parse([...p.storage.values()][0]); assert.equal(stored.rejected.body, original);
+    fill(p, fixture); p.n("import-form").dispatch("submit"); await settled(p);
+    assert.notEqual(JSON.parse(posts(p)[0].body).request_id, JSON.parse(posts(p)[1].body).request_id);
+  } else throw new Error(`Unknown scenario ${scenario}`);
+  process.stdout.write(JSON.stringify({done: true, scenario, requests: allRequests.length}) + "\n");
+}
+main().then(() => input.close()).catch(error => { process.stderr.write(error.stack + "\n"); process.exitCode = 1; input.close(); });
