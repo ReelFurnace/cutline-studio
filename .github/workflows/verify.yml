@@ -7,7 +7,9 @@ permissions:
 jobs:
   offline:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The 695-test media gate used 8 minutes before retained exports and image
+    # verification. Keep the full gate bounded without cutting off those steps.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -15,7 +17,7 @@ jobs:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
       - run: python -m pip install -r requirements.txt
-      - run: python -m compileall -q cutline && node --check web/studio.js && node --check web/settings.js && node --check web/publishing.js && node --check web/home.js
+      - run: python -m compileall -q cutline && node --check web/studio.js && node --check web/settings.js && node --check web/publishing.js && node --check web/home.js && node --check web/review.js
       - name: Require actual V3 media tools before tests
         run: python -m cutline.v3.preflight
       - run: python -m unittest discover -s tests -v

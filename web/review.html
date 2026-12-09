@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<!-- review-context -->
+<title>Review saved videos | ReelFurnace</title>
+<link rel="icon" href="/home-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/studio.css">
+<link rel="stylesheet" href="/review.css">
+<script defer src="/review.js"></script>
+</head>
+<body class="review-page">
+<a href="#review-main" class="skip">Skip to review</a>
+<header class="mast">
+<a href="/runs" class="wordmark"><img src="/home-mark.svg" alt="" width="28" height="28"><span>Reel<span class="wordmark-accent">Furnace</span></span></a>
+<nav aria-label="Studio"><a href="/runs">Runs</a><a href="/reviews" aria-current="page">Video reviews</a><a href="/settings">Settings</a></nav>
+</header>
+<main id="review-main">
+<p class="eyebrow">VIDEO REVIEW</p>
+<h1 id="review-title">Review saved videos</h1>
+<p class="review-workspace">Workspace: <strong><!-- review-workspace --></strong></p>
+<p id="review-status" role="status" aria-live="polite">Loading saved videos…</p>
+<div id="review-error" class="notice" role="alert" hidden></div>
+<div class="buttons review-toolbar"><button id="review-refresh" class="secondary" type="button">Refresh saved state</button><a id="review-list-link" href="/reviews">Back to video reviews</a></div>
+<section id="review-index" class="panel" aria-labelledby="review-index-title">
+<h2 id="review-index-title">Saved videos</h2><p>Open a completed video to record your observations and review its quality.</p>
+<ul id="review-runs" class="review-list"></ul>
+</section>
+<div id="review-detail" hidden>
+<div class="review-layout">
+<section class="panel review-playback" aria-labelledby="playback-title">
+<h2 id="playback-title">Watch and listen</h2>
+<video id="review-video" controls preload="metadata" playsinline aria-label="Saved video for this review"></video>
+<p id="review-media-status" class="small" role="status"></p>
+<div id="review-downloads" class="buttons"></div>
+<details><summary>Story and scene notes</summary><ol id="review-scenes"></ol></details>
+<p class="small">Playing this video does not record a viewing declaration. Save an observation below only for what you personally checked.</p>
+</section>
+<section class="panel" aria-labelledby="review-state-title">
+<h2 id="review-state-title">Review status</h2>
+<dl id="review-state" class="review-state"></dl>
+<ul id="review-holds" class="review-holds"></ul>
+<p id="review-identity" class="small"></p>
+<button id="review-start" type="button">Start a review</button>
+<p id="review-start-note" class="small">Starting a review saves a session for this exact video. It does not declare that you watched it.</p>
+<details><summary>Saved review details</summary><dl id="review-binding" class="review-state"></dl></details>
+</section>
+</div>
+<section id="review-pending" class="panel" aria-labelledby="pending-title" hidden>
+<h2 id="pending-title" tabindex="-1">Check an unfinished save</h2>
+<p id="review-pending-text"></p>
+<button id="review-retry" type="button">Retry the same save</button>
+<p class="small">If this session is held or expired, the unfinished request stays here. Check the saved history before starting a separate review in another tab.</p>
+<a id="review-separate-tab" href="/reviews" target="_blank" rel="noopener">Open saved reviews in another tab</a>
+</section>
+<details id="review-retained-draft" class="panel" hidden><summary>Notes retained in this tab</summary><p class="small">This is a local copy of your unfinished input; the saved result above is the authoritative record. Starting another review does not reuse a viewing declaration.</p><div id="review-retained-notes"></div></details>
+<section id="review-observe" class="panel" aria-labelledby="observation-title" hidden>
+<h2 id="observation-title">Record an observation</h2>
+<form id="review-evidence-form">
+<fieldset id="review-evidence-fields">
+<legend>What did you personally check?</legend>
+<label for="review-evidence-kind">Review coverage</label>
+<select id="review-evidence-kind" required>
+<option value="">Choose what you checked</option>
+<option value="full_playback">The whole video</option>
+<option value="temporal_segment">A specific moment</option>
+<option value="audio_playback">Sound throughout the whole video</option>
+<option value="caption_comparison">Captions compared with speech throughout the whole video</option>
+</select>
+<div id="review-range" class="review-range" hidden>
+<div><label for="review-start-time">Start time in seconds</label><input id="review-start-time" type="number" min="0" step="0.1" value="0"></div>
+<div><label for="review-end-time">End time in seconds</label><input id="review-end-time" type="number" min="0" step="0.1" value="0"></div>
+<button id="review-use-time" type="button" class="secondary">Use player time as start</button>
+</div>
+<label for="review-evidence-note">What did you notice?</label>
+<textarea id="review-evidence-note" rows="3" maxlength="600" required aria-describedby="observation-help"></textarea>
+<p id="observation-help" class="small">Describe what you saw or heard, including any defect. Use a specific moment for a short excerpt.</p>
+<label class="check"><input id="review-evidence-attest" type="checkbox" required> I personally reviewed the stated media and time range in this session.</label>
+<button id="review-evidence-save" type="submit">Save observation</button>
+</fieldset>
+</form>
+</section>
+<section id="review-observations" class="panel" aria-labelledby="observations-title" hidden>
+<h2 id="observations-title">Saved observations</h2><p class="small">These are your explicit declarations, not a record that playback was monitored.</p>
+<ol id="review-evidence-list"></ol>
+</section>
+<section id="review-rate" class="panel" aria-labelledby="ratings-title" hidden>
+<h2 id="ratings-title">Your quality ratings</h2>
+<p>Judge each area separately. Link the observations that support your decision. If you could not check something, choose Inconclusive and explain why.</p>
+<form id="review-ratings-form">
+<div id="review-dimensions"></div>
+<button id="review-submit-open" type="submit">Check and save review</button>
+</form>
+</section>
+<section id="review-result" class="panel" aria-labelledby="result-title" hidden>
+<h2 id="result-title" tabindex="-1">Saved review</h2>
+<p id="review-result-summary"></p><div id="review-result-dimensions"></div>
+<p class="small">This saved review is permanent. A new review keeps the previous record; it does not replace it.</p>
+</section>
+<section class="panel" aria-labelledby="history-title">
+<h2 id="history-title">Review history</h2><p class="small">Recorded results describe the export reviewed at the time. Open a record to check whether it still applies.</p>
+<ul id="review-history" class="review-list"></ul>
+</section>
+</div>
+<dialog id="review-confirm" aria-labelledby="review-confirm-title" aria-describedby="review-confirm-help">
+<h2 id="review-confirm-title">Save this review permanently?</h2>
+<p id="review-confirm-summary"></p>
+<p id="review-confirm-help">Your observations and ratings will be retained for this saved video. This does not approve a production release or generate another video.</p>
+<label class="check"><input id="review-ratings-attest" type="checkbox"> These are my own ratings of this session's exact export; unavailable checks are inconclusive.</label>
+<div class="buttons"><button id="review-confirm-save" type="button" disabled>Save review</button><button id="review-confirm-cancel" class="secondary" type="button">Keep editing</button></div>
+</dialog>
+</main>
+<footer>ReelFurnace <span><a href="/privacy">Privacy</a></span></footer>
+</body>
+</html>

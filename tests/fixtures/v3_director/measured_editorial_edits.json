@@ -1,0 +1,19 @@
+{
+  "schema_version": "cutline.editorial-fixtures.v1",
+  "corpus_sha256": "2872fc4551e06734839894f4efb740ee4d5761256b3194e7a01e7e6b7e0df488",
+  "provenance": "Explicit hand-authored editorial decisions for measured offline-flite-slt fixtures. These are timing evidence, not human creative-quality scores or a duration-to-count rule.",
+  "voice": "offline-flite-slt",
+  "sample_rate": 16000,
+  "cases": {
+    "science_prism_30": {"speech_samples": 274960, "video_frames": [120, 180, 180, 216], "reason": "Retain the prism setup, refraction action and distinct spectrum views, with the last view continuing into the explicitly retained quiet observation."},
+    "science_water_cycle_30": {"speech_samples": 338800, "video_frames": [110, 110, 110, 110, 110, 130, 136], "reason": "Preserve each cycle event and location in order; shorten the individual observations to the measured explanation while retaining its declared silent ending."},
+    "suspense_door_30": {"speech_samples": 201840, "video_frames": [270, 289], "reason": "Keep a nine-second closed-door setup and a longer reveal continuing into deliberate silence; retain both original source takes."},
+    "suspense_pendulum_30": {"speech_samples": 210720, "video_frames": [120, 120, 120, 216], "reason": "Give the approach, pendulum and pause their own concise coverage, preserving the longer final observation instead of spreading dead air across narration."},
+    "recurring_courier_30": {"speech_samples": 294720, "video_frames": [120, 150, 150, 150, 163], "reason": "Preserve receiving, departure, crossing, knocking and handoff as five distinct actions, with the parcel handoff held into the original silent tail."},
+    "recurring_glass_30": {"speech_samples": 280640, "video_frames": [90, 90, 90, 110, 90, 110, 127], "reason": "Retain the seven distinct views and the declared transformation, giving that action and the changed-state inspection more time than the setup details."},
+    "documentary_route_30": {"speech_samples": 303520, "video_frames": [150, 180, 180, 240], "reason": "Keep the route's context changes and allow the final location a longer view through the quiet ending; no source-truth or generated-imagery claim is made."},
+    "documentary_workshop_45": {"speech_samples": 465440, "video_frames": [180, 240, 210, 210, 213], "reason": "Retain the workshop's five stages and three contexts, shorten the opening and keep the central demonstration longer; the 45-second target remains a preference with no selected floor."},
+    "product_bottle_30": {"speech_samples": 307200, "video_frames": [90, 90, 90, 120, 96, 120, 150], "reason": "Preserve the bottle's seven explicit physical actions and state changes; keep the tilt, bag placement and final pickup longer than the setup details."},
+    "product_notebook_30": {"speech_samples": 265280, "video_frames": [120, 150, 180, 228], "reason": "Keep opening, page selection, drawing and revisiting separate, preserving the drawing and final inspection as the longer views."}
+  }
+}

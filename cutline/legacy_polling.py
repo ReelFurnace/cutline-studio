@@ -11,6 +11,7 @@ import re
 import time
 
 from . import media
+from .artifact_recovery import ArtifactStorageError
 from .db import Conflict
 from .providers import ProviderError
 
@@ -245,7 +246,7 @@ class RecoveryCursor:
     def key(row):
         return row["run_id"], row["step"], row["receipt"]
 
-    def before_read(self, row, operation):
+    def before_read(self, row, operation, *, prepare=None):
         now = self.now()
         column, maximum = _COLUMNS[operation], READ_LIMITS[operation]
         exhausted = False
@@ -260,9 +261,20 @@ class RecoveryCursor:
             elif now < current["next_due"]:
                 raise StageDeferred(progressed=False)
             else:
-                delay = min(60.0, self.poll_delay * 2**min(current[column], 4))
-                cx.execute(f"UPDATE legacy_video_poll_cursor SET {column}={column}+1,total_reads=total_reads+1,next_due=?,last_error=NULL "
-                    "WHERE run_id=? AND step=? AND receipt=?", (now+delay, *self.key(row)))
+                # Only local IO preparation belongs here: no provider reads or
+                # Store transactions. Failed storage must not consume an
+                # authorized read; expiry/caps take priority over that retry.
+                if prepare is not None:
+                    prepare()
+                now = self.now()
+                if now >= current["deadline"]:
+                    cx.execute("UPDATE legacy_video_poll_cursor SET exhausted=1,last_error='READ_WINDOW_EXHAUSTED' "
+                        "WHERE run_id=? AND step=? AND receipt=?", self.key(row))
+                    exhausted = True
+                else:
+                    delay = min(60.0, self.poll_delay * 2**min(current[column], 4))
+                    cx.execute(f"UPDATE legacy_video_poll_cursor SET {column}={column}+1,total_reads=total_reads+1,next_due=?,last_error=NULL "
+                        "WHERE run_id=? AND step=? AND receipt=?", (now+delay, *self.key(row)))
         if exhausted:
             raise ProviderError("The original operation reached its bounded read window. Resume authorizes another bounded check; no replacement is purchased.")
 
@@ -312,11 +324,11 @@ class RecoveryCursor:
             self.update(row, phase="poll", immediate=True)
             raise StageDeferred()
         if path.is_symlink() or not path.is_file() or path.stat().st_size != row["inline_size"]:
-            raise ProviderError("The saved accepted media is unavailable. Restore the original bytes; it will not be repurchased.")
+            raise ArtifactStorageError(row["step"])
         digest = hashlib.sha256()
         with path.open("rb") as source:
             for block in iter(lambda: source.read(65536), b""):
                 digest.update(block)
         if digest.hexdigest() != row["inline_sha"]:
-            raise ProviderError("The saved accepted media changed. Restore the original bytes; it will not be repurchased.")
+            raise ArtifactStorageError(row["step"])
         return path

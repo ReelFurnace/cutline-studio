@@ -1,0 +1,455 @@
+/* Authenticated, offline review client. No provider or release actions. */
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const meta = name => document.querySelector(`meta[name="review-${name}"]`).content;
+  const scope = meta("scope"), account = meta("account"), workspace = meta("workspace");
+  const identityScope = `${account}/${workspace}`, runID = meta("run");
+  let selectedSession = meta("session");
+  const api = `/api/v3/runs/${runID}`, version = "cutline.api.v3";
+  const sessionPattern = /^review_session_[a-f0-9]{32}$/;
+  const playbackAttestation = "I personally reviewed the stated media and time range in this session.";
+  const ratingAttestation = "These are my own ratings of this session's exact export; unavailable checks are inconclusive.";
+  const dimensions = [
+    ["story_relevance", "Story relevance", "Do the scenes communicate the requested story?"],
+    ["motion_intent", "Intended movement", "Do subjects and the camera move as the scene requires?"],
+    ["temporal_stability", "Stability over time", "Look for flicker, jumps, unwanted changes and broken movement."],
+    ["object_quality", "People and objects", "Check anatomy, shapes, details and readable objects."],
+    ["continuity", "Continuity between scenes", "Check identity, appearance, location and state across cuts."],
+    ["pacing", "Pacing", "Does each scene have enough time, without needless repetition?"],
+    ["speech_intelligibility", "Clear speech", "Can you understand the narration throughout?"],
+    ["audio_visual_fit", "Narration and picture", "Does the picture support what is being said at that moment?"],
+    ["sound_intent", "Sound choices", "Check levels, unwanted noise, gaps, and whether silence is intentional."],
+    ["caption_accuracy", "Captions", "Compare the whole caption track with the spoken words and timing."],
+    ["factual_support", "Factual support", "Can factual claims be checked against complete, trusted sources?"]
+  ];
+  const labels = Object.fromEntries(dimensions.map(([id, label]) => [id, label]));
+  const statusLabels = {pass: "Pass", fail: "Fail", inconclusive: "Inconclusive", not_applicable: "Not required"};
+  const kindLabels = {full_playback: "Whole video", temporal_segment: "Specific moment", audio_playback: "Sound throughout", caption_comparison: "Caption comparison"};
+  const holds = {
+    SOURCE_CONTEXT_UNAVAILABLE: "Factual support is incomplete: trusted source context is not available for this video.",
+    SYNTHETIC_MEDIA_ONLY: "This video uses offline test media. These ratings cannot establish the quality of generated production footage.",
+    PRODUCTION_PROMOTION_UNAVAILABLE: "Production release is not available from this review.",
+    REVIEW_SESSION_EXPIRED: "This review session expired. Your notes remain here; start a new review to continue.",
+    REVIEW_STALE: "The saved video changed. This record no longer describes the current export."
+  };
+  const storageKey = `cutline.review-ui.v1:${identityScope}:${runID}`;
+  let saved = {version: 1, selected: "", drafts: {}, pending: null};
+  let run = null, session = null, busy = false, halted = false, storageOK = true, checked = false;
+  let generation = 0, controller = null, builtSession = "", activeMedia = "", confirmation = null;
+  const fields = new Map();
+  const el = (tag, text, className) => {
+    const n = document.createElement(tag);
+    if (text !== undefined) n.textContent = text;
+    if (className) n.className = className;
+    return n;
+  };
+  const link = (text, href) => { const n = el("a", text); n.href = href; return n; };
+  const pin = path => `${path}${path.includes("?") ? "&" : "?"}workspace_scope=${encodeURIComponent(scope)}&review_scope=${encodeURIComponent(identityScope)}`;
+  const reviewLink = id => pin(`/reviews/${runID}${id ? `?session=${id}` : ""}`);
+  const status = text => { $("review-status").textContent = text; };
+  const error = text => { $("review-error").textContent = text; $("review-error").hidden = !text; };
+  const validText = text => typeof text === "string" && text.trim().length > 0 && text.length <= 600 && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text);
+  const canEdit = () => checked && !halted && !busy && storageOK && !saved.pending && session?.state === "open" && session.current_binding;
+  const draft = () => saved.drafts[session?.session_id] || {evidence: {}, ratings: {}};
+
+  function unloadMedia() {
+    const player = $("review-video");
+    player.pause(); player.removeAttribute("src"); player.replaceChildren(); player.load();
+    activeMedia = ""; $("review-downloads").replaceChildren();
+    $("review-media-status").textContent = "Playback is unavailable until this review's account, workspace and saved video can be checked.";
+  }
+  function stopForScope() {
+    halted = true; generation++; controller?.abort(); unloadMedia();
+    closeConfirmation(); $("review-detail").hidden = true; $("review-index").hidden = true;
+    status("Review paused: the signed-in account or workspace changed.");
+    error("Return to Video reviews in the current account and workspace. Notes and the exact unfinished save are retained in this tab under the original account and workspace.");
+    updateControls();
+  }
+  function persist() {
+    if (!storageOK || !runID) return false;
+    try { sessionStorage.setItem(storageKey, JSON.stringify(saved)); return true; }
+    catch (_) {
+      storageOK = false;
+      error("This tab cannot retain a recoverable save. Your visible notes are still here and earlier requests may already be saved. Enable session storage before submitting; no further save will be sent.");
+      updateControls(); return false;
+    }
+  }
+  try {
+    const raw = runID && sessionStorage.getItem(storageKey);
+    if (raw) {
+      const value = JSON.parse(raw);
+      if (value.version !== 1 || !value.drafts || typeof value.drafts !== "object" || Array.isArray(value.drafts)
+          || (value.selected && !sessionPattern.test(value.selected))) throw new Error("Unsupported draft");
+      if (value.pending) {
+        const p = value.pending, body = JSON.parse(p.body);
+        const expected = p.kind === "start" ? `${api}/review-sessions` : `${api}/review-sessions/${p.session}/${p.kind}`;
+        if (!["start", "evidence", "submit"].includes(p.kind) || p.path !== expected
+            || (p.kind !== "start" && !sessionPattern.test(p.session)) || body.api_version !== version
+            || typeof body.request_id !== "string" || p.body.length > 32768) throw new Error("Unsupported pending save");
+      }
+      saved = value;
+    }
+  } catch (_) { storageOK = false; error("Saved notes in this tab could not be read safely. No request will be sent. Preserve any visible notes and use a new tab to review saved history."); }
+
+  async function request(path, body, signal) {
+    const response = await fetch(path, {method: body === undefined ? "GET" : "POST", credentials: "same-origin",
+      cache: "no-store", signal, redirect: "error", headers: {"X-Cutline-Workspace": scope,
+        "X-Cutline-Review-Scope": identityScope,
+        ...(body === undefined ? {} : {"Content-Type": "application/json", "X-Cutline-Intent": "studio"})},
+      ...(body === undefined ? {} : {body})});
+    if (response.status === 401 || response.status === 403) {
+      stopForScope(); throw new Error("This review's account or workspace is no longer active.");
+    }
+    let value;
+    try { value = await response.json(); } catch (_) { throw new Error("The server response could not be checked. Keep the same save and retry when available."); }
+    if (value.code === "WORKSPACE_CHANGED") {
+      stopForScope(); throw new Error("This review's account or workspace is no longer active.");
+    }
+    if (!response.ok) {
+      const failure = new Error(value.error || "Saved review data is unavailable. Your notes are retained.");
+      failure.code = value.code; failure.status = response.status; throw failure;
+    }
+    if (response.headers.get("X-Cutline-Workspace") !== scope || response.headers.get("X-Cutline-Review-Scope") !== identityScope) {
+      stopForScope(); throw new Error("The response does not match this review's account and workspace.");
+    }
+    return value;
+  }
+  function checkSession(value, expected) {
+    if (value.run_id !== runID || !sessionPattern.test(value.session_id) || (expected && value.session_id !== expected)
+        || value.binding?.scope?.account_id !== account || value.binding?.scope?.workspace_id !== workspace
+        || value.binding.run_id !== runID) {
+      stopForScope(); throw new Error("The saved review does not match this page.");
+    }
+    return value;
+  }
+  function captureDraft() {
+    if (!session || builtSession !== session.session_id || session.review) return;
+    const ratings = {};
+    for (const [name, field] of fields) ratings[name] = {status: field.status.value, score: field.score.value,
+      critical: field.critical.checked, reason: field.reason.value,
+      evidence: [...field.choices.querySelectorAll("input")].filter(n => n.checked).map(n => n.value)};
+    saved.drafts[session.session_id] = {ratings, evidence: {kind: $("review-evidence-kind").value,
+      note: $("review-evidence-note").value, start: $("review-start-time").value, end: $("review-end-time").value}};
+    // Viewing/rating declarations are never restored as checked boxes.
+    persist();
+  }
+  function updateControls() {
+    const locked = !canEdit();
+    $("review-evidence-fields").disabled = locked;
+    $("review-submit-open").disabled = locked;
+    for (const field of fields.values()) field.box.disabled = locked;
+    $("review-start").disabled = !checked || halted || busy || !storageOK || !!saved.pending || run?.state !== "review" || session?.state === "open";
+    $("review-refresh").disabled = halted || busy;
+    $("review-retry").disabled = halted || busy || !storageOK || !saved.pending;
+    $("review-pending").hidden = !saved.pending;
+    if (saved.pending) $("review-pending-text").textContent = "The last save has not been confirmed in this tab. It may already be saved. Retry sends the identical saved request, including the original notes, ratings and request identifier. It does not use edited fields. Refresh reads saved state without sending a save.";
+  }
+  function pairs(container, values) {
+    container.replaceChildren();
+    for (const [label, value] of values) container.append(el("dt", label), el("dd", String(value)));
+  }
+  function media() {
+    const exports = run?.exports || [];
+    const permitted = !halted && run?.state === "review" && (!session || session.current_binding);
+    const render = exports.find(item => item.label === "Clean video");
+    if (!permitted || !render || (session && render.revision_id !== session.binding.artifacts._render.revision_id)) { unloadMedia(); return; }
+    const safe = item => item && item.url === `${api}/exports/${item.revision_id}` && /^asset_[a-f0-9]{32}$/.test(item.revision_id);
+    if (!safe(render) || exports.some(item => !safe(item))) { unloadMedia(); throw new Error("The saved export links could not be checked."); }
+    const src = pin(render.url);
+    if (activeMedia !== src) {
+      unloadMedia(); activeMedia = src; $("review-video").src = src;
+      const captions = exports.find(item => item.label === "Captions");
+      if (captions) {
+        const track = el("track"); track.kind = "captions"; track.label = "Saved captions"; track.src = pin(captions.url);
+        $("review-video").append(track);
+      }
+    }
+    $("review-downloads").replaceChildren(...exports.map(item => link(`Download ${item.label.toLowerCase()}`, pin(item.url))));
+    $("review-media-status").textContent = "Protected saved export. Captions are available in the player's controls when a caption track exists.";
+  }
+  function renderHistory(history) {
+    if (history.run_id !== runID || !Array.isArray(history.sessions)) throw new Error("Review history could not be checked.");
+    $("review-history").replaceChildren();
+    for (const item of history.sessions) {
+      if (!sessionPattern.test(item.session_id)) throw new Error("A review history link could not be checked.");
+      const row = el("li"), date = new Date(item.created_at * 1000).toLocaleString();
+      row.append(link(`${item.review_id ? "Saved review" : "Review session"} · ${date}`, reviewLink(item.session_id)),
+        el("span", item.review_id ? `Recorded result: ${statusLabels[item.recorded_creative_status] || "Inconclusive"}` : "No submitted review"));
+      $("review-history").append(row);
+    }
+    if (!history.sessions.length) $("review-history").append(el("li", "No review has been saved yet.", "review-empty"));
+  }
+  function renderEvidence() {
+    $("review-evidence-list").replaceChildren();
+    for (const item of session.evidence) {
+      const row = el("li"), jump = el("button", `${(item.start_frame / 30).toFixed(1)}–${(item.end_frame / 30).toFixed(1)} sec`, "secondary observation-jump");
+      jump.type = "button"; jump.disabled = !session.current_binding; jump.setAttribute("aria-controls", "review-video");
+      jump.addEventListener("click", () => { if (!halted && session.current_binding && activeMedia) { $("review-video").currentTime = item.start_frame / 30; $("review-video").focus(); } });
+      row.append(jump, el("strong", kindLabels[item.kind] || "Observation"), el("p", item.note));
+      $("review-evidence-list").append(row);
+    }
+    if (!session.evidence.length) $("review-evidence-list").append(el("li", "No observations saved. Playback alone does not add one."));
+    for (const field of fields.values()) {
+      const old = new Set([...field.choices.querySelectorAll("input")].filter(n => n.checked).map(n => n.value));
+      field.choices.replaceChildren();
+      const retained = draft().ratings?.[field.name]?.evidence || [];
+      for (const [index, item] of session.evidence.entries()) {
+        const label = el("label", undefined, "check"), input = el("input"); input.type = "checkbox"; input.value = item.id;
+        input.checked = old.has(item.id) || retained.includes(item.id);
+        label.append(input, el("span", `Observation ${index + 1}: ${kindLabels[item.kind]} · ${item.note}`)); field.choices.append(label);
+      }
+      if (!session.evidence.length) field.choices.append(el("p", "Save an observation before giving a scored rating.", "small"));
+    }
+  }
+  function labelled(control, title, id) { control.id = id; const label = el("label", title); label.htmlFor = id; return [label, control]; }
+  function buildRatings() {
+    if (builtSession === session.session_id) return;
+    fields.clear(); $("review-dimensions").replaceChildren(); builtSession = session.session_id;
+    const retained = draft();
+    for (const [name, label, help] of dimensions) {
+      const box = el("fieldset"); box.append(el("legend", label), el("p", help, "review-dimension-help"));
+      if (!session.applicable_dimensions.includes(name)) {
+        box.append(el("p", "Not required for this video's saved review criteria.", "small")); $("review-dimensions").append(box); continue;
+      }
+      const row = el("div", undefined, "review-rating-row"), statusInput = el("select"), score = el("select"), reason = el("textarea"), critical = el("input");
+      statusInput.required = true;
+      for (const [value, title] of [["", "Choose a result"], ["pass", "Pass"], ["fail", "Fail"], ["inconclusive", "Inconclusive"]]) {
+        const option = el("option", title); option.value = value;
+        if (value === "pass" && ((name === "factual_support" && !session.binding.context.source_map_complete)
+            || (name === "caption_accuracy" && !session.binding.caption_evidence_available))) option.disabled = true;
+        statusInput.append(option);
+      }
+      for (const [value, title] of [["", "Choose a score"], ["1", "1 · Severe defects"], ["2", "2 · Major defects"], ["3", "3 · Needs improvement"], ["4", "4 · Meets expectations"], ["5", "5 · Strong result"]]) {
+        const option = el("option", title); option.value = value; score.append(option);
+      }
+      const left = el("div"), right = el("div"); left.append(...labelled(statusInput, "Result", `rating-${name}-status`));
+      right.append(...labelled(score, "Score (pass or fail only)", `rating-${name}-score`)); row.append(left, right); box.append(row);
+      critical.type = "checkbox"; critical.id = `rating-${name}-critical`;
+      const criticalLabel = el("label", undefined, "check"); criticalLabel.append(critical, el("span", "A critical defect makes this area fail, even with a high score."));
+      reason.rows = 3; reason.maxLength = 600; reason.required = true;
+      box.append(criticalLabel, ...labelled(reason, "Your reason", `rating-${name}-reason`));
+      if (name === "factual_support" && !session.binding.context.source_map_complete) box.append(el("p", "A factual pass is unavailable because trusted source context is incomplete. Choose Inconclusive, or Fail if your observation identifies a problem.", "rating-note"));
+      if (name === "caption_accuracy" && !session.binding.caption_evidence_available) box.append(el("p", "The measured caption track is incomplete. A caption pass is unavailable.", "rating-note"));
+      const choices = el("div", undefined, "review-evidence-choices"); box.append(el("p", "Supporting observations", "small"), choices);
+      const prior = retained.ratings?.[name] || {};
+      statusInput.value = prior.status || ""; score.value = prior.score || ""; critical.checked = prior.critical === true; reason.value = prior.reason || "";
+      const controls = () => { const scored = ["pass", "fail"].includes(statusInput.value); score.disabled = !scored; critical.disabled = statusInput.value !== "fail"; };
+      statusInput.addEventListener("change", () => { controls(); captureDraft(); }); controls();
+      fields.set(name, {name, box, status: statusInput, score, critical, reason, choices}); $("review-dimensions").append(box);
+    }
+    const observation = retained.evidence || {};
+    $("review-evidence-kind").value = observation.kind || ""; $("review-evidence-note").value = observation.note || "";
+    $("review-start-time").value = observation.start || "0";
+    $("review-end-time").value = observation.end || String(session.binding.context.frames / 30);
+    $("review-evidence-attest").checked = false;
+    $("review-range").hidden = $("review-evidence-kind").value !== "temporal_segment";
+    const captionOption = [...$("review-evidence-kind").options].find(n => n.value === "caption_comparison");
+    captionOption.disabled = !session.binding.context.captions || !session.binding.caption_evidence_available;
+  }
+  function renderSession(value) {
+    session = value;
+    saved.selected = session.session_id; persist();
+    $("review-observe").hidden = session.state !== "open";
+    $("review-rate").hidden = session.state !== "open";
+    $("review-observations").hidden = false;
+    $("review-start").textContent = session.state === "open" ? "Review in progress" : "Start another review";
+    $("review-start-note").textContent = session.state === "open"
+      ? `This review session expires ${new Date(session.expires_at * 1000).toLocaleString()}. A saved review remains in history.`
+      : "A new review keeps previous notes and records. Observations must be made again for the new session.";
+    const decision = session.review?.decision;
+    const factual = decision?.dimensions.find(item => item.dimension === "factual_support");
+    pairs($("review-state"), [["Technical checks", statusLabels[session.binding.technical_status] || "Inconclusive"],
+      ["Creative review", session.review ? statusLabels[session.current_creative_status] : "Not submitted"],
+      ["Factual support", session.current_binding && factual ? statusLabels[factual.status] : "Inconclusive — source context unavailable"],
+      ["Current saved video", session.current_binding ? "Matches this review" : "This review is held"], ["Production release", "Unavailable here"]]);
+    $("review-holds").replaceChildren(...[...new Set([...session.binding.holds, ...(decision?.holds || []), ...(session.hold_reason ? [session.hold_reason] : [])])]
+      .map(code => el("li", holds[code] || "This record cannot currently be validated. Restore its saved media and review data, or start a new review when available.")));
+    $("review-identity").textContent = session.reviewer.shared_owner_account
+      ? "Recorded under the signed-in owner account, which may be shared. This does not verify a separate person's identity or monitor their viewing."
+      : "Recorded under your signed-in account. Viewing is your explicit declaration; a separate person's identity is not independently verified.";
+    pairs($("review-binding"), [["Session", session.session_id], ["Saved video", session.binding.artifacts._render.sha256],
+      ["Review criteria", session.binding.rubric], ["Duration", `${session.binding.context.frames / 30} seconds`]]);
+    buildRatings(); renderEvidence();
+    const retained = draft(), notes = [];
+    if (retained.evidence?.note) notes.push(el("p", `Observation note: ${retained.evidence.note}`));
+    for (const [name, row] of Object.entries(retained.ratings || {})) if (row.reason) notes.push(el("p", `${labels[name] || "Rating"}: ${row.reason}`));
+    $("review-retained-notes").replaceChildren(...notes);
+    $("review-retained-draft").hidden = session.state === "open" || !notes.length;
+    $("review-result").hidden = !session.review;
+    if (session.review) {
+      $("review-result-summary").textContent = `Recorded creative result: ${statusLabels[decision.creative_status] || "Inconclusive"}. ${session.current_binding ? "The export still matches this record." : "This record no longer establishes a current result."} Factual and production holds remain separate.`;
+      $("review-result-dimensions").replaceChildren(...decision.dimensions.map(item => {
+        const row = el("section", undefined, `result-row status-${item.status}`);
+        row.append(el("h3", `${labels[item.dimension]} · ${statusLabels[item.status]}${item.score === null ? "" : ` · ${item.score}/5`}${item.critical ? " · Critical defect" : ""}`), el("p", item.reason));
+        if (item.gate_reason) row.append(el("p", "The required supporting checks for a pass are incomplete.", "small"));
+        return row;
+      }));
+    }
+    media(); updateControls();
+  }
+  async function refresh() {
+    if (halted || busy) return;
+    captureDraft(); controller?.abort(); controller = new AbortController(); const token = ++generation;
+    busy = true; checked = false; updateControls(); if (storageOK) error(""); status("Checking saved state…");
+    try {
+      if (!runID) {
+        const data = await request("/api/v3/runs", undefined, controller.signal);
+        if (token !== generation || halted) return;
+        $("review-runs").replaceChildren(...data.runs.map(item => {
+          if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(item.id)) throw new Error("A video link could not be checked.");
+          const row = el("li"); row.append(link(`Video ${item.id.slice(0, 8)}`, pin(`/reviews/${item.id}`)), el("span", item.state === "review" ? "Ready for review" : "Not ready for review")); return row;
+        }));
+        if (!data.runs.length) $("review-runs").append(el("li", "No saved videos in this workspace yet.", "review-empty"));
+        checked = true; status("Saved video list checked."); return;
+      }
+      const id = selectedSession || session?.session_id || saved.selected;
+      const values = await Promise.all([request(api, undefined, controller.signal), request(`${api}/reviews`, undefined, controller.signal),
+        id ? request(`${api}/review-sessions/${id}`, undefined, controller.signal) : Promise.resolve(null)]);
+      if (token !== generation || halted) return;
+      const [current, history, view] = values;
+      if (current.id !== runID) { stopForScope(); return; }
+      checked = true;
+      run = current; renderHistory(history);
+      $("review-scenes").replaceChildren(...(run.storyboard || []).map(item => el("li", item.purpose)));
+      if (view) {
+        checkSession(view, id);
+        // Reads may show a recorded result, but only exact server-checked replay
+        // resolves an ambiguous write. A matching client ID alone is insufficient.
+        renderSession(view);
+      } else {
+        pairs($("review-state"), [["Video", run.state === "review" ? "Ready for review" : "Not ready"], ["Review", "Not started"], ["Production release", "Unavailable here"]]);
+        media();
+      }
+      status(saved.pending ? "Saved state checked. The unfinished save still needs an explicit retry." : "Saved state checked. Your unfinished notes are retained.");
+    } catch (failure) {
+      if (token !== generation || halted || failure.name === "AbortError") return;
+      unloadMedia(); error(failure.message); status("Saved state could not be checked. Your notes are retained.");
+    } finally { if (token === generation) { busy = false; updateControls(); } }
+  }
+  async function sendPending() {
+    if (!saved.pending || busy || halted || !storageOK) return;
+    const operation = saved.pending; busy = true; const token = ++generation; controller?.abort(); controller = new AbortController(); updateControls();
+    error(""); status("Saving your review record…");
+    try {
+      const response = await request(operation.path, operation.body, controller.signal);
+      if (token !== generation || halted) return;
+      const value = checkSession(response, operation.kind === "start" ? null : operation.session);
+      checked = true;
+      saved.pending = null;
+      if (operation.kind === "evidence") {
+        const d = saved.drafts[value.session_id]; if (d) d.evidence = {};
+        $("review-evidence-note").value = ""; $("review-evidence-attest").checked = false;
+      }
+      persist(); renderSession(value);
+      // Replace only this page's selection after an explicitly requested new session.
+      if (operation.kind === "start") { selectedSession = value.session_id; history.replaceState(null, "", reviewLink(value.session_id)); }
+      status(operation.kind === "submit" ? "Review saved permanently. Production and factual holds still apply." : "Saved. No viewing or ratings were inferred.");
+      if (operation.kind === "submit") $("result-title").focus();
+      else if (operation.kind === "start") $("review-evidence-kind").focus();
+      else $("review-evidence-kind").focus();
+    } catch (failure) {
+      if (token !== generation || halted || failure.name === "AbortError") return;
+      error(failure.message); status("Save not confirmed. The exact request and your notes are retained."); $("pending-title").focus();
+    } finally { if (token === generation) { busy = false; updateControls(); } }
+  }
+  function startMutation(kind, payload) {
+    if (halted || busy || !storageOK || saved.pending) return;
+    captureDraft();
+    const body = JSON.stringify({api_version: version, request_id: crypto.randomUUID(), ...payload});
+    if (new TextEncoder().encode(body).length > 32768) {
+      error("This review has too many linked observations. Keep the most relevant supporting observations for each rating and try again. Your notes are retained."); return;
+    }
+    saved.pending = {kind, session: session?.session_id || "", path: kind === "start" ? `${api}/review-sessions` : `${api}/review-sessions/${session.session_id}/${kind}`, body};
+    if (!persist()) return;
+    updateControls(); void sendPending();
+  }
+  function validateRatings() {
+    const rows = [];
+    for (const [name, label] of dimensions) {
+      if (!session.applicable_dimensions.includes(name)) {
+        rows.push({dimension: name, status: "not_applicable", score: null, critical: false, reason: "Not required by the saved video's review criteria.", evidence: []}); continue;
+      }
+      const field = fields.get(name), state = field.status.value, score = ["pass", "fail"].includes(state) ? Number(field.score.value) : null;
+      const critical = state === "fail" && field.critical.checked;
+      const evidence = [...field.choices.querySelectorAll("input")].filter(n => n.checked).map(n => n.value);
+      function invalid(message, input) { input.focus(); throw new Error(`${label}: ${message}`); }
+      if (!["pass", "fail", "inconclusive"].includes(state)) invalid("choose a result.", field.status);
+      if (!validText(field.reason.value)) invalid("write a reason of 1–600 visible characters on one line.", field.reason);
+      if (state !== "inconclusive" && (!Number.isInteger(score) || score < 1 || score > 5 || !evidence.length)) invalid("choose a score and supporting observations.", field.score);
+      if (state === "pass" && score < 4) invalid("a pass requires a score of 4 or 5.", field.score);
+      if (state === "fail" && score >= 4 && !critical) invalid("a high score can fail only for an explicit critical defect.", field.critical);
+      if (state === "pass") {
+        const complete = kind => session.evidence.some(item => evidence.includes(item.id) && item.kind === kind && item.start_frame === 0 && item.end_frame === session.binding.context.frames);
+        if ((name === "factual_support" && !session.binding.context.source_map_complete)
+            || (name === "caption_accuracy" && !session.binding.caption_evidence_available)) invalid("the required evidence is unavailable. Choose Inconclusive or record a failure.", field.status);
+        if (!complete("full_playback")) invalid("select your saved whole-video observation, or choose Inconclusive.", field.status);
+        if (["sound_intent", "speech_intelligibility", "audio_visual_fit"].includes(name) && !complete("audio_playback")) invalid("select your saved full sound observation, or choose Inconclusive.", field.status);
+        if (name === "caption_accuracy" && !complete("caption_comparison")) invalid("select your saved full caption comparison, or choose Inconclusive.", field.status);
+      }
+      rows.push({dimension: name, status: state, score, critical, reason: field.reason.value, evidence});
+    }
+    return rows;
+  }
+  function closeConfirmation() {
+    const wasOpen = $("review-confirm").open;
+    if (wasOpen) $("review-confirm").close(); confirmation = null;
+    $("review-ratings-attest").checked = false; $("review-confirm-save").disabled = true;
+    if (wasOpen && !halted) $("review-submit-open").focus();
+  }
+  $("review-refresh").addEventListener("click", () => { void refresh(); });
+  $("review-retry").addEventListener("click", () => { void sendPending(); });
+  $("review-start").addEventListener("click", () => { if (!$("review-start").disabled) startMutation("start", {}); });
+  $("review-evidence-kind").addEventListener("change", () => { $("review-range").hidden = $("review-evidence-kind").value !== "temporal_segment"; $("review-evidence-attest").checked = false; captureDraft(); });
+  $("review-use-time").addEventListener("click", () => {
+    if (canEdit()) { $("review-start-time").value = Math.max(0, $("review-video").currentTime || 0).toFixed(1); $("review-evidence-attest").checked = false; captureDraft(); }
+  });
+  for (const id of ["review-evidence-form", "review-ratings-form"]) {
+    $(id).addEventListener("input", () => { if (id === "review-evidence-form") $("review-evidence-attest").checked = false; captureDraft(); });
+    $(id).addEventListener("change", captureDraft);
+  }
+  // The declaration itself must remain checked when the reviewer checks it.
+  $("review-evidence-attest").addEventListener("input", event => event.stopPropagation());
+  $("review-evidence-form").addEventListener("submit", event => {
+    event.preventDefault(); if (!canEdit()) return; error("");
+    const kind = $("review-evidence-kind").value, note = $("review-evidence-note").value;
+    let start = 0, end = session.binding.context.frames;
+    if (kind === "temporal_segment") { start = Math.round(Number($("review-start-time").value) * 30); end = Math.round(Number($("review-end-time").value) * 30); }
+    if (!kindLabels[kind] || !validText(note) || !$("review-evidence-attest").checked
+        || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= end || end > session.binding.context.frames
+        || (kind === "caption_comparison" && (!session.binding.context.captions || !session.binding.caption_evidence_available))) {
+      error("Choose what you checked, a valid time range, a note of 1–600 visible characters on one line, and your personal viewing declaration."); return;
+    }
+    startMutation("evidence", {kind, start_frame: start, end_frame: end, note, attestation: playbackAttestation});
+  });
+  $("review-ratings-form").addEventListener("submit", event => {
+    event.preventDefault(); if (!canEdit()) return; error("");
+    try {
+      confirmation = validateRatings(); captureDraft();
+      const counts = {}; for (const row of confirmation) counts[row.status] = (counts[row.status] || 0) + 1;
+      $("review-confirm-summary").textContent = `Your results: ${counts.pass || 0} pass, ${counts.fail || 0} fail, ${counts.inconclusive || 0} inconclusive, ${counts.not_applicable || 0} not required. Factual and production holds remain.`;
+      $("review-ratings-attest").checked = false; $("review-confirm-save").disabled = true; $("review-confirm").showModal(); $("review-ratings-attest").focus();
+    } catch (failure) { error(failure.message); }
+  });
+  $("review-ratings-attest").addEventListener("change", () => { $("review-confirm-save").disabled = !$("review-ratings-attest").checked; });
+  $("review-confirm-cancel").addEventListener("click", closeConfirmation);
+  $("review-confirm").addEventListener("cancel", event => { event.preventDefault(); closeConfirmation(); });
+  $("review-confirm-save").addEventListener("click", () => {
+    if (!canEdit() || !confirmation || !$("review-ratings-attest").checked) return;
+    const rows = confirmation; closeConfirmation(); startMutation("submit", {dimensions: rows, attestation: ratingAttestation});
+  });
+  async function checkActiveScope() {
+    if (halted) return;
+    try { await request("/api/v3/capabilities"); }
+    catch (failure) { if (!halted) { checked = false; unloadMedia(); updateControls(); error("The active account and workspace could not be checked. Refresh saved state before continuing."); } }
+  }
+  window.addEventListener("focus", () => { void checkActiveScope(); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void checkActiveScope(); });
+  window.addEventListener("pagehide", () => { captureDraft(); halted = true; generation++; controller?.abort(); unloadMedia(); });
+  window.addEventListener("pageshow", event => { if (event.persisted) { halted = false; busy = false; void refresh(); } });
+  $("review-list-link").href = "/reviews";
+  $("review-separate-tab").href = pin(`/reviews/${runID}`);
+  $("review-index").hidden = !!runID; $("review-detail").hidden = !runID;
+  if (runID) $("review-title").textContent = `Review video ${runID.slice(0, 8)}`;
+  void refresh();
+})();

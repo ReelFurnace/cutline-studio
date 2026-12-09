@@ -1,0 +1,172 @@
+{
+  "backup": {
+    "databases": 3,
+    "files": 52,
+    "inventory_sha256": "37b62d3582cd71a16050899d9c4358cef42511301f849a730c7057d5967fd025",
+    "legacy_create_count": 1,
+    "manifest_sha256": "743b326619bb9a03fa9fdd23fd963c807858db2b86e4f5a760c579ccf0a64587",
+    "seconds": 0.4314127389998248,
+    "v3_create_count": 1
+  },
+  "cli": {
+    "command": "python tools/v3_restore_rehearsal.py --expected-commit 772720cead15e8521d3025fb5bc6b301a8fe57bd --output NEW_ABSOLUTE_DIRECTORY_OUTSIDE_CHECKOUT",
+    "exit_code": 0,
+    "observed_report_sha256": "0ae9ec3588149f9fa588af8ff81e6c5296f34c19632ddeace108bca45ecf5b63",
+    "outputs_are_temporary_local_evidence": true,
+    "retained_output_name": "v3-restore-evidence-772720c"
+  },
+  "compatibility": {
+    "asset_schema": "supported",
+    "epochs": {
+      "account-budget-v1": "1\n",
+      "asset-history-v1": "1\n",
+      "budget-contract-v1": "1\n"
+    },
+    "helper_protocol": "--require-asset-history-v1",
+    "host_commands": 0,
+    "incapable_rollback": "held",
+    "paid_dispatch": false,
+    "production_host_ownership_checked": false,
+    "review_schema": "supported",
+    "roll_forward": "current-compatible-reader",
+    "unresolved_queue_switch": "held"
+  },
+  "date": "2026-12-09",
+  "elapsed_seconds": 35.864030109999476,
+  "final_exposure_cents_by_workspace": {
+    ".": 476,
+    "members/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 0,
+    "owner-workspaces/16bd23c8ac144e9b86eacb6c115294c2": 0
+  },
+  "final_inventory_sha256": "c8625b891893dd599078b65ce1a95acd446f30b6949489f778dc05397f929591",
+  "fixture_classes": [
+    "legacy_completed",
+    "legacy_post",
+    "legacy_partial",
+    "legacy_accepted",
+    "legacy_uncertain",
+    "legacy_pending",
+    "v3_export",
+    "v3_pending"
+  ],
+  "kind": "implementation-author evidence; independent review required",
+  "limits": [
+    "No proof of production retention, encryption-key escrow, host installation, registry image provenance or representative volume timing.",
+    "Tail completeness is established only for this controlled fixture; an unverified or additional operation holds recovery.",
+    "RESTORE_HOLD remains; no general restore command or permission to start a live worker is provided.",
+    "Actual local synthetic exports are decoded; no human creative acceptance is claimed."
+  ],
+  "objectives": {
+    "financial_rpo": "zero omitted known receipts/reservations when the complete external tail is retained",
+    "fixture_rto_met": true,
+    "media_rpo": "exact declared snapshot boundary; missing/corrupt media holds",
+    "production_objectives_verified": false,
+    "proposed_fixture_rto_seconds": 300
+  },
+  "original_simulated_video_creates": {
+    "earlier_uncertain_v3": 1,
+    "post_boundary_legacy": 1,
+    "post_boundary_v3": 1
+  },
+  "production_qualified": false,
+  "provider_dispatch_authorized": false,
+  "qualification": "isolated_synthetic_rehearsal_only",
+  "receipt_recovery": {
+    "accepted_ceiling_cents": 10,
+    "legacy_receipt_polls": 1,
+    "new_provider_submissions": 0,
+    "next_legacy_purchase": "fenced",
+    "original_pin_retained": true,
+    "paid_live_enabled": false,
+    "release_kill_switch": "new_dispatch_held_with_unchanged_exposure",
+    "uncertain_ceiling_cents": 10,
+    "v3_receipt_polls": 1
+  },
+  "reconciliation_seconds": 0.1748291320000135,
+  "recovery_seconds": 3.9601210900000297,
+  "regression": {
+    "command": "PYTHONPATH=tests python -m unittest test_v3_restore_rehearsal test_v3_asset_history test_release_asset_epoch test_release_asset_host_review test_release_asset_history test_release_review_history test_release_deploy test_release_budget_contract test_budget_contract_review",
+    "count": 100,
+    "log_sha256": "17dabc0a98eeabd625c66022c3ce4686cb8d578783f6ac6a2d7f4ca84a82ead5",
+    "modules": [
+      "test_v3_restore_rehearsal",
+      "test_v3_asset_history",
+      "test_release_asset_epoch",
+      "test_release_asset_host_review",
+      "test_release_asset_history",
+      "test_release_review_history",
+      "test_release_deploy",
+      "test_release_budget_contract",
+      "test_budget_contract_review"
+    ],
+    "new_tests": 16,
+    "result": "pass",
+    "seconds": 51.022,
+    "tested_commit": "772720cead15e8521d3025fb5bc6b301a8fe57bd"
+  },
+  "restore": {
+    "dispatch_held": true,
+    "inventory_sha256": "37b62d3582cd71a16050899d9c4358cef42511301f849a730c7057d5967fd025",
+    "seconds": 0.426095632000397
+  },
+  "restored_exports": {
+    "creative_quality": "not_reviewed",
+    "exports": [
+      {
+        "decode": "pass",
+        "kind": "v3",
+        "run_id": "288808a6-e689-4654-9120-f2b5b11d2696",
+        "sha256": "9fc199ef03968de9c62a5d1ad0e5c8dd219d28e965da147ca137c527b3d294a8"
+      },
+      {
+        "decode": "pass",
+        "kind": "legacy",
+        "run_id": "fbca5cd1-f151-4739-a390-68ef0762e4ac",
+        "sha256": "113857e1fc11b77b42af2906f53ed6a7633ab5152ab50262e0b7b45067e6a251"
+      }
+    ],
+    "seconds": 2.6190191519999644
+  },
+  "retained_files_sha256": {
+    "contract.json": "bc091d6f66f5af019b5e4ee76e499a6a95e0e96d26020be6f353a0087fdcb726",
+    "final-inventory.json": "746463ed563cf97c2f798a681dd2aaeb16374db66cd8e233fe4ff34a0cb2ad82",
+    "restored/RESTORE_HOLD.json": "ce98d9e9b15408b13fa9e22b87a05a33252dc1d232b6c69302e9fea135da3505",
+    "restored/reconciled.json": "6bd93566a7136607ad85d17742e7972c25fe0c1945a36375ef87d89ea711cf6b",
+    "restored/snapshot-manifest.json": "ff9463221a1408d8cd30a7d132804b397b304d185ba9087c9084d08e871e13f0",
+    "restored/verified.json": "a61af2eb44fbee953935d16609134a3bb148845b13fb24a72edf39d5370c57d6",
+    "retained-checkpoint.json": "9410d431b1916e6e1eaaeeb231420666a860cc39dc91c330a377e7195f9735de",
+    "retained-operation-tail.json": "daaaf6b52e82e3b09c3dfdfc97c8a9268a91b7d9e33405446b48d9d54d4a3d1d",
+    "snapshot/manifest.json": "ff9463221a1408d8cd30a7d132804b397b304d185ba9087c9084d08e871e13f0"
+  },
+  "review_correction": {
+    "corrected_commit": "772720cead15e8521d3025fb5bc6b301a8fe57bd",
+    "correction": "Bounded no-follow marker and snapshot-manifest reads check exact schema, checkpoint, boolean holds, initial inventory identity before constructors or receipt writes. Interrupted original-receipt replay remains supported.",
+    "finding": "Reconciliation checked only marker existence, not retained checkpoint/held semantics.",
+    "independent_rereview": "Assigned separately; this is implementation-author evidence, not independent approval.",
+    "initial_tested_commit": "e7bf3dcfb27e1563717916a83f014b6a43b20459"
+  },
+  "schema_version": "cutline.restore-rehearsal.v1",
+  "scope": {
+    "host_operations": 0,
+    "issue_109": "isolated fixture preparation; closure candidate after publication and independent review",
+    "issue_76": "partial; full card acceptance remains separate",
+    "live_provider_calls": 0,
+    "media": "two real decoded synthetic exports; no human creative review",
+    "money_units": "simulated cents; no charges",
+    "production_restore": false,
+    "retention_and_escrow": "proposed operator policy only, not production-installed"
+  },
+  "socket_attempts": 0,
+  "source": {
+    "commit": "772720cead15e8521d3025fb5bc6b301a8fe57bd",
+    "components_sha256": "bc85003c44d0305e31323a04891762106d2ea80308d40d4cde4a5aa2720a0b98",
+    "implementation_files": {
+      "docs/v3/isolated-restore-rehearsal.md": "616ad81e8acb572c3d8344ae3e23ab5f11b459bc436666ca5ffde0e4bbe8594b",
+      "tests/test_v3_restore_rehearsal.py": "b1738b15705e70ea936ca2b78e073f482f2915fb7f1997e137ef15b1293fdb1b",
+      "tools/v3_restore_inventory.py": "22977c9f2648563a62323ae58679bfd4fe9546e264c6701787021f60dae34d41",
+      "tools/v3_restore_rehearsal.py": "df6619589101f3af7c1d49e20ff1918aec9b8a66833146d2acf596409ac0ed84"
+    },
+    "tree": "41e64fc91b30e5c3f65db117b62c7bc3ef138560"
+  },
+  "timezone": "Asia/Kolkata"
+}

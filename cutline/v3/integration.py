@@ -41,6 +41,8 @@ def capacity_snapshot(store):
 
 def install(studio):
     studio.v3_offline_enabled = os.getenv("CUTLINE_V3_OFFLINE") == "1"
+    studio.v3_review_ui_enabled = studio.v3_offline_enabled and os.getenv("CUTLINE_V3_REVIEW_UI") == "1"
+    studio.v3_director_journal_enabled = studio.v3_offline_enabled and os.getenv("CUTLINE_V3_DIRECTOR_JOURNAL") == "1"
     studio.tenants.admission.register_kind("v3", 1, capacity_snapshot)
 
 
@@ -54,7 +56,8 @@ def api_for(studio, member, workspace_id, store):
                 new_run=new_run, run_id=run_id) as ticket:
             yield ticket
     return V3API(store, TrustedScope(member or "owner", workspace_id),
-                 enabled=studio.v3_offline_enabled, admission=admission)
+                 enabled=studio.v3_offline_enabled, admission=admission,
+                 director_enabled=studio.v3_director_journal_enabled)
 
 
 class WorkspaceWorker:

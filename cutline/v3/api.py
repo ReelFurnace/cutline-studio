@@ -14,10 +14,12 @@ import uuid
 from ..db import Conflict
 from .assets import AssetStore
 from .costing import BudgetLedger
+from .director_journal import DirectorJournal, JournalError
 from .execution import ExecutionRevision, TrustedScope, canonical, compile_execution
 from .manifest import parse_and_validate_manifest
 from .registry import REGISTRY_VERSION, offline_profiles, public_registry
 from .review_service import ReviewError, ReviewService
+from .timing_revisions import TimingError, TimingService
 from .store import V3Store
 
 API_VERSION = "cutline.api.v3"
@@ -92,7 +94,7 @@ class Artifact:
 
 
 class V3API:
-    def __init__(self, store, scope: TrustedScope, *, enabled=False, admission=None):
+    def __init__(self, store, scope: TrustedScope, *, enabled=False, admission=None, director_enabled=False):
         if not enabled:
             raise APIError(404, "V3_DISABLED", "V3 local execution is not enabled in this environment.")
         self.store = V3Store(store, scope)
@@ -100,6 +102,7 @@ class V3API:
         self.scope_key = scope.account_id + "/" + scope.workspace_id
         self.assets = AssetStore(self.store)
         self.admission = admission
+        self.director_enabled = director_enabled is True
         with self.store.tx() as cx:
             cx.execute("""CREATE TABLE IF NOT EXISTS v3_api_plans (
                 id TEXT PRIMARY KEY, scope TEXT NOT NULL, registry_revision TEXT NOT NULL,
@@ -227,11 +230,43 @@ class V3API:
         except ReviewError as error:
             raise APIError(error.status, error.code, error.message) from None
 
+    def _director(self, method, *args, **kwargs):
+        if not self.director_enabled:
+            raise APIError(404, "DIRECTOR_DISABLED", "The offline director journal is not enabled in this environment.")
+        try:
+            return {"api_version": API_VERSION, **getattr(DirectorJournal(self.store), method)(*args, **kwargs)}
+        except JournalError as error:
+            raise APIError(error.status, error.code, error.message) from None
+
+    def _timing(self, method, *args):
+        try:
+            return {"api_version": API_VERSION, **getattr(
+                TimingService(self.store, admission=self.admission), method)(*args)}
+        except TimingError as error:
+            raise APIError(error.status, error.code, error.message, details=error.details) from None
+
     def get(self, path):
+        if path == "/api/v3/director/jobs":
+            return self._director("history")
+        context = re.fullmatch(r"/api/v3/director/contexts/(source_context_[a-f0-9]{32})", path)
+        if context:
+            return self._director("context", context.group(1))
+        director_job = re.fullmatch(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})(/evidence)?", path)
+        if director_job:
+            return self._director("view", director_job.group(1), include_evidence=bool(director_job.group(2)))
         if path == "/api/v3/capabilities":
             return public_registry()
         if path == "/api/v3/runs":
             return {"api_version": API_VERSION, "runs": self.store.list_runs(), "mode": "offline"}
+        timing_inputs = re.fullmatch(rf"/api/v3/runs/({_RUN})/timing-inputs", path)
+        if timing_inputs:
+            return self._timing("inputs", timing_inputs.group(1))
+        timing_history = re.fullmatch(rf"/api/v3/runs/({_RUN})/timing-plans", path)
+        if timing_history:
+            return self._timing("history", timing_history.group(1))
+        timing_plan = re.fullmatch(r"/api/v3/timing-plans/(timing_plan_[a-f0-9]{32})", path)
+        if timing_plan:
+            return self._timing("get", timing_plan.group(1))
         review = re.fullmatch(rf"/api/v3/runs/({_RUN})/(?:reviews|review-sessions/(review_session_[a-f0-9]{{32}}))", path)
         if review:
             run_id, session_id = review.groups()
@@ -244,10 +279,33 @@ class V3API:
         raise APIError(404, "NOT_FOUND", "This V3 resource is unavailable.")
 
     def post(self, path, data):
+        if path == "/api/v3/director/contexts":
+            fields(data, {"api_version", "request_id", "sources"}, {"parent_revision_id"})
+            value = self._director("create_context", {k: v for k, v in data.items() if k != "api_version"})
+            return (200 if value["replayed"] else 201), value
+        if path == "/api/v3/director/jobs":
+            fields(data, {"api_version", "request_id", "mode", "brief", "source_context_revision_id", "responses"}, {"quote_ceiling_cents"})
+            saved = self._director("create_job", {k: v for k, v in data.items() if k != "api_version"})
+            value = self._director("execute", saved["job_id"])
+            return (200 if saved["replayed"] else 201), {**value, "replayed": saved["replayed"]}
+        resume = re.fullmatch(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})/resume", path)
+        if resume:
+            fields(data, {"api_version"})
+            return 200, self._director("execute", resume.group(1))
         if path == "/api/v3/plans":
             return 200, self.preview(data)
         if path == "/api/v3/runs":
             return 201, self.admit(data)
+        timing = re.fullmatch(rf"/api/v3/runs/({_RUN})/timing-plans", path)
+        if timing:
+            fields(data, {"api_version", "request_id", "parent_execution_digest", "reason", "video", "silence"})
+            value = self._timing("preview", timing.group(1), {k: v for k, v in data.items() if k != "api_version"})
+            return (200 if value["replayed"] else 201), value
+        timing_admit = re.fullmatch(r"/api/v3/timing-plans/(timing_plan_[a-f0-9]{32})/admit", path)
+        if timing_admit:
+            fields(data, {"api_version", "request_id", "confirmed_offline"})
+            value = self._timing("admit", timing_admit.group(1), {k: v for k, v in data.items() if k != "api_version"})
+            return (200 if value["replayed"] else 201), value
         review = re.fullmatch(rf"/api/v3/runs/({_RUN})/review-sessions(?:/(review_session_[a-f0-9]{{32}})/(evidence|submit))?", path)
         if review:
             fields(data, {"api_version"}, {"request_id", "kind", "start_frame", "end_frame", "attestation", "note", "dimensions"})

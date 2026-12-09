@@ -1,0 +1,274 @@
+"""Authenticated V3 service boundary, invoked after the existing WSGI guards.
+
+Only explicitly enabled local execution is available. A live request fails with
+its real gate; it is never replaced by a synthetic demo. Stored server proposals
+bind admission to their immutable execution document, not client-supplied pins.
+"""
+from dataclasses import dataclass
+import json
+import math
+import re
+import time
+import uuid
+
+from ..db import Conflict
+from .assets import AssetStore
+from .costing import BudgetLedger
+from .execution import ExecutionRevision, TrustedScope, canonical, compile_execution
+from .manifest import parse_and_validate_manifest
+from .registry import REGISTRY_VERSION, offline_profiles, public_registry
+from .review_service import ReviewError, ReviewService
+from .store import V3Store
+
+API_VERSION = "cutline.api.v3"
+MAX_BODY = 262144
+_RUN = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
+_PLAN = re.compile(r"plan_[a-f0-9]{32}\Z")
+_REQUEST = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+
+
+class APIError(Exception):
+    def __init__(self, status, code, message, *, details=None):
+        super().__init__(message)
+        self.status, self.code, self.message, self.details = status, code, message, details
+
+    def public(self):
+        value = {"api_version": API_VERSION, "error": self.message, "code": self.code}
+        if self.details is not None:
+            value["details"] = self.details
+        return value
+
+
+def read_json(raw):
+    if not isinstance(raw, bytes) or not 1 <= len(raw) <= MAX_BODY:
+        raise APIError(400, "REQUEST_SIZE", "Use a nonempty V3 request within the size limit.")
+    def pairs(items):
+        value = {}
+        for key, item in items:
+            if key in value:
+                raise ValueError("Duplicate object key")
+            value[key] = item
+        return value
+    def reject_constant(value):
+        raise ValueError("Non-finite number")
+    def check(value, depth=0):
+        if depth > 32:
+            raise ValueError("Nested request limit exceeded")
+        if isinstance(value, str):
+            value.encode("utf-8", "strict")
+        elif isinstance(value, float) and not math.isfinite(value):
+            raise ValueError("Non-finite number")
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                check(key, depth+1)
+                check(item, depth+1)
+        elif isinstance(value, list):
+            for item in value:
+                check(item, depth+1)
+    try:
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=reject_constant)
+        if type(value) is not dict:
+            raise ValueError("An object is required")
+        check(value)
+        return value
+    except (ValueError, UnicodeError, RecursionError, OverflowError):
+        raise APIError(400, "INVALID_JSON", "Use a bounded JSON object with unique keys and valid text.") from None
+
+
+def fields(data, required, optional=()):
+    if type(data) is not dict or not set(required) <= data.keys() or data.keys() - set(required) - set(optional):
+        raise APIError(400, "REQUEST_FIELDS", "This request has missing or unsupported fields.")
+    if data.get("api_version") != API_VERSION:
+        raise APIError(400, "API_VERSION", "This request needs the supported V3 API version.")
+
+
+@dataclass(frozen=True)
+class Artifact:
+    path: object
+    content_type: str
+    filename: str
+    sha256: str
+    size_bytes: int
+
+
+class V3API:
+    def __init__(self, store, scope: TrustedScope, *, enabled=False, admission=None):
+        if not enabled:
+            raise APIError(404, "V3_DISABLED", "V3 local execution is not enabled in this environment.")
+        self.store = V3Store(store, scope)
+        self.scope = scope
+        self.scope_key = scope.account_id + "/" + scope.workspace_id
+        self.assets = AssetStore(self.store)
+        self.admission = admission
+        with self.store.tx() as cx:
+            cx.execute("""CREATE TABLE IF NOT EXISTS v3_api_plans (
+                id TEXT PRIMARY KEY, scope TEXT NOT NULL, registry_revision TEXT NOT NULL,
+                revision_digest TEXT NOT NULL, document TEXT NOT NULL,
+                created INTEGER NOT NULL, expires INTEGER NOT NULL)""")
+            for action in ("UPDATE", "DELETE"):
+                cx.execute(f"CREATE TRIGGER IF NOT EXISTS v3_api_plans_no_{action.lower()} BEFORE {action} "
+                           "ON v3_api_plans BEGIN SELECT RAISE(ABORT,'Plan proposals are immutable'); END")
+
+    def preview(self, data):
+        fields(data, {"api_version", "mode", "manifest"}, {"asset_bindings"})
+        if data["mode"] != "offline":
+            raise APIError(409, "LIVE_EXECUTION_DISABLED",
+                           "Live V3 generation needs verified account access, a complete quote and release approval.")
+        if type(data["manifest"]) is not dict:
+            raise APIError(400, "INVALID_MANIFEST", "A versioned draft manifest is required.")
+        payload = canonical(data["manifest"])
+        result = compile_execution(payload, capabilities=offline_profiles(), scope=self.scope,
+                                   mode="offline", asset_bindings=data.get("asset_bindings"))
+        if not result.valid:
+            raise APIError(422, "INVALID_PLAN", "The plan needs correction before local execution.",
+                           details=[x.to_dict() for x in result.issues])
+        revision = result.revision
+        for node in revision.nodes:
+            bound = node.request.get("source_revision_id")
+            if bound:
+                asset = self.assets.get(bound)
+                if asset.kind != node.artifact_kind:
+                    raise APIError(409, "ASSET_KIND", "A selected asset has the wrong media type.")
+                self.assets.path(asset, verify=True)
+        now, plan_id = int(time.time()), "plan_"+uuid.uuid4().hex
+        with self.store.tx() as cx:
+            # Bound retained proposals without deleting historical admission evidence.
+            if cx.execute("SELECT count(*) FROM v3_api_plans WHERE scope=? AND expires>?",
+                          (self.scope_key, now)).fetchone()[0] >= 100:
+                raise APIError(429, "PLAN_LIMIT", "Too many active previews. Reuse an existing preview or wait for expiry.")
+            if cx.execute("SELECT count(*) FROM v3_api_plans WHERE scope=?", (self.scope_key,)).fetchone()[0] >= 256:
+                raise APIError(429, "SAVED_PLAN_LIMIT", "This development workspace reached its saved preview limit.")
+            cx.execute("INSERT INTO v3_api_plans VALUES (?,?,?,?,?,?,?)",
+                       (plan_id, self.scope_key, REGISTRY_VERSION, revision.digest,
+                        canonical(revision.to_dict()), now, now+900))
+        manifest = revision.manifest
+        validation = parse_and_validate_manifest(payload, capabilities=offline_profiles())
+        return {"api_version": API_VERSION, "plan_id": plan_id, "revision_id": revision.revision_id,
+                "digest": revision.digest, "expires_at": now+900, "mode": "offline",
+                "summary": {"scenes": len(manifest["scenes"]), "shots": len(manifest["shots"]),
+                            "duration_frames": manifest["timeline"]["duration_frames"], "fps": 30,
+                            "narration_segments": sum(x["kind"] == "narration" for x in manifest["audio"])},
+                "nodes": [{"id": n.node_id, "kind": n.kind, "depends_on": list(n.dependencies)} for n in revision.nodes],
+                "video_output_estimate": validation.quote.to_dict(),
+                "cost": {"provider_calls": 0, "provider_charge_cents": 0,
+                         "local_resource_cost": "not_metered", "is_paid_quote": False},
+                "holds": ["SYNTHETIC_MEDIA_ONLY", "CREATIVE_QUALITY_UNVERIFIED"],
+                "provider_dispatch_authorized": False, "production_qualified": False}
+
+    def admit(self, data):
+        fields(data, {"api_version", "plan_id", "request_id", "confirmed_offline"})
+        if data["confirmed_offline"] is not True:
+            raise APIError(409, "OFFLINE_CONSENT", "Confirm that this is a local synthetic media run.")
+        if (not isinstance(data["plan_id"], str) or not _PLAN.fullmatch(data["plan_id"])
+                or not isinstance(data["request_id"], str) or not _REQUEST.fullmatch(data["request_id"])):
+            raise APIError(400, "REQUEST_ID", "Use the saved preview and a bounded submission identifier.")
+        with self.store.tx(False) as cx:
+            plan = cx.execute("SELECT * FROM v3_api_plans WHERE id=? AND scope=?",
+                              (data["plan_id"], self.scope_key)).fetchone()
+        if plan is None:
+            raise APIError(404, "PLAN_UNAVAILABLE", "The saved plan is unavailable in this workspace.")
+        try:
+            revision = ExecutionRevision.from_dict(json.loads(plan["document"]))
+            if revision.digest != plan["revision_digest"] or revision.scope != self.scope:
+                raise ValueError()
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise APIError(409, "PLAN_INTEGRITY", "The stored plan is unsupported or changed. Restore compatible evidence.") from None
+        previous = self.store.lookup_request(data["request_id"])
+        if previous:
+            if previous["request_digest"] != revision.digest:
+                raise APIError(409, "SUBMISSION_CONFLICT", "This submission identifier belongs to a different plan.")
+            return {"api_version": API_VERSION, "id": previous["id"], "replayed": True}
+        if int(time.time()) >= plan["expires"]:
+            raise APIError(409, "PLAN_EXPIRED", "Preview the plan again before starting a new local run.")
+        if self.admission is None:
+            raise APIError(503, "ADMISSION_UNAVAILABLE", "The shared queue authority is unavailable; no run was queued.")
+        with self.admission(data["request_id"], revision.digest, new_run=True) as ticket:
+            rid = self.store.create(revision, request_id=data["request_id"])
+            ticket.confirm(run_id=rid, active=True)
+        return {"api_version": API_VERSION, "id": rid, "replayed": False}
+
+    def run(self, run_id):
+        result = self.store.get_run(run_id)
+        if result is None:
+            raise APIError(404, "RUN_UNAVAILABLE", "The run is unavailable in this workspace.")
+        revision = self.store.load_revision(run_id)
+        manifest = revision.manifest
+        result["storyboard"] = [{"id": shot["id"], "scene_id": shot["scene_id"],
+                                 "purpose": shot["purpose"], "events": shot["event_ids"],
+                                 "generation_frames": shot["generation"]["duration_frames"]}
+                                for shot in manifest["shots"]]
+        result["timeline"] = manifest["timeline"]
+        result["exports"] = []
+        if result["state"] == "review":
+            for logical, label in (("_render", "Clean video"), ("_captions", "Captions"), ("_verification", "Technical evidence")):
+                asset = self.store.artifact_for_run(run_id, logical)
+                if asset:
+                    result["exports"].append({"label": label, "revision_id": asset,
+                        "url": f"/api/v3/runs/{run_id}/exports/{asset}"})
+        return result
+
+    def artifact(self, run_id, revision_id):
+        run = self.run(run_id)
+        if run["state"] != "review" or not any(x["revision_id"] == revision_id for x in run["exports"]):
+            raise APIError(404, "EXPORT_UNAVAILABLE", "A verified export is unavailable in this workspace.")
+        asset = self.assets.get(revision_id)
+        path = self.assets.path(asset, verify=True)
+        types = {"video": ("video/mp4", "video.mp4"), "captions": ("text/vtt; charset=utf-8", "captions.vtt"),
+                 "json": ("application/json", "technical-evidence.json")}
+        kind, filename = types[asset.kind]
+        return Artifact(path, kind, filename, asset.sha256, asset.size_bytes)
+
+    def _review(self, method, *args):
+        # This scope was constructed by the authenticated WSGI adapter. Request
+        # bodies never supply a reviewer identity, evidence hash or human kind.
+        try:
+            value = getattr(ReviewService(self.store), method)(*args)
+            return {"api_version": API_VERSION, **value}
+        except ReviewError as error:
+            raise APIError(error.status, error.code, error.message) from None
+
+    def get(self, path):
+        if path == "/api/v3/capabilities":
+            return public_registry()
+        if path == "/api/v3/runs":
+            return {"api_version": API_VERSION, "runs": self.store.list_runs(), "mode": "offline"}
+        review = re.fullmatch(rf"/api/v3/runs/({_RUN})/(?:reviews|review-sessions/(review_session_[a-f0-9]{{32}}))", path)
+        if review:
+            run_id, session_id = review.groups()
+            return self._review("session", run_id, session_id) if session_id else self._review("history", run_id)
+        match = re.fullmatch(rf"/api/v3/runs/({_RUN})(?:/exports/(asset_[a-f0-9]{{32}}))?", path)
+        if match:
+            return self.artifact(*match.groups()) if match.group(2) else self.run(match.group(1))
+        if path == "/api/v3/spending":
+            return {"api_version": API_VERSION, "attempts": BudgetLedger(self.store.legacy, self.scope_key).inspect()}
+        raise APIError(404, "NOT_FOUND", "This V3 resource is unavailable.")
+
+    def post(self, path, data):
+        if path == "/api/v3/plans":
+            return 200, self.preview(data)
+        if path == "/api/v3/runs":
+            return 201, self.admit(data)
+        review = re.fullmatch(rf"/api/v3/runs/({_RUN})/review-sessions(?:/(review_session_[a-f0-9]{{32}})/(evidence|submit))?", path)
+        if review:
+            fields(data, {"api_version"}, {"request_id", "kind", "start_frame", "end_frame", "attestation", "note", "dimensions"})
+            run_id, session_id, action = review.groups()
+            body = {key: value for key, value in data.items() if key != "api_version"}
+            value = (self._review("create_session", run_id, body) if session_id is None
+                     else self._review("record_evidence" if action == "evidence" else "submit", run_id, session_id, body))
+            return (200 if value["replayed"] else 201), value
+        match = re.fullmatch(rf"/api/v3/runs/({_RUN})/(cancel|resume)", path)
+        if match:
+            fields(data, {"api_version"})
+            run_id, action = match.groups()
+            self.run(run_id)
+            if action == "resume":
+                if self.admission is None:
+                    raise APIError(503, "ADMISSION_UNAVAILABLE", "The shared queue authority is unavailable.")
+                with self.admission("resume_"+run_id, self.store.load_revision(run_id).digest,
+                                    new_run=False, run_id=run_id) as ticket:
+                    self.store.resume(run_id)
+                    ticket.confirm(run_id=run_id, active=True)
+            else:
+                self.store.cancel(run_id)
+            return 200, self.run(run_id)
+        raise APIError(404, "NOT_FOUND", "This V3 action is unavailable.")

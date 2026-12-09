@@ -30,7 +30,7 @@ class ReleaseBudgetContractTests(unittest.TestCase):
         argv = ["deploy-cutline", app.ACCOUNT_BUDGET_PROTOCOL, release.SHA, release.DIGEST, "actor"]
         with patch.object(app.sys, "argv", argv), patch.object(app.sys, "stdin", None), \
                 patch.object(app, "deploy") as deploy:
-            with self.assertRaisesRegex(RuntimeError, "budget-contract-v1 protocol"):
+            with self.assertRaisesRegex(RuntimeError, "asset-history-v1 protocol"):
                 app.main()
         deploy.assert_not_called()
 
@@ -43,7 +43,7 @@ class ReleaseBudgetContractTests(unittest.TestCase):
                     patch.object(app.os, "geteuid", return_value=0), \
                     patch.object(app, "protected", side_effect=lambda p: p), \
                     patch.object(app, "output", side_effect=[release.OLD, "same-id", "same-id"]), \
-                    patch.object(app, "image_label", side_effect=["1", "1", ""]), \
+                    patch.object(app, "image_label", side_effect=["1", "1", "", ""]), \
                     patch.object(app, "assert_gate_mounted"), patch.object(app, "invoke") as invoke, \
                     patch.object(app, "switch") as switch:
                 with self.assertRaisesRegex(RuntimeError, "forward repair"):
@@ -56,8 +56,8 @@ class ReleaseBudgetContractTests(unittest.TestCase):
             with patch.object(app, "CONFIG", Path(temp)), patch.object(app, "runtime_config", return_value=release.FLAGS), \
                     patch.object(app.os, "geteuid", return_value=0), patch.object(app, "protected"), \
                     patch.object(app, "output", side_effect=[release.OLD, "same-id", "same-id", release.SHA, "/disposable"]), \
-                    patch.object(app, "image_label", side_effect=["1", "1", "1", "1", "1", ""]), \
-                    patch.object(app, "assert_gate_mounted"), patch.object(app, "invoke"), \
+                    patch.object(app, "image_label", side_effect=["1", "1", "1", "1", "1", "1", ""]), \
+                    patch.object(app, "assert_gate_mounted"), patch.object(app, "assert_paid_off"), patch.object(app, "invoke"), \
                     patch.object(app, "exclusive_admission") as gate, patch.object(app, "switch") as switch:
                 with self.assertRaisesRegex(RuntimeError, "writer contract; refusing downgrade"):
                     app.deploy(release.SHA, release.DIGEST, "actor", release.TOKEN)
@@ -81,7 +81,8 @@ class ReleaseBudgetContractTests(unittest.TestCase):
                 with self.assertRaises(Crash):
                     app.switch(release.NEW, release.OLD, release.FLAGS,
                         prior_budget_compatible=True, budget_activated=False,
-                        prior_contract_compatible=False, contract_activated=False)
+                        prior_contract_compatible=False, contract_activated=False,
+                        prior_asset_compatible=False, asset_activated=False)
             self.assertEqual((config / app.BUDGET_CONTRACT_MARKER).read_text(), "1\n")
             saved = json.loads((config / "current.image.json").read_text())["services"]["studio"]
             self.assertEqual(saved["image"], release.NEW)
@@ -119,7 +120,8 @@ class ReleaseBudgetContractTests(unittest.TestCase):
                 with self.assertRaises(Crash):
                     app.switch(release.NEW, release.OLD, release.FLAGS,
                         prior_budget_compatible=True, budget_activated=False,
-                        prior_contract_compatible=False, contract_activated=False)
+                        prior_contract_compatible=False, contract_activated=False,
+                        prior_asset_compatible=False, asset_activated=False)
             self.assertEqual(len(launched), 1)
             self.assertEqual(launched[0]["image"], release.NEW)
             self.assertEqual({key: launched[0]["environment"][key] for key in app.PAID_OFF}, app.PAID_OFF)
@@ -142,7 +144,8 @@ class ReleaseBudgetContractTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "not ready"):
                     app.switch(release.NEW, release.OLD, release.FLAGS,
                         prior_budget_compatible=True, budget_activated=True,
-                        prior_contract_compatible=True, contract_activated=True)
+                        prior_contract_compatible=True, contract_activated=True,
+                        prior_asset_compatible=True, asset_activated=True)
             self.assertEqual([item["image"] for item in launched], [release.NEW, release.OLD])
             for item in launched:
                 self.assertEqual({key: item["environment"][key] for key in app.PAID_OFF}, app.PAID_OFF)
@@ -152,14 +155,17 @@ class ReleaseBudgetContractTests(unittest.TestCase):
             self.assertEqual(actual_flags.call_count, 2)
 
     def test_same_image_retry_verifies_paid_hold_without_activating_runtime_flags(self):
+        case = self.runtime()
         with TemporaryDirectory() as temp:
             config = Path(temp)
-            for name in (app.ACCOUNT_BUDGET_MARKER, app.BUDGET_CONTRACT_MARKER, app.PAID_ACTIVATION_MARKER):
+            for name in (app.ACCOUNT_BUDGET_MARKER, app.BUDGET_CONTRACT_MARKER,
+                         app.ASSET_HISTORY_MARKER, app.PAID_ACTIVATION_MARKER):
                 (config / name).write_text("1\n")
             with patch.object(app, "CONFIG", config), patch.object(app, "runtime_config", return_value=release.FLAGS), \
                     patch.object(app.os, "geteuid", return_value=0), patch.object(app, "protected", side_effect=lambda p: p), \
-                    patch.object(app, "output", side_effect=[release.NEW, "same-id", "same-id"]), \
+                    patch.object(app, "output", side_effect=[release.NEW, "same-id", "same-id", release.SHA, str(case.legacy.root)]), \
                     patch.object(app, "image_label", return_value="1"), patch.object(app, "assert_gate_mounted"), \
+                    patch.object(app, "exclusive_admission"), \
                     patch.object(app, "assert_paid_off") as actual_flags, patch.object(app, "verify") as verify, \
                     patch.object(app, "invoke") as invoke:
                 app.deploy(release.SHA, release.DIGEST, "actor", release.TOKEN)
@@ -178,7 +184,8 @@ class ReleaseBudgetContractTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Invalid paid-feature activation hold"):
                     app.switch(release.NEW, release.OLD, release.FLAGS,
                         prior_budget_compatible=True, budget_activated=False,
-                        prior_contract_compatible=False, contract_activated=False)
+                        prior_contract_compatible=False, contract_activated=False,
+                        prior_asset_compatible=False, asset_activated=False)
             self.assertEqual(marker.read_text(), "2\n")
             self.assertEqual(list(config.iterdir()), [marker])
             invoke.assert_not_called()
@@ -226,7 +233,10 @@ class ReleaseBudgetContractTests(unittest.TestCase):
                 case = self.runtime()
                 if damage == "state":
                     case.create()
-                with case.store.tx() as cx:
+                # Build an unsupported persisted fixture through the base
+                # connection; the new V3 transaction fence itself correctly
+                # refuses a partial graph before a normal write can commit.
+                with case.legacy.tx() as cx:
                     if damage == "version":
                         cx.execute("PRAGMA ignore_check_constraints=ON")
                         cx.execute("DROP TRIGGER v3_workspace_no_update")

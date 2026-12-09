@@ -10,6 +10,7 @@ import stat
 import time
 
 from .admission import AuthorityUnavailable
+from . import artifact_recovery
 from .db import Conflict
 from .engine import Engine
 
@@ -178,10 +179,17 @@ class Supervisor:
                 self.check_fence()
                 progressed=bool(self.workers[key].tick()) or progressed
                 self.tenants.admission.sync_workspace(member,workspace,store)
+                storage_pending=artifact_recovery.pending(store)
             except Exception as error:
                 self._failure(key,error)
                 continue
-            self._recovered(key)
+            if storage_pending and key not in self.faults:
+                # A crash can occur after the workspace marker commits but
+                # before root health/backoff does. Recover that durable fault
+                # even when the accepted cursor is not yet due for another tick.
+                self._failure(key,artifact_recovery.ArtifactStorageError())
+            elif not storage_pending:
+                self._recovered(key)
         return progressed
 
     def serve(self,stop):

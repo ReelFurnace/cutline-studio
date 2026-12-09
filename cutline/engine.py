@@ -5,7 +5,7 @@ import logging
 import shutil
 import time
 
-from . import continuity, media
+from . import artifact_recovery, continuity, media
 from .db import Conflict, RETIRED_PROVIDER
 from .admission import AuthorityUnavailable
 from .legacy_polling import RecoveryCursor, StageDeferred
@@ -50,8 +50,9 @@ class Engine:
         with self.store.tx(timeout=self.claim_timeout) as cx:
             row = cx.execute("SELECT * FROM runs WHERE state='queued' AND NOT EXISTS ("
                 "SELECT 1 FROM legacy_video_poll_cursor p JOIN steps s ON s.run_id=p.run_id AND s.name=p.step "
-                "AND s.request_id=p.receipt WHERE p.run_id=runs.id AND s.state='accepted' AND p.next_due>?) "
-                "ORDER BY updated,created,rowid LIMIT 1",(self.recovery.now(),)).fetchone()
+                "AND s.request_id=p.receipt WHERE p.run_id=runs.id AND s.state='accepted' AND p.next_due>? "
+                "AND p.deadline>? AND p.exhausted=0) ORDER BY updated,created,rowid LIMIT 1",
+                (self.recovery.now(),self.recovery.now())).fetchone()
             if not row:
                 return False
             rid = row["id"]
@@ -66,6 +67,9 @@ class Engine:
             return deferred.progressed
         except AuthorityUnavailable:
             raise
+        except OSError as error:
+            artifact_recovery.record_failure(self.store,rid,getattr(error,"step",None))
+            raise artifact_recovery.ArtifactStorageError(getattr(error,"step",None)) from None
         except (Conflict,media.MediaError,ProviderError,ProviderSettingsError) as error:
             self.store.hold(rid,str(error))
         except Exception as error:
@@ -76,17 +80,39 @@ class Engine:
         return True
 
     def stage(self,run,directory,name,ordinal,filename,make,*,provider=None,ceiling=0,validate=None,shot=None,adapter=None,prepare_shot=None):
+        try:
+            return self._stage(run,directory,name,ordinal,filename,make,provider=provider,
+                               ceiling=ceiling,validate=validate,shot=shot,adapter=adapter,prepare_shot=prepare_shot)
+        except OSError:
+            # Native transport errors are ProviderError/ReadPending. A local
+            # write/read failure must not turn an accepted request into a new
+            # purchase, or expose a filesystem path in the run diagnostics.
+            raise artifact_recovery.ArtifactStorageError(name) from None
+
+    def _stage(self,run,directory,name,ordinal,filename,make,*,provider=None,ceiling=0,validate=None,shot=None,adapter=None,prepare_shot=None):
         rid = run["id"]
         if provider:
             self.recovery.validate()
         slot = self.store.step(rid,name,ordinal,provider,ceiling)
+        restoring = slot["reason"] == artifact_recovery.WAITING_MESSAGE
+        storage_waiting = restoring or run.get("public_error") == artifact_recovery.WAITING_MESSAGE
         path = directory / filename
         state = slot["state"]
         if state == "done":
             if not path.is_file():
-                raise media.MediaError(f"The saved output for {name} is unavailable. Restore it from backup; this step won't repurchase it.")
+                raise artifact_recovery.ArtifactStorageError(name)
+            with path.open("rb") as saved:
+                if not saved.read(1):
+                    raise artifact_recovery.ArtifactStorageError(name)
             if validate:
-                validate(path)
+                try:
+                    validate(path)
+                except media.MediaError:
+                    # This is a previously committed artifact, not a newly
+                    # generated invalid provider response. Restore it locally.
+                    raise artifact_recovery.ArtifactStorageError(name) from None
+            if restoring:
+                artifact_recovery.recovered(self.store,rid,name)
             return path
         if slot["provider"] != provider:
             raise Conflict(RETIRED_PROVIDER)
@@ -96,6 +122,8 @@ class Engine:
             if validate:
                 validate(path)
             self.store.transition(rid,name,"done",artifact=filename)
+            if restoring:
+                artifact_recovery.recovered(self.store,rid,name)
             return path
         if state == "dispatching":
             self.store.transition(rid,name,"uncertain",reason=UNCERTAIN)
@@ -104,6 +132,8 @@ class Engine:
             raise ProviderError(UNCERTAIN)
         if provider and state=="ready" and run.get("recovery_only"):
             raise Conflict("Recovery stopped before a new paid step. Review the saved run before continuing generation.")
+        if provider and state=="ready" and storage_waiting:
+            artifact_recovery.probe_destination(directory)
         if not provider:
             try:
                 def prepare(candidate):
@@ -157,17 +187,18 @@ class Engine:
             row=self.recovery.ensure(rid,name,receipt)
             if self._restore_initial(row,adapter,directory):
                 raise StageDeferred()
-            if self.recovery.now()<row["next_due"]:
+            if self.recovery.now()<row["next_due"] and self.recovery.now()<row["deadline"] and not row["exhausted"]:
                 raise StageDeferred(progressed=False)
             phase=row["phase"]
+            probe=lambda:artifact_recovery.probe_destination(directory)
             try:
                 if phase=="poll":
-                    self.recovery.before_read(row,"poll")
+                    self.recovery.before_read(row,"poll",prepare=probe if storage_waiting else None)
                     result=adapter.poll(receipt)
                     self._observe(row,adapter,result,directory)
                     raise StageDeferred()
                 if phase=="file":
-                    self.recovery.before_read(row,"file")
+                    self.recovery.before_read(row,"file",prepare=probe if storage_waiting else None)
                     status=adapter.file_status(row["locator"])
                     if status=="ACTIVE":
                         self.recovery.update(row,phase="download",immediate=True)
@@ -175,13 +206,13 @@ class Engine:
                         raise ProviderError("Gemini could not prepare the original accepted file. Its receipt and exposure were kept.")
                     raise StageDeferred()
                 if phase=="download":
-                    self.recovery.before_read(row,"download")
+                    self.recovery.before_read(row,"download",prepare=probe)
                     make_output=lambda candidate:adapter.download_file(candidate,row["locator"])
                 elif phase in ("inline_pending","inline"):
                     saved=self.recovery.inline_path(row,directory)
                     make_output=lambda candidate:shutil.copyfile(saved,candidate)
                 elif phase=="adapter":
-                    self.recovery.before_read(row,"download")
+                    self.recovery.before_read(row,"download",prepare=probe)
                     result=json.loads(row["result_json"])
                     make_output=lambda candidate:adapter.download(candidate,result)
                 else:
@@ -207,6 +238,8 @@ class Engine:
             validate(path)
         if provider and shot is not None:
             self.recovery.update(row,phase="done",immediate=True)
+        if restoring:
+            artifact_recovery.recovered(self.store,rid,name)
         if provider and self._tick_active:
             raise StageDeferred()
         return path
@@ -252,7 +285,7 @@ class Engine:
         if not all(shutil.which(name) for name in ("ffmpeg","ffprobe")):
             raise media.MediaError("FFmpeg and FFprobe are required before any provider requests.")
         if shutil.disk_usage(self.store.root).free < 400_000_000:
-            raise media.MediaError("Free at least 400 MB of workspace storage before resuming.")
+            raise artifact_recovery.ArtifactStorageError()
         directory = self.store.root / rid
         directory.mkdir(mode=0o700,exist_ok=True)
         live = run["mode"] == "live"
@@ -333,6 +366,10 @@ class Engine:
                 lines.extend([f"{stamp(start)} --> {stamp(frames)}",words,""])
             p.write_text("\n".join(lines),encoding="utf-8")
         self.stage(run,directory,"captions",21,"captions.vtt",captions)
+        if run.get("public_error")==artifact_recovery.WAITING_MESSAGE:
+            # Unscoped folder/preflight/timing IO faults remain conservative
+            # until this run has actually verified and published its outputs.
+            artifact_recovery.recovered(self.store,rid)
         with self.store.tx() as cx:
             cx.execute("UPDATE runs SET state='review',public_error=NULL,updated=unixepoch() WHERE id=?", (rid,))
             self.store.event(cx,rid,"review","Verified export ready to review")
