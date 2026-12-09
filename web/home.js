@@ -651,7 +651,6 @@ function showMascot(visible) {
   toggle.setAttribute("aria-pressed",String(visible));
   const label=visible?"Hide furnace mascot":"Show furnace mascot";
   toggle.title=label;
-  toggle.setAttribute("aria-label",label);
 }
 if (stage && mascot && toggle) {
   let visible = true;
