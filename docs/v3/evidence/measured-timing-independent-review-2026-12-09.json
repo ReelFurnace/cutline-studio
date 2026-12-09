@@ -1,0 +1,83 @@
+{
+  "cases": [
+    {
+      "caption_status": "inconclusive",
+      "case": "floor_45_natural_54",
+      "duration_den": 30,
+      "duration_num": 1597,
+      "execution_digest": "18333be6d35c84f64641a41fda1c7cf817f9328fb9c4ee75e168116d38be34c6",
+      "export_sha256": "d89b9a89e8738561170b525c7b0a33a2aff14d26b24fb745a9f4155c409a4a93",
+      "frames": 1597,
+      "shots": 5,
+      "timeline_digest": "f3b9e3c0365c39b980b4217f45b5df320f14aa0bfb339229c8659808f857eb8f"
+    },
+    {
+      "caption_status": "measured_utterance_windows",
+      "case": "recurring_glass_30",
+      "duration_den": 30,
+      "duration_num": 707,
+      "execution_digest": "96d4b8f8897e88c6e54c5a5fd1e1223a982efd877eae4b8def232a989512ae26",
+      "export_sha256": "ef6ecc06a7f62dbbd0db1d84add0fc2b426368ab9946c4dcf979332b574474a4",
+      "frames": 707,
+      "shots": 7,
+      "timeline_digest": "dd1377de47374c4730e2dec4ea2cd3d53eb07d353d58840a8605441b4e286fa6"
+    },
+    {
+      "caption_status": "measured_utterance_windows",
+      "case": "suspense_door_30",
+      "duration_den": 30,
+      "duration_num": 559,
+      "execution_digest": "e5c75b0b08faa0a7f7df2617f725c4b6deac9d252575f30da244e3e6e2b4ed3c",
+      "export_sha256": "f3628bb8aa72da6e8c11b03c1b86fea6bf48677c189ed458fd412fa8b1c7730a",
+      "frames": 559,
+      "shots": 2,
+      "timeline_digest": "d180e22aa180bbb9732207e3c09b6c1b6791c5f23d275eb719bc5c23a1da4941"
+    }
+  ],
+  "date": "2026-12-09",
+  "gate_summary_sha256": "1b7a497624e26eb90fde21bb9476e54001599f8496b740bf45054418bf7ab2a6",
+  "human_quality_review": false,
+  "independent_regressions": {
+    "command": "PYTHONPATH=tests python -m unittest test_v3_timing_review -v",
+    "log_sha256": "4865440ff83c0f4964bb0a796b6cc8e4cae93b38a7b662fb452684ab16315618",
+    "result": "pass",
+    "seconds": 55.661,
+    "tests": 6
+  },
+  "limits": [
+    "The floor export caption status is inconclusive; no human creative or first/last-word listening signoff.",
+    "These are three local calibration exports, not the twelve-film benchmark.",
+    "Transition overlap arithmetic, broader supported timing modes and source replacement/selective repair remain open.",
+    "New timing history remains a deployment hold until a separately reviewed read-only host allowance exists.",
+    "Current-price, credential, quote and actual provider capability gates are unchanged."
+  ],
+  "media_regenerated_in_review": false,
+  "network_calls": 0,
+  "retained_files_rehashed": 31,
+  "reviewed_commit": "5930893752cdc644de4418306e498e72e24f059b",
+  "reviewed_tree": "355b3672e21267ef6d0766588b05a69b1ef26ce9",
+  "schema_version": "cutline.measured-timing-independent-review.v1",
+  "source_facts": {
+    "floor_duration_frames": 1597,
+    "floor_fps": 30,
+    "floor_intentional_silence_frames": 180,
+    "floor_maximum_frames": 1800,
+    "floor_minimum_frames": 1350,
+    "floor_speech_sample_rate": 16000,
+    "floor_speech_samples": 755600,
+    "floor_target_frames": 1350,
+    "production_qualified": false,
+    "provider_dispatch_authorized": false,
+    "unapproved_purchases": 0
+  },
+  "source_test_log_sha256": "ff62f08b6f36aad03fdcb2e895278435f46c93fabdd99d8b0bc50da8a66c2907",
+  "supplied_gate": {
+    "command": "PYTHONPATH=tests python -m unittest test_v3_timing_revisions test_v3_runtime test_v3_api test_v3_routes -v",
+    "result": "pass",
+    "seconds": 218.665,
+    "source": "Author-run exact-head log inspected, retained files independently rehashed; three exports not regenerated for this review.",
+    "tests": 59
+  },
+  "timezone": "Asia/Kolkata",
+  "verdict": "No blocking finding for the bounded default-disabled offline increment; broad issue84 remains open."
+}
