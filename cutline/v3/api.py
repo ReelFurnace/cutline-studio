@@ -14,6 +14,7 @@ import uuid
 from ..db import Conflict
 from .assets import AssetStore
 from .costing import BudgetLedger
+from .director_journal import DirectorJournal, JournalError
 from .execution import ExecutionRevision, TrustedScope, canonical, compile_execution
 from .manifest import parse_and_validate_manifest
 from .registry import REGISTRY_VERSION, offline_profiles, public_registry
@@ -92,7 +93,7 @@ class Artifact:
 
 
 class V3API:
-    def __init__(self, store, scope: TrustedScope, *, enabled=False, admission=None):
+    def __init__(self, store, scope: TrustedScope, *, enabled=False, admission=None, director_enabled=False):
         if not enabled:
             raise APIError(404, "V3_DISABLED", "V3 local execution is not enabled in this environment.")
         self.store = V3Store(store, scope)
@@ -100,6 +101,7 @@ class V3API:
         self.scope_key = scope.account_id + "/" + scope.workspace_id
         self.assets = AssetStore(self.store)
         self.admission = admission
+        self.director_enabled = director_enabled is True
         with self.store.tx() as cx:
             cx.execute("""CREATE TABLE IF NOT EXISTS v3_api_plans (
                 id TEXT PRIMARY KEY, scope TEXT NOT NULL, registry_revision TEXT NOT NULL,
@@ -227,7 +229,23 @@ class V3API:
         except ReviewError as error:
             raise APIError(error.status, error.code, error.message) from None
 
+    def _director(self, method, *args, **kwargs):
+        if not self.director_enabled:
+            raise APIError(404, "DIRECTOR_DISABLED", "The offline director journal is not enabled in this environment.")
+        try:
+            return {"api_version": API_VERSION, **getattr(DirectorJournal(self.store), method)(*args, **kwargs)}
+        except JournalError as error:
+            raise APIError(error.status, error.code, error.message) from None
+
     def get(self, path):
+        if path == "/api/v3/director/jobs":
+            return self._director("history")
+        context = re.fullmatch(r"/api/v3/director/contexts/(source_context_[a-f0-9]{32})", path)
+        if context:
+            return self._director("context", context.group(1))
+        director_job = re.fullmatch(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})(/evidence)?", path)
+        if director_job:
+            return self._director("view", director_job.group(1), include_evidence=bool(director_job.group(2)))
         if path == "/api/v3/capabilities":
             return public_registry()
         if path == "/api/v3/runs":
@@ -244,6 +262,19 @@ class V3API:
         raise APIError(404, "NOT_FOUND", "This V3 resource is unavailable.")
 
     def post(self, path, data):
+        if path == "/api/v3/director/contexts":
+            fields(data, {"api_version", "request_id", "sources"}, {"parent_revision_id"})
+            value = self._director("create_context", {k: v for k, v in data.items() if k != "api_version"})
+            return (200 if value["replayed"] else 201), value
+        if path == "/api/v3/director/jobs":
+            fields(data, {"api_version", "request_id", "mode", "brief", "source_context_revision_id", "responses"}, {"quote_ceiling_cents"})
+            saved = self._director("create_job", {k: v for k, v in data.items() if k != "api_version"})
+            value = self._director("execute", saved["job_id"])
+            return (200 if saved["replayed"] else 201), {**value, "replayed": saved["replayed"]}
+        resume = re.fullmatch(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})/resume", path)
+        if resume:
+            fields(data, {"api_version"})
+            return 200, self._director("execute", resume.group(1))
         if path == "/api/v3/plans":
             return 200, self.preview(data)
         if path == "/api/v3/runs":

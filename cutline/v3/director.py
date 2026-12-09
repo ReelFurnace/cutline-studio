@@ -462,6 +462,7 @@ def plan_draft(
     capabilities: Mapping[str, CapabilityProfile], limits: Limits = Limits(),
     authorized_budget_usd: Decimal | None = None, max_model_calls: int = 1,
     correction_limit: int = 0, provenance: str = "caller_supplied",
+    attempt_observer: Callable[[ModelRequest, Attempt], None] | None = None,
 ) -> DirectorResult:
     """Produce a validated creative draft using an explicitly bounded callback.
 
@@ -469,13 +470,16 @@ def plan_draft(
     restricted by both budgets. Callback errors stop immediately because their
     outcome may be uncertain. No successful result authorizes execution. Raw
     responses are retained only within the byte limit and omitted from summaries.
+    An optional trusted observer may persist each assessment before correction;
+    observer failure propagates and never causes another callback here.
     """
     attempts: list[Attempt] = []
     clean: dict[str, Any] | None = None
     try:
         if type(max_model_calls) is not int or not 1 <= max_model_calls <= 3 or type(correction_limit) is not int or not 0 <= correction_limit <= 2:
             raise RequestRejected((_issue("MODEL_CALL_BUDGET", "$", "The model-call budget is invalid.", "Choose one to three total calls and zero to two correction attempts."),))
-        if not isinstance(provenance, str) or provenance not in _PROVENANCE or not callable(model):
+        if (not isinstance(provenance, str) or provenance not in _PROVENANCE or not callable(model)
+                or (attempt_observer is not None and not callable(attempt_observer))):
             raise RequestRejected((_issue("MODEL_BOUNDARY", "$", "A callback and valid provenance label are required.", "Supply an explicit model callback and identify fixture, recorded or caller-supplied responses."),))
         clean = _validate_brief(brief)
         if not isinstance(capabilities, Mapping) or not capabilities or len(capabilities) > 16 or any(not isinstance(key, str) or not isinstance(profile, CapabilityProfile) or profile.profile_id != key for key, profile in capabilities.items()):
@@ -494,6 +498,8 @@ def plan_draft(
             except Exception:
                 issue = _issue("MODEL_CALL_FAILED", "$", "The caller-owned model attempt failed with an unknown outcome.", "Inspect the saved caller receipt before retrying; no automatic correction was attempted.")
                 attempts.append(Attempt(number, request.prompt_digest, provenance, None, None, (issue,), False))
+                if attempt_observer is not None:
+                    attempt_observer(request, attempts[-1])
                 return DirectorResult("model_error", request.brief_digest, tuple(attempts), (issue,))
             candidate, issues, retained, digest, size = _response(raw)
             validation = None
@@ -517,6 +523,8 @@ def plan_draft(
                     claims, claim_issues = _claims(candidate["claims"], clean, validation.manifest)
                     issues += claim_issues
             attempts.append(Attempt(number, request.prompt_digest, provenance, digest, size, issues, retained is not None, retained))
+            if attempt_observer is not None:
+                attempt_observer(request, attempts[-1])
             if not issues and validation is not None and validation.valid and validation.manifest is not None:
                 quote = validation.quote
                 quote_data = None if quote is None else {

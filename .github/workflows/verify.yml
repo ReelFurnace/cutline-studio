@@ -7,7 +7,9 @@ permissions:
 jobs:
   offline:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The 695-test media gate used 8 minutes before retained exports and image
+    # verification. Keep the full gate bounded without cutting off those steps.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
