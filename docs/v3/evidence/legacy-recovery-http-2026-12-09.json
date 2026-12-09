@@ -1,0 +1,345 @@
+{
+  "evidence_kind": "observed_local_http_fixture",
+  "browser_status": "not_run",
+  "screen_reader_status": "not_run",
+  "no_provider_calls": true,
+  "no_worker": true,
+  "scenarios": {
+    "live_disabled": {
+      "status": "http_fixture_verified",
+      "browser_status": "not_run",
+      "screen_reader_status": "not_run",
+      "fixture_only": true,
+      "worker_started": false,
+      "paid_dialog_fixture": false,
+      "provider_transport_attempts": 0,
+      "current_key_removal": {
+        "before": {
+          "scenario": "accepted",
+          "state": "hold",
+          "exposure_cents": 74,
+          "current_key_configured": true,
+          "live_enabled": false,
+          "original_pin_present": true,
+          "pin_identity_sha256": "dc276f9f9e54da7f9f732d2f0178edf3a3486f6b6ce25b31298e4ff3a21e3dbb",
+          "receipt_identity_sha256": [
+            "b1f8b5d4b5197d8ad17def860fce50f9b3e900044bc1681d68890c5c36610824"
+          ],
+          "recovery_only": false,
+          "actions": {
+            "resume": {
+              "eligible": true,
+              "kind": "poll",
+              "reason_code": "ELIGIBLE",
+              "message": "Checks the original accepted operation with its original credential. It stops before any new paid step.",
+              "revision": "9910f20ff75240f94d3bf9441cb7284c538c5b32e07ffd78472a72d5c04bfb2d",
+              "label": "Check accepted request"
+            },
+            "replace": {
+              "eligible": false,
+              "kind": "replacement",
+              "reason_code": "ACCEPTED_OPERATION_PENDING",
+              "message": "Check the saved accepted operation before requesting a replacement.",
+              "revision": "9910f20ff75240f94d3bf9441cb7284c538c5b32e07ffd78472a72d5c04bfb2d"
+            }
+          }
+        },
+        "after": {
+          "scenario": "accepted",
+          "state": "hold",
+          "exposure_cents": 74,
+          "current_key_configured": false,
+          "live_enabled": false,
+          "original_pin_present": true,
+          "pin_identity_sha256": "dc276f9f9e54da7f9f732d2f0178edf3a3486f6b6ce25b31298e4ff3a21e3dbb",
+          "receipt_identity_sha256": [
+            "b1f8b5d4b5197d8ad17def860fce50f9b3e900044bc1681d68890c5c36610824"
+          ],
+          "recovery_only": false,
+          "actions": {
+            "resume": {
+              "eligible": true,
+              "kind": "poll",
+              "reason_code": "ELIGIBLE",
+              "message": "Checks the original accepted operation with its original credential. It stops before any new paid step.",
+              "revision": "9910f20ff75240f94d3bf9441cb7284c538c5b32e07ffd78472a72d5c04bfb2d",
+              "label": "Check accepted request"
+            },
+            "replace": {
+              "eligible": false,
+              "kind": "replacement",
+              "reason_code": "ACCEPTED_OPERATION_PENDING",
+              "message": "Check the saved accepted operation before requesting a replacement.",
+              "revision": "9910f20ff75240f94d3bf9441cb7284c538c5b32e07ffd78472a72d5c04bfb2d"
+            }
+          }
+        }
+      },
+      "missing_original_pin": {
+        "scenario": "missing_pin",
+        "state": "hold",
+        "exposure_cents": 74,
+        "current_key_configured": true,
+        "live_enabled": false,
+        "original_pin_present": false,
+        "pin_identity_sha256": "7c3b891c0ef89f0568ecdcec120fd1503ca3b3c8141270dc9f4cfc9d739e8f3a",
+        "receipt_identity_sha256": [
+          "830b2e3cf221007ac465d8c9377d3dfe01c2e94f3f5ed463411322e60de83624"
+        ],
+        "recovery_only": false,
+        "actions": {
+          "resume": {
+            "eligible": false,
+            "kind": "poll",
+            "reason_code": "ORIGINAL_PIN_UNAVAILABLE",
+            "message": "The original Gemini credential for this run is unavailable. Restore that saved key version; a newly saved workspace key will not be substituted.",
+            "revision": "cb0cd0ad874b39687b1f3ab3834f546be5f6a301f9208d5461855636e6a9208b"
+          },
+          "replace": {
+            "eligible": false,
+            "kind": "replacement",
+            "reason_code": "ORIGINAL_PIN_UNAVAILABLE",
+            "message": "The original Gemini credential for this run is unavailable. Restore that saved key version; a newly saved workspace key will not be substituted.",
+            "revision": "cb0cd0ad874b39687b1f3ab3834f546be5f6a301f9208d5461855636e6a9208b"
+          }
+        }
+      },
+      "local_rebuild": {
+        "scenario": "local",
+        "state": "hold",
+        "exposure_cents": 146,
+        "current_key_configured": true,
+        "live_enabled": false,
+        "original_pin_present": true,
+        "pin_identity_sha256": "925dc0ed2195e7f504ef3daad3e26e3d7411835a6760eb348206ba69a77e0c2d",
+        "receipt_identity_sha256": [],
+        "recovery_only": false,
+        "actions": {
+          "resume": {
+            "eligible": true,
+            "kind": "local",
+            "reason_code": "ELIGIBLE",
+            "message": "Reuses saved purchased outputs. No provider request will be submitted.",
+            "revision": "30b7ef4087a87dd45c1c7aa1bce26d841637d23e0e10513bc30513049e84915b",
+            "label": "Rebuild saved export"
+          },
+          "replace": {
+            "eligible": false,
+            "kind": "replacement",
+            "reason_code": "NO_REPLACEMENT",
+            "message": "No eligible failed step has a replacement quote.",
+            "revision": "30b7ef4087a87dd45c1c7aa1bce26d841637d23e0e10513bc30513049e84915b"
+          }
+        }
+      },
+      "replacement": {
+        "scenario": "replacement",
+        "state": "hold",
+        "exposure_cents": 10,
+        "current_key_configured": true,
+        "live_enabled": false,
+        "original_pin_present": true,
+        "pin_identity_sha256": "925dc0ed2195e7f504ef3daad3e26e3d7411835a6760eb348206ba69a77e0c2d",
+        "receipt_identity_sha256": [],
+        "recovery_only": false,
+        "actions": {
+          "resume": {
+            "eligible": false,
+            "kind": "continue",
+            "reason_code": "REPLACEMENT_REQUIRED",
+            "message": "This failed provider step needs a separate reviewed replacement quote.",
+            "revision": "d2d108bc4bb3311c96b10d0c0bdc4a0e8f245059df6078d56de38edc36e0716b"
+          },
+          "replace": {
+            "eligible": false,
+            "kind": "replacement",
+            "reason_code": "LIVE_PAUSED",
+            "message": "New paid replacements are paused.",
+            "revision": "d2d108bc4bb3311c96b10d0c0bdc4a0e8f245059df6078d56de38edc36e0716b"
+          }
+        }
+      },
+      "source_files_sha256": {
+        "cutline/actions.py": "35845c11b97f00746f56fe84e8e33fe1401241dc64ae2a7d4905e21268018586",
+        "cutline/admission.py": "08d417b20ed1c5e41ff1f2fb5b17e1b215b30c7761e332547b41c36f5d8f3aea",
+        "cutline/db.py": "a6ea216c99bbc9c47dd0a1dd840e3ef37fb43c51715c84f1f75ffab0ff468edd",
+        "cutline/server.py": "bc3ba37c80126c4ed88a3e4862d895ee43d737355730f2180c49676de2239dbf",
+        "cutline/workspaces.py": "a4a877c2b127e3c8155ffcf1adbacc214cb1b6b9723a5adea631342d10529e91",
+        "web/studio.js": "e0c1270d5f47da5e9082a19be8d7a9e6ee10699ed37ab5d2ca6003bb81776304",
+        "web/settings.js": "c74c06743c1897231de8fefacc467a3c552733ebd98da514c93fdead6fb37a14"
+      },
+      "git_head": "f55007f7ab51b98ec9d8206ea581c32190b925d1"
+    },
+    "isolated_replacement_dialog": {
+      "status": "http_fixture_verified",
+      "browser_status": "not_run",
+      "screen_reader_status": "not_run",
+      "fixture_only": true,
+      "worker_started": false,
+      "paid_dialog_fixture": true,
+      "provider_transport_attempts": 0,
+      "current_key_removal": {
+        "before": {
+          "scenario": "accepted",
+          "state": "hold",
+          "exposure_cents": 74,
+          "current_key_configured": true,
+          "live_enabled": true,
+          "original_pin_present": true,
+          "pin_identity_sha256": "6f3c8c9c4bfea0cb0fc58ad26bd42ee0fe68aacb7ca7a805bb14700fd7e7b4ca",
+          "receipt_identity_sha256": [
+            "06964c9271608a98e97dc45cfc835c8cc2a2361181e72dde1c71807c09b04477"
+          ],
+          "recovery_only": false,
+          "actions": {
+            "resume": {
+              "eligible": true,
+              "kind": "poll",
+              "reason_code": "ELIGIBLE",
+              "message": "Checks the original accepted operation with its original credential. It stops before any new paid step.",
+              "revision": "3e010316e3180c8d49e7b6f49848f67ce7b46d12246fc9c4fe1720bab6d74b3e",
+              "label": "Check accepted request"
+            },
+            "replace": {
+              "eligible": false,
+              "kind": "replacement",
+              "reason_code": "ACCEPTED_OPERATION_PENDING",
+              "message": "Check the saved accepted operation before requesting a replacement.",
+              "revision": "3e010316e3180c8d49e7b6f49848f67ce7b46d12246fc9c4fe1720bab6d74b3e"
+            }
+          }
+        },
+        "after": {
+          "scenario": "accepted",
+          "state": "hold",
+          "exposure_cents": 74,
+          "current_key_configured": false,
+          "live_enabled": false,
+          "original_pin_present": true,
+          "pin_identity_sha256": "6f3c8c9c4bfea0cb0fc58ad26bd42ee0fe68aacb7ca7a805bb14700fd7e7b4ca",
+          "receipt_identity_sha256": [
+            "06964c9271608a98e97dc45cfc835c8cc2a2361181e72dde1c71807c09b04477"
+          ],
+          "recovery_only": false,
+          "actions": {
+            "resume": {
+              "eligible": true,
+              "kind": "poll",
+              "reason_code": "ELIGIBLE",
+              "message": "Checks the original accepted operation with its original credential. It stops before any new paid step.",
+              "revision": "3e010316e3180c8d49e7b6f49848f67ce7b46d12246fc9c4fe1720bab6d74b3e",
+              "label": "Check accepted request"
+            },
+            "replace": {
+              "eligible": false,
+              "kind": "replacement",
+              "reason_code": "ACCEPTED_OPERATION_PENDING",
+              "message": "Check the saved accepted operation before requesting a replacement.",
+              "revision": "3e010316e3180c8d49e7b6f49848f67ce7b46d12246fc9c4fe1720bab6d74b3e"
+            }
+          }
+        }
+      },
+      "missing_original_pin": {
+        "scenario": "missing_pin",
+        "state": "hold",
+        "exposure_cents": 74,
+        "current_key_configured": true,
+        "live_enabled": true,
+        "original_pin_present": false,
+        "pin_identity_sha256": "e774c8edda409970a465838d3dac7c2a012eb5ed8ebc83f38e53f6bb298f8183",
+        "receipt_identity_sha256": [
+          "e4f2dc632a02cb31d5536c717805205ecb800ea269bad09943e35cfbb762abe2"
+        ],
+        "recovery_only": false,
+        "actions": {
+          "resume": {
+            "eligible": false,
+            "kind": "poll",
+            "reason_code": "ORIGINAL_PIN_UNAVAILABLE",
+            "message": "The original Gemini credential for this run is unavailable. Restore that saved key version; a newly saved workspace key will not be substituted.",
+            "revision": "ab9a24e4b2bcdf9f856639aa06f72b587f7bbf28a38dc914394aed47549dd840"
+          },
+          "replace": {
+            "eligible": false,
+            "kind": "replacement",
+            "reason_code": "ORIGINAL_PIN_UNAVAILABLE",
+            "message": "The original Gemini credential for this run is unavailable. Restore that saved key version; a newly saved workspace key will not be substituted.",
+            "revision": "ab9a24e4b2bcdf9f856639aa06f72b587f7bbf28a38dc914394aed47549dd840"
+          }
+        }
+      },
+      "local_rebuild": {
+        "scenario": "local",
+        "state": "hold",
+        "exposure_cents": 146,
+        "current_key_configured": true,
+        "live_enabled": true,
+        "original_pin_present": true,
+        "pin_identity_sha256": "d01ee1e12171bc9d37314f5776eda3aa98979e427207196a0160fb432d1c4600",
+        "receipt_identity_sha256": [],
+        "recovery_only": false,
+        "actions": {
+          "resume": {
+            "eligible": true,
+            "kind": "local",
+            "reason_code": "ELIGIBLE",
+            "message": "Reuses saved purchased outputs. No provider request will be submitted.",
+            "revision": "50342a5d50eae73de3ed139513d4bc9dbbe517c614ba440398e388f80ea4ae7e",
+            "label": "Rebuild saved export"
+          },
+          "replace": {
+            "eligible": false,
+            "kind": "replacement",
+            "reason_code": "NO_REPLACEMENT",
+            "message": "No eligible failed step has a replacement quote.",
+            "revision": "50342a5d50eae73de3ed139513d4bc9dbbe517c614ba440398e388f80ea4ae7e"
+          }
+        }
+      },
+      "replacement": {
+        "scenario": "replacement",
+        "state": "hold",
+        "exposure_cents": 10,
+        "current_key_configured": true,
+        "live_enabled": true,
+        "original_pin_present": true,
+        "pin_identity_sha256": "d01ee1e12171bc9d37314f5776eda3aa98979e427207196a0160fb432d1c4600",
+        "receipt_identity_sha256": [],
+        "recovery_only": false,
+        "actions": {
+          "resume": {
+            "eligible": false,
+            "kind": "continue",
+            "reason_code": "REPLACEMENT_REQUIRED",
+            "message": "This failed provider step needs a separate reviewed replacement quote.",
+            "revision": "32c14fc0a8dbd8959515be9e25fcdd30082c016745445100c998be1a40833e48"
+          },
+          "replace": {
+            "eligible": true,
+            "kind": "replacement",
+            "reason_code": "CONFIRMATION_REQUIRED",
+            "message": "A new provider purchase requires explicit confirmation of this exact saved-run quote.",
+            "revision": "32c14fc0a8dbd8959515be9e25fcdd30082c016745445100c998be1a40833e48",
+            "quote": {
+              "name": "script",
+              "ceiling": 10,
+              "quote_id": "32c14fc0a8dbd8959515be9e25fcdd30082c016745445100c998be1a40833e48",
+              "kind": "script_output"
+            }
+          }
+        }
+      },
+      "source_files_sha256": {
+        "cutline/actions.py": "35845c11b97f00746f56fe84e8e33fe1401241dc64ae2a7d4905e21268018586",
+        "cutline/admission.py": "08d417b20ed1c5e41ff1f2fb5b17e1b215b30c7761e332547b41c36f5d8f3aea",
+        "cutline/db.py": "a6ea216c99bbc9c47dd0a1dd840e3ef37fb43c51715c84f1f75ffab0ff468edd",
+        "cutline/server.py": "bc3ba37c80126c4ed88a3e4862d895ee43d737355730f2180c49676de2239dbf",
+        "cutline/workspaces.py": "a4a877c2b127e3c8155ffcf1adbacc214cb1b6b9723a5adea631342d10529e91",
+        "web/studio.js": "e0c1270d5f47da5e9082a19be8d7a9e6ee10699ed37ab5d2ca6003bb81776304",
+        "web/settings.js": "c74c06743c1897231de8fefacc467a3c552733ebd98da514c93fdead6fb37a14"
+      },
+      "git_head": "f55007f7ab51b98ec9d8206ea581c32190b925d1"
+    }
+  }
+}
