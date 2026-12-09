@@ -2,6 +2,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import json
+from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -45,6 +47,35 @@ class WorkspaceNames(unittest.TestCase):
         self.assertEqual(self.request("/api/settings",workspace=other)[1]["workspace"]["name"],"cAFÉ Stories")
         self.assertEqual(next(x["name"] for x in self.request("/api/workspaces")[1]["workspaces"] if x["id"]==other),"cAFÉ Stories")
         self.assertEqual(Store(self.catalog.store(other).root,require_existing=True).workspace()["name"],"cAFÉ Stories")
+
+    def test_settings_name_controls_accept_server_normalized_unicode_limit(self):
+        web = Path(__file__).resolve().parents[1] / "web"
+        for filename, name in (("settings.html", "workspace-name"),
+                               ("settings.html", "workspace-new-name"),
+                               ("onboarding.html", "setup-name")):
+            with self.subTest(control=name):
+                html = (web / filename).read_text(encoding="utf-8")
+                inputs = re.findall(rf'<input\b[^>]*\bid="{name}"[^>]*>', html)
+                self.assertEqual(len(inputs), 1)
+                self.assertNotIn("maxlength", inputs[0].lower())
+
+        status, created = self.request("/api/workspaces", {"name": "  " + "e\u0301" * 80 + "  "})
+        self.assertEqual(status, 200, created)
+        workspace_id = created["id"]
+        self.assertEqual(self.request("/api/settings", workspace=workspace_id)[1]["workspace"]["name"],
+                         "é" * 80)
+
+        name = "😀" * 80
+        status, renamed = self.request("/api/settings", self.settings(name), workspace_id)
+        self.assertEqual(status, 200, renamed)
+        self.assertEqual(renamed["workspace"]["name"], name)
+        self.assertEqual(self.request("/api/settings", workspace=workspace_id)[1]["workspace"]["name"], name)
+        self.assertIn({"id": workspace_id, "name": name}, self.request("/api/workspaces")[1]["workspaces"])
+
+        longer = name + "😀"
+        self.assertEqual(self.request("/api/workspaces", {"name": longer})[0], 400)
+        self.assertEqual(self.request("/api/settings", self.settings(longer), workspace_id)[0], 400)
+        self.assertEqual(self.request("/api/settings", workspace=workspace_id)[1]["workspace"]["name"], name)
 
     def test_parallel_rename_commits_only_one_normalized_name(self):
         a,b=self.catalog.create("One"),self.catalog.create("Two")
