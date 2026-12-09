@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ScopeChanged } from "../src/contract";
+import { parseHistory, ScopeChanged } from "../src/contract";
 import { createPlanReads, type Fetch } from "../src/read-client";
 import { context, history, response } from "./fixtures";
 
@@ -11,7 +11,7 @@ it("returns a successfully checked body while cleaning only its own request sign
   const cancel = vi.spyOn(saved.body!, "cancel");
   const fetcher = vi.fn<Fetch>(async () => saved);
   const value = await createPlanReads(context(), fetcher).history(caller.signal);
-  expect(value.jobs).toHaveLength(4);
+  expect(value.jobs).toEqual(parseHistory(history.body, context()).jobs);
   expect(saved.bodyUsed).toBe(true);
   expect(saved.body?.locked).toBe(false);
   expect(cancel).toHaveBeenCalledOnce();

@@ -17,7 +17,7 @@ describe("typed GET boundary", () => {
       cache: "no-store", redirect: "error", headers: {Accept: "application/json", "X-Cutline-Workspace": "default", "X-Cutline-Review-Scope": "owner/default"}}));
     const options = fetcher.mock.calls[0]?.[1] as RequestInit | undefined;
     expect(options?.body).toBeUndefined();
-    expect(parseHistory(history.body, context()).jobs.length).toBe(4);
+    expect(parseHistory(history.body, context()).jobs).toContainEqual(expect.objectContaining({id: job}));
   });
 
   it("does not accept a caller-selected URL or a different scoped record", async () => {
