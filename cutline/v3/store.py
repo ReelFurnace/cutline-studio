@@ -378,14 +378,16 @@ class V3Store:
 
     @staticmethod
     def _finish(cx, run_id):
-        run = cx.execute("SELECT cancel_requested,state FROM v3_runs WHERE id=?", (run_id,)).fetchone()
+        run = cx.execute("SELECT cancel_requested FROM v3_runs WHERE id=?", (run_id,)).fetchone()
         if run is None:
             return
         states = [row[0] for row in cx.execute("SELECT state FROM v3_nodes WHERE run_id=?", (run_id,))]
         if states and all(s == "done" for s in states) and not run["cancel_requested"]:
-            cx.execute("UPDATE v3_runs SET state='review',public_error=NULL,updated=unixepoch() WHERE id=?", (run_id,))
+            cx.execute("UPDATE v3_runs SET state='review',public_error=NULL,updated=unixepoch() "
+                       "WHERE id=? AND (state IS NOT 'review' OR public_error IS NOT NULL)", (run_id,))
         elif run["cancel_requested"] and not any(s in ("running", "dispatching", "accepted", "uncertain") for s in states):
-            cx.execute("UPDATE v3_runs SET state='cancelled',updated=unixepoch() WHERE id=?", (run_id,))
+            cx.execute("UPDATE v3_runs SET state='cancelled',updated=unixepoch() "
+                       "WHERE id=? AND state IS NOT 'cancelled'", (run_id,))
 
     def reusable_asset(self, claim):
         with self.tx(False) as cx:
