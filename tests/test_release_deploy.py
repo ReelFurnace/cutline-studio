@@ -61,6 +61,7 @@ class ReleaseDeployTests(unittest.TestCase):
                 marker.write_text("1\n")
             if activated and not legacy:
                 (config / app.BUDGET_CONTRACT_MARKER).write_text("1\n")
+                (config / app.ASSET_HISTORY_MARKER).write_text("1\n")
             runtime = config / "runtime.json"
             runtime.write_text(json.dumps(FLAGS))
             commands = []
@@ -75,6 +76,7 @@ class ReleaseDeployTests(unittest.TestCase):
                 if args[0] == "up" and data["image"] == NEW:
                     self.assertTrue(marker.exists(), "Epoch must persist before any capable app runs")
                     self.assertTrue((config / app.BUDGET_CONTRACT_MARKER).exists())
+                    self.assertTrue((config / app.ASSET_HISTORY_MARKER).exists())
                     if legacy:
                         saved = json.loads(current.read_text())["services"]["studio"]
                         self.assertEqual(saved["image"], NEW)
@@ -88,7 +90,8 @@ class ReleaseDeployTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, expected_error):
                     app.switch(NEW, OLD, FLAGS, prior_budget_compatible=not legacy,
                                budget_activated=activated, prior_contract_compatible=not legacy,
-                               contract_activated=activated and not legacy)
+                               contract_activated=activated and not legacy,
+                               prior_asset_compatible=not legacy, asset_activated=activated and not legacy)
             self.assertTrue(marker.exists())
             self.assertEqual(json.loads(runtime.read_text()), FLAGS)
             self.assertEqual(assert_off.call_count, 1 if legacy else 0)
@@ -130,7 +133,8 @@ class ReleaseDeployTests(unittest.TestCase):
                  patch.object(app, "invoke"), patch.object(app, "assert_gate_mounted"), patch.object(app, "verify"), \
                  patch.object(app, "assert_paid_off") as assert_off:
                 app.switch(NEW, OLD, FLAGS, prior_budget_compatible=True, budget_activated=True,
-                           prior_contract_compatible=False, contract_activated=False)
+                           prior_contract_compatible=False, contract_activated=False,
+                           prior_asset_compatible=False, asset_activated=False)
             self.assertEqual(json.loads(original_runtime.read_text()), FLAGS)
             current = json.loads((config / "current.image.json").read_text())["services"]["studio"]
             self.assertEqual(current["image"], NEW)
@@ -141,12 +145,12 @@ class ReleaseDeployTests(unittest.TestCase):
     def test_rejects_legacy_invocation_before_registry_or_host_access(self):
         with patch.object(app.sys, "argv", ["deploy-cutline", SHA, DIGEST, "actor"]), \
              patch.object(app.sys, "stdin", None), patch.object(app, "deploy") as deploy:
-            with self.assertRaisesRegex(RuntimeError, "budget-contract-v1 protocol"):
+            with self.assertRaisesRegex(RuntimeError, "asset-history-v1 protocol"):
                 app.main()
         deploy.assert_not_called()
 
     def test_accepts_exact_capability_protocol(self):
-        argv = ["deploy-cutline", app.BUDGET_CONTRACT_PROTOCOL, SHA, DIGEST, "actor"]
+        argv = ["deploy-cutline", app.ASSET_HISTORY_PROTOCOL, SHA, DIGEST, "actor"]
         with patch.object(app.sys, "argv", argv), patch.object(app.sys, "stdin", io.StringIO(TOKEN + "\n")), \
              patch.object(app, "deploy") as deploy, patch.object(app.os, "umask"):
             app.main()
@@ -158,7 +162,7 @@ class ReleaseDeployTests(unittest.TestCase):
             with patch.object(app, "CONFIG", config), patch.object(app, "runtime_config", return_value=FLAGS), \
                  patch.object(app.os, "geteuid", return_value=0), patch.object(app, "protected"), \
                  patch.object(app, "output", side_effect=[OLD, "image-id", "image-id", ""]), \
-                 patch.object(app, "image_label", side_effect=["1", "", ""]), \
+                 patch.object(app, "image_label", side_effect=["1", "", "", ""]), \
                  patch.object(app, "assert_gate_mounted"), patch.object(app, "invoke") as invoke, \
                  patch.object(app, "exclusive_admission") as gate, patch.object(app, "switch") as switch:
                 with self.assertRaisesRegex(RuntimeError, "did not disable paid features"):
@@ -174,8 +178,8 @@ class ReleaseDeployTests(unittest.TestCase):
             with patch.object(app, "CONFIG", Path(temp)), patch.object(app, "runtime_config", return_value=FLAGS), \
                  patch.object(app.os, "geteuid", return_value=0), patch.object(app, "protected"), \
                  patch.object(app, "output", side_effect=[OLD, "image-id", "image-id", SHA, "/disposable"]), \
-                 patch.object(app, "image_label", side_effect=["1", "1", "1", "1", ""]), \
-                 patch.object(app, "assert_gate_mounted"), patch.object(app, "invoke"), \
+                 patch.object(app, "image_label", side_effect=["1", "1", "1", "1", "1", ""]), \
+                 patch.object(app, "assert_gate_mounted"), patch.object(app, "assert_paid_off"), patch.object(app, "invoke"), \
                  patch.object(app, "exclusive_admission") as gate, patch.object(app, "switch") as switch:
                 with self.assertRaisesRegex(RuntimeError, "refusing downgrade"):
                     app.deploy(SHA, DIGEST, "actor", TOKEN)

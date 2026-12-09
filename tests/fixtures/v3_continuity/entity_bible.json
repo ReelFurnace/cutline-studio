@@ -1,0 +1,94 @@
+{
+  "bible_id": "story_entities",
+  "entities": [
+    {
+      "id": "alice",
+      "kind": "character",
+      "identity": {
+        "role": "protagonist",
+        "hair": "dark curls"
+      },
+      "reference_requirement": "required",
+      "states": {
+        "red_with_cup": {
+          "wardrobe": "red coat",
+          "age": "adult",
+          "holds": "cup"
+        },
+        "red_empty": {
+          "wardrobe": "red coat",
+          "age": "adult",
+          "holds": "none"
+        },
+        "elder_blue": {
+          "wardrobe": "blue coat",
+          "age": "elder",
+          "holds": "none"
+        }
+      }
+    },
+    {
+      "id": "bob",
+      "kind": "character",
+      "identity": {
+        "role": "friend",
+        "hair": "silver braid"
+      },
+      "reference_requirement": "required",
+      "states": {
+        "blue_empty": {
+          "wardrobe": "blue jacket",
+          "age": "adult",
+          "holds": "none"
+        },
+        "blue_with_cup": {
+          "wardrobe": "blue jacket",
+          "age": "adult",
+          "holds": "cup"
+        }
+      }
+    },
+    {
+      "id": "cup",
+      "kind": "prop",
+      "identity": {
+        "shape": "striped ceramic cup"
+      },
+      "reference_requirement": "required",
+      "states": {
+        "alice_holds": {
+          "holder": "alice"
+        },
+        "bob_holds": {
+          "holder": "bob"
+        }
+      }
+    },
+    {
+      "id": "station",
+      "kind": "location",
+      "identity": {
+        "architecture": "stone train station"
+      },
+      "reference_requirement": "optional",
+      "states": {
+        "morning": {
+          "light": "morning"
+        }
+      }
+    },
+    {
+      "id": "forest",
+      "kind": "location",
+      "identity": {
+        "landscape": "pine forest"
+      },
+      "reference_requirement": "optional",
+      "states": {
+        "day": {
+          "light": "daylight"
+        }
+      }
+    }
+  ]
+}
