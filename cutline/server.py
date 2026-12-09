@@ -392,6 +392,22 @@ class Studio:
                     raw = raw.replace(b"<!-- v3-review-link -->", b'<a class="link-button secondary" href="/reviews">Review saved videos</a>')
                 if self.v3_director_journal_enabled:
                     raw = raw.replace(b"<!-- v3-director-link -->", b'<a class="link-button secondary" href="/director">Review an imported plan</a>')
+                if (path == "/create" and os.getenv("CUTLINE_CREATE_RECEIPT_OBSERVER") == "1"
+                        and self.v3_director_journal_enabled and (owner_session or member)):
+                    try:
+                        verify_read_scope()
+                        build = InspectorBuild.open(WEB / "plan-inspector-build")
+                        context = {"account": member or "owner", "workspace": workspace_id, "scope": scope}
+                        tags = "".join('<meta name="create-receipt-' + key + '" content="' + html.escape(value, quote=True) + '">'
+                                       for key, value in context.items())
+                        raw = raw.replace(b"<!-- create-receipt-build -->", (tags + build.tags()).encode())
+                        raw = raw.replace(b"<!-- create-receipt-root -->", b'<div id="create-receipt-root"></div>')
+                    except APIError as error:
+                        return respond(f"{error.status} {HTTPStatus(error.status).phrase}", error.public(), private=True)
+                    except (BuildUnavailable, OSError):
+                        # Missing/unreviewed build leaves original Create untouched.
+                        pass
+                    return respond("200 OK", raw, "text/html; charset=utf-8", private=True)
                 return respond("200 OK",raw,"text/html; charset=utf-8")
         if method=="GET" and path=="/api/settings":
             sessions={"count":0,"sessions":[]}
