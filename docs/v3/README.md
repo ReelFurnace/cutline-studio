@@ -1,6 +1,6 @@
 # Cutline V3: adaptive planning and offline execution
 
-This directory tracks the [production video program](https://github.com/ReelFurnace/cutline-studio/issues/32). The foundation supplies a creative draft contract and an offline-testable director. The next execution increment adds a durable graph, authenticated API, immutable assets, measured local video/audio rendering, shared capacity and spending contracts. A valid creative draft alone cannot dispatch generation, reserve money or certify a finished video. See the [current execution checkpoint](execution-validation-2026-12-09.md) for evidence and remaining work.
+This directory tracks the [production video program](https://github.com/ReelFurnace/cutline-studio/issues/32). Merged development supplies a creative draft/director contract, durable offline graph, authenticated API, scoped asset revisions, measured local video/audio rendering, shared capacity/spending contracts, conservative provider recovery and durable review history. A valid creative draft alone cannot dispatch generation, reserve money or certify a finished video. The [architecture acceptance record](architecture-acceptance-2026-12-09.md) identifies the exact inspected snapshot, accepted offline invariants, observed evidence and remaining live/release gates. Earlier checkpoints retain their original source and validation scope.
 
 ## What the foundation changes
 
@@ -10,7 +10,7 @@ The existing application connects four narrative beats to four narration files a
 
 `cutline/v3/director.py` builds a versioned directing request for an explicitly supplied model callback. It validates the completed response, keeps claim/source references for nonfiction, and permits only the configured number of corrections. A callback exception stops the loop because the submission outcome may be unknown. There is no default network adapter or credential lookup.
 
-The application server now exposes a separate, authenticated V3 API when `CUTLINE_V3_OFFLINE=1`; the default remains disabled. Its composite worker runs both legacy and V3 queues under the shared supervisor. V3 execution uses local synthetic motion and speech only. Historical paid work retains original provider pins and conservative recovery authority. The [architecture decision record](adr-001-adaptive-production-contract.md) and [execution contract](execution-increment-contract-2026-12-09.md) describe the distinct draft and execution boundaries. Production migration and rollback qualification remain separate gates.
+The application server now exposes a separate, authenticated V3 API when `CUTLINE_V3_OFFLINE=1`; the default remains disabled. Its composite worker runs both legacy and V3 queues under the shared supervisor. V3 execution uses local synthetic motion and speech only. Historical paid work retains original provider pins and conservative recovery authority. The [architecture decision record](adr-001-adaptive-production-contract.md) accepts the bounded offline design, with [independent acceptance recorded](architecture-acceptance-independent-review-2026-12-09.md). The [original execution contract](execution-increment-contract-2026-12-09.md) remains historical implementation context. Production migration and rollback qualification remain separate gates.
 
 ## Working with the draft contract
 
@@ -40,7 +40,7 @@ The first increment's [verification record](verification-2026-12-09.md) includes
 
 Planning fixtures are hand-authored examples with synthetic capability profiles. The execution harness additionally generates actual moving calibration-pattern MP4s and local Flite speech, then compiles, renders and decodes their exports. It exercises two, four and seven shots with the same total duration and independent audio. These are software fixtures, not AI-provider recordings. Passing them cannot establish narrative relevance, identity consistency, factual truth, natural voice quality, pacing quality or audience response. The [media contract](media-execution-contract.md) records the exact supported offline profile.
 
-The [quality report contract](quality-report-contract.md), merged in PR #127, separates technical validity from creative acceptance. Its tests simulate trusted evidence; actual authenticated review persistence, evidence navigation, human playback and calibration remain work in #92–#94.
+The [quality report contract](quality-report-contract.md), merged in PR #127, separates technical validity from creative acceptance. The merged [durable review service](durable-quality-review-service.md) binds authenticated account attestations to exact artifacts and retains immutable sessions, evidence and decisions. The [human review interface](human-quality-review-ui.md) adds an explicitly gated review flow and protected evidence navigation. Its DOM/API tests simulate declarations; they do not establish actual human viewing or independent reviewer identity. Missing trusted factual context keeps overall quality acceptance held. The [calibration module](calibration-accounting.md) accounts for complete predeclared attempt inventories. Actual browser acceptance, real human viewing, source evidence and provider-quality calibration remain #92–#94/#100. The architecture acceptance record identifies its exact inspected application snapshot; later candidates retain separate evidence.
 
 ## Provider evidence and next integration steps
 
@@ -48,10 +48,10 @@ The [dated provider dossier](provider-capabilities-2026-12-09.md) links primary 
 
 Continue in dependency order:
 
-1. Review the architecture and capability evidence, resolving the remaining account questions in #63 and #64.
+1. Retain the independently reviewed bounded architecture decision and exact evidence in #64. Account capability and complete live-pricing evidence remain #63/#80; unresolved modes are unsupported and cannot activate paid dispatch.
 2. Validate the integrated runtime through current CI and retain the remaining criterion-level evidence for #65–#78. The [legacy acceptance audit](legacy-acceptance-audit-2026-12-09.md) distinguishes closure candidates from incomplete cards.
 3. Complete migration/restore/rollback fencing and the live money/receipt integration; existing offline graph and shared-ledger tests do not establish those release gates.
-4. Complete provider contracts and adapter integration in #80/#85/#88, then continuity assets, media critics and quality review in #89–#94. Natural provider speech and word alignment remain unqualified. Suggestion-budget reconciliation remains #79.
+4. Complete provider contracts and adapter integration in #80/#85/#88, then continuity assets, media critics and full quality/calibration acceptance in #89–#94. The default-disabled HTTP library has no live worker/permit integration or qualified hard network time limit. Natural provider speech and word alignment remain unqualified. Suggestion-budget reconciliation remains #79.
 5. Integrate the V3 creation/storyboard/export experience, offline end-to-end evidence, security and operations before the separately approved release gates.
 
-The [native delivery board](https://github.com/orgs/ReelFurnace/projects/1/views/1) and [release plan](https://github.com/ReelFurnace/cutline-studio/issues/33) track the remaining production work. The first draft PR does not close the broad architecture, manifest, director or benchmark issues.
+The [native delivery board](https://github.com/orgs/ReelFurnace/projects/1/views/1) and [release plan](https://github.com/ReelFurnace/cutline-studio/issues/33) track the remaining production work. #64 may close once the final architecture decision, examples and independent sign-off are recorded; that closure does not complete #63 or any implementation, quality, migration or release card.

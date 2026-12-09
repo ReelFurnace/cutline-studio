@@ -2,6 +2,7 @@ import argparse
 import base64
 from contextlib import contextmanager
 import hmac
+import html
 import fcntl
 import json
 import logging
@@ -34,11 +35,12 @@ from .worker_supervisor import Supervisor
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html","/publishing":"publishing.html"}
+PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html","/publishing":"publishing.html","/reviews":"review.html"}
 ASSETS = {"/controls.css":("controls.css","text/css"),"/controls.js":("controls.js","text/javascript"),"/edit-bay.css":("edit-bay.css","text/css"),"/shell.css":("shell.css","text/css"),"/shell.js":("shell.js","text/javascript"),
           "/auth.css":("auth.css","text/css"),"/studio.css":("studio.css","text/css"),
           "/onboarding.js":("onboarding.js","text/javascript"),
           "/studio.js":("studio.js","text/javascript"),
+          "/review.js":("review.js","text/javascript"),"/review.css":("review.css","text/css"),
           "/home.css":("home.css","text/css"),"/home.js":("home.js","text/javascript"),"/home-mark.svg":("home-mark.svg","image/svg+xml"),
           "/settings.js":("settings.js","text/javascript"),"/settings.css":("settings.css","text/css"),"/publishing.js":("publishing.js","text/javascript"),
           "/publishing.css":("publishing.css","text/css")}
@@ -109,11 +111,11 @@ class Studio:
         return [payload]
 
     def _dispatch(self,e,start):
-        def respond(status,payload,content="application/json",more=()):
+        def respond(status,payload,content="application/json",more=(),*,private=False):
             if content=="application/json":
                 payload = json.dumps(payload).encode()
             start(status,[("Content-Type",content),("Content-Length",str(len(payload) if isinstance(payload,bytes) else payload.size)),
-                          ("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Referrer-Policy","no-referrer"),
+                          ("Cache-Control","private, no-store" if private else "no-store"),("X-Content-Type-Options","nosniff"),("Referrer-Policy","no-referrer"),
                           ("Content-Security-Policy","default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"),
                           *more])
             if e["REQUEST_METHOD"]=="HEAD":
@@ -121,6 +123,7 @@ class Studio:
             return [payload] if isinstance(payload,bytes) else payload
 
         method,path = e["REQUEST_METHOD"],e["PATH_INFO"]
+        review_page = path == "/reviews" or bool(re.fullmatch(rf"/reviews/{RUN}", path))
         if path=="/healthz" and method in ("HEAD","GET"):
             with self.store.tx(False) as cx:
                 cx.execute("SELECT 1 FROM runs LIMIT 1").fetchone()
@@ -194,12 +197,12 @@ class Studio:
         member=None if owner_session else self.accounts.member(cookie)
         if not (owner_session or member) and (public or self.credential or self.accounts.login_enabled or self.live.deployment_enabled):
             if public and method in ("GET","HEAD") and (path in PAGES or path=="/onboarding"
-                                                       or re.fullmatch(rf"/runs/({RUN})",path)):
+                                                       or re.fullmatch(rf"/runs/({RUN})",path) or review_page):
                 return redirect("/sign-in")
             more=() if public else [("WWW-Authenticate",'Basic realm="ReelFurnace", charset="UTF-8"')]
             return respond("401 Unauthorized",{"error":"Sign in at /sign-in."},more=more)
         is_v3 = path.startswith("/api/v3/")
-        if is_v3 and not (owner_session or member):
+        if (is_v3 or review_page) and not (owner_session or member):
             return respond("401 Unauthorized",{"error":"Sign in before using V3 generation."})
         try:
             catalog=self.tenants.workspaces(member)
@@ -208,6 +211,7 @@ class Studio:
         except (Conflict, sqlite3.Error, OSError):
             return respond("503 Service Unavailable",{"error":"Saved workspace data is unavailable. No new provider request was started."})
         scope=f"{member or 'owner'}/{workspace_id}" if public else workspace_id
+        review_scope=f"{member or 'owner'}/{workspace_id}"
         needs_setup=bool(member and self.tenants.needs_onboarding(catalog))
         google_signed_in=bool(google_session or member)
         def youtube():
@@ -243,11 +247,29 @@ class Studio:
         def member_admission(*,request_id=None,new_run=False,run_id=None):
             return self.tenants.admit(member,self.accounts.members,store,request_id=request_id,new_run=new_run,hosted=public,run_id=run_id)
 
+        def verify_read_scope():
+            # A supplied pin only compares with the authenticated, cookie-selected
+            # workspace above. It never selects a workspace or grants access.
+            try:
+                query = parse_qs(e.get("QUERY_STRING", ""), max_num_fields=5, keep_blank_values=True)
+            except ValueError:
+                raise APIError(400, "REQUEST_FIELDS", "Use a bounded saved-video link.") from None
+            supplied = query.get("workspace_scope")
+            header = e.get("HTTP_X_CUTLINE_WORKSPACE")
+            if ((header is not None and header != scope)
+                    or (supplied is not None and supplied != [scope])
+                    or (e.get("HTTP_X_CUTLINE_REVIEW_SCOPE") not in (None, review_scope))
+                    or (query.get("review_scope") not in (None, [review_scope]))):
+                raise APIError(409, "WORKSPACE_CHANGED", "The active account or workspace changed. Return to the review list before continuing.")
+            return query
+
         if is_v3 and method in ("GET", "HEAD"):
             try:
+                verify_read_scope()
                 value = v3_integration.api_for(self, member, workspace_id, store).get(path)
                 if not isinstance(value, Artifact):
-                    return respond("200 OK", value)
+                    return respond("200 OK", value, more=[("X-Cutline-Workspace", scope),
+                                   ("X-Cutline-Review-Scope", review_scope)], private=True)
                 total = value.size_bytes
                 begin, end = 0, total - 1
                 etag = '"' + value.sha256 + '"'
@@ -255,6 +277,8 @@ class Studio:
                 if e.get("HTTP_IF_RANGE") not in (None, etag):
                     supplied = None
                 headers = [("Accept-Ranges", "bytes"), ("ETag", etag),
+                           ("X-Cutline-Workspace", scope),
+                           ("X-Cutline-Review-Scope", review_scope),
                            ("Content-Disposition", 'attachment; filename="' + value.filename + '"')]
                 if supplied:
                     interval = re.fullmatch(r"bytes=(\d{0,16})-(\d{0,16})", supplied)
@@ -274,7 +298,7 @@ class Studio:
                 if kind == "application/json":
                     kind += "; charset=utf-8"
                 return respond("206 Partial Content" if supplied else "200 OK",
-                               FilePart(value.path, begin, end), kind, headers)
+                               FilePart(value.path, begin, end), kind, headers, private=True)
             except APIError as error:
                 status = HTTPStatus(error.status)
                 return respond(f"{status.value} {status.phrase}", error.public())
@@ -288,15 +312,35 @@ class Studio:
                 if not needs_setup:
                     return redirect("/create")
                 return respond("200 OK",(WEB/"onboarding.html").read_bytes(),"text/html; charset=utf-8")
-            if needs_setup and (path in PAGES or re.fullmatch(rf"/runs/({RUN})",path)):
+            if needs_setup and (path in PAGES or re.fullmatch(rf"/runs/({RUN})",path) or review_page):
                 return redirect("/onboarding")
 
         if method in ("GET","HEAD"):
+            if review_page:
+                if not self.v3_review_ui_enabled:
+                    return respond("404 Not Found", {"error": "Video review is not enabled."})
+                try:
+                    query = verify_read_scope()
+                except APIError as error:
+                    return respond(f"{error.status} {HTTPStatus(error.status).phrase}", error.public(), private=True)
+                selected = query.get("session", [""])
+                if len(selected) != 1 or (selected[0] and not re.fullmatch(r"review_session_[a-f0-9]{32}", selected[0])):
+                    return respond("400 Bad Request", {"error": "Use a saved review-session link."}, private=True)
+                context = {"scope": scope, "account": member or "owner", "workspace": workspace_id,
+                           "run": path.removeprefix("/reviews/") if path != "/reviews" else "", "session": selected[0]}
+                tags = "".join('<meta name="review-' + key + '" content="' + html.escape(value, quote=True) + '">'
+                               for key, value in context.items())
+                page = (WEB / "review.html").read_text().replace("<!-- review-context -->", tags)
+                page = page.replace("<!-- review-workspace -->", html.escape(store.workspace()["name"]))
+                return respond("200 OK", page.encode(), "text/html; charset=utf-8", private=True)
             page=PAGES.get(path)
             if re.fullmatch(rf"/runs/{RUN}",path):
                 page="run.html"
             if page:
-                return respond("200 OK",(WEB/page).read_bytes(),"text/html; charset=utf-8")
+                raw = (WEB/page).read_bytes()
+                if self.v3_review_ui_enabled:
+                    raw = raw.replace(b"<!-- v3-review-link -->", b'<a class="link-button secondary" href="/reviews">Review saved videos</a>')
+                return respond("200 OK",raw,"text/html; charset=utf-8")
         if method=="GET" and path=="/api/settings":
             sessions={"count":0,"sessions":[]}
             if google_session or member:
@@ -433,6 +477,8 @@ class Studio:
                 auth_paths=("/auth/youtube/start","/api/youtube/disconnect","/api/youtube/check","/api/auth/sign-out","/api/auth/sign-out-others")
                 if public and e.get("HTTP_ORIGIN")!=self.accounts.origin:
                     return respond("403 Forbidden",{"error":"Use this studio’s controls."})
+                if is_v3:
+                    verify_read_scope()
                 if public or path not in auth_paths:
                     workspace_mutation()
                 if is_v3:
@@ -446,7 +492,8 @@ class Studio:
                 if is_v3:
                     code, value = v3_integration.api_for(self, member, workspace_id, store).post(path, data)
                     status = HTTPStatus(code)
-                    return respond(f"{status.value} {status.phrase}", value)
+                    return respond(f"{status.value} {status.phrase}", value,
+                                   more=[("X-Cutline-Workspace", scope), ("X-Cutline-Review-Scope", review_scope)], private=True)
                 if path=="/api/topic-suggestion":
                     if not topic_suggestions_enabled():
                         return respond("403 Forbidden",{"error":"AI topic suggestions aren’t enabled for this studio."})

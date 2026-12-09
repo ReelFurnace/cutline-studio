@@ -1,0 +1,257 @@
+"use strict";
+// Repository DOM harness; media decoding and native dialog rendering are not a
+// browser acceptance test. Every API response comes from the real WSGI service.
+const assert = require("node:assert/strict");
+const fs = require("node:fs"), vm = require("node:vm"), readline = require("node:readline");
+const {webcrypto} = require("node:crypto");
+const [scenario, rid] = process.argv.slice(2), api = `/api/v3/runs/${rid}`;
+let counter = 0;
+const waiting = new Map(), allRequests = [];
+const input = readline.createInterface({input: process.stdin});
+input.on("line", line => { const item = JSON.parse(line); const done = waiting.get(item.id); waiting.delete(item.id); done(item); });
+function rpc(message) {
+  return new Promise(resolve => { const id = ++counter; waiting.set(id, resolve); process.stdout.write(JSON.stringify({id, ...message}) + "\n"); });
+}
+const tick = () => new Promise(resolve => setTimeout(resolve, 5));
+async function until(predicate, description) {
+  const deadline = Date.now() + 10000;
+  while (!predicate()) { if (Date.now() > deadline) throw new Error(`Timed out: ${description}`); await tick(); }
+}
+function dom() {
+  const registry = new Map(), docListeners = new Map(), windowListeners = new Map();
+  let doc;
+  class Node {
+    constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.attributes = {}; this.listeners = new Map(); this.parentNode = null;
+      this._text = ""; this._value = ""; this.hidden = false; this.disabled = false; this.checked = false; this.open = false; this.currentTime = 0; this.paused = true; this.loads = 0; this.pauses = 0; }
+    set id(value) { this.attributes.id = value; registry.set(value, this); }
+    get id() { return this.attributes.id || ""; }
+    set textContent(value) { this._text = String(value); this.children = []; }
+    get textContent() { return this._text + this.children.map(n => n.textContent).join(""); }
+    set value(value) { this._value = String(value); this.hasValue = true; }
+    get value() { return this.hasValue ? this._value : this.tagName === "SELECT" ? (this.options[0]?.value || "") : ""; }
+    get options() { return this.querySelectorAll("option"); }
+    append(...nodes) { for (let node of nodes) { if (typeof node === "string") { const text = new Node("text"); text.textContent = node; node = text; } node.parentNode = this; this.children.push(node); } }
+    replaceChildren(...nodes) { this.children = []; this._text = ""; this.append(...nodes); }
+    setAttribute(key, value) { if (key === "id") this.id = value; else this.attributes[key] = String(value); }
+    getAttribute(key) { return this.attributes[key] ?? null; }
+    removeAttribute(key) { delete this.attributes[key]; if (key === "src") this.src = ""; }
+    addEventListener(type, fn) { const listeners = this.listeners.get(type) || []; listeners.push(fn); this.listeners.set(type, listeners); }
+    dispatch(type, extra = {}) {
+      const event = {type, target: this, defaultPrevented: false, stopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...extra};
+      let current = this;
+      while (current) { for (const handler of current.listeners.get(type) || []) handler(event); if (event.stopped) break; current = current.parentNode; }
+      return event;
+    }
+    click() { let node = this; while (node) { if (node.disabled) return; node = node.parentNode; } this.dispatch("click"); }
+    querySelectorAll(tag) { return this.children.flatMap(n => [...(n.tagName.toLowerCase() === tag ? [n] : []), ...n.querySelectorAll(tag)]); }
+    focus() { doc.activeElement = this; }
+    pause() { this.paused = true; this.pauses++; }
+    play() { throw new Error("The review client must not start playback automatically"); }
+    load() { this.loads++; }
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+  }
+  const root = new Node("root"), stack = [root];
+  for (const token of fs.readFileSync("web/review.html", "utf8").matchAll(/<!--[\s\S]*?-->|<![^>]*>|<\/?[^>]+>|[^<]+/g)) {
+    const text = token[0]; if (text.startsWith("<!")) continue;
+    if (text.startsWith("</")) { stack.pop(); continue; }
+    if (text.startsWith("<")) {
+      const tag = text.match(/^<([\w-]+)/)?.[1]; if (!tag) continue;
+      const node = new Node(tag);
+      for (const attr of text.slice(tag.length + 1, -1).matchAll(/([\w-]+)(?:="([^"]*)")?/g)) {
+        const [_, key, value] = attr;
+        node.setAttribute(key, value || "");
+        if (["hidden", "disabled", "checked", "required"].includes(key)) node[key] = true;
+        else if (["value", "type", "href", "src"].includes(key)) node[key] = value || "";
+      }
+      stack.at(-1).append(node);
+      if (!["meta", "link", "input", "img", "br", "hr", "track", "source"].includes(tag)) stack.push(node);
+    } else stack.at(-1)._text += text;
+  }
+  const metadata = {scope: "default", account: "owner", workspace: "default", run: rid, session: ""};
+  doc = {activeElement: null, visibilityState: "visible", getElementById: id => registry.get(id), createElement: tag => new Node(tag),
+    querySelector(selector) { const key = selector.match(/review-(.*)"/)[1]; return {content: metadata[key]}; },
+    addEventListener(type, fn) { docListeners.set(type, fn); }};
+  return {doc, metadata, registry, windowListeners, docListeners, window: {addEventListener(type, fn) { windowListeners.set(type, fn); }}};
+}
+function page(shared = new Map(), options = {}) {
+  const state = dom(); state.storage = shared; state.requests = [];
+  state.failNextRead = false; state.loseNextWrite = false; state.delayNextRead = false; state.releases = [];
+  const storage = {getItem: key => shared.get(key) || null, setItem(key, value) { if (state.storageBroken) throw new Error("Storage full"); shared.set(key, value); }};
+  state.storageBroken = !!options.storageBroken;
+  state.metadata.session = options.session || "";
+  const request = async (path, opts = {}) => {
+    assert.ok(path.startsWith("/api/v3/"), "only the dedicated V3 API is reachable");
+    const message = {path, method: opts.method || "GET", body: opts.body, headers: opts.headers};
+    state.requests.push(message); allRequests.push(message);
+    assert.equal(opts.credentials, "same-origin"); assert.equal(opts.cache, "no-store");
+    assert.equal(opts.headers["X-Cutline-Review-Scope"], "owner/default");
+    if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
+    const hold = state.delayNextRead && message.method === "GET" && path === api;
+    if (hold) state.delayNextRead = false;
+    const response = await rpc(message);
+    if (hold) await new Promise(resolve => state.releases.push(resolve));
+    if (state.loseNextWrite && message.method === "POST") { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
+    return {status: response.status, ok: response.status >= 200 && response.status < 300,
+      headers: {get: key => response.headers[key] || null}, json: async () => JSON.parse(response.body)};
+  };
+  const context = {document: state.doc, window: state.window, fetch: request, sessionStorage: storage, crypto: webcrypto,
+    AbortController, TextEncoder, URL, setTimeout, clearTimeout, console, history: {replaceState(_state, _unused, path) { state.path = path; }}};
+  vm.runInNewContext(fs.readFileSync("web/review.js", "utf8"), context);
+  state.n = id => { const node = state.doc.getElementById(id); assert.ok(node, id); return node; };
+  state.pending = () => JSON.parse([...shared.values()][0] || "{}").pending;
+  return state;
+}
+const postCount = p => p.requests.filter(r => r.method === "POST").length;
+const settled = p => !p.n("review-refresh").disabled;
+async function loaded(p) { await until(() => /Saved state checked/.test(p.n("review-status").textContent) && settled(p), "initial state"); }
+async function started(p) {
+  p.n("review-start").click();
+  await until(() => !p.n("review-evidence-fields").disabled && /Saved/.test(p.n("review-status").textContent), "new session");
+  assert.ok(p.path.includes("session=review_session_"));
+}
+function observationFields(p, kind, note) {
+  p.n("review-evidence-kind").value = kind; p.n("review-evidence-kind").dispatch("change");
+  p.n("review-evidence-note").value = note; p.n("review-evidence-note").dispatch("input");
+  p.n("review-evidence-attest").checked = true; p.n("review-evidence-attest").dispatch("input");
+  assert.equal(p.n("review-evidence-attest").checked, true);
+}
+async function observe(p, kind) {
+  observationFields(p, kind, `Software test observation for ${kind}; no human viewing is claimed.`);
+  const count = postCount(p); p.n("review-evidence-form").dispatch("submit");
+  await until(() => postCount(p) === count + 1 && !p.pending() && settled(p), "saved observation");
+}
+function ratings(p, allInconclusive = false) {
+  const names = ["story_relevance", "motion_intent", "temporal_stability", "object_quality", "continuity", "pacing", "speech_intelligibility", "audio_visual_fit", "sound_intent", "caption_accuracy", "factual_support"];
+  for (const name of names) {
+    const select = p.n(`rating-${name}-status`), score = p.n(`rating-${name}-score`), reason = p.n(`rating-${name}-reason`);
+    assert.equal(select.value, "");
+    select.value = allInconclusive || name === "factual_support" ? "inconclusive" : "pass"; select.dispatch("change");
+    score.value = "5"; reason.value = `Software fixture rating for ${name}; not a real human assessment.`; reason.dispatch("input");
+    const fieldset = select.parentNode.parentNode.parentNode;
+    for (const checkbox of fieldset.querySelectorAll("input")) if (checkbox.value.startsWith("evidence_")) { checkbox.checked = true; checkbox.dispatch("input"); }
+  }
+}
+async function run() {
+  const p = page(); await loaded(p);
+  assert.equal(postCount(p), 0);
+  assert.match(p.n("review-video").src, /workspace_scope=default&review_scope=owner%2Fdefault$/);
+  assert.equal(p.n("review-video").children[0].tagName, "TRACK");
+  assert.equal(p.n("review-video").children[0].kind, "captions");
+  p.n("review-video").dispatch("play"); p.n("review-video").dispatch("timeupdate"); p.n("review-video").dispatch("ended");
+  assert.equal(postCount(p), 0, "playback cannot fabricate an attestation");
+  await started(p);
+  if (scenario === "complete") {
+    assert.equal(p.n("review-evidence-attest").checked, false);
+    p.n("review-evidence-form").dispatch("submit"); assert.equal(postCount(p), 1);
+    for (const kind of ["full_playback", "audio_playback", "caption_comparison"]) await observe(p, kind);
+    assert.equal(p.n("review-evidence-list").children.length, 3);
+    const jump = p.n("review-evidence-list").children[0].children[0]; jump.click();
+    assert.equal(p.doc.activeElement, p.n("review-video")); assert.equal(p.n("review-video").paused, true);
+    assert.equal(p.n("rating-factual_support-status").options.find(n => n.value === "pass").disabled, true);
+    ratings(p);
+    const before = postCount(p); p.n("review-ratings-form").dispatch("submit");
+    assert.equal(p.n("review-confirm").open, true, p.n("review-error").textContent);
+    assert.equal(p.doc.activeElement, p.n("review-ratings-attest"));
+    assert.equal(p.n("review-confirm-save").disabled, true);
+    p.n("review-confirm").dispatch("cancel");
+    assert.equal(p.n("review-confirm").open, false); assert.equal(postCount(p), before);
+    assert.equal(p.doc.activeElement, p.n("review-submit-open"));
+    p.n("review-ratings-form").dispatch("submit"); p.n("review-confirm-cancel").click();
+    assert.equal(postCount(p), before);
+    p.n("review-ratings-form").dispatch("submit");
+    p.n("review-ratings-attest").checked = true; p.n("review-ratings-attest").dispatch("change"); p.n("review-confirm-save").click();
+    await until(() => !p.n("review-result").hidden && settled(p), "immutable result");
+    assert.equal(p.doc.activeElement, p.n("result-title"));
+    assert.equal(p.n("review-rate").hidden, true); assert.equal(p.n("review-observe").hidden, true);
+    assert.match(p.n("review-result-summary").textContent, /Inconclusive/);
+    assert.match(p.n("review-state").textContent, /Production releaseUnavailable here/);
+    assert.match(p.n("review-holds").textContent, /offline test media/);
+    p.n("review-refresh").click(); await loaded(p);
+    assert.equal(p.n("review-history").children.length, 1);
+    assert.match(p.n("review-history").textContent, /Recorded result: Inconclusive/);
+    assert.equal(postCount(p), before + 1);
+  } else if (scenario === "lost_ack") {
+    observationFields(p, "full_playback", "Software test observation: original exact text.");
+    p.loseNextWrite = true; p.n("review-evidence-form").dispatch("submit");
+    await until(() => /Save not confirmed/.test(p.n("review-status").textContent), "lost acknowledgement");
+    const pending = p.pending(), exactBody = pending.body;
+    assert.equal(p.n("review-evidence-note").value, "Software test observation: original exact text.");
+    assert.equal(p.n("review-evidence-fields").disabled, true);
+    p.n("review-evidence-note").value = "Changed after an ambiguous response";
+    p.n("review-evidence-note").dispatch("input");
+    assert.equal(p.pending().body, exactBody);
+    p.windowListeners.get("pagehide")();
+    const restored = page(p.storage); await loaded(restored);
+    assert.equal(postCount(restored), 0, "reload must not retry a mutation automatically");
+    assert.equal(restored.n("review-evidence-attest").checked, false);
+    assert.equal(restored.pending().body, exactBody);
+    restored.n("review-retry").click();
+    await until(() => !restored.pending() && settled(restored), "identical replay");
+    assert.equal(restored.requests.find(r => r.method === "POST").body, exactBody);
+    assert.equal(restored.n("review-evidence-list").children.length, 1);
+  } else if (scenario === "lost_review_ack") {
+    ratings(p, true);
+    p.n("review-ratings-form").dispatch("submit");
+    assert.equal(p.n("review-confirm").open, true, p.n("review-error").textContent);
+    p.n("review-ratings-attest").checked = true; p.n("review-ratings-attest").dispatch("change");
+    p.loseNextWrite = true; p.n("review-confirm-save").click();
+    await until(() => /Save not confirmed/.test(p.n("review-status").textContent), "lost review acknowledgement");
+    const exactBody = p.pending().body;
+    p.windowListeners.get("pagehide")();
+    const restored = page(p.storage); await loaded(restored);
+    assert.equal(postCount(restored), 0); assert.equal(restored.n("review-result").hidden, false);
+    assert.equal(restored.pending().body, exactBody, "a matching request ID in history does not clear an ambiguous body");
+    assert.equal(restored.n("review-rate").hidden, true);
+    restored.n("review-retry").click();
+    await until(() => !restored.pending() && settled(restored), "exact submitted review replay");
+    assert.equal(restored.requests.find(r => r.method === "POST").body, exactBody);
+  } else if (scenario === "release") {
+    observationFields(p, "full_playback", "Observation retained during the real release fence.");
+    await rpc({control: "hold_release"}); p.n("review-evidence-form").dispatch("submit");
+    await until(() => /Save not confirmed/.test(p.n("review-status").textContent), "release refusal");
+    const exactBody = p.pending().body;
+    assert.equal(p.n("review-evidence-note").value, "Observation retained during the real release fence.");
+    await rpc({control: "release_resume"}); p.n("review-retry").click();
+    await until(() => !p.pending() && settled(p), "release retry");
+    assert.equal(p.requests.filter(r => r.method === "POST").at(-1).body, exactBody);
+  } else if (scenario === "scope") {
+    p.n("review-evidence-note").value = "Retained original-scope notes"; p.n("review-evidence-note").dispatch("input");
+    p.delayNextRead = true; p.n("review-refresh").click();
+    await until(() => p.releases.length, "delayed old response");
+    await rpc({control: "switch_workspace"});
+    p.windowListeners.get("focus")();
+    await until(() => /Review paused/.test(p.n("review-status").textContent), "scope mismatch");
+    p.releases.shift()(); await tick(); await tick();
+    assert.equal(p.n("review-detail").hidden, true); assert.equal(p.n("review-video").src, "");
+    assert.equal(p.n("review-video").children.length, 0); assert.ok(p.n("review-video").pauses > 0);
+    assert.equal(p.n("review-evidence-fields").disabled, true); assert.equal(postCount(p), 1);
+    assert.match([...p.storage.values()][0], /Retained original-scope notes/);
+  } else if (scenario === "failure") {
+    p.n("review-evidence-note").value = "Notes preserved through a failed read"; p.n("review-evidence-note").dispatch("input");
+    p.failNextRead = true; p.n("review-refresh").click();
+    await until(() => /could not be checked/.test(p.n("review-status").textContent), "failed refresh");
+    assert.equal(p.n("review-evidence-note").value, "Notes preserved through a failed read");
+    assert.equal(p.n("review-evidence-fields").disabled, true); assert.equal(p.n("review-video").src, "");
+    p.n("review-refresh").click(); await loaded(p); assert.equal(p.n("review-evidence-fields").disabled, false);
+    p.storageBroken = true; observationFields(p, "full_playback", "Kept in memory when session storage is full");
+    p.n("review-evidence-form").dispatch("submit");
+    assert.equal(postCount(p), 1); assert.equal(p.n("review-evidence-fields").disabled, true);
+    assert.match(p.n("review-error").textContent, /cannot retain/);
+  } else if (scenario === "expired") {
+    p.n("review-evidence-note").value = "Notes for the expired review"; p.n("review-evidence-note").dispatch("input");
+    await rpc({control: "expire_session"});
+    p.n("review-refresh").click(); await loaded(p);
+    assert.equal(p.n("review-observe").hidden, true); assert.equal(p.n("review-video").src, "");
+    assert.match([...p.storage.values()][0], /Notes for the expired review/);
+    assert.equal(p.n("review-retained-draft").hidden, false);
+    assert.match(p.n("review-retained-notes").textContent, /Notes for the expired review/);
+    await started(p);
+    assert.equal(p.n("review-evidence-note").value, ""); assert.equal(p.n("review-evidence-attest").checked, false);
+    assert.match([...p.storage.values()][0], /Notes for the expired review/);
+    p.n("review-refresh").click(); await loaded(p);
+    assert.equal(p.n("review-observe").hidden, false, "refresh must keep the explicitly started new session");
+  } else throw new Error("Unknown scenario");
+  process.stderr.write(`PASS ${scenario}: real WSGI/service data, isolated DOM events; browser rendering unverified.\n`);
+}
+run().then(() => { input.close(); process.stdin.pause(); }).catch(error => { process.stderr.write(error.stack + "\n"); process.exit(1); });

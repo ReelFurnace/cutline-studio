@@ -1,10 +1,22 @@
 # ADR V3-001: Adaptive production contracts and staged execution
 
-Date: 9 December 2026 (IST). Status: **proposed, implemented only for isolated creative drafts in the first increment**. Owners: integration lead, Dev A, Dev B, Research/QA. Decision record for [#64](https://github.com/ReelFurnace/cutline-studio/issues/64); program [#32](https://github.com/ReelFurnace/cutline-studio/issues/32), delivery plan [#33](https://github.com/ReelFurnace/cutline-studio/issues/33).
+Date: 9 December 2026 (IST). Status: **accepted design for bounded offline development; independent acceptance review pending**. Owners: integration lead, Dev A, Dev B, Research/QA. Decision record for [#64](https://github.com/ReelFurnace/cutline-studio/issues/64); program [#32](https://github.com/ReelFurnace/cutline-studio/issues/32), delivery plan [#33](https://github.com/ReelFurnace/cutline-studio/issues/33).
+
+The [architecture acceptance record](architecture-acceptance-2026-12-09.md)
+reconciles this decision with merged development snapshot `f180de557d9eb28d7fe64a5864e04e4175a9474d`
+(local equivalent `d93404520b5e5aa27501628150e8449320b29911`, tree
+`57c94a07f97a38f65c780acf9031dd2a659cd0b2`). It supersedes the earlier
+first-increment-only status. Architecture acceptance neither verifies an account's
+provider capabilities nor authorizes live dispatch or deployment. Existing user
+authorization for reviewed development/staging branch promotion is unchanged.
 
 ## 1. Problem and inspected baseline
 
-The inspected upstream revision is `7d4911ee335c86933289ed2e15ee16c059f35253` on `main`. Its complete source tree is `30a917324a18e20a1cdb9df241a8c356106daecc`.
+The original comparison baseline was `7d4911ee335c86933289ed2e15ee16c059f35253`
+on `main`, tree `30a917324a18e20a1cdb9df241a8c356106daecc`. The paths below were
+rechecked against the current development source identified above. Their
+fixed-four contracts remain legacy behavior; the new V3 path does not reuse
+them as its graph, speech or edit representation.
 
 | Current interface | Coupling that the V3 production path must replace |
 | --- | --- |
@@ -14,7 +26,13 @@ The inspected upstream revision is `7d4911ee335c86933289ed2e15ee16c059f35253` on
 | `cutline/db.py` | `storyboard` accepts at most four ordered beat records; retirement/replacement queries enumerate legacy narration slots and assumptions about purchased shots. |
 | `web/studio.js` and run/library views | Storyboard UI consumes numbered beats and per-beat narration/timing. Merely accepting more items in a prompt would leave the worker and interface incompatible. |
 
-The first increment adds `cutline/v3/` and offline evidence. It does not route the server, worker, database, renderer or UI through V3. Existing paid artifacts, receipts, credential pins and exposure retain their current interpretation.
+Development now contains an authenticated `/api/v3/*` service, separate persisted
+V3 graph, shared supervisor/admission authority, local moving-media/speech
+handlers and measured rendering. New V3 execution is explicitly offline and
+requires `CUTLINE_V3_OFFLINE=1`; it is not a live generation path or a completed
+dynamic Create UI. Existing legacy paid artifacts, receipts, credential pins
+and exposure retain their original interpretation. The accepted legacy polling
+path yields between provider units and retains its original acceptance evidence.
 
 ## 2. Product decisions
 
@@ -35,7 +53,7 @@ A single structured model response may perform story, scene and shot planning. T
 | Audio segment | Narration, silence, music or effects with its own placement. Voice may cross several cuts; a shot may have no voice. |
 | Track placement | A source/trim/start/end relationship in a fixed 30 fps integer-frame edit timebase. Visual coverage must be complete; intentional audio silence must be explicit. |
 | Asset revision | A tenant-owned immutable record of measured bytes, media properties, provenance, digest and producing attempt. In draft fixtures, an asset ID is a reference only, not proof that an asset exists. |
-| Execution revision | A validated immutable dependency graph with server-resolved capability and credential pins, concrete requests, measured prerequisites and authorized exposure. The first increment cannot create one. |
+| Execution revision | A validated immutable graph of execution intent, owned by one trusted scope and pinned to supported compiler/capability versions. Current `cutline.execution.v1` is offline. Concrete attempt requests materialize resolved source hashes separately; a future paid attempt must additionally bind the original credential/account and authorized exposure after required measurements. |
 | Export revision | An immutable compilation of exact asset and edit revisions, renderer parameters, media probes and applicable quality results. It does not mutate its input assets. |
 
 IDs are stable references, never filesystem paths, URLs, credential material or authority to read another tenant's asset. New revisions receive new revision IDs/digests; editing a draft does not overwrite a purchased result.
@@ -46,11 +64,20 @@ The creative schema is `cutline.v3`, with an explicit draft stage. Its parser re
 
 Draft timing can contain planned narration lengths. A missing measured duration is not converted into a final media measurement. The validator's externally supplied capability profiles constrain planned requests; the model cannot define its own provider limits or prices. Synthetic fixture profiles are visibly labeled and are never production defaults.
 
-The implemented draft audio kinds are narration and explicit silence. Music, effects, overlapping mixes and measured alignment are vocabulary for the later audio/timeline packages, not supported fields in this first schema revision.
+The implemented draft audio kinds are narration and explicit silence. Local
+utterance synthesis, measured sample windows, independent mixing and captions
+now exist. Music, effects, overlapping audio, native dialogue and word-level
+alignment remain unsupported or unqualified; they cannot be inferred from the
+presence of an audio field or a provider's general feature list.
 
 The draft cost result is a **partial video estimate**, computed with decimal arithmetic. It does not include every text, narration, reference, repair, render, storage or export charge. It is not a reservation or a complete affordability verdict. If even that subtotal exceeds a supplied budget, the draft is infeasible; a smaller subtotal does not authorize purchase.
 
-`require_execution=True` fails closed with `EXECUTION_NOT_SUPPORTED` in this increment. A structurally valid draft always remains non-executable. Later admission requires all of the following, resolved by trusted application code:
+`require_execution=True` still fails closed with `EXECUTION_NOT_SUPPORTED` at the
+draft validator. Trusted code now calls the separate `compile_execution` boundary
+for explicit offline mode, resolves owned asset bindings and persists the graph
+under shared admission control. A creative validation result alone is never
+execution authority. Later **paid** admission requires all of the following,
+resolved by trusted application code:
 
 1. Authenticated tenant/workspace ownership for every referenced asset and source.
 2. Explicit schema support in the API, persistence, worker and renderer.
@@ -70,26 +97,55 @@ The director retains a claim/source map for nonfiction and flags unresolved infe
 
 The injected model interface has no built-in network adapter or live credentials. Correction attempts are explicitly bounded and retained. An exception with uncertain submission outcome stops automatic retry; a malformed completed response can be corrected only within the remaining authorized call budget. Raw attempts belong in tenant-controlled bounded evidence, while ordinary error summaries must omit raw prompts, credentials and imported private text.
 
-Future media ingress must resolve allowlisted asset IDs server-side, constrain redirects/hosts/bytes/formats, verify digests and ownership, and probe media in a restricted process with CPU/time/output limits. Text validation alone is not an SSRF or decoder sandbox. Security integration remains owned by [#104](https://github.com/ReelFurnace/cutline-studio/issues/104)–[#106](https://github.com/ReelFurnace/cutline-studio/issues/106).
+Media ingress must resolve allowlisted asset IDs server-side, constrain
+redirects/hosts/bytes/formats, verify digests and ownership, and probe media in a
+restricted process with CPU/time/output limits. The merged local media path
+implements measured-file and child-process boundaries; the disabled HTTPS
+library implements a separate allowlisted request boundary. Neither is a claim
+of a complete decoder sandbox or qualified live transport. Asset collision,
+nonblocking file-open and reference-withdrawal hardening are reviewed candidates
+outside this merged snapshot. Security integration remains owned by
+[#104](https://github.com/ReelFurnace/cutline-studio/issues/104)–[#106](https://github.com/ReelFurnace/cutline-studio/issues/106).
 
 ## 6. Invalidation without repurchasing history
 
 Invalidation operates on dependency edges and revision digests, not on a positional suffix of clips. Keep every historical artifact, attempt, receipt and exposure record; mark a derived revision stale for the new candidate. Reuse is allowed only after validating the same pinned inputs and applicable quality evidence.
 
-For an example graph, reference `r1` feeds shots `s1` and `s3`; `s3` also uses `s1`'s final frame. Shot `s2` is independent. Voice `a1` feeds alignment `l1`, captions `c1` and mix `m1`; the visual placements feed timeline `t1`; assembled output feeds final QA `q1` and export `e1`.
+For the design example, reference `r1` feeds shots `s1` and `s3`; `s3` also uses
+`s1`'s final frame. Shot `s2` is independent. Voice `a1` feeds alignment `l1` and
+mix `m1`. Timeline `t1` binds all visual sources, audio sources and placements;
+render `v1` and caption output `c1` bind that timeline, with captions also binding
+alignment. Final QA `q1` binds the rendered edit/captions; export `e1` binds those
+outputs and QA. This includes the merged compiler's conservative timeline-to-
+caption dependency. Reference-conditioned generation and selective repair are
+future integrations, not features implied by this example.
 
 | Replacement | Stale set for the next candidate | Preserved/reusable when inputs still match |
 | --- | --- | --- |
-| Reference `r1` | `s1`, `s3`, their extracted reference frames and visual critics, `t1`, affected continuity QA, `q1`, `e1` | `s2`, `a1`, its source waveform and unchanged alignment |
-| Voice `a1` | `l1`, `c1`, `m1`, final audio/creative QA, `q1`, `e1`; any time-dependent placements must be recomputed | Independently generated visual bytes; keep them only if revised trims/timing remain feasible |
-| Independent shot `s2`, same placement length | Its visual critic, `t1`, affected visual QA, `q1`, `e1` | `s1`, `s3`, original references, voice, alignment and captions where timing is unchanged |
+| Reference `r1` | `s1`, `s3`, their extracted references/critics, `t1`, `v1`, the `c1` binding, affected continuity QA, `q1`, `e1` | `s2`, `a1`, original waveform, unchanged alignment and mix inputs |
+| Voice `a1` | `l1`, `m1`, `t1`, `c1`, `v1`, final audio/creative QA, `q1`, `e1`; recompute any changed placements | Independently generated visual bytes, if revised trims/timing remain feasible |
+| Independent shot `s2`, same placement length | Its critic, `t1`, `v1`, the `c1` binding, affected visual QA, `q1`, `e1` | `s1`, `s3`, original references, raw voice and alignment; identical caption bytes may be reused only after rebinding/revalidation |
 | Shot `s2` with changed placement length | Previous row plus dependent placements, caption placement and mix synchronization | Original source assets remain history; reuse is a new validation decision |
 
-Changing one shot must not recreate unrelated paid narration. Conversely, unchanged filenames do not prove a changed reference or voice revision is still valid. Implementation and regeneration integration remain [#87](https://github.com/ReelFurnace/cutline-studio/issues/87), [#94](https://github.com/ReelFurnace/cutline-studio/issues/94) and [#100](https://github.com/ReelFurnace/cutline-studio/issues/100).
+Changing one shot must not recreate unrelated paid narration. A local derivative
+or review binding becoming stale does not authorize another source purchase.
+Unchanged filenames do not prove a changed reference or voice revision is valid.
+Dependency invalidation and selective repair remain
+[#90](https://github.com/ReelFurnace/cutline-studio/issues/90),
+[#93](https://github.com/ReelFurnace/cutline-studio/issues/93) and
+[#100](https://github.com/ReelFurnace/cutline-studio/issues/100); measured output
+and calibration acceptance remain #87/#94.
 
 ## 7. Worker, cancellation and financial state machine
 
-Keep one active worker per volume for the initial release. Retain the shared filesystem lock, and add durable generation/fencing tokens to claims before enabling V3. A database transition must compare the current claim token, revision and supported schema before committing an output or dispatching paid work. Leases make a claim reclaimable; their expiry never proves a provider did not accept a request.
+Keep one active worker per volume. The merged supervisor holds the shared worker
+fence, isolates workspace failures and checks durable capacity before dispatch.
+The V3 worker also holds its workspace lock and uses durable claim tokens and
+generations. Database completion compares the current claim, revision and
+supported schema; local retries are bounded. No distributed lease-based worker
+pool is accepted by this decision. Any future lease expiry makes local claims
+eligible for reviewed recovery; it never proves provider non-acceptance or
+releases uncertain financial exposure.
 
 | Durable state | Permitted recovery | Forbidden inference |
 | --- | --- | --- |
@@ -101,11 +157,20 @@ Keep one active worker per volume for the initial release. Retain the shared fil
 | Unknown financial outcome | Keep full uncertain exposure until reconciled; provide an actionable hold | Time, retries or a cancellation click erase liability |
 | Cancel requested | Stop new dispatch, continue required receipt/financial reconciliation; retain completed work | Cancellation retroactively cancels already accepted purchases |
 
-The account budget must include all relevant workspaces and both schema versions, including unresolved exposure beyond ordinary time windows. A new execution table must not escape current account-wide aggregation. The live adapter, ledger and fencing implementations remain [#75](https://github.com/ReelFurnace/cutline-studio/issues/75)–[#80](https://github.com/ReelFurnace/cutline-studio/issues/80).
+The account budget includes both schema versions and unresolved exposure beyond
+ordinary time windows. The merged shared ledger/writer fence prevents a separate
+V3 accounting island, and sibling workspace reads validate a stable compatible
+snapshot. Complete live request pricing, provider-bound dispatch authority and
+reconciliation remain integration work in
+[#75](https://github.com/ReelFurnace/cutline-studio/issues/75)–[#80](https://github.com/ReelFurnace/cutline-studio/issues/80).
 
 ## 8. Staged migration and rollback
 
-First ship isolated drafts and offline validation. Then implement versioned serialization/ownership, graph persistence and an adapter that compiles only supported execution revisions. Keep legacy runs readable with their original executor/recovery contract. Do not insert a V3 graph into the legacy `runs` queue: the current worker selects queued rows without understanding a V3 schema tag.
+The isolated draft phase has advanced to authenticated offline execution,
+versioned serialization/ownership and separate graph persistence. Keep legacy
+runs readable with their original executor/recovery contract. Never insert a V3
+graph into the legacy `runs` queue. The shared supervisor routes each supported
+namespace explicitly; cooperative legacy polling does not convert old work to V3.
 
 Use a separate versioned V3 run/graph namespace and explicit supported-version routing. Its budget exposure still needs compatible account-wide accounting; queue separation alone does not make mixed versions financially safe. Startup/deployment fences must live in the launcher/admission layer as well as new application code. An old binary cannot be assumed to enforce a guard that it never contained.
 
@@ -113,6 +178,7 @@ Use a separate versioned V3 run/graph namespace and explicit supported-version r
 | --- | --- |
 | Completed legacy output | Preserve bytes, manifest, receipts, approval/export records and original accounting; read through legacy serializer. |
 | Legacy accepted/polling or uncertain work | Retain the compatible legacy reconciliation path and original pins. Do not translate it into newly purchasable V3 nodes. |
+| Partially completed legacy or V3 work | Retain completed source hashes, original requests, measurements, receipts and every financial obligation. Resume only compatible unfinished work; a missing original pin or unsupported contract holds the affected run. |
 | V3 draft or never-dispatched graph | Disable admission and hold safely; older workers must not see it as a legacy queued run. |
 | V3 accepted/polling or uncertain work | Block rollback to an incapable worker. Drain/reconcile with a compatible worker or retain a separately controlled compatible reconciler. |
 | Completed V3 work with accounting-window exposure | Preserve records and read-only access. Block paid admission by old accounting code that cannot include this exposure, even though media generation is complete. |
@@ -124,7 +190,12 @@ A rollback rehearsal must demonstrate both dispatch fencing and complete account
 
 Offline fixtures must include 2/4/5/7-shot examples, unequal scene lengths, an audio segment crossing cuts, deliberate silence, recurrence, transformation and differing coverage for equal-duration briefs. Each has explicit provenance and expected invariants. They establish contract behavior, not newly generated AI output or finished-video quality.
 
-The first increment requires meaningful malformed-input, graph, time, capability, cost, correction-budget and no-dispatch tests, the existing regression suite, and independent review of the exact candidate. Review findings and evidence are recorded with the PR; this ADR remains proposed until that review is attached.
+The architecture contract checks cover malformed input, graph/time/capability
+boundaries, independent tracks, cost separation, bounded correction, scoped
+admission and recovery without another purchase. The acceptance record links
+current examples, exact source identity, observed checks and every deferred
+decision. Independent review of that record is required to close #64. It does
+not require completing the implementation or live verification cards below.
 
 | Remaining decision/implementation gate | Owner issue |
 | --- | --- |
@@ -138,4 +209,7 @@ The first increment requires meaningful malformed-input, graph, time, capability
 | Full integrated offline, security and operational evidence | #101–#109 |
 | Separately approved canary, beta and production release | #110–#124 |
 
-No item is closed merely because a schema, fixture or ADR has been written. The draft PR must state its implemented subset and preserve these remaining gates.
+No downstream item is closed by this ADR. #64 may close when its architecture
+acceptance and independent review are recorded; #63 remains blocked on its
+separate account/billing evidence. The supported live modes and complete tariffs
+remain unaccepted and fail closed until those facts are verified.
