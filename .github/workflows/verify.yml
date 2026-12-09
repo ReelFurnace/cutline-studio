@@ -62,6 +62,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # GitHub expression equality is case-insensitive; shell equality is exact.
+      - name: Require the exact authorized shadow branch
+        run: test "$GITHUB_HEAD_REF" = 'fix/ci-shard-151'
       - name: Reject rerun attempts until full-attempt provenance is supported
         run: test "$GITHUB_RUN_ATTEMPT" = 1
       - uses: actions/checkout@v4
@@ -97,6 +100,9 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3]
     steps:
+      # GitHub expression equality is case-insensitive; shell equality is exact.
+      - name: Require the exact authorized shadow branch
+        run: test "$GITHUB_HEAD_REF" = 'fix/ci-shard-151'
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -115,9 +121,9 @@ jobs:
       - name: Execute every assigned test occurrence
         env:
           SHARD: ${{ matrix.shard }}
-        run: python tools/v3_ci_inventory.py run --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci151-plan/ci151-plan.json" --shard "$SHARD" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/result-$SHARD.json"
+        run: python tools/v3_ci_inventory.py run --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci151-plan/ci151-plan.json" --shard "$SHARD" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/result-$SHARD.json" --timing-output "$RUNNER_TEMP/timing-$SHARD.json"
       - name: Retain success or failure diagnostics, never infer success from upload
-        if: always()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: ci151-shard-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-${{ matrix.shard }}
@@ -125,11 +131,24 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      - name: Retain non-qualifying timing diagnostics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci151-timing-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/timing-${{ matrix.shard }}.json
+          if-no-files-found: warn
+          retention-days: 3
+
   ci151_media_recovery:
     if: github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # GitHub expression equality is case-insensitive; shell equality is exact.
+      - name: Require the exact authorized shadow branch
+        run: test "$GITHUB_HEAD_REF" = 'fix/ci-shard-151'
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -148,7 +167,7 @@ jobs:
           python tools/v3_candidate_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/ci151-media"
           python tools/v3_candidate_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/ci151-media" --verify
       - name: Retain shadow media independently of the legacy gate
-        if: always() && steps.evidence.outcome != 'skipped'
+        if: ${{ !cancelled() && steps.evidence.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: ci151-media-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
@@ -162,6 +181,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # GitHub expression equality is case-insensitive; shell equality is exact.
+      - name: Require the exact authorized shadow branch
+        run: test "$GITHUB_HEAD_REF" = 'fix/ci-shard-151'
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
@@ -179,11 +201,14 @@ jobs:
   # Independent completion point for measuring prospective sharded critical path.
   # It does NOT replace offline, and is not the parity verdict below.
   ci151_candidate:
-    if: always() && github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository }}
     needs: [ci151_plan, ci151_shards, ci151_media_recovery, ci151_image]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # GitHub expression equality is case-insensitive; shell equality is exact.
+      - name: Require the exact authorized shadow branch
+        run: test "$GITHUB_HEAD_REF" = 'fix/ci-shard-151'
       - name: Fail closed before fetching any source or artifacts
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
@@ -235,11 +260,14 @@ jobs:
           echo 'Candidate passed deterministic offline checks. Not a speedup claim, release approval, or creative-quality proof.' >> "$GITHUB_STEP_SUMMARY"
 
   sharded_offline_shadow:
-    if: always() && github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository }}
     needs: [offline, staging_image_arm64, ci151_candidate]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
+      # GitHub expression equality is case-insensitive; shell equality is exact.
+      - name: Require the exact authorized shadow branch
+        run: test "$GITHUB_HEAD_REF" = 'fix/ci-shard-151'
       - name: Require both unchanged legacy gates and independently qualified candidate
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}

@@ -1,7 +1,8 @@
 # CI #151 shadow qualification (draft)
 
 Base reviewed: `6db0321dd41936c3b634a83981b7f45bbfa6abb9`.
-This is an isolated workflow draft, not a published PR or required-check cutover.
+This is an isolated follow-up to the PR #159 trial workflow, not a required-check cutover.
+Do not apply it to the running trial head; use a separately reviewed follow-up commit.
 Compose with the independently reviewed `tools/v3_ci_inventory.py` and its tests.
 
 ## Scope and identity
@@ -9,7 +10,11 @@ Compose with the independently reviewed `tools/v3_ci_inventory.py` and its tests
   media/export/recovery/image commands and staging ARM applicability are unchanged.
 - Only same-repository pull requests whose head branch is exactly
   `fix/ci-shard-151` run the six additional jobs. Feature pushes, other PRs,
-  forks, development/staging/main pushes do not run this shadow lane.
+  forks, development/staging/main pushes do not run this shadow lane. GitHub
+  expression equality ignores case, so each shadow job also checks the actual
+  `GITHUB_HEAD_REF` with case-sensitive shell equality before checkout or
+  qualification. Case-variant branches can schedule guard-only jobs but cannot
+  execute paid/expensive work or qualify as the authorized branch.
 - Every new checkout explicitly uses `github.sha`: the PR merge-test commit,
   not the head branch SHA. The helper verifies clean commit/tree, Python version,
   helper digest and ordered canonical discovery; artifacts stay outside checkout.
@@ -36,7 +41,12 @@ Compose with the independently reviewed `tools/v3_ci_inventory.py` and its tests
    capability-dropped non-root image media preflight.
 5. `ci151_candidate`: bounded status-first fail-closed check, then fresh
    same-source inventory/result verification. No checkout/download after a
-   failed, cancelled or skipped prerequisite. This job is the independent
+   failed, cancelled or skipped prerequisite. Aggregate job conditions use
+  `!cancelled()` rather than `always()`: ordinary dependency failures still run
+  the fail-closed guard, while cancellation of the workflow stops qualification
+  instead of starting checkout/downloads. Shadow diagnostic uploads also exclude
+  workflow cancellation. Cancellation is not a passing qualification result.
+  This job is the independent
    candidate completion point, NOT a release/parity verdict.
 6. `sharded_offline_shadow`: requires legacy `offline`, candidate and applicable
    native ARM64 gate. ARM must succeed for staging-target PRs and be skipped
@@ -57,6 +67,10 @@ are called by this implementation.
   dependency's failure/cancellation/skipping, missing/extra dependencies,
   staging/non-staging ARM applicability, stale attempts, missing/extra/wrong
   shard artifacts, extra contents and symlinks.
+- Follow-up: six exact-branch guards tested against exact, uppercase, mixed-case,
+  wrong, empty and shell-metacharacter values; 36 cases passed. Both aggregate
+  expressions were checked against the documented cancellation/status semantics;
+  ordinary dependency rejection checks remain unchanged.
 - No complete repository suite, Docker build, hosted Actions run, hosted
   cancellation/rerun scenario, or duration improvement has been verified here.
   Helper qualification and independent review are separate evidence.

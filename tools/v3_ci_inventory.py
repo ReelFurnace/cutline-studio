@@ -38,6 +38,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import unittest
 
 
@@ -160,15 +161,98 @@ def validate_plan(root, expected_commit, plan):
     return cases
 
 
+
+class DiagnosticTiming:
+    """Best-effort observation only; never consulted by qualification."""
+    def __init__(self, binding, shard, start, chosen, assigned_ids):
+        self.binding = {**binding, "shard": shard, "occurrence_start": start,
+                        "assigned_test_ids": list(assigned_ids),
+                        "defining_modules": [type(case).__module__ for case in chosen]}
+        self.events = []
+        self.origin = None
+        self.active = None
+        self.next_occurrence = start
+        self.failed = False
+
+    def record(self, event, test_id=None):
+        try:
+            if self.failed:
+                return
+            now = time.perf_counter_ns()
+            if self.origin is None:
+                self.origin = now
+            elapsed = now - self.origin
+            if elapsed < 0 or (self.events and elapsed < self.events[-1]["elapsed_ns"]):
+                raise ValueError("Nonmonotonic diagnostic clock")
+            item = {"event": event, "elapsed_ns": elapsed}
+            if event == "test_start":
+                if self.active is not None:
+                    raise ValueError("Overlapping diagnostic occurrence")
+                self.active = {"occurrence": self.next_occurrence, "test_id": test_id}
+                self.next_occurrence += 1
+            if event in ("test_start", "test_stop"):
+                if self.active is None:
+                    raise ValueError("Missing diagnostic occurrence")
+                item.update(self.active)
+            self.events.append(item)
+            if event == "test_stop":
+                self.active = None
+        except Exception:
+            # Diagnostic failure must not interrupt unittest or its result.
+            self.failed = True
+
+    def write(self, path, runner_returned):
+        try:
+            intervals = []
+            for left, right in zip(self.events, self.events[1:]):
+                inside = left["event"] == "test_start" and right["event"] == "test_stop"
+                item = {"kind": "test_callback_span" if inside else "outside_test_callbacks",
+                        "start_ns": left["elapsed_ns"], "end_ns": right["elapsed_ns"],
+                        "duration_ns": right["elapsed_ns"] - left["elapsed_ns"]}
+                if inside:
+                    item.update({key: left[key] for key in ("occurrence", "test_id")})
+                intervals.append(item)
+            starts = [event["test_id"] for event in self.events if event["event"] == "test_start"]
+            stops = [event["test_id"] for event in self.events if event["event"] == "test_stop"]
+            complete = (not self.failed and runner_returned and self.active is None
+                        and starts == stops == self.binding["assigned_test_ids"]
+                        and bool(self.events) and self.events[0]["event"] == "suite_start"
+                        and self.events[-1]["event"] == "suite_end")
+            report = {**self.binding, "schema": "cutline.ci-timing.v1",
+                      "diagnostic_only": True, "qualifies_acceptance": False,
+                      "status": "complete" if complete else "incomplete",
+                      "clock": "perf_counter_ns", "runner_returned": runner_returned,
+                      "measurement_error": self.failed, "events": self.events,
+                      "intervals": intervals,
+                      "test_callback_ns": sum(i["duration_ns"] for i in intervals if i["kind"] == "test_callback_span"),
+                      "outside_test_callbacks_ns": sum(i["duration_ns"] for i in intervals if i["kind"] == "outside_test_callbacks")}
+            # Never overwrite results, the plan, prior evidence, or a symlink.
+            with Path(path).open("x", encoding="utf-8") as stream:
+                stream.write(json.dumps(report, sort_keys=True, indent=2, allow_nan=False) + "\n")
+        except Exception:
+            try:
+                print("CI timing diagnostics unavailable; qualification result unchanged", file=sys.stderr)
+            except Exception:
+                pass
+
+
 class EvidenceResult(unittest.TextTestResult):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, timing=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.timing = timing
         self.started_ids = []
         self.passed_ids = []
 
     def startTest(self, test):
         self.started_ids.append(test.id())
         super().startTest(test)
+        if self.timing is not None:
+            self.timing.record("test_start", self.started_ids[-1])
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        if self.timing is not None:
+            self.timing.record("test_stop")
 
     def addSuccess(self, test):
         self.passed_ids.append(test.id())
@@ -182,7 +266,9 @@ def _binding(plan, run_id, attempt):
             "run_id": run_id, "attempt": attempt}
 
 
-def run_shard(root, expected_commit, plan, index, run_id, attempt):
+def run_shard(root, expected_commit, plan, index, run_id, attempt, timing_output=None):
+    if timing_output is not None:
+        _require(not Path(timing_output).resolve().is_relative_to(Path(root).resolve()), "Timing output must be outside checkout")
     cases = validate_plan(root, expected_commit, plan)
     binding = _binding(plan, run_id, attempt)
     _require(type(index) is int and 0 <= index < len(plan["shards"]), "Unknown shard")
@@ -192,7 +278,19 @@ def run_shard(root, expected_commit, plan, index, run_id, attempt):
     start = sum(len(previous["test_ids"]) for previous in plan["shards"][:index])
     chosen = cases[start:start + len(shard["test_ids"])]
     _require([case.id() for case in chosen] == shard["test_ids"], "Changed discovery occurrence order")
-    result = unittest.TextTestRunner(verbosity=1, resultclass=EvidenceResult).run(unittest.TestSuite(chosen))
+    timing = DiagnosticTiming(binding, index, start, chosen, shard["test_ids"]) if timing_output is not None else None
+    def result_factory(*args, **kwargs):
+        return EvidenceResult(*args, timing=timing, **kwargs)
+    runner_returned = False
+    if timing is not None:
+        timing.record("suite_start")
+    try:
+        result = unittest.TextTestRunner(verbosity=1, resultclass=result_factory).run(unittest.TestSuite(chosen))
+        runner_returned = True
+    finally:
+        if timing is not None:
+            timing.record("suite_end")
+            timing.write(timing_output, runner_returned)
     problems = {key: len(getattr(result, key)) for key in
                 ("failures", "errors", "skipped", "expectedFailures", "unexpectedSuccesses")}
     source_ok = source_identity(root, expected_commit) == plan["source"]
@@ -251,11 +349,16 @@ def main(argv=None):
     parser.add_argument("--run-id")
     parser.add_argument("--attempt", type=int)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--timing-output", type=Path, help="Optional non-qualifying run diagnostics outside checkout")
     parser.add_argument("--results", nargs="+", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.output:
             _require(not args.output.resolve().is_relative_to(args.root.resolve()), "Output must be outside checkout")
+        if args.timing_output is not None:
+            _require(args.command == "run", "Timing output is only supported for run")
+            _require(not args.timing_output.resolve().is_relative_to(args.root.resolve()), "Timing output must be outside checkout")
+            _require(all(args.timing_output.resolve() != path.resolve() for path in (args.plan, args.output) if path is not None), "Timing output must not alias plan or result")
         if args.command == "plan":
             _require(args.output is not None, "Plan needs --output")
             value, _ = make_plan(args.root, args.expected_commit, args.shards)
@@ -264,7 +367,7 @@ def main(argv=None):
             plan = _read(args.plan)
             if args.command == "run":
                 _require(args.output is not None, "Run needs --output")
-                value = run_shard(args.root, args.expected_commit, plan, args.shard, args.run_id, args.attempt)
+                value = run_shard(args.root, args.expected_commit, plan, args.shard, args.run_id, args.attempt, args.timing_output)
             else:
                 _require(bool(args.results), "Missing --results")
                 value = verify_results(args.root, args.expected_commit, plan,
