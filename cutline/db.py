@@ -2,9 +2,12 @@
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import json
+import os
 import re
 import sqlite3
 import uuid
+
+from . import budget_contract
 
 ROOT = Path(__file__).resolve().parent
 VOICES = ("Kore", "Aoede", "Puck", "Charon", "Fenrir", "Leda", "Orus", "Zephyr")
@@ -86,60 +89,71 @@ class Store:
         if not require_existing:
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = self.root / "studio.sqlite3"
-        self._allow_create = not require_existing
-        with self.tx(write=False) as cx:
-            self._allow_create = False
-            if require_existing:
-                tables={row[0] for row in cx.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runs','workspace_settings')"
-                )}
-                if tables != {"runs","workspace_settings"}:
-                    raise Conflict("The saved workspace database needs to be restored.")
-                try:
-                    cx.execute("SELECT ceiling,created,disposition FROM all_exposure LIMIT 0")
-                except sqlite3.Error:
-                    raise Conflict("The saved spending history needs to be restored.") from None
-            cx.execute("PRAGMA journal_mode=WAL")
-            cx.executescript((ROOT / "schema.sql").read_text())
-        with self.tx() as cx:
-            columns={row["name"] for row in cx.execute("PRAGMA table_info(workspace_settings)")}
-            for col in ("audience","language","tone","guardrails"):
-                if col not in columns:
-                    cx.execute(f"ALTER TABLE workspace_settings ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
-            run_columns={row["name"] for row in cx.execute("PRAGMA table_info(runs)")}
-            for col in ("provider_key_version","provider_models","creative_context"):
-                if col not in run_columns:
-                    cx.execute(f"ALTER TABLE runs ADD COLUMN {col} TEXT")
-            if "recovery_only" not in run_columns:
-                cx.execute("ALTER TABLE runs ADD COLUMN recovery_only INTEGER NOT NULL DEFAULT 0 CHECK(recovery_only IN (0,1))")
-            # Older workers may claim this legacy queue, but cannot turn a
-            # polling/local recovery into a new purchase after a rollback.
-            cx.execute("CREATE TRIGGER IF NOT EXISTS recovery_only_dispatch BEFORE UPDATE OF state ON steps "
-                       "WHEN NEW.state='dispatching' AND OLD.state!='dispatching' AND EXISTS "
-                       "(SELECT 1 FROM runs WHERE id=NEW.run_id AND recovery_only=1) "
-                       "BEGIN SELECT RAISE(ABORT,'Recovery cannot dispatch a new provider request'); END")
-            cx.execute("CREATE TRIGGER IF NOT EXISTS recovery_only_reservation BEFORE INSERT ON budget_records "
-                       "WHEN EXISTS (SELECT 1 FROM runs WHERE id=NEW.run_id AND recovery_only=1) "
-                       "BEGIN SELECT RAISE(ABORT,'Recovery cannot reserve a new provider purchase'); END")
-            cx.execute("CREATE TABLE IF NOT EXISTS workspace_genre ("
-                       "singleton INTEGER PRIMARY KEY CHECK(singleton=1), genre TEXT NOT NULL)")
-            cx.execute("CREATE TABLE IF NOT EXISTS suggestion_ledger_version "
-                       "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL)")
-            known=cx.execute("SELECT version FROM suggestion_ledger_version WHERE singleton=1").fetchone()
-            if known:
-                try:
-                    cx.execute("SELECT ceiling,created,disposition FROM account_suggestion_spend LIMIT 0")
-                except sqlite3.Error:
-                    raise Conflict("The saved Gemini suggestion ledger needs to be restored.") from None
-            cx.execute("""CREATE TABLE IF NOT EXISTS account_suggestion_spend (
-                id TEXT PRIMARY KEY,
-                ceiling INTEGER NOT NULL CHECK(ceiling>0),
-                created INTEGER NOT NULL DEFAULT (unixepoch()),
-                disposition TEXT NOT NULL CHECK(disposition IN ('reserved','exposure'))
-            )""")
-            cx.execute("INSERT OR IGNORE INTO suggestion_ledger_version VALUES (1,1)")
-            from .provider_settings import install
-            install(cx)
+        self._allow_create = not require_existing and not os.path.lexists(self.root / budget_contract.MARKER)
+        self._initializing = True
+        try:
+            with budget_contract.installation_lock(self.root), self.tx(write=False) as cx:
+                self._allow_create = False
+                if require_existing:
+                    tables={row[0] for row in cx.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runs','workspace_settings')"
+                    )}
+                    if tables != {"runs","workspace_settings"}:
+                        raise Conflict("The saved workspace database needs to be restored.")
+                    try:
+                        cx.execute("SELECT ceiling,created,disposition FROM all_exposure LIMIT 0")
+                    except sqlite3.Error:
+                        raise Conflict("The saved spending history needs to be restored.") from None
+                cx.execute("PRAGMA journal_mode=WAL")
+                cx.execute("BEGIN IMMEDIATE")
+                installing = budget_contract.begin_install(cx, self.root)
+                if installing:
+                    budget_contract.execute_schema(cx, (ROOT / "schema.sql").read_text())
+                columns={row["name"] for row in cx.execute("PRAGMA table_info(workspace_settings)")}
+                for col in ("audience","language","tone","guardrails"):
+                    if col not in columns:
+                        cx.execute(f"ALTER TABLE workspace_settings ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+                run_columns={row["name"] for row in cx.execute("PRAGMA table_info(runs)")}
+                for col in ("provider_key_version","provider_models","creative_context"):
+                    if col not in run_columns:
+                        cx.execute(f"ALTER TABLE runs ADD COLUMN {col} TEXT")
+                if "recovery_only" not in run_columns:
+                    cx.execute("ALTER TABLE runs ADD COLUMN recovery_only INTEGER NOT NULL DEFAULT 0 CHECK(recovery_only IN (0,1))")
+                # Older workers may claim this legacy queue, but cannot turn a
+                # polling/local recovery into a new purchase after a rollback.
+                cx.execute("CREATE TRIGGER IF NOT EXISTS recovery_only_dispatch BEFORE UPDATE OF state ON steps "
+                           "WHEN NEW.state='dispatching' AND OLD.state!='dispatching' AND EXISTS "
+                           "(SELECT 1 FROM runs WHERE id=NEW.run_id AND recovery_only=1) "
+                           "BEGIN SELECT RAISE(ABORT,'Recovery cannot dispatch a new provider request'); END")
+                cx.execute("CREATE TRIGGER IF NOT EXISTS recovery_only_reservation BEFORE INSERT ON budget_records "
+                           "WHEN EXISTS (SELECT 1 FROM runs WHERE id=NEW.run_id AND recovery_only=1) "
+                           "BEGIN SELECT RAISE(ABORT,'Recovery cannot reserve a new provider purchase'); END")
+                cx.execute("CREATE TABLE IF NOT EXISTS workspace_genre ("
+                           "singleton INTEGER PRIMARY KEY CHECK(singleton=1), genre TEXT NOT NULL)")
+                cx.execute("CREATE TABLE IF NOT EXISTS suggestion_ledger_version "
+                           "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL)")
+                known=cx.execute("SELECT version FROM suggestion_ledger_version WHERE singleton=1").fetchone()
+                if known:
+                    try:
+                        cx.execute("SELECT ceiling,created,disposition FROM account_suggestion_spend LIMIT 0")
+                    except sqlite3.Error:
+                        raise Conflict("The saved Gemini suggestion ledger needs to be restored.") from None
+                cx.execute("""CREATE TABLE IF NOT EXISTS account_suggestion_spend (
+                    id TEXT PRIMARY KEY,
+                    ceiling INTEGER NOT NULL CHECK(ceiling>0),
+                    created INTEGER NOT NULL DEFAULT (unixepoch()),
+                    disposition TEXT NOT NULL CHECK(disposition IN ('reserved','exposure'))
+                )""")
+                cx.execute("INSERT OR IGNORE INTO suggestion_ledger_version VALUES (1,1)")
+                from .provider_settings import install
+                install(cx)
+
+                if installing:
+                    budget_contract.finish_install(cx, self.root)
+        except budget_contract.BudgetContractError as error:
+            raise Conflict(str(error)) from None
+        finally:
+            self._initializing = False
 
     @contextmanager
     def tx(self, write=True, *, timeout=10):
@@ -151,11 +165,19 @@ class Store:
         except sqlite3.OperationalError:
             raise Conflict("The saved workspace database is unavailable. Restore it before continuing.") from None
         cx.row_factory = sqlite3.Row
+        budget_contract.register_writer(cx)
         try:
             cx.execute("PRAGMA foreign_keys=ON")
             cx.execute("PRAGMA synchronous=FULL")
             if write:
                 cx.execute("BEGIN IMMEDIATE")
+            elif not self._initializing:
+                cx.execute("BEGIN")
+            if not self._initializing:
+                try:
+                    budget_contract.validate(cx, self.root)
+                except budget_contract.BudgetContractError as error:
+                    raise Conflict(str(error)) from None
             yield cx
             cx.commit()
         except BaseException:

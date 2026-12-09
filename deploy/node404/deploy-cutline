@@ -27,6 +27,9 @@ GATE_LABEL = "io.reelfurnace.cutline.admission-lock"
 ACCOUNT_BUDGET_LABEL = "io.reelfurnace.cutline.account-budget"
 ACCOUNT_BUDGET_PROTOCOL = "--require-account-budget-v1"
 ACCOUNT_BUDGET_MARKER = "account-budget-v1"
+BUDGET_CONTRACT_LABEL = "io.reelfurnace.cutline.budget-contract"
+BUDGET_CONTRACT_PROTOCOL = "--require-budget-contract-v1"
+BUDGET_CONTRACT_MARKER = "budget-contract-v1"
 PAID_OFF = {
     "CUTLINE_ENABLE_LIVE": "0",
     "CUTLINE_PUBLIC_LIVE": "0",
@@ -92,6 +95,17 @@ def account_budget_activated():
         return False
     if not protected(marker).is_file() or marker.read_text() != "1\n":
         raise RuntimeError("Invalid account-wide budget activation marker.")
+    return True
+
+
+def budget_contract_activated():
+    # This epoch lives in protected host configuration, outside the SQLite
+    # data volume. Restoring a data backup does not authorize an older image.
+    marker = CONFIG / BUDGET_CONTRACT_MARKER
+    if not os.path.lexists(marker):
+        return False
+    if not protected(marker).is_file() or marker.read_text() != "1\n":
+        raise RuntimeError("Invalid spending writer activation marker.")
     return True
 
 
@@ -164,13 +178,75 @@ def exclusive_admission(path):
         os.close(fd)
 
 
-def assert_idle(mount):
+def _states(db, table, column, known):
+    values = {row[0] for row in db.execute(f"SELECT DISTINCT {column} FROM {table}")}
+    if not values <= set(known):
+        raise RuntimeError("Unknown saved work state; compatible forward repair is required.")
+    return values
+
+
+def _assert_database_idle(db, directory, *, require_contract):
+    # The helper never imports application code. Only the explicitly reviewed
+    # schema versions below may participate in an unattended image switch.
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    spend = {"v3_spend_reservations", "v3_spend_events", "v3_spend_evidence", "v3_spend_holds"}
+    graph = {"v3_workspace", "v3_runs", "v3_nodes", "v3_attempts", "v3_assets", "v3_events", "v3_execution_revisions"}
+    provider = {"v3_provider_attempts", "v3_provider_events"}
+    known = spend | graph | provider | {"v3_api_plans"}
+    if {name for name in tables if name.startswith("v3_")} - known:
+        raise RuntimeError("Unknown V3 schema; compatible forward repair is required.")
+    for group in (spend, graph, provider):
+        if tables & group and not group <= tables:
+            raise RuntimeError("Incomplete V3 schema; restore compatible evidence before rollout.")
+    if tables & (graph | provider | {"v3_api_plans"}) and not spend <= tables:
+        raise RuntimeError("The V3 spending history is incomplete.")
+    if tables & (provider | {"v3_api_plans"}) and not graph <= tables:
+        raise RuntimeError("The V3 execution history is incomplete.")
+    marker = directory / BUDGET_CONTRACT_MARKER
+    marked = os.path.lexists(marker)
+    if require_contract or marked or "cutline_budget_contract" in tables:
+        if ("cutline_budget_contract" not in tables or not marked or marker.is_symlink()
+                or not marker.is_file() or marker.read_bytes() != b"1\n"
+                or list(db.execute("SELECT singleton,version FROM cutline_budget_contract")) != [(1, 1)]):
+            raise RuntimeError("The saved spending writer contract is unavailable or unsupported.")
+    if not {"runs", "steps"} <= tables:
+        raise RuntimeError("The saved legacy queue is incomplete.")
+    if _states(db, "runs", "state", {"queued", "running", "hold", "review", "approved"}) & {"queued", "running"}:
+        raise RuntimeError("A Short is queued or running; retry after it settles.")
+    if _states(db, "steps", "state", {"ready", "dispatching", "accepted", "done", "uncertain", "retryable", "rejected"}) & {"dispatching", "accepted", "uncertain"}:
+        raise RuntimeError("A saved provider operation or unknown purchase is unresolved; replacement is held.")
+    if spend <= tables:
+        states = _states(db, "v3_spend_reservations", "state",
+            {"prepared", "dispatching", "accepted", "uncertain", "settled", "released", "corrected"})
+        if states & {"dispatching", "accepted", "uncertain"}:
+            raise RuntimeError("A V3 provider receipt or unknown purchase is unresolved; replacement is held.")
+    if graph <= tables:
+        versions = list(db.execute("SELECT singleton,schema_version FROM v3_workspace"))
+        if versions != [(1, 1)]:
+            raise RuntimeError("Unknown V3 execution version; compatible forward repair is required.")
+        if _states(db, "v3_runs", "state", {"queued", "running", "hold", "review", "cancelled"}) & {"queued", "running"}:
+            raise RuntimeError("A V3 run is queued or running; retry after it settles.")
+        nodes = _states(db, "v3_nodes", "state", {"pending", "running", "dispatching", "accepted", "uncertain", "done", "failed", "cancelled"})
+        attempts = _states(db, "v3_attempts", "state", {"running", "dispatching", "accepted", "uncertain", "completed", "failed", "interrupted"})
+        if (nodes | attempts) & {"running", "dispatching", "accepted", "uncertain"}:
+            raise RuntimeError("A V3 operation or receipt remains unresolved; replacement is held.")
+        if db.execute("SELECT 1 FROM v3_attempts WHERE receipt IS NOT NULL AND state!='completed' LIMIT 1").fetchone():
+            raise RuntimeError("A retained V3 receipt needs reconciliation before replacement.")
+    if provider <= tables:
+        phases = _states(db, "v3_provider_attempts", "phase", {"prepared", "dispatching", "accepted", "completed", "failed", "cancelled", "uncertain", "hold", "downloaded", "rejected"})
+        if phases - {"prepared", "downloaded", "rejected"}:
+            raise RuntimeError("A retained V3 provider operation needs reconciliation before replacement.")
+
+
+def assert_idle(mount, *, require_contract=False):
     if not (mount / "studio.sqlite3").is_file():
         raise RuntimeError("Production database not found; refusing replacement.")
     for file in mount.rglob("studio.sqlite3"):
+        if file.is_symlink():
+            raise RuntimeError("A saved workspace database is not a regular local authority.")
         with sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=4) as db:
-            if db.execute("SELECT EXISTS(SELECT 1 FROM runs WHERE state IN ('queued','running'))").fetchone()[0]:
-                raise RuntimeError("A Short is queued or running; retry after it settles.")
+            db.execute("BEGIN")
+            _assert_database_idle(db, file.parent, require_contract=require_contract)
 
 
 class StopRedirect(HTTPRedirectHandler):
@@ -202,47 +278,54 @@ def verify(runtime):
         raise RuntimeError("Enabled public sign-up is unavailable.")
 
 
-def switch(image, previous, runtime, *, prior_budget_compatible, budget_activated):
+def switch(image, previous, runtime, *, prior_budget_compatible, budget_activated,
+           prior_contract_compatible, contract_activated):
     """Switch under the exclusive admission lock, with no active or queued work."""
-    fallback_runtime = runtime if prior_budget_compatible else dict(runtime, **PAID_OFF)
+    compatible = prior_budget_compatible and prior_contract_compatible
+    if contract_activated and not compatible:
+        raise RuntimeError("An incompatible predecessor cannot reopen an activated data volume; forward repair is required.")
+    if contract_activated and not budget_activated:
+        raise RuntimeError("The protected spending activation history is incomplete.")
+    safe_runtime = dict(runtime, **PAID_OFF)
     current = CONFIG / "current.image.json"
     with tempfile.TemporaryDirectory(prefix="cutline-rollout-", dir=CONFIG) as temp:
         incoming, rollback = Path(temp) / "incoming.json", Path(temp) / "rollback.json"
         write_override(incoming, image, runtime)
-        write_override(rollback, previous, fallback_runtime)
+        # A pre-contract Store rewrites the shared view even with all paid
+        # switches off. Never start that image on a potentially migrated volume.
+        write_override(rollback, previous if compatible else image, runtime if compatible else safe_runtime)
         invoke(*compose(incoming, "config", "--quiet"))
         invoke(*compose(rollback, "config", "--quiet"))
         try:
+            if not compatible:
+                # Persist only the capable image before stopping the legacy
+                # container. SIGKILL cannot leave a durable old-image fallback.
+                write_override(current, image, safe_runtime)
+                invoke(*compose(rollback, "stop", "studio"))
             if not budget_activated:
-                if not prior_budget_compatible:
-                    # A SIGKILL releases the fence. Retire the legacy paid
-                    # container before recording the new accounting epoch and
-                    # persist a safe fallback before bringing a new one up.
-                    write_override(current, previous, fallback_runtime)
-                    invoke(*compose(rollback, "stop", "studio"))
                 write_production_file(CONFIG / ACCOUNT_BUDGET_MARKER, "1\n")
+            if not contract_activated:
+                write_production_file(CONFIG / BUDGET_CONTRACT_MARKER, "1\n")
             invoke(*compose(incoming, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
             assert_gate_mounted()
             verify(runtime)
             write_override(current, image, runtime)
         except (RuntimeError, OSError, subprocess.SubprocessError):
-            # Persist the safe fallback first so a later operator using the
-            # durable compose override cannot accidentally re-enable old spend.
-            write_override(current, previous, fallback_runtime)
+            if not compatible:
+                write_override(current, image, safe_runtime)
+                invoke(*compose(rollback, "stop", "studio"))
+                print("Readiness failed; the capable image is stopped with paid features disabled. "
+                      "Do not reopen this volume with the old image; compatible forward repair is required.", file=sys.stderr)
+                raise
+            write_override(current, previous, runtime)
             try:
                 invoke(*compose(rollback, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
                 assert_gate_mounted()
-                if not prior_budget_compatible:
-                    assert_paid_off()
+                verify(runtime)
             except (RuntimeError, OSError, subprocess.SubprocessError):
                 invoke(*compose(rollback, "stop", "studio"))
                 raise
-            verify(fallback_runtime)
-            if not prior_budget_compatible:
-                print("Readiness failed; restored sign-in and reads using the previous Cutline image "
-                      "with all paid generation and topic suggestions disabled.", file=sys.stderr)
-            else:
-                print("Readiness failed; restored the previous budget-compatible Cutline image.", file=sys.stderr)
+            print("Readiness failed; restored the previous spending-contract-compatible Cutline image.", file=sys.stderr)
             raise
 
 
@@ -264,18 +347,27 @@ def deploy(sha, digest, username, token):
             raise RuntimeError("The previous release reference no longer resolves to the running image.")
         assert_gate_image(previous)
         prior_budget_compatible = image_label(previous, ACCOUNT_BUDGET_LABEL) == "1"
+        prior_contract_compatible = image_label(previous, BUDGET_CONTRACT_LABEL) == "1"
         budget_activated = account_budget_activated()
+        contract_activated = budget_contract_activated()
         assert_gate_mounted()
-        if not prior_budget_compatible:
+        if contract_activated and (not prior_budget_compatible or not prior_contract_compatible or not budget_activated):
+            raise RuntimeError("The activated spending contract requires a compatible image and host history; forward repair is required.")
+        if not prior_budget_compatible or not prior_contract_compatible:
             # Older releases did not fence paid topic suggestions. First
             # activation requires a controlled ingress pause/drain and a
             # legacy restart with all paid features already disabled.
             assert_paid_off()
         if image == previous:
-            if not prior_budget_compatible:
-                raise RuntimeError("The current image does not enforce account-wide budgets.")
-            if not budget_activated:
-                write_production_file(CONFIG / ACCOUNT_BUDGET_MARKER, "1\n")
+            if not prior_budget_compatible or not prior_contract_compatible:
+                raise RuntimeError("The current image does not enforce the spending writer contract.")
+            if not contract_activated:
+                mount = Path(output(DOCKER, "volume", "inspect", "--format", "{{.Mountpoint}}", VOLUME))
+                with exclusive_admission(CONFIG / "admission.lock"):
+                    assert_idle(mount, require_contract=True)
+                    if not budget_activated:
+                        write_production_file(CONFIG / ACCOUNT_BUDGET_MARKER, "1\n")
+                    write_production_file(CONFIG / BUDGET_CONTRACT_MARKER, "1\n")
             verify(runtime)
             print("Cutline is already at the requested immutable image.")
             return
@@ -292,16 +384,19 @@ def deploy(sha, digest, username, token):
         assert_gate_image(image)
         if image_label(image, ACCOUNT_BUDGET_LABEL) != "1":
             raise RuntimeError("The image does not enforce account-wide budgets; refusing downgrade.")
+        if image_label(image, BUDGET_CONTRACT_LABEL) != "1":
+            raise RuntimeError("The image does not enforce the spending writer contract; refusing downgrade.")
         with exclusive_admission(CONFIG / "admission.lock"):
-            assert_idle(mount)
+            assert_idle(mount, require_contract=contract_activated)
             switch(image, previous, runtime, prior_budget_compatible=prior_budget_compatible,
-                   budget_activated=budget_activated)
+                   budget_activated=budget_activated, prior_contract_compatible=prior_contract_compatible,
+                   contract_activated=contract_activated)
         print("Cutline deployed: " + sha)
 
 
 def main():
-    if len(sys.argv) != 5 or sys.argv[1] != ACCOUNT_BUDGET_PROTOCOL:
-        raise RuntimeError("Expected account-budget-v1 protocol, commit SHA, registry digest and registry user.")
+    if len(sys.argv) != 5 or sys.argv[1] != BUDGET_CONTRACT_PROTOCOL:
+        raise RuntimeError("Expected budget-contract-v1 protocol, commit SHA, registry digest and registry user.")
     _, _, sha, digest, user = sys.argv
     if not SHA.fullmatch(sha) or not DIGEST.fullmatch(digest) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,79}", user):
         raise RuntimeError("Invalid commit, digest or registry username.")

@@ -11,33 +11,60 @@ A successful **Verify ReelFurnace Studio** run from a push to main builds a Linu
 5. The running legacy image does not enforce the fence. Make the first upgrade a controlled maintenance operation: stop new Cutline requests at its ingress, drain existing ones and confirm no other caller can submit to the original container, then verify every workspace is idle before replacing it. Keep the known-good image and its original configuration available; do not run new or resumed Shorts as smoke tests. Check both loopback and public HTTPS, confirm that the mounted fence blocks both a local submission and worker admission in a disposable fixture, and confirm a saved Short still opens. Restore ingress only after the checks pass. Unattended deployment refuses to update from an unfenced container. Do not enable it until a fenced image is live.
 6. Restrict the GitHub production environment to main. Verify the first non-deploying run created a private package with Actions access for this repo. Once the runner and helper are verified, set the repository Actions variable `CUTLINE_PRODUCTION_DEPLOY=enabled` and dispatch the current verified main.
 
-The workflow uses only GitHub’s short-lived token for the private registry. The host stores no long-lived GitHub registry token. The app holds a shared lock while accepting a new/resumed/replacement Short or executing worker work. Deployment takes that same lock exclusively before inspecting the workspace queues and holds it through replacement and rollback. If a request or worker is active, or any Short is queued or running, deployment stops without restarting Cutline. New admissions receive a retryable 503 during rollout. If the new container fails readiness or the sign-in boundary check, the helper restores the prior image. Verify the health probe and the public hostname after the first deploy; publishing alone is not production deployment. No changes to the older ReelForge stack are required.
+The workflow uses only GitHub’s short-lived token for the private registry. The host stores no long-lived GitHub registry token. The app holds a shared lock while accepting a new/resumed/replacement Short or executing worker work. Deployment takes that same lock exclusively before inspecting the workspace queues and holds it through replacement and rollback. Active or queued legacy/V3 work, retained unresolved provider receipts, unknown outcomes, and unsupported saved V3 schemas hold replacement. New admissions receive a retryable 503 during rollout. If the new container fails readiness or the sign-in boundary check, the helper restores the prior image only when it implements the current spending writer contract. Otherwise it stops the capable image, persists a paid-off override, and requires compatible forward repair. Verify the health probe and the public hostname after the first deploy; publishing alone is not production deployment. No changes to the older ReelForge stack are required.
 
 
-## First release with account-wide spending limits
+## First release with the spending writer contract
 
 Install the reviewed deployment helper on node404 before rolling out an image
-with account-wide budgets. The GitHub deploy step requires its
-`--require-account-budget-v1` protocol. An older helper refuses the request
+with the versioned spending writer contract. The GitHub deploy step requires its
+`--require-budget-contract-v1` protocol and the published image must carry
+`io.reelfurnace.cutline.budget-contract=1` as well as the existing account-budget
+and admission labels. The prior `--require-account-budget-v1` helper refuses this request
 before pulling or switching images. For the first transition, an administrator
 must pause Cutline intake, drain queued/running work and in-flight requests,
 start the previous release with video generation and topic suggestions disabled,
-and verify it is paused before using the v1 helper. The helper refuses a paid
+and verify it is paused before using the new helper. The helper refuses a paid
 incompatible predecessor. Never run both old and new paid workers against the
 data volume. The production override requires
 the existing SQLite database and fails closed if it is missing.
 
-Once account-level budgeting has been activated, an incompatible rollback must
-keep paid video generation and topic suggestions paused. The rollback still
-restores sign-in, review and export access; it is not a spending-policy
-downgrade. Preserve account and workspace SQLite data (including WAL state),
-the rollout marker, and the previous known-good image. Restore service from
-that compatible baseline before turning paid calls back on. Never bypass the
-paused fallback by restarting an older manual Compose configuration. Release
-requires a full offline rollback drill and separately authorized host helper
-installation. The feature-tier change gives all signed-in accounts the same
+The protected host `production/budget-contract-v1` epoch is separate from every
+workspace's `budget-contract-v1` file. Before the first capable image starts, the
+helper stops an incompatible predecessor, saves a durable override naming only
+the capable image with paid calls disabled, and fsyncs the host epoch. An
+incompatible image is never an automatic fallback after this point. Merely
+opening its Store can replace the accounting view and hide V3 reservations,
+even when its paid switches are off. Failed readiness on this first transition
+therefore means downtime until a compatible image is repaired; it does not
+restore the old sign-in/read process on the migrated volume. A previous image
+with both the account-budget and budget-contract labels may be restored under
+the fence. Failed readiness of that fallback also stops it.
+
+Preserve all account and workspace SQLite data (including WAL state), workspace
+epoch files, the protected host epochs outside the data volume, and compatible
+release images. Inventory and forward-migrate every cataloged workspace under
+maintenance control. After host activation, the replacement preflight requires
+the known contract in every discovered workspace, so an untouched old workspace
+must be migrated deliberately before another release. Do not delete an epoch or
+missing-ledger warning to make a rollout pass. Do not bypass the helper through
+an old manual Compose command or an older root-owned helper: repository code
+cannot restrain those administrative actions. Installing and verifying this
+reviewed helper is an explicit release prerequisite, not a consequence of
+merging a Docker label.
+
+This fence does not reconcile provider operations accepted after a restored
+backup. A full-volume restore may also roll back workspace markers and history;
+matching version labels do not prove its money or receipts are current. Keep
+paid generation off until original operations, assets, budgets and provider
+charges have been reconciled from independently retained evidence. The full
+restore drill and reconciliation gate in #109 remain required, along with a
+separately authorized host helper installation. The feature-tier change gives all signed-in accounts the same
 rules, but does not turn on the independent deployment master switches or start
 a provider request.
+
+Implementation invariants and offline regression scope are recorded in
+[`v3/budget-writer-contract.md`](v3/budget-writer-contract.md).
 
 ## Future YouTube activation (separate from this deployment)
 

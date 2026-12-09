@@ -101,6 +101,7 @@ jobs:
           docker pull --platform linux/arm64 "$image"
           [[ "$(docker image inspect --format '{{.Architecture}}' "$image")" == arm64 ]]
           [[ "$(docker image inspect --format '{{index .Config.Labels "io.reelfurnace.cutline.account-budget"}}' "$image")" == 1 ]]
+          [[ "$(docker image inspect --format '{{index .Config.Labels "io.reelfurnace.cutline.budget-contract"}}' "$image")" == 1 ]]
           gate=$(mktemp)
           chmod 0644 "$gate"
           cid=
@@ -224,6 +225,6 @@ jobs:
               exit 0
             fi
           fi
-          printf '%s\n' "$GH_TOKEN" | sudo -n /usr/local/sbin/deploy-cutline --require-account-budget-v1 "$SHA" "$DIGEST" "$REGISTRY_USER"
+          printf '%s\n' "$GH_TOKEN" | sudo -n /usr/local/sbin/deploy-cutline --require-budget-contract-v1 "$SHA" "$DIGEST" "$REGISTRY_USER"
 
 

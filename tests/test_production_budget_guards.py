@@ -3,6 +3,7 @@ import io
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -43,7 +44,10 @@ class ProductionBudgetGuards(unittest.TestCase):
                 cx.execute("DROP TABLE account_suggestion_spend")
             with self.assertRaisesRegex(Conflict,"suggestion ledger needs to be restored"):
                 Store(temp,require_existing=True)
-            with store.tx(False) as cx:
+            # Normal Store reads now reject a corrupted money contract too.
+            # Inspect the disposable SQLite file directly to prove that the
+            # failed reopen did not silently create an empty spending ledger.
+            with sqlite3.connect(store.db) as cx:
                 self.assertIsNone(cx.execute("SELECT 1 FROM sqlite_master WHERE name='account_suggestion_spend'").fetchone())
 
     def test_established_account_root_not_recreated_after_loss(self):
