@@ -6,6 +6,7 @@ denies sockets, and the historical worker must never generate replacement media.
 import copy
 import importlib
 import inspect
+from pathlib import Path
 import sys
 import unittest
 from unittest.mock import patch
@@ -15,7 +16,7 @@ from cutline.v3.director_journal import DirectorJournal, OfflineImportedResponse
 from cutline.v3.execution import TrustedScope, canonical
 from cutline.v3.media_probe import probe_video
 from cutline.v3.timing_revisions import TimingService
-from historical_v3_reader import predecessor_modules
+from historical_v3_reader import PREDECESSOR, predecessor_modules
 import test_release_deploy as release
 import test_release_director_history as director_host
 import test_release_timing_history as timing_host
@@ -28,7 +29,7 @@ class TimingHostReaderReview(unittest.TestCase):
         self.enterContext(patch("socket.socket", side_effect=AssertionError("No network in independent reader checks")))
 
     def test_historical_loader_restores_canonical_imports_after_success_or_exception(self):
-        names = ("store", "worker", "review_service", "api", "integration")
+        names = ("store", "worker", "timeline", "render", "review_service", "api", "integration")
         package = importlib.import_module("cutline.v3")
         originals = {name: importlib.import_module("cutline.v3." + name) for name in names}
         attributes = {name: getattr(package, name) for name in names}
@@ -41,6 +42,13 @@ class TimingHostReaderReview(unittest.TestCase):
                         old_store = sys.modules["cutline.v3.store"]
                         old_worker = sys.modules["cutline.v3.worker"]
                         old_review = sys.modules["cutline.v3.review_service"]
+                        old_timeline = sys.modules["cutline.v3.timeline"]
+                        old_render = sys.modules["cutline.v3.render"]
+                        self.assertEqual(Path(old_timeline.__file__), PREDECESSOR / "timeline.py")
+                        self.assertIsNot(old_timeline.compile_timeline, originals["timeline"].compile_timeline)
+                        self.assertIs(old_render.compile_timeline, old_timeline.compile_timeline)
+                        self.assertIs(old_review.validate_timeline, old_timeline.validate_timeline)
+                        self.assertIs(integration.offline_handlers, old_render.offline_handlers)
                         self.assertIs(api.V3Store, old_store.V3Store)
                         self.assertIs(integration.V3Store, old_store.V3Store)
                         self.assertIs(old_worker.V3Store, old_store.V3Store)

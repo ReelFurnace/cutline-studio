@@ -37,8 +37,10 @@ def predecessor_modules(case):
             return module
 
         old_store = load("cutline.v3._predecessor_store", PREDECESSOR / "store.py", "cutline.v3.store")
-        # These bytes are unchanged and hash-checked above. Reload modules that
-        # bind V3Store at import time, so no modern constructor is substituted.
+        load("cutline.v3._predecessor_timeline", PREDECESSOR / "timeline.py", "cutline.v3.timeline")
+        # These hash-checked modules bind timeline functions or V3Store at
+        # import time. Reload them before constructing the historical bridge.
+        load("cutline.v3._predecessor_render", ROOT / "cutline/v3/render.py", "cutline.v3.render")
         load("cutline.v3._predecessor_review", ROOT / "cutline/v3/review_service.py", "cutline.v3.review_service")
         load("cutline.v3._predecessor_worker", ROOT / "cutline/v3/worker.py", "cutline.v3.worker")
         api = load("cutline.v3._predecessor_api", PREDECESSOR / "api.py", "cutline.v3.api")
