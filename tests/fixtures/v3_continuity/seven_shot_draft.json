@@ -1,0 +1,399 @@
+{
+  "schema_version": "cutline.v3",
+  "stage": "draft",
+  "revision_id": "motion_fixture_7",
+  "duration_policy": {
+    "minimum_frames": null,
+    "target_frames": 720,
+    "maximum_frames": 1800
+  },
+  "entities": [
+    {
+      "id": "alice",
+      "description": "protagonist"
+    },
+    {
+      "id": "bob",
+      "description": "friend"
+    },
+    {
+      "id": "cup",
+      "description": "striped ceramic cup"
+    },
+    {
+      "id": "station",
+      "description": "stone train station"
+    },
+    {
+      "id": "forest",
+      "description": "pine forest"
+    }
+  ],
+  "events": [
+    {
+      "id": "event_0",
+      "description": "Introduce Alice and establish who holds the cup.",
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "event_1",
+      "description": "Establish the location without borrowing a character reference.",
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "event_2",
+      "description": "Introduce Bob separately with empty hands.",
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "event_3",
+      "description": "Show the handoff and its resulting ownership state.",
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "event_4",
+      "description": "Change geography without importing either character.",
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "event_5",
+      "description": "Confirm Bob now holds the same prop.",
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "event_6",
+      "description": "Return to Alice after an explicit age and costume change.",
+      "repeat_of": null,
+      "repeat_reason": null
+    }
+  ],
+  "scenes": [
+    {
+      "id": "character_scene",
+      "description": "character scene",
+      "event_ids": [
+        "event_0",
+        "event_2",
+        "event_3",
+        "event_5",
+        "event_6"
+      ]
+    },
+    {
+      "id": "station_scene",
+      "description": "station scene",
+      "event_ids": [
+        "event_1"
+      ]
+    },
+    {
+      "id": "forest_scene",
+      "description": "forest scene",
+      "event_ids": [
+        "event_4"
+      ]
+    }
+  ],
+  "shots": [
+    {
+      "id": "shot_0",
+      "scene_id": "character_scene",
+      "event_ids": [
+        "event_0"
+      ],
+      "purpose": "Introduce Alice and establish who holds the cup.",
+      "prompt": "A close view of adult Alice with dark curls and a red coat. She lifts a striped ceramic cup beside the station platform. One continuous moving shot.",
+      "entity_states": [
+        {
+          "entity_id": "alice",
+          "start_state": "red_with_cup",
+          "end_state": "red_with_cup",
+          "change_reason": null
+        },
+        {
+          "entity_id": "cup",
+          "start_state": "alice_holds",
+          "end_state": "alice_holds",
+          "change_reason": null
+        }
+      ],
+      "generation": {
+        "capability_id": "google-omni-720p",
+        "mode": "reference_to_video",
+        "duration_frames": 90,
+        "width": 720,
+        "height": 1280,
+        "reference_asset_ids": []
+      },
+      "depends_on": [],
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "shot_1",
+      "scene_id": "station_scene",
+      "event_ids": [
+        "event_1"
+      ],
+      "purpose": "Establish the location without borrowing a character reference.",
+      "prompt": "A wide moving view of an empty stone train station in morning light. The camera passes its arches. No characters appear.",
+      "entity_states": [
+        {
+          "entity_id": "station",
+          "start_state": "morning",
+          "end_state": "morning",
+          "change_reason": null
+        }
+      ],
+      "generation": {
+        "capability_id": "google-omni-720p",
+        "mode": "text_to_video",
+        "duration_frames": 90,
+        "width": 720,
+        "height": 1280,
+        "reference_asset_ids": []
+      },
+      "depends_on": [],
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "shot_2",
+      "scene_id": "character_scene",
+      "event_ids": [
+        "event_2"
+      ],
+      "purpose": "Introduce Bob separately with empty hands.",
+      "prompt": "A close view of adult Bob with a silver braid and a blue jacket. His empty hands rest at his sides as he turns toward the platform. Alice is off screen.",
+      "entity_states": [
+        {
+          "entity_id": "bob",
+          "start_state": "blue_empty",
+          "end_state": "blue_empty",
+          "change_reason": null
+        }
+      ],
+      "generation": {
+        "capability_id": "google-omni-720p",
+        "mode": "reference_to_video",
+        "duration_frames": 90,
+        "width": 720,
+        "height": 1280,
+        "reference_asset_ids": []
+      },
+      "depends_on": [],
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "shot_3",
+      "scene_id": "character_scene",
+      "event_ids": [
+        "event_3"
+      ],
+      "purpose": "Show the handoff and its resulting ownership state.",
+      "prompt": "Alice in her red coat hands the striped ceramic cup to Bob in his blue jacket. Bob takes the cup and Alice releases it, ending with empty hands. Show the complete handoff in one continuous shot.",
+      "entity_states": [
+        {
+          "entity_id": "alice",
+          "start_state": "red_with_cup",
+          "end_state": "red_empty",
+          "change_reason": "Alice hands the cup to Bob."
+        },
+        {
+          "entity_id": "bob",
+          "start_state": "blue_empty",
+          "end_state": "blue_with_cup",
+          "change_reason": "Bob receives the cup."
+        },
+        {
+          "entity_id": "cup",
+          "start_state": "alice_holds",
+          "end_state": "bob_holds",
+          "change_reason": "The cup changes hands."
+        }
+      ],
+      "generation": {
+        "capability_id": "google-omni-720p",
+        "mode": "reference_to_video",
+        "duration_frames": 90,
+        "width": 720,
+        "height": 1280,
+        "reference_asset_ids": []
+      },
+      "depends_on": [],
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "shot_4",
+      "scene_id": "forest_scene",
+      "event_ids": [
+        "event_4"
+      ],
+      "purpose": "Change geography without importing either character.",
+      "prompt": "A moving wide shot inside an empty pine forest in daylight. Wind moves the canopy. No person or cup appears.",
+      "entity_states": [
+        {
+          "entity_id": "forest",
+          "start_state": "day",
+          "end_state": "day",
+          "change_reason": null
+        }
+      ],
+      "generation": {
+        "capability_id": "google-omni-720p",
+        "mode": "text_to_video",
+        "duration_frames": 90,
+        "width": 720,
+        "height": 1280,
+        "reference_asset_ids": []
+      },
+      "depends_on": [],
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "shot_5",
+      "scene_id": "character_scene",
+      "event_ids": [
+        "event_5"
+      ],
+      "purpose": "Confirm Bob now holds the same prop.",
+      "prompt": "Bob, wearing his blue jacket with his silver braid visible, sits by the station and raises the striped ceramic cup. Alice is absent from this shot.",
+      "entity_states": [
+        {
+          "entity_id": "bob",
+          "start_state": "blue_with_cup",
+          "end_state": "blue_with_cup",
+          "change_reason": null
+        },
+        {
+          "entity_id": "cup",
+          "start_state": "bob_holds",
+          "end_state": "bob_holds",
+          "change_reason": null
+        }
+      ],
+      "generation": {
+        "capability_id": "google-omni-720p",
+        "mode": "reference_to_video",
+        "duration_frames": 120,
+        "width": 720,
+        "height": 1280,
+        "reference_asset_ids": []
+      },
+      "depends_on": [],
+      "repeat_of": null,
+      "repeat_reason": null
+    },
+    {
+      "id": "shot_6",
+      "scene_id": "character_scene",
+      "event_ids": [
+        "event_6"
+      ],
+      "purpose": "Return to Alice after an explicit age and costume change.",
+      "prompt": "Years later, Alice is now elderly and wears a blue coat, retaining her dark curls. She looks up at the station clock with empty hands. Her age and costume change is intentional.",
+      "entity_states": [
+        {
+          "entity_id": "alice",
+          "start_state": "elder_blue",
+          "end_state": "elder_blue",
+          "change_reason": "Years later Alice is older and wears a blue coat."
+        }
+      ],
+      "generation": {
+        "capability_id": "google-omni-720p",
+        "mode": "reference_to_video",
+        "duration_frames": 150,
+        "width": 720,
+        "height": 1280,
+        "reference_asset_ids": []
+      },
+      "depends_on": [],
+      "repeat_of": null,
+      "repeat_reason": null
+    }
+  ],
+  "audio": [
+    {
+      "id": "quiet",
+      "kind": "silence",
+      "text": "",
+      "planned_duration_frames": 720,
+      "measured_duration_frames": null,
+      "depends_on": []
+    }
+  ],
+  "assets": [],
+  "timeline": {
+    "duration_frames": 720,
+    "video": [
+      {
+        "id": "video_0",
+        "shot_id": "shot_0",
+        "start_frame": 0,
+        "duration_frames": 90,
+        "source_in_frame": 0
+      },
+      {
+        "id": "video_1",
+        "shot_id": "shot_1",
+        "start_frame": 90,
+        "duration_frames": 90,
+        "source_in_frame": 0
+      },
+      {
+        "id": "video_2",
+        "shot_id": "shot_2",
+        "start_frame": 180,
+        "duration_frames": 90,
+        "source_in_frame": 0
+      },
+      {
+        "id": "video_3",
+        "shot_id": "shot_3",
+        "start_frame": 270,
+        "duration_frames": 90,
+        "source_in_frame": 0
+      },
+      {
+        "id": "video_4",
+        "shot_id": "shot_4",
+        "start_frame": 360,
+        "duration_frames": 90,
+        "source_in_frame": 0
+      },
+      {
+        "id": "video_5",
+        "shot_id": "shot_5",
+        "start_frame": 450,
+        "duration_frames": 120,
+        "source_in_frame": 0
+      },
+      {
+        "id": "video_6",
+        "shot_id": "shot_6",
+        "start_frame": 570,
+        "duration_frames": 150,
+        "source_in_frame": 0
+      }
+    ],
+    "audio": [
+      {
+        "id": "quiet_placement",
+        "audio_id": "quiet",
+        "start_frame": 0,
+        "duration_frames": 720,
+        "source_in_frame": 0
+      }
+    ]
+  }
+}

@@ -31,8 +31,12 @@ ACCOUNT_BUDGET_MARKER = "account-budget-v1"
 BUDGET_CONTRACT_LABEL = "io.reelfurnace.cutline.budget-contract"
 BUDGET_CONTRACT_PROTOCOL = "--require-budget-contract-v1"
 BUDGET_CONTRACT_MARKER = "budget-contract-v1"
+ASSET_HISTORY_LABEL = "io.reelfurnace.cutline.asset-history"
+ASSET_HISTORY_PROTOCOL = "--require-asset-history-v1"
+ASSET_HISTORY_MARKER = "asset-history-v1"
 PAID_ACTIVATION_MARKER = "paid-activation-required-v1"
 REVIEW_SCHEMA_FINGERPRINT = "b3c306052e586be0cb1aa3a70c946edb62fe67990e3dc3613398377838255f04"
+ASSET_HISTORY_FINGERPRINT = "84743db8db8dfb6554367274522ede50cea61169752f297d62fb2b540f82a4da"
 PAID_OFF = {
     "CUTLINE_ENABLE_LIVE": "0",
     "CUTLINE_PUBLIC_LIVE": "0",
@@ -109,6 +113,17 @@ def budget_contract_activated():
         return False
     if not protected(marker).is_file() or marker.read_text() != "1\n":
         raise RuntimeError("Invalid spending writer activation marker.")
+    return True
+
+
+def asset_history_activated():
+    # This host epoch covers the corrected reader and continuity policy as well
+    # as the persisted guard. A data-only restore must not permit an old image.
+    marker = CONFIG / ASSET_HISTORY_MARKER
+    if not os.path.lexists(marker):
+        return False
+    if not protected(marker).is_file() or marker.read_text() != "1\n":
+        raise RuntimeError("Invalid asset-history activation marker; compatible forward repair is required.")
     return True
 
 
@@ -223,6 +238,20 @@ def _assert_review_history(db):
         raise RuntimeError("The saved V3 review history has missing owners; restore compatible evidence.")
 
 
+def _assert_asset_history(db):
+    # The host pins the reviewed table, explicit/automatic indexes and three
+    # guards. Inspect only inert metadata, including unexpected objects attached
+    # to the table or using the asset prefix; never import application DDL.
+    objects = sorted((name, kind, table,
+                      " ".join(sql.replace("IF NOT EXISTS ", "").strip().rstrip(";").split()) if sql else None)
+                     for name, kind, table, sql in db.execute(
+                         "SELECT name,type,tbl_name,sql FROM sqlite_master "
+                         "WHERE tbl_name='v3_assets' OR name GLOB 'v3_asset*'"))
+    fingerprint = hashlib.sha256(json.dumps(objects, separators=(",", ":")).encode()).hexdigest()
+    if fingerprint != ASSET_HISTORY_FINGERPRINT:
+        raise RuntimeError("Unknown or incomplete V3 asset-history contract; a reviewed offline upgrade or forward repair is required.")
+
+
 def _assert_database_idle(db, directory, *, require_contract):
     # The helper never imports application code. Only the explicitly reviewed
     # schema versions below may participate in an unattended image switch.
@@ -233,6 +262,8 @@ def _assert_database_idle(db, directory, *, require_contract):
     review = {"v3_review_schema", "v3_review_sessions", "v3_review_evidence", "v3_review_decisions"}
     has_review_objects = db.execute(
         "SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_review_*' LIMIT 1").fetchone() is not None
+    has_asset_objects = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE tbl_name='v3_assets' OR name GLOB 'v3_asset*' LIMIT 1").fetchone() is not None
     known = spend | graph | provider | review | {"v3_api_plans"}
     if {name for name in tables if name.startswith("v3_")} - known:
         raise RuntimeError("Unknown V3 schema; compatible forward repair is required.")
@@ -241,6 +272,8 @@ def _assert_database_idle(db, directory, *, require_contract):
             raise RuntimeError("Incomplete V3 schema; restore compatible evidence before rollout.")
     if has_review_objects and not review <= tables:
         raise RuntimeError("Incomplete V3 review schema; restore compatible evidence before rollout.")
+    if has_asset_objects and not graph <= tables:
+        raise RuntimeError("Incomplete V3 asset-history schema; restore compatible evidence before rollout.")
     if tables & (graph | provider | review | {"v3_api_plans"}) and not spend <= tables:
         raise RuntimeError("The V3 spending history is incomplete.")
     if tables & (provider | review | {"v3_api_plans"}) and not graph <= tables:
@@ -264,6 +297,7 @@ def _assert_database_idle(db, directory, *, require_contract):
         if states & {"dispatching", "accepted", "uncertain"}:
             raise RuntimeError("A V3 provider receipt or unknown purchase is unresolved; replacement is held.")
     if graph <= tables:
+        _assert_asset_history(db)
         versions = list(db.execute("SELECT singleton,schema_version FROM v3_workspace"))
         if versions != [(1, 1)]:
             raise RuntimeError("Unknown V3 execution version; compatible forward repair is required.")
@@ -324,28 +358,31 @@ def verify(runtime):
 
 
 def switch(image, previous, runtime, *, prior_budget_compatible, budget_activated,
-           prior_contract_compatible, contract_activated):
+           prior_contract_compatible, contract_activated, prior_asset_compatible, asset_activated):
     """Switch under the exclusive admission lock, with no active or queued work."""
-    compatible = prior_budget_compatible and prior_contract_compatible
-    if contract_activated and not compatible:
+    money_compatible = prior_budget_compatible and prior_contract_compatible
+    compatible = money_compatible and prior_asset_compatible
+    if contract_activated and not money_compatible:
         raise RuntimeError("An incompatible predecessor cannot reopen an activated data volume; forward repair is required.")
     if contract_activated and not budget_activated:
         raise RuntimeError("The protected spending activation history is incomplete.")
+    if asset_activated and (not compatible or not contract_activated):
+        raise RuntimeError("The protected asset-history epoch requires compatible images and spending history; forward repair is required.")
     safe_runtime = dict(runtime, **PAID_OFF)
     retained_activation_hold = paid_activation_required()
-    activation_held = not compatible or retained_activation_hold
+    activation_held = not compatible or not asset_activated or retained_activation_hold
     effective_runtime = safe_runtime if activation_held else runtime
     current = CONFIG / "current.image.json"
     with tempfile.TemporaryDirectory(prefix="cutline-rollout-", dir=CONFIG) as temp:
         incoming, rollback = Path(temp) / "incoming.json", Path(temp) / "rollback.json"
         write_override(incoming, image, effective_runtime)
-        # A pre-contract Store rewrites the shared view even with all paid
-        # switches off. Never start that image on a potentially migrated volume.
+        # Older readers may lack the reference ancestry and bounded-file checks
+        # even when they preserve the asset trigger and spending contract.
         write_override(rollback, previous if compatible else image, effective_runtime)
         invoke(*compose(incoming, "config", "--quiet"))
         invoke(*compose(rollback, "config", "--quiet"))
         try:
-            if not compatible:
+            if not compatible or not asset_activated:
                 # Persist only the capable image before stopping the legacy
                 # container. SIGKILL cannot leave a durable old-image fallback.
                 write_override(current, image, safe_runtime)
@@ -355,6 +392,8 @@ def switch(image, previous, runtime, *, prior_budget_compatible, budget_activate
                 write_production_file(CONFIG / ACCOUNT_BUDGET_MARKER, "1\n")
             if not contract_activated:
                 write_production_file(CONFIG / BUDGET_CONTRACT_MARKER, "1\n")
+            if not asset_activated:
+                write_production_file(CONFIG / ASSET_HISTORY_MARKER, "1\n")
             invoke(*compose(incoming, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
             assert_gate_mounted()
             if activation_held:
@@ -380,7 +419,7 @@ def switch(image, previous, runtime, *, prior_budget_compatible, budget_activate
             except (RuntimeError, OSError, subprocess.SubprocessError):
                 invoke(*compose(rollback, "stop", "studio"))
                 raise
-            print("Readiness failed; restored the previous spending-contract-compatible Cutline image.", file=sys.stderr)
+            print("Readiness failed; restored the previous spending-and-asset-compatible Cutline image.", file=sys.stderr)
             raise
 
 
@@ -403,12 +442,17 @@ def deploy(sha, digest, username, token):
         assert_gate_image(previous)
         prior_budget_compatible = image_label(previous, ACCOUNT_BUDGET_LABEL) == "1"
         prior_contract_compatible = image_label(previous, BUDGET_CONTRACT_LABEL) == "1"
+        prior_asset_compatible = image_label(previous, ASSET_HISTORY_LABEL) == "1"
         budget_activated = account_budget_activated()
         contract_activated = budget_contract_activated()
+        asset_activated = asset_history_activated()
+        retained_activation_hold = paid_activation_required()
         assert_gate_mounted()
         if contract_activated and (not prior_budget_compatible or not prior_contract_compatible or not budget_activated):
             raise RuntimeError("The activated spending contract requires a compatible image and host history; forward repair is required.")
-        if not prior_budget_compatible or not prior_contract_compatible:
+        if asset_activated and (not prior_asset_compatible or not contract_activated or not budget_activated):
+            raise RuntimeError("The activated asset-history contract requires a compatible image and host history; forward repair is required.")
+        if not prior_budget_compatible or not prior_contract_compatible or not prior_asset_compatible or not asset_activated:
             # Older releases did not fence paid topic suggestions. First
             # activation requires a controlled ingress pause/drain and a
             # legacy restart with all paid features already disabled.
@@ -416,14 +460,27 @@ def deploy(sha, digest, username, token):
         if image == previous:
             if not prior_budget_compatible or not prior_contract_compatible:
                 raise RuntimeError("The current image does not enforce the spending writer contract.")
-            if not contract_activated:
-                mount = Path(output(DOCKER, "volume", "inspect", "--format", "{{.Mountpoint}}", VOLUME))
-                with exclusive_admission(CONFIG / "admission.lock"):
-                    assert_idle(mount, require_contract=True)
-                    if not budget_activated:
-                        write_production_file(CONFIG / ACCOUNT_BUDGET_MARKER, "1\n")
+            if not prior_asset_compatible:
+                raise RuntimeError("The current image does not enforce the asset-history reader contract.")
+            revision = output(DOCKER, "image", "inspect", "--format",
+                              '{{index .Config.Labels "org.opencontainers.image.revision"}}', image)
+            if revision != sha:
+                raise RuntimeError("The current image revision does not match the verified commit.")
+            # A same-image retry is not evidence that the data volume or saved
+            # history still matches. Every retry uses the same read-only gate.
+            mount = Path(output(DOCKER, "volume", "inspect", "--format", "{{.Mountpoint}}", VOLUME))
+            with exclusive_admission(CONFIG / "admission.lock"):
+                assert_idle(mount, require_contract=True)
+                if not asset_activated:
+                    write_override(CONFIG / "current.image.json", image, dict(runtime, **PAID_OFF))
+                    write_production_file(CONFIG / PAID_ACTIVATION_MARKER, "1\n")
+                if not budget_activated:
+                    write_production_file(CONFIG / ACCOUNT_BUDGET_MARKER, "1\n")
+                if not contract_activated:
                     write_production_file(CONFIG / BUDGET_CONTRACT_MARKER, "1\n")
-            if paid_activation_required():
+                if not asset_activated:
+                    write_production_file(CONFIG / ASSET_HISTORY_MARKER, "1\n")
+            if retained_activation_hold or not asset_activated:
                 assert_paid_off()
                 verify(dict(runtime, **PAID_OFF))
                 print("Cutline is already at the requested immutable image with paid features held; separate activation is required.")
@@ -446,17 +503,20 @@ def deploy(sha, digest, username, token):
             raise RuntimeError("The image does not enforce account-wide budgets; refusing downgrade.")
         if image_label(image, BUDGET_CONTRACT_LABEL) != "1":
             raise RuntimeError("The image does not enforce the spending writer contract; refusing downgrade.")
+        if image_label(image, ASSET_HISTORY_LABEL) != "1":
+            raise RuntimeError("The image does not enforce the asset-history reader contract; refusing downgrade.")
         with exclusive_admission(CONFIG / "admission.lock"):
             assert_idle(mount, require_contract=contract_activated)
             switch(image, previous, runtime, prior_budget_compatible=prior_budget_compatible,
                    budget_activated=budget_activated, prior_contract_compatible=prior_contract_compatible,
-                   contract_activated=contract_activated)
+                   contract_activated=contract_activated, prior_asset_compatible=prior_asset_compatible,
+                   asset_activated=asset_activated)
         print("Cutline deployed: " + sha)
 
 
 def main():
-    if len(sys.argv) != 5 or sys.argv[1] != BUDGET_CONTRACT_PROTOCOL:
-        raise RuntimeError("Expected budget-contract-v1 protocol, commit SHA, registry digest and registry user.")
+    if len(sys.argv) != 5 or sys.argv[1] != ASSET_HISTORY_PROTOCOL:
+        raise RuntimeError("Expected asset-history-v1 protocol, commit SHA, registry digest and registry user.")
     _, _, sha, digest, user = sys.argv
     if not SHA.fullmatch(sha) or not DIGEST.fullmatch(digest) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,79}", user):
         raise RuntimeError("Invalid commit, digest or registry username.")

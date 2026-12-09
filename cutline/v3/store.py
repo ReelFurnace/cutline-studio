@@ -1,4 +1,5 @@
 """Durable V3 graph state in a separate namespace of a workspace database."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import re
@@ -6,6 +7,7 @@ import uuid
 
 from ..db import Conflict
 from .execution import ExecutionRevision, TrustedScope, canonical, digest_json
+from . import asset_history
 
 _SUBMISSION = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _RECEIPT = re.compile(r"[A-Za-z0-9_-]{1,200}\Z")
@@ -51,6 +53,22 @@ _DDL = (
     "CREATE INDEX IF NOT EXISTS v3_queue ON v3_runs(state,created)",
     "CREATE INDEX IF NOT EXISTS v3_attempt_node ON v3_attempts(run_id,node_id,created)",
 )
+_GRAPH_GUARDS = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS {table}_no_{action.lower()} BEFORE {action} ON {table} "
+    "BEGIN SELECT RAISE(ABORT,'V3 historical evidence is immutable'); END"
+    for table in ("v3_execution_revisions", "v3_assets", "v3_events", "v3_workspace")
+    for action in ("UPDATE", "DELETE")
+) + (
+    "CREATE TRIGGER IF NOT EXISTS v3_attempt_identity_immutable BEFORE UPDATE OF "
+    "id,run_id,node_id,revision_id,request_digest,request_json,created ON v3_attempts "
+    "BEGIN SELECT RAISE(ABORT,'V3 attempt identity is immutable'); END",
+    "CREATE TRIGGER IF NOT EXISTS v3_attempt_receipt_immutable BEFORE UPDATE OF receipt ON v3_attempts "
+    "WHEN OLD.receipt IS NOT NULL AND NEW.receipt IS NOT OLD.receipt "
+    "BEGIN SELECT RAISE(ABORT,'V3 receipt identity is immutable'); END",
+    "CREATE TRIGGER IF NOT EXISTS v3_run_identity_immutable BEFORE UPDATE OF "
+    "id,revision_id,request_id,request_digest,created ON v3_runs "
+    "BEGIN SELECT RAISE(ABORT,'V3 run identity is immutable'); END",
+)
 
 
 @dataclass(frozen=True)
@@ -77,29 +95,32 @@ class V3Store:
                 raise Conflict("This execution workspace does not match the authenticated catalog.")
         elif budget is not None and self.root != budget.root:
             raise Conflict("This execution workspace does not match the authenticated catalog.")
-        with self.tx() as cx:
+        # Existing graphs are checked before any constructor DDL. A missing or
+        # altered asset guard is an explicit offline-upgrade hold, never a hint
+        # to silently recreate immutable history protection.
+        with self.legacy.tx() as cx:
+            existing_graph = asset_history.existing_graph(cx)
+            if existing_graph:
+                asset_history.validate(cx)
+                asset_history.validate_constructor(cx, scope)
+                return
             for statement in _DDL:
                 cx.execute(statement)
             existing = cx.execute("SELECT account_id,workspace_id,schema_version FROM v3_workspace WHERE singleton=1").fetchone()
             if existing is not None and tuple(existing) != (scope.account_id, scope.workspace_id, 1):
                 raise Conflict("This execution store belongs to a different workspace or version.")
             cx.execute("INSERT OR IGNORE INTO v3_workspace VALUES (1,?,?,1)", (scope.account_id, scope.workspace_id))
-            for table in ("v3_execution_revisions", "v3_assets", "v3_events", "v3_workspace"):
-                for action in ("UPDATE", "DELETE"):
-                    cx.execute(f"CREATE TRIGGER IF NOT EXISTS {table}_no_{action.lower()} BEFORE {action} ON {table} "
-                               "BEGIN SELECT RAISE(ABORT,'V3 historical evidence is immutable'); END")
-            cx.execute("CREATE TRIGGER IF NOT EXISTS v3_attempt_identity_immutable BEFORE UPDATE OF "
-                       "id,run_id,node_id,revision_id,request_digest,request_json,created ON v3_attempts "
-                       "BEGIN SELECT RAISE(ABORT,'V3 attempt identity is immutable'); END")
-            cx.execute("CREATE TRIGGER IF NOT EXISTS v3_attempt_receipt_immutable BEFORE UPDATE OF receipt ON v3_attempts "
-                       "WHEN OLD.receipt IS NOT NULL AND NEW.receipt IS NOT OLD.receipt "
-                       "BEGIN SELECT RAISE(ABORT,'V3 receipt identity is immutable'); END")
-            cx.execute("CREATE TRIGGER IF NOT EXISTS v3_run_identity_immutable BEFORE UPDATE OF "
-                       "id,revision_id,request_id,request_digest,created ON v3_runs "
-                       "BEGIN SELECT RAISE(ABORT,'V3 run identity is immutable'); END")
+            for statement in _GRAPH_GUARDS:
+                cx.execute(statement)
+            asset_history.install_fresh(cx)
 
+    @contextmanager
     def tx(self, write=True):
-        return self.legacy.tx(write)
+        with self.legacy.tx(write) as cx:
+            asset_history.validate(cx)
+            yield cx
+            if write:
+                asset_history.validate(cx)
 
     @staticmethod
     def _event(cx, run_id, kind, detail, node_id=None):

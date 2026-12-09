@@ -11,16 +11,17 @@ A successful **Verify ReelFurnace Studio** run from a push to main builds a Linu
 5. The running legacy image does not enforce the fence. Make the first upgrade a controlled maintenance operation: stop new Cutline requests at its ingress, drain existing ones and confirm no other caller can submit to the original container, then verify every workspace is idle before replacing it. Keep the known-good image and its original configuration available; do not run new or resumed Shorts as smoke tests. Check both loopback and public HTTPS, confirm that the mounted fence blocks both a local submission and worker admission in a disposable fixture, and confirm a saved Short still opens. Restore ingress only after the checks pass. Unattended deployment refuses to update from an unfenced container. Do not enable it until a fenced image is live.
 6. Restrict the GitHub production environment to main. Verify the first non-deploying run created a private package with Actions access for this repo. Once the runner and helper are verified, set the repository Actions variable `CUTLINE_PRODUCTION_DEPLOY=enabled` and dispatch the current verified main.
 
-The workflow uses only GitHub’s short-lived token for the private registry. The host stores no long-lived GitHub registry token. The app holds a shared lock while accepting a new/resumed/replacement Short or executing worker work. Deployment takes that same lock exclusively before inspecting the workspace queues and holds it through replacement and rollback. Active or queued legacy/V3 work, retained unresolved provider receipts, unknown outcomes, and unsupported saved V3 schemas hold replacement. New admissions receive a retryable 503 during rollout. If the new container fails readiness or the sign-in boundary check, the helper restores the prior image only when it implements the current spending writer contract. Otherwise it stops the capable image, persists a paid-off override, and requires compatible forward repair. Verify the health probe and the public hostname after the first deploy; publishing alone is not production deployment. No changes to the older ReelForge stack are required.
+The workflow uses only GitHub’s short-lived token for the private registry. The host stores no long-lived GitHub registry token. The app holds a shared lock while accepting a new/resumed/replacement Short or executing worker work. Deployment takes that same lock exclusively before inspecting the workspace queues and holds it through replacement and rollback. Active or queued legacy/V3 work, retained unresolved provider receipts, unknown outcomes, and unsupported saved V3 schemas hold replacement. New admissions receive a retryable 503 during rollout. If the new container fails readiness or the sign-in boundary check, the helper restores the prior image only when it implements both the current spending writer and asset-history reader contracts. Otherwise it stops the capable image, persists a paid-off override, and requires compatible forward repair. Verify the health probe and the public hostname after the first deploy; publishing alone is not production deployment. No changes to the older ReelForge stack are required.
 
 
-## First release with the spending writer contract
+## First release with the spending and asset-history contracts
 
 Install the reviewed deployment helper on node404 before rolling out an image
-with the versioned spending writer contract. The GitHub deploy step requires its
-`--require-budget-contract-v1` protocol and the published image must carry
-`io.reelfurnace.cutline.budget-contract=1` as well as the existing account-budget
-and admission labels. The prior `--require-account-budget-v1` helper refuses this request
+with the versioned spending writer and corrected asset-reader contracts. The
+GitHub deploy step requires `--require-asset-history-v1`; the image must carry
+`io.reelfurnace.cutline.asset-history=1` and
+`io.reelfurnace.cutline.budget-contract=1` as well as the account-budget
+and admission labels. The prior account-budget and budget-contract helpers refuse this request
 before pulling or switching images. For the first transition, an administrator
 must pause Cutline intake, drain queued/running work and in-flight requests,
 start the previous release with video generation and topic suggestions disabled,
@@ -29,10 +30,13 @@ incompatible predecessor. Never run both old and new paid workers against the
 data volume. The production override requires
 the existing SQLite database and fails closed if it is missing.
 
-The protected host `production/budget-contract-v1` epoch is separate from every
-workspace's `budget-contract-v1` file. Before the first capable image starts, the
-helper stops an incompatible predecessor, saves a durable override naming only
-the capable image with paid calls disabled, and fsyncs the host epoch. The
+The protected host `production/budget-contract-v1` and
+`production/asset-history-v1` epochs are outside the application data volume and
+separate from every workspace's `budget-contract-v1` file. Before the first
+capable image starts, the helper saves a durable override naming only the
+capable image with paid calls disabled, stops the predecessor, and fsyncs the
+host epochs. The first asset-history transition keeps this paid hold even when
+the predecessor already implements the spending contract. The
 incoming container itself is also launched with every paid switch off, and its
 actual flags are checked before readiness. The helper retains a protected
 `production/paid-activation-required-v1` marker after successful readiness;
@@ -46,8 +50,17 @@ opening its Store can replace the accounting view and hide V3 reservations,
 even when its paid switches are off. Failed readiness on this first transition
 therefore means downtime until a compatible image is repaired; it does not
 restore the old sign-in/read process on the migrated volume. A previous image
-with both the account-budget and budget-contract labels may be restored under
+with the account-budget, budget-contract and asset-history labels may be restored under
 the fence. Failed readiness of that fallback also stops it.
+
+The asset capability covers the corrected regular-file opening, bounded reads,
+immutable asset collision guard and continuity policy 2. The read-only host
+preflight requires the exact asset table/index/trigger family. An existing graph
+without the guard needs the separately reviewed inventory-pinned offline
+upgrade; the helper never performs it automatically. Every same-image retry
+still checks the exact revision, host epochs, workspace metadata, queues and
+receipts before declaring readiness. See the
+[asset-history deployment runbook](v3/asset-history-deployment-contract.md).
 
 Preserve all account and workspace SQLite data (including WAL state), workspace
 epoch files, the protected host epochs outside the data volume, and compatible

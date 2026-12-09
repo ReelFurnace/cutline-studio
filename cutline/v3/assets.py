@@ -47,7 +47,12 @@ class AssetRevision:
 
 class AssetStore:
     def __init__(self, store):
+        from .store import V3Store
+        if type(store) is not V3Store:
+            raise Conflict("A trusted scoped execution store is required for artifacts.")
         self.store, self.root = store, store.root
+        with self.store.tx(False):
+            pass
         self.directory = self.private_directory("assets")
 
     def private_directory(self, name):
@@ -87,6 +92,10 @@ class AssetStore:
 
     def ingest(self, source: Path, *, asset_id, kind, metadata, provenance,
                producer_node_id=None, producer_attempt_id=None) -> AssetRevision:
+        # A retained AssetStore instance must also respect a later schema hold
+        # before reading or copying new artifact bytes.
+        with self.store.tx(False):
+            pass
         if (not isinstance(asset_id, str) or not _ASSET_ID.fullmatch(asset_id)
                 or kind not in _EXTENSIONS or provenance not in _PROVENANCE):
             raise ValueError("Invalid artifact identity, type or provenance.")
@@ -101,7 +110,9 @@ class AssetStore:
         temporary = None
         linked = False
         try:
-            source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            # Open must itself be nonblocking: a substituted pipe/device cannot
+            # be allowed to wait for a peer before its regular-file check.
+            source_fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
             with os.fdopen(source_fd, "rb") as incoming:
                 info = os.fstat(incoming.fileno())
                 if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_ASSET_BYTES:
@@ -168,6 +179,8 @@ class AssetStore:
     def path(self, asset: AssetRevision, *, verify=True) -> Path:
         if not isinstance(asset, AssetRevision) or self.get(asset.revision_id) != asset:
             raise Conflict("The asset is unavailable in this workspace.")
+        if type(asset.size_bytes) is not int or not 0 < asset.size_bytes <= MAX_ASSET_BYTES:
+            raise Conflict("The saved asset size is outside the bounded media policy.")
         expected = "v3/assets/" + asset.revision_id + _EXTENSIONS.get(asset.kind, "")
         if asset.relative_path != expected:
             raise Conflict("The saved asset path is invalid.")
@@ -175,16 +188,19 @@ class AssetStore:
         try:
             if path.resolve() != path or path.is_symlink():
                 raise OSError()
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as file:
                 info = os.fstat(file.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_size != asset.size_bytes:
                     raise OSError()
                 if verify:
-                    digest = hashlib.sha256()
-                    for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                    digest, observed = hashlib.sha256(), 0
+                    while chunk := file.read(min(1024 * 1024, asset.size_bytes - observed + 1)):
+                        observed += len(chunk)
+                        if observed > asset.size_bytes:
+                            raise OSError()
                         digest.update(chunk)
-                    if digest.hexdigest() != asset.sha256:
+                    if observed != asset.size_bytes or digest.hexdigest() != asset.sha256:
                         raise OSError()
             return path
         except (OSError, RuntimeError):

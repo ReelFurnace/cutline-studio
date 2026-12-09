@@ -46,10 +46,13 @@ No general repair command is provided by this increment.
 
 ## Deployment contract
 
-The new root-owned helper requires `--require-budget-contract-v1`, checks the
-immutable incoming image's separate budget-contract label, and retains
-`production/budget-contract-v1` outside the data volume. The existing
-account-budget label alone does not qualify an image to reopen V3 data.
+The writer-contract increment introduced `--require-budget-contract-v1` and
+the separate budget-contract image label. The current reviewed helper extends
+this with `--require-asset-history-v1` and the corrected asset-reader capability;
+see [asset-history-deployment-contract.md](asset-history-deployment-contract.md).
+It retains `production/budget-contract-v1` outside the data volume. The
+account-budget label alone does not qualify an image to reopen V3 data, and
+spending compatibility does not substitute for the asset-reader contract.
 
 The known prior helper rejects the new protocol before image or host mutation.
 That is not an ability to fence an arbitrary old executable already installed
@@ -80,10 +83,10 @@ If readiness
 fails, it stops the capable image and requires forward repair. It never starts
 the incompatible predecessor on that volume, including in a purported read-only
 fallback: its Store constructor itself can rewrite the view. A previous
-contract-compatible image may be restored. If its readiness also fails, it is
+spending-and-asset-compatible image may be restored. If its readiness also fails, it is
 stopped before the lock is released.
 
-Already compatible deployments without the activation-hold marker retain their
+Already compatible deployments with the asset epoch and without the activation-hold marker retain their
 existing configured rollout policy. This change does not claim a general
 crash-safe paid-activation protocol for that separate operational state.
 

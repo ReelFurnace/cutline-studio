@@ -150,14 +150,15 @@ def command(override, *args):
 with patch.object(app, 'CONFIG', Path(sys.argv[1])), patch.object(app, 'compose', side_effect=command), patch.object(app, 'invoke'):
     app.switch(release.NEW, release.OLD, release.FLAGS,
         prior_budget_compatible=False, budget_activated=False,
-        prior_contract_compatible=False, contract_activated=False)
+        prior_contract_compatible=False, contract_activated=False,
+        prior_asset_compatible=False, asset_activated=False)
 """
             self.kill_at_checkpoint(script, path)
             saved = json.loads((path / "current.image.json").read_text())["services"]["studio"]
             self.assertEqual(saved["image"], release.NEW)
             self.assertEqual({key: saved["environment"][key] for key in release.app.PAID_OFF}, release.app.PAID_OFF)
             for marker in (release.app.ACCOUNT_BUDGET_MARKER, release.app.BUDGET_CONTRACT_MARKER,
-                           release.app.PAID_ACTIVATION_MARKER):
+                           release.app.ASSET_HISTORY_MARKER, release.app.PAID_ACTIVATION_MARKER):
                 self.assertEqual((path / marker).read_bytes(), b"1\n")
 
     def test_sigkill_after_first_launch_cannot_leave_paid_incoming_configuration(self):
@@ -180,7 +181,8 @@ def before_readiness_finishes(runtime):
 with patch.object(app, 'CONFIG', root), patch.object(app, 'compose', side_effect=command), patch.object(app, 'invoke'), patch.object(app, 'assert_gate_mounted'), patch.object(app, 'assert_paid_off'), patch.object(app, 'verify', side_effect=before_readiness_finishes):
     app.switch(release.NEW, release.OLD, release.FLAGS,
         prior_budget_compatible=False, budget_activated=False,
-        prior_contract_compatible=False, contract_activated=False)
+        prior_contract_compatible=False, contract_activated=False,
+        prior_asset_compatible=False, asset_activated=False)
 """
             self.kill_at_checkpoint(script, path)
             launched = json.loads((path / "launched.json").read_text())["services"]["studio"]
@@ -205,7 +207,8 @@ with patch.object(app, 'CONFIG', root), patch.object(app, 'compose', side_effect
                 with self.assertRaisesRegex(RuntimeError, "activation hold"):
                     app.switch(release.NEW, release.OLD, release.FLAGS,
                         prior_budget_compatible=False, budget_activated=False,
-                        prior_contract_compatible=False, contract_activated=False)
+                        prior_contract_compatible=False, contract_activated=False,
+                        prior_asset_compatible=False, asset_activated=False)
             self.assertEqual(marker.read_text(), "2\n")
             self.assertFalse((path / "current.image.json").exists())
             compose.assert_not_called()
