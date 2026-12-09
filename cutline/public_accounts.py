@@ -1,5 +1,5 @@
 """Account-local workspaces and deliberately bounded hosted beta admission."""
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import logging
 import re
 import sqlite3
@@ -7,20 +7,19 @@ import threading
 
 from .db import Conflict, Store
 from .workspaces import DEFAULT, Workspaces
-
-MAX_ACCOUNT_RUNS = 24
-MAX_HOSTED_PENDING = 6
+from .admission import AdmissionIndex, MAX_ACCOUNT_RUNS, MAX_HOSTED_PENDING
 
 
 class Tenants:
-    def __init__(self, root, owner_workspaces):
+    def __init__(self, root, owner_workspaces, *, members=lambda:(), hosted=False):
         self.root, self.owner_workspaces = root, owner_workspaces
+        self.members,self.hosted=members,hosted
         self._catalogs = {}
         self._cache_lock = threading.Lock()
-        self._admission = threading.Lock()
         self._reported_unavailable=set()
         with root.tx() as cx:
             cx.execute("CREATE TABLE IF NOT EXISTS initialized_account_store (id TEXT PRIMARY KEY)")
+        self.admission=AdmissionIndex(root,self.inventory)
 
     def workspaces(self, member):
         if member is None:
@@ -41,19 +40,45 @@ class Tenants:
             return self._catalogs[member]
 
     def worklist(self, members, *, skip_unavailable=False):
-        for member in (None,*members):
+        for member,workspace,load in self.references(members):
             try:
-                catalog=self.workspaces(member)
-                entries=[(member,row["id"],catalog.store(row["id"])) for row in catalog.list()]
+                store=load()
             except (Conflict, sqlite3.Error, OSError):
                 if not skip_unavailable:
                     raise Conflict("Saved account data is unavailable. No new Short was queued.") from None
-                if member not in self._reported_unavailable:
+                if (member,workspace) not in self._reported_unavailable:
                     logging.warning("Skipped a workspace account with unavailable data.")
-                    self._reported_unavailable.add(member)
+                    self._reported_unavailable.add((member,workspace))
                 continue
-            self._reported_unavailable.discard(member)
-            yield from entries
+            self._reported_unavailable.discard((member,workspace))
+            yield member,workspace,store
+
+    def account_ids(self,members=None):
+        with self.root.tx(False) as cx:
+            saved={r[0] for r in cx.execute("SELECT id FROM initialized_account_store")}
+        accounts=saved|set(self.members() if members is None else members)
+        return (None,*sorted(accounts))
+
+    def references(self,members=None,*,skip=None):
+        for member in self.account_ids(members):
+            if skip and skip(member,DEFAULT):
+                continue
+            try:
+                catalog=self.workspaces(member)
+                entries=catalog.list(timeout=0.1)
+            except (Conflict,sqlite3.Error,OSError) as error:
+                def unavailable(error=error):
+                    raise Conflict("Saved account data is unavailable.") from error
+                yield member,DEFAULT,unavailable
+                continue
+            for row in entries:
+                if skip and skip(member,row["id"]):
+                    continue
+                yield member,row["id"],lambda catalog=catalog,wid=row["id"]:catalog.store(wid)
+
+    def inventory(self,*,loaders=False,skip=None):
+        for member,workspace,load in self.references(skip=skip):
+            yield member,workspace,load if loaders else load()
 
     @staticmethod
     def needs_onboarding(catalog):
@@ -61,31 +86,8 @@ class Tenants:
             return cx.execute("SELECT 1 FROM workspace_settings WHERE singleton=1 AND trim(brief)<>''").fetchone() is None
 
     @contextmanager
-    def admit(self, member, members, store, *, request_id=None, new_run=False, hosted=False):
-        with (self._admission if hosted else nullcontext()):
-            if not hosted:
-                yield
-                return
-            if new_run and isinstance(request_id,str):
-                with store.tx(False) as cx:
-                    existing=cx.execute("SELECT 1 FROM submissions WHERE request_id=?",(request_id,)).fetchone()
-                if existing:
-                    yield
-                    return
-            queued, own_queued, own_total = 0,0,0
-            for account,_,workspace in self.worklist(members()):
-                with workspace.tx(False) as cx:
-                    total,count=cx.execute("""SELECT count(*),
-                      count(CASE WHEN state IN ('queued','running') THEN 1 END) FROM runs""").fetchone()
-                queued+=count
-                if account==member:
-                    own_queued+=count
-                    own_total+=total
-            if own_queued:
-                raise Conflict("Finish your active Short before queueing another.")
-            if queued>=MAX_HOSTED_PENDING:
-                raise Conflict("The studio is at its generation limit. Try again later.")
-            if new_run and own_total>=MAX_ACCOUNT_RUNS:
-                raise Conflict("This account has reached its saved-run limit.")
-            yield
+    def admit(self, member, members, store, *, request_id=None, new_run=False, hosted=False,run_id=None,kind="legacy",version=1):
+        with self.admission.slot(member,store.workspace_id,request_id or run_id,
+                                 kind=kind,version=version,hosted=hosted,new_run=new_run,run_id=run_id) as ticket:
+            yield ticket
 

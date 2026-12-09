@@ -1,6 +1,6 @@
-# Cutline V3: adaptive director foundation
+# Cutline V3: adaptive planning and offline execution
 
-This directory describes the first isolated implementation increment for the [production video program](https://github.com/ReelFurnace/cutline-studio/issues/32). It introduces a creative draft contract and an offline-testable director. A valid draft cannot dispatch generation, reserve money or certify a finished video.
+This directory tracks the [production video program](https://github.com/ReelFurnace/cutline-studio/issues/32). The foundation supplies a creative draft contract and an offline-testable director. The next execution increment adds a durable graph, authenticated API, immutable assets, measured local video/audio rendering, shared capacity and spending contracts. A valid creative draft alone cannot dispatch generation, reserve money or certify a finished video. See the [current execution checkpoint](execution-validation-2026-12-09.md) for evidence and remaining work.
 
 ## What the foundation changes
 
@@ -10,15 +10,15 @@ The existing application connects four narrative beats to four narration files a
 
 `cutline/v3/director.py` builds a versioned directing request for an explicitly supplied model callback. It validates the completed response, keeps claim/source references for nonfiction, and permits only the configured number of corrections. A callback exception stops the loop because the submission outcome may be unknown. There is no default network adapter or credential lookup.
 
-The application server, legacy worker, database, renderer and web interface do not import this new namespace. Historical paid work keeps its existing recovery meaning. The [architecture decision record](adr-001-adaptive-production-contract.md) explains the later execution boundary, migration and rollback requirements.
+The application server now exposes a separate, authenticated V3 API when `CUTLINE_V3_OFFLINE=1`; the default remains disabled. Its composite worker runs both legacy and V3 queues under the shared supervisor. V3 execution uses local synthetic motion and speech only. Historical paid work retains original provider pins and conservative recovery authority. The [architecture decision record](adr-001-adaptive-production-contract.md) and [execution contract](execution-increment-contract-2026-12-09.md) describe the distinct draft and execution boundaries. Production migration and rollback qualification remain separate gates.
 
 ## Working with the draft contract
 
 Use `parse_and_validate_manifest(payload, capabilities=profiles)` for a UTF-8 JSON string or bytes. `profiles` is a caller-owned mapping of frozen `CapabilityProfile` objects; it cannot be defined by the model response. A profile supplies supported modes, request duration increments, reference bounds, sizes and any known video-output rate. The returned manifest is a defensive copy.
 
-Inspect `result.valid`, structured `result.issues`, `result.digest` and `result.quote`. Validity applies to a creative draft only. `require_execution=True` returns `EXECUTION_NOT_SUPPORTED` even for an otherwise valid draft. Trusted tenant assets, measured media, immutable execution revisions, credential pins, complete cost reservation and persisted graph execution remain later work.
+Inspect `result.valid`, structured `result.issues`, `result.digest` and `result.quote`. Validity applies to a creative draft only. `require_execution=True` still returns `EXECUTION_NOT_SUPPORTED` at this draft API. Trusted code instead calls `compile_execution` with a server-owned capability registry, authenticated scope and resolved immutable asset bindings. The separate execution revision and persistent graph are the worker's authority. Public callers cannot provide credentials, filesystem paths, measured metadata or a live-execution grant.
 
-The quote is a **partial video-output estimate**. It uses decimal arithmetic and applies minimum billing and duration rounding per shot before summing. Unknown prices stay unknown. Video inputs, provider text outputs, reference inputs, planning, narration, repair attempts, rendering, storage and export remain unpriced categories. This does not assert that every provider charges for every category; a later complete quote may establish a zero charge from evidence. A subtotal above a supplied budget can reject a draft; a smaller subtotal does not establish affordability or authorize spending.
+The draft quote is a **partial video-output estimate**. It uses decimal arithmetic and applies minimum billing and duration rounding per shot before summing. Unknown prices stay unknown. A subtotal above a supplied budget can reject a draft; a smaller subtotal does not establish affordability or authorize spending. The separate `costing.py` contract covers complete charge categories using integer microdollars and a shared account ledger. It retains uncertain exposure and requires authoritative settlement evidence. A qualified account-specific live tariff and actual provider dispatch integration remain unfinished; no paid V3 path is enabled.
 
 Use `plan_draft(brief, model=callback, capabilities=profiles)` for the director boundary. The brief contains genre, audience, factual mode, narration preference, duration policy, source records and explicit required generation modes. The default is one callback and no correction. Additional calls require explicit `max_model_calls` and `correction_limit`, with a ceiling of three total calls and two corrections.
 
@@ -34,11 +34,13 @@ python -m unittest discover -s tests -v
 python tests/run-create-recovery.py
 ```
 
-The full suite also needs the repository's existing FFmpeg/FFprobe and font prerequisites. The unchanged CI workflow includes Python and browser JavaScript syntax checks, the recovery runner, Docker Compose validation and an image build. A local environment without Docker cannot substitute for that container evidence.
+The full suite also needs FFmpeg/FFprobe, Flite support, fonts and `prlimit`. Run `python -m cutline.v3.preflight` to exercise the actual motion/speech tools. CI runs that prerequisite before the suite and inside the built image without network access. Staging candidates additionally build and exercise an ARM64 image. A local environment without Docker cannot substitute for that container evidence.
 
 The first increment's [verification record](verification-2026-12-09.md) includes the exact reviewed code tree, 229-test result, independent QA evidence and resolved review findings.
 
-Fixtures are explicitly hand-authored offline examples, using synthetic capability profiles. They demonstrate variable coverage, independent audio and deterministic rejection behavior. They are not provider recordings or newly generated videos. Passing them does not prove model compliance, factual truth, visual motion, identity consistency, voice performance, pacing quality or audience response.
+Planning fixtures are hand-authored examples with synthetic capability profiles. The execution harness additionally generates actual moving calibration-pattern MP4s and local Flite speech, then compiles, renders and decodes their exports. It exercises two, four and seven shots with the same total duration and independent audio. These are software fixtures, not AI-provider recordings. Passing them cannot establish narrative relevance, identity consistency, factual truth, natural voice quality, pacing quality or audience response. The [media contract](media-execution-contract.md) records the exact supported offline profile.
+
+The [quality report contract](quality-report-contract.md), merged in PR #127, separates technical validity from creative acceptance. Its tests simulate trusted evidence; actual authenticated review persistence, evidence navigation, human playback and calibration remain work in #92–#94.
 
 ## Provider evidence and next integration steps
 
@@ -47,9 +49,9 @@ The [dated provider dossier](provider-capabilities-2026-12-09.md) links primary 
 Continue in dependency order:
 
 1. Review the architecture and capability evidence, resolving the remaining account questions in #63 and #64.
-2. Finish #71's trusted execution validation and #72's versioned API/legacy serialization after the open-PR disposition in #70 is accepted.
-3. Implement durable graph claims, migration fences, complete account-wide exposure and reconciliation in #75–#78.
-4. Add measured narration, alignment and audio/timeline rendering in #81–#88; complete the provider contract and adapter in #80/#85/#88, then continuity assets and media critics in #89–#94. Budget display reconciliation remains #79.
+2. Validate the integrated runtime through current CI and retain the remaining criterion-level evidence for #65–#78. The [legacy acceptance audit](legacy-acceptance-audit-2026-12-09.md) distinguishes closure candidates from incomplete cards.
+3. Complete migration/restore/rollback fencing and the live money/receipt integration; existing offline graph and shared-ledger tests do not establish those release gates.
+4. Complete provider contracts and adapter integration in #80/#85/#88, then continuity assets, media critics and quality review in #89–#94. Natural provider speech and word alignment remain unqualified. Suggestion-budget reconciliation remains #79.
 5. Integrate the V3 creation/storyboard/export experience, offline end-to-end evidence, security and operations before the separately approved release gates.
 
 The [native delivery board](https://github.com/orgs/ReelFurnace/projects/1/views/1) and [release plan](https://github.com/ReelFurnace/cutline-studio/issues/33) track the remaining production work. The first draft PR does not close the broad architecture, manifest, director or benchmark issues.

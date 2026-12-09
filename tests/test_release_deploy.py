@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from cutline.db import Store
 
 path = Path(__file__).resolve().parents[1] / "deploy" / "node404" / "deploy-cutline"
 loader = importlib.machinery.SourceFileLoader("release_deploy", str(path))
@@ -42,21 +43,24 @@ class ReleaseDeployTests(unittest.TestCase):
             member = mount / "members" / "fixture"
             member.mkdir(parents=True)
             for directory, state in ((mount, "hold"), (member, "queued")):
-                with sqlite3.connect(directory / "studio.sqlite3") as db:
-                    db.execute("CREATE TABLE runs(state TEXT)")
-                    db.execute("INSERT INTO runs VALUES (?)", (state,))
+                store = Store(directory)
+                rid = store.create("Disposable deployment fixture", "Kore", "fixture", 0)
+                with store.tx() as db:
+                    db.execute("UPDATE runs SET state=? WHERE id=?", (state, rid))
             with self.assertRaisesRegex(RuntimeError, "queued or running"):
                 app.assert_idle(mount)
             with sqlite3.connect(member / "studio.sqlite3") as db:
                 db.execute("UPDATE runs SET state='review'")
             app.assert_idle(mount)
 
-    def exercise_switch(self, *, legacy, activated, verify_effect, disabled_check_error=None):
+    def exercise_switch(self, *, legacy, activated, verify_effect, expected_error="not ready"):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp)
             marker = config / app.ACCOUNT_BUDGET_MARKER
             if activated:
                 marker.write_text("1\n")
+            if activated and not legacy:
+                (config / app.BUDGET_CONTRACT_MARKER).write_text("1\n")
             runtime = config / "runtime.json"
             runtime.write_text(json.dumps(FLAGS))
             commands = []
@@ -70,28 +74,32 @@ class ReleaseDeployTests(unittest.TestCase):
                 commands.append((data["image"], args[0], data["environment"], marker.exists()))
                 if args[0] == "up" and data["image"] == NEW:
                     self.assertTrue(marker.exists(), "Epoch must persist before any capable app runs")
+                    self.assertTrue((config / app.BUDGET_CONTRACT_MARKER).exists())
                     if legacy:
-                        self.assertEqual(json.loads(current.read_text())["services"]["studio"]["environment"],
+                        saved = json.loads(current.read_text())["services"]["studio"]
+                        self.assertEqual(saved["image"], NEW)
+                        self.assertEqual(saved["environment"],
                                          dict(FLAGS, **PAID_OFF, CUTLINE_ADMISSION_LOCK=app.GATE_TARGET,
                                               CUTLINE_REQUIRE_EXISTING_DATA="1"))
                 return "disposable-compose",
             with patch.multiple(app, CONFIG=config, compose=command), patch.object(app, "invoke"), \
                  patch.object(app, "assert_gate_mounted"), patch.object(app, "verify", side_effect=verify_effect), \
-                 patch.object(app, "assert_paid_off", side_effect=disabled_check_error) as assert_off:
-                with self.assertRaisesRegex(RuntimeError, "unsafe" if disabled_check_error else "not ready"):
+                 patch.object(app, "assert_paid_off") as assert_off:
+                with self.assertRaisesRegex(RuntimeError, expected_error):
                     app.switch(NEW, OLD, FLAGS, prior_budget_compatible=not legacy,
-                               budget_activated=activated)
+                               budget_activated=activated, prior_contract_compatible=not legacy,
+                               contract_activated=activated and not legacy)
             self.assertTrue(marker.exists())
             self.assertEqual(json.loads(runtime.read_text()), FLAGS)
-            self.assertEqual(assert_off.call_count, int(legacy))
-            self.assertEqual(json.loads(current.read_text())["services"]["studio"]["image"], OLD)
+            self.assertEqual(assert_off.call_count, 1 if legacy else 0)
+            self.assertEqual(json.loads(current.read_text())["services"]["studio"]["image"], NEW if legacy else OLD)
             return commands, json.loads(current.read_text())["services"]["studio"]["environment"]
 
-    def test_first_rollout_stops_paid_legacy_app_before_marking_epoch_and_falls_back_read_only(self):
+    def test_first_rollout_stops_legacy_before_epoch_and_never_reopens_it(self):
         commands, env = self.exercise_switch(legacy=True, activated=False,
-                                             verify_effect=[RuntimeError("not ready"), None])
+                                             verify_effect=[RuntimeError("not ready")])
         self.assertEqual([(image, command, epoch) for image, command, _, epoch in commands if command != "config"],
-                         [(OLD, "stop", False), (NEW, "up", True), (OLD, "up", True)])
+                         [(NEW, "stop", False), (NEW, "up", True), (NEW, "stop", True)])
         self.assertEqual({k: env[k] for k in PAID_OFF}, PAID_OFF)
         self.assertEqual(env["CUTLINE_PUBLIC_SIGNUP"], "1")
 
@@ -103,15 +111,15 @@ class ReleaseDeployTests(unittest.TestCase):
         self.assertEqual({k: env[k] for k in FLAGS}, FLAGS)
         self.assertNotIn("CUTLINE_ENABLE_LIVE", env)
 
-    def test_failed_override_verification_stops_legacy_fallback_before_releasing_lock(self):
-        commands, env = self.exercise_switch(legacy=True, activated=True,
-                                             verify_effect=[RuntimeError("not ready")],
-                                             disabled_check_error=RuntimeError("unsafe"))
+    def test_failed_compatible_fallback_readiness_stops_before_releasing_lock(self):
+        commands, env = self.exercise_switch(legacy=False, activated=True,
+                                             verify_effect=[RuntimeError("not ready"), RuntimeError("unsafe")],
+                                             expected_error="unsafe")
         self.assertEqual([(image, command) for image, command, _, _ in commands if command != "config"],
                          [(NEW, "up"), (OLD, "up"), (OLD, "stop")])
-        self.assertEqual({k: env[k] for k in PAID_OFF}, PAID_OFF)
+        self.assertEqual({k: env[k] for k in FLAGS}, FLAGS)
 
-    def test_compatible_retry_only_enables_paid_policy_on_new_image(self):
+    def test_first_contract_transition_keeps_actual_and_saved_paid_features_off(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp)
             (config / app.ACCOUNT_BUDGET_MARKER).write_text("1\n")
@@ -119,23 +127,26 @@ class ReleaseDeployTests(unittest.TestCase):
             original_runtime.write_text(json.dumps(FLAGS))
             app.write_override(config / "current.image.json", OLD, dict(FLAGS, **PAID_OFF))
             with patch.object(app, "CONFIG", config), patch.object(app, "compose", return_value=("fake",)), \
-                 patch.object(app, "invoke"), patch.object(app, "assert_gate_mounted"), patch.object(app, "verify"):
-                app.switch(NEW, OLD, FLAGS, prior_budget_compatible=False, budget_activated=True)
+                 patch.object(app, "invoke"), patch.object(app, "assert_gate_mounted"), patch.object(app, "verify"), \
+                 patch.object(app, "assert_paid_off") as assert_off:
+                app.switch(NEW, OLD, FLAGS, prior_budget_compatible=True, budget_activated=True,
+                           prior_contract_compatible=False, contract_activated=False)
             self.assertEqual(json.loads(original_runtime.read_text()), FLAGS)
             current = json.loads((config / "current.image.json").read_text())["services"]["studio"]
             self.assertEqual(current["image"], NEW)
-            self.assertEqual({k: current["environment"][k] for k in FLAGS}, FLAGS)
-            self.assertNotIn("CUTLINE_ENABLE_LIVE", current["environment"])
+            self.assertEqual({k: current["environment"][k] for k in PAID_OFF}, PAID_OFF)
+            self.assertEqual((config / app.PAID_ACTIVATION_MARKER).read_text(), "1\n")
+            assert_off.assert_called_once()
 
     def test_rejects_legacy_invocation_before_registry_or_host_access(self):
         with patch.object(app.sys, "argv", ["deploy-cutline", SHA, DIGEST, "actor"]), \
              patch.object(app.sys, "stdin", None), patch.object(app, "deploy") as deploy:
-            with self.assertRaisesRegex(RuntimeError, "account-budget-v1 protocol"):
+            with self.assertRaisesRegex(RuntimeError, "budget-contract-v1 protocol"):
                 app.main()
         deploy.assert_not_called()
 
     def test_accepts_exact_capability_protocol(self):
-        argv = ["deploy-cutline", app.ACCOUNT_BUDGET_PROTOCOL, SHA, DIGEST, "actor"]
+        argv = ["deploy-cutline", app.BUDGET_CONTRACT_PROTOCOL, SHA, DIGEST, "actor"]
         with patch.object(app.sys, "argv", argv), patch.object(app.sys, "stdin", io.StringIO(TOKEN + "\n")), \
              patch.object(app, "deploy") as deploy, patch.object(app.os, "umask"):
             app.main()
@@ -147,7 +158,7 @@ class ReleaseDeployTests(unittest.TestCase):
             with patch.object(app, "CONFIG", config), patch.object(app, "runtime_config", return_value=FLAGS), \
                  patch.object(app.os, "geteuid", return_value=0), patch.object(app, "protected"), \
                  patch.object(app, "output", side_effect=[OLD, "image-id", "image-id", ""]), \
-                 patch.object(app, "image_label", side_effect=["1", ""]), \
+                 patch.object(app, "image_label", side_effect=["1", "", ""]), \
                  patch.object(app, "assert_gate_mounted"), patch.object(app, "invoke") as invoke, \
                  patch.object(app, "exclusive_admission") as gate, patch.object(app, "switch") as switch:
                 with self.assertRaisesRegex(RuntimeError, "did not disable paid features"):
@@ -163,7 +174,7 @@ class ReleaseDeployTests(unittest.TestCase):
             with patch.object(app, "CONFIG", Path(temp)), patch.object(app, "runtime_config", return_value=FLAGS), \
                  patch.object(app.os, "geteuid", return_value=0), patch.object(app, "protected"), \
                  patch.object(app, "output", side_effect=[OLD, "image-id", "image-id", SHA, "/disposable"]), \
-                 patch.object(app, "image_label", side_effect=["1", "1", "1", ""]), \
+                 patch.object(app, "image_label", side_effect=["1", "1", "1", "1", ""]), \
                  patch.object(app, "assert_gate_mounted"), patch.object(app, "invoke"), \
                  patch.object(app, "exclusive_admission") as gate, patch.object(app, "switch") as switch:
                 with self.assertRaisesRegex(RuntimeError, "refusing downgrade"):

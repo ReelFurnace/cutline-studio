@@ -2,9 +2,12 @@
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import json
+import os
 import re
 import sqlite3
 import uuid
+
+from . import budget_contract
 
 ROOT = Path(__file__).resolve().parent
 VOICES = ("Kore", "Aoede", "Puck", "Charon", "Fenrir", "Leda", "Orus", "Zephyr")
@@ -17,9 +20,24 @@ SCRIPT_BILLING_REASON = f"HTTP 402: {SCRIPT_BILLING_REJECTION}."
 SCRIPT_TOKEN_LIMIT = "Gemini did not complete generation (MAX_TOKENS)."
 SCRIPT_JSON_FAILURE = "Gemini responded, but the script was not valid structured JSON."
 SCRIPT_CONTINUITY_FAILURE = "Gemini responded, but its script did not meet the four-beat visual continuity contract."
+LEGACY_SCRIPT_BEATS_FAILURE = "Gemini did not return exactly four storyboard beats."
 # Match the exact persisted reasons, including from older running releases.
 # Safety/policy refusals, arbitrary provider errors and lost responses stay blocked.
-SCRIPT_OUTPUT_RETRY_REASONS = (SCRIPT_TOKEN_LIMIT, SCRIPT_JSON_FAILURE, SCRIPT_CONTINUITY_FAILURE)
+SCRIPT_FIELD_FAILURES = {
+    "shape": "Gemini returned a storyboard with missing or unexpected fields.",
+    "subject": "Gemini returned an unusable storyboard subject anchor.",
+    "world": "Gemini returned an unusable storyboard setting anchor.",
+    "style": "Gemini returned an unusable storyboard style anchor.",
+    "narration": "Gemini returned a missing or invalid narration line.",
+    "action": "Gemini returned a missing or invalid storyboard action.",
+    "end_state": "Gemini returned a missing or invalid final-frame description.",
+    "progression": "Gemini repeated the same narration or action across all four beats.",
+}
+SCRIPT_OUTPUT_RETRY_REASONS = (
+    SCRIPT_TOKEN_LIMIT, SCRIPT_JSON_FAILURE, SCRIPT_CONTINUITY_FAILURE,
+    LEGACY_SCRIPT_BEATS_FAILURE, *SCRIPT_FIELD_FAILURES.values()
+)
+SCRIPT_REASON_PARAMS = ",".join("?" for _ in (SCRIPT_BILLING_REASON, *SCRIPT_OUTPUT_RETRY_REASONS))
 
 
 def replacement_kind(step):
@@ -65,69 +83,101 @@ class Store:
     def __init__(self, root, *, allow_legacy_key=True, require_existing=False):
         self.allow_legacy_key=allow_legacy_key
         self.account_budget=None
+        self.workspace_catalog=None
+        self.workspace_id="default"
         self.root = Path(root).resolve()
         if not require_existing:
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.db = self.root / "studio.sqlite3"
-        self._allow_create = not require_existing
-        with self.tx(write=False) as cx:
-            self._allow_create = False
-            if require_existing:
-                tables={row[0] for row in cx.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runs','workspace_settings')"
-                )}
-                if tables != {"runs","workspace_settings"}:
-                    raise Conflict("The saved workspace database needs to be restored.")
-                try:
-                    cx.execute("SELECT ceiling,created,disposition FROM all_exposure LIMIT 0")
-                except sqlite3.Error:
-                    raise Conflict("The saved spending history needs to be restored.") from None
-            cx.execute("PRAGMA journal_mode=WAL")
-            cx.executescript((ROOT / "schema.sql").read_text())
-        with self.tx() as cx:
-            columns={row["name"] for row in cx.execute("PRAGMA table_info(workspace_settings)")}
-            for col in ("audience","language","tone","guardrails"):
-                if col not in columns:
-                    cx.execute(f"ALTER TABLE workspace_settings ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
-            run_columns={row["name"] for row in cx.execute("PRAGMA table_info(runs)")}
-            for col in ("provider_key_version","provider_models","creative_context"):
-                if col not in run_columns:
-                    cx.execute(f"ALTER TABLE runs ADD COLUMN {col} TEXT")
-            cx.execute("CREATE TABLE IF NOT EXISTS workspace_genre ("
-                       "singleton INTEGER PRIMARY KEY CHECK(singleton=1), genre TEXT NOT NULL)")
-            cx.execute("CREATE TABLE IF NOT EXISTS suggestion_ledger_version "
-                       "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL)")
-            known=cx.execute("SELECT version FROM suggestion_ledger_version WHERE singleton=1").fetchone()
-            if known:
-                try:
-                    cx.execute("SELECT ceiling,created,disposition FROM account_suggestion_spend LIMIT 0")
-                except sqlite3.Error:
-                    raise Conflict("The saved Gemini suggestion ledger needs to be restored.") from None
-            cx.execute("""CREATE TABLE IF NOT EXISTS account_suggestion_spend (
-                id TEXT PRIMARY KEY,
-                ceiling INTEGER NOT NULL CHECK(ceiling>0),
-                created INTEGER NOT NULL DEFAULT (unixepoch()),
-                disposition TEXT NOT NULL CHECK(disposition IN ('reserved','exposure'))
-            )""")
-            cx.execute("INSERT OR IGNORE INTO suggestion_ledger_version VALUES (1,1)")
-            from .provider_settings import install
-            install(cx)
+        self._allow_create = not require_existing and not os.path.lexists(self.root / budget_contract.MARKER)
+        self._initializing = True
+        try:
+            with budget_contract.installation_lock(self.root), self.tx(write=False) as cx:
+                self._allow_create = False
+                if require_existing:
+                    tables={row[0] for row in cx.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('runs','workspace_settings')"
+                    )}
+                    if tables != {"runs","workspace_settings"}:
+                        raise Conflict("The saved workspace database needs to be restored.")
+                    try:
+                        cx.execute("SELECT ceiling,created,disposition FROM all_exposure LIMIT 0")
+                    except sqlite3.Error:
+                        raise Conflict("The saved spending history needs to be restored.") from None
+                cx.execute("PRAGMA journal_mode=WAL")
+                cx.execute("BEGIN IMMEDIATE")
+                installing = budget_contract.begin_install(cx, self.root)
+                if installing:
+                    budget_contract.execute_schema(cx, (ROOT / "schema.sql").read_text())
+                columns={row["name"] for row in cx.execute("PRAGMA table_info(workspace_settings)")}
+                for col in ("audience","language","tone","guardrails"):
+                    if col not in columns:
+                        cx.execute(f"ALTER TABLE workspace_settings ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+                run_columns={row["name"] for row in cx.execute("PRAGMA table_info(runs)")}
+                for col in ("provider_key_version","provider_models","creative_context"):
+                    if col not in run_columns:
+                        cx.execute(f"ALTER TABLE runs ADD COLUMN {col} TEXT")
+                if "recovery_only" not in run_columns:
+                    cx.execute("ALTER TABLE runs ADD COLUMN recovery_only INTEGER NOT NULL DEFAULT 0 CHECK(recovery_only IN (0,1))")
+                # Older workers may claim this legacy queue, but cannot turn a
+                # polling/local recovery into a new purchase after a rollback.
+                cx.execute("CREATE TRIGGER IF NOT EXISTS recovery_only_dispatch BEFORE UPDATE OF state ON steps "
+                           "WHEN NEW.state='dispatching' AND OLD.state!='dispatching' AND EXISTS "
+                           "(SELECT 1 FROM runs WHERE id=NEW.run_id AND recovery_only=1) "
+                           "BEGIN SELECT RAISE(ABORT,'Recovery cannot dispatch a new provider request'); END")
+                cx.execute("CREATE TRIGGER IF NOT EXISTS recovery_only_reservation BEFORE INSERT ON budget_records "
+                           "WHEN EXISTS (SELECT 1 FROM runs WHERE id=NEW.run_id AND recovery_only=1) "
+                           "BEGIN SELECT RAISE(ABORT,'Recovery cannot reserve a new provider purchase'); END")
+                cx.execute("CREATE TABLE IF NOT EXISTS workspace_genre ("
+                           "singleton INTEGER PRIMARY KEY CHECK(singleton=1), genre TEXT NOT NULL)")
+                cx.execute("CREATE TABLE IF NOT EXISTS suggestion_ledger_version "
+                           "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL)")
+                known=cx.execute("SELECT version FROM suggestion_ledger_version WHERE singleton=1").fetchone()
+                if known:
+                    try:
+                        cx.execute("SELECT ceiling,created,disposition FROM account_suggestion_spend LIMIT 0")
+                    except sqlite3.Error:
+                        raise Conflict("The saved Gemini suggestion ledger needs to be restored.") from None
+                cx.execute("""CREATE TABLE IF NOT EXISTS account_suggestion_spend (
+                    id TEXT PRIMARY KEY,
+                    ceiling INTEGER NOT NULL CHECK(ceiling>0),
+                    created INTEGER NOT NULL DEFAULT (unixepoch()),
+                    disposition TEXT NOT NULL CHECK(disposition IN ('reserved','exposure'))
+                )""")
+                cx.execute("INSERT OR IGNORE INTO suggestion_ledger_version VALUES (1,1)")
+                from .provider_settings import install
+                install(cx)
+
+                if installing:
+                    budget_contract.finish_install(cx, self.root)
+        except budget_contract.BudgetContractError as error:
+            raise Conflict(str(error)) from None
+        finally:
+            self._initializing = False
 
     @contextmanager
-    def tx(self, write=True):
+    def tx(self, write=True, *, timeout=10):
         if self.db.is_symlink():
             raise Conflict("The saved workspace database needs to be restored.")
         mode = "rwc" if self._allow_create else "rw"
         try:
-            cx = sqlite3.connect(self.db.as_uri()+"?mode="+mode, uri=True, isolation_level=None, timeout=10)
+            cx = sqlite3.connect(self.db.as_uri()+"?mode="+mode, uri=True, isolation_level=None, timeout=timeout)
         except sqlite3.OperationalError:
             raise Conflict("The saved workspace database is unavailable. Restore it before continuing.") from None
         cx.row_factory = sqlite3.Row
+        budget_contract.register_writer(cx)
         try:
             cx.execute("PRAGMA foreign_keys=ON")
             cx.execute("PRAGMA synchronous=FULL")
             if write:
                 cx.execute("BEGIN IMMEDIATE")
+            elif not self._initializing:
+                cx.execute("BEGIN")
+            if not self._initializing:
+                try:
+                    budget_contract.validate(cx, self.root)
+                except budget_contract.BudgetContractError as error:
+                    raise Conflict(str(error)) from None
             yield cx
             cx.commit()
         except BaseException:
@@ -141,13 +191,33 @@ class Store:
             row = cx.execute("SELECT name,brief,voice,cap,audience,language,tone,guardrails,"
                              "coalesce((SELECT genre FROM workspace_genre WHERE singleton=1),'') AS genre "
                              "FROM workspace_settings WHERE singleton=1").fetchone()
-        return dict(row) if row else {"name":"ReelFurnace","brief":"","voice":"Kore","cap":550,
-                                      "audience":"","language":"","tone":"","guardrails":"","genre":""}
+        value=dict(row) if row else {"name":"ReelFurnace","brief":"","voice":"Kore","cap":550,
+                                    "audience":"","language":"","tone":"","guardrails":"","genre":""}
+        catalog=self._catalog()
+        return catalog.settings(self.workspace_id,value) if catalog else value
 
-    def save_workspace(self, data):
+    def _catalog(self):
+        if self.workspace_catalog is not None:
+            return self.workspace_catalog
+        # Reopening a Store cannot restore the old competing naming authority.
+        from .workspaces import Workspaces, ID
+        if self.root.parent.name=="owner-workspaces" and ID.fullmatch(self.root.name):
+            root=Store(self.root.parent.parent,allow_legacy_key=self.allow_legacy_key,require_existing=True)
+            self.workspace_catalog=Workspaces(root)
+            self.workspace_id=self.root.name
+            self.account_budget=self.workspace_catalog.budget
+        else:
+            with self.tx(False) as cx:
+                exists=cx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='owner_workspaces'").fetchone()
+            if exists:
+                self.workspace_catalog=Workspaces(self)
+        return self.workspace_catalog
+
+    @staticmethod
+    def validate_workspace(data):
+        from .workspaces import normalized_name
         name, brief, voice, cap = (data.get(k) for k in ("name","brief","voice","cap"))
-        if not isinstance(name,str) or not 1<=len(name.strip())<=80:
-            raise ValueError("Enter a workspace name of up to 80 characters.")
+        name,_=normalized_name(name)
         if not isinstance(brief,str) or len(brief.strip())>750:
             raise ValueError("Use up to 750 characters for the default creative brief.")
         if voice not in VOICES:
@@ -163,18 +233,34 @@ class Store:
         genre=data.get("genre","")
         if not isinstance(genre,str) or len(genre.strip())>100:
             raise ValueError("Enter up to 100 characters for the genre.")
+        return dict(name=name,brief=brief.strip(),voice=voice,cap=cap,
+                    **dict(zip(("audience","language","tone","guardrails"),fields)),genre=genre.strip())
+
+    def save_workspace(self,data):
+        catalog=self._catalog()
+        if catalog:
+            catalog.save(self.workspace_id,self,data)
+        else:
+            self._save_workspace_values(self.validate_workspace(data))
+
+    def _save_workspace_values(self,data):
+        """Derived local cache; a catalog journal remains authoritative on crash."""
         with self.tx() as cx:
             cx.execute("INSERT INTO workspace_settings VALUES (1,?,?,?,?,?,?,?,?) "
                        "ON CONFLICT(singleton) DO UPDATE SET name=excluded.name,brief=excluded.brief,"
                        "voice=excluded.voice,cap=excluded.cap,audience=excluded.audience,"
                        "language=excluded.language,tone=excluded.tone,guardrails=excluded.guardrails",
-                       (name.strip(),brief.strip(),voice,cap,*fields))
+                       tuple(data[k] for k in ("name","brief","voice","cap","audience","language","tone","guardrails")))
             if "genre" in data:
                 cx.execute("INSERT INTO workspace_genre VALUES (1,?) ON CONFLICT(singleton) "
-                           "DO UPDATE SET genre=excluded.genre",(genre.strip(),))
+                           "DO UPDATE SET genre=excluded.genre",(data["genre"],))
 
     def create(self, topic, voice, mode, cap, request_id=None, *, pin_provider=False,
                account=None, allow_legacy_key=None, allow_new=True):
+        catalog=self._catalog()
+        if catalog:
+            with catalog.budget.guard():
+                catalog.recover_settings(self.workspace_id,self)
         if not isinstance(topic, str) or not 4 <= len(topic.strip()) <= 750:
             raise ValueError("Enter a brief between 4 and 750 characters.")
         if voice not in VOICES or mode not in ("fixture", "live"):
@@ -289,10 +375,12 @@ class Store:
 
     def dispatch(self, rid, name):
         with self._budget_guard(), self.tx() as cx:
-            run = cx.execute("SELECT state,cap FROM runs WHERE id=?", (rid,)).fetchone()
+            run = cx.execute("SELECT state,cap,recovery_only FROM runs WHERE id=?", (rid,)).fetchone()
             step = cx.execute("SELECT state,ceiling FROM steps WHERE run_id=? AND name=?", (rid,name)).fetchone()
             if run["state"] != "running" or step["state"] != "ready":
                 raise Conflict("Already started or not eligible to dispatch.")
+            if run["recovery_only"]:
+                raise Conflict("Recovery stopped before a new paid step. Review the saved run before continuing generation.")
             estimate = step["ceiling"]
             if estimate:
                 self.check_budget(cx, rid, run["cap"], estimate)
@@ -308,6 +396,8 @@ class Store:
         self.check_account_budget(cx, estimate)
 
     def check_account_budget(self, cx, estimate):
+        if cx.execute("SELECT 1 FROM v3_spend_holds LIMIT 1").fetchone():
+            raise Conflict("Account spending is held for an audited billing discrepancy.")
         for start, limit, label in (("date('now')",DAILY_CAP,"UTC day"),
                                     ("date('now','start of month')",MONTHLY_CAP,"UTC month")):
             window=cx.execute("SELECT unixepoch("+start+")").fetchone()[0]
@@ -361,18 +451,25 @@ class Store:
                           "(s.provider='gemini' AND s.name IN ('narration 1','narration 2','narration 3','narration 4') "
                           "AND s.reason=? AND s.artifact IS NULL AND NOT EXISTS (SELECT 1 FROM replaced_narration_attempts a "
                           "WHERE a.run_id=s.run_id AND a.step=s.name)) OR "
-                          "(s.provider='gemini' AND s.name='script' AND s.reason IN (?,?,?,?) AND s.request_id IS NULL "
+                          f"(s.provider='gemini' AND s.name='script' AND s.reason IN ({SCRIPT_REASON_PARAMS}) AND s.request_id IS NULL "
                           "AND s.artifact IS NULL AND NOT EXISTS (SELECT 1 FROM replaced_script_attempts a "
                           "WHERE a.run_id=s.run_id AND a.step=s.name))) ORDER BY s.ordinal LIMIT 1",
                           (rid,NARRATION_FORMAT_FAILURE,SCRIPT_BILLING_REASON,*SCRIPT_OUTPUT_RETRY_REASONS)).fetchone()
 
-    def replace_rejected(self,rid,ceiling,*,kind=None):
+    def replace_rejected(self,rid,ceiling,*,kind=None,quote_id=None,require_pin=False):
         if type(ceiling) is not int:
             raise ValueError("Confirm the quoted replacement amount.")
         with self._budget_guard(), self.tx() as cx:
-            run = cx.execute("SELECT state,cap,manifest FROM runs WHERE id=?", (rid,)).fetchone()
+            run = cx.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
             if not run or run["state"]!="hold":
                 raise Conflict("Only a held run can replace a failed step.")
+            if quote_id is not None:
+                from .actions import revision
+                if quote_id!=revision(cx,rid):
+                    raise Conflict("This replacement quote changed. Refresh the run before confirming.")
+            if require_pin:
+                from .actions import original_pin
+                original_pin(cx,dict(run),allow_legacy=self.allow_legacy_key)
             if self.retired_video(cx,rid):
                 raise Conflict(RETIRED_PROVIDER)
             if cx.execute("SELECT 1 FROM steps WHERE run_id=? AND state IN ('uncertain','dispatching','accepted')",
@@ -400,7 +497,7 @@ class Store:
             cx.execute("DELETE FROM budget_records WHERE run_id=? AND step=?", (rid,old["name"]))
             cx.execute("UPDATE steps SET state='ready',request_id=NULL,reason=NULL WHERE run_id=? AND name=?",
                        (rid,old["name"]))
-            cx.execute("UPDATE runs SET state='queued',public_error=NULL,updated=unixepoch() WHERE id=?", (rid,))
+            cx.execute("UPDATE runs SET state='queued',recovery_only=0,public_error=NULL,updated=unixepoch() WHERE id=?", (rid,))
             self.event(cx,rid,old["name"],"Owner authorized a replacement; prior budget exposure was kept")
 
     def transition(self, rid, name, state, *, receipt=None, artifact=None, reason=None):
@@ -428,17 +525,24 @@ class Store:
             cx.execute("UPDATE runs SET state='hold',public_error=?,updated=unixepoch() WHERE id=? AND state='running'", (reason,rid))
             self.event(cx,rid,"hold",reason)
 
-    def resume(self, rid):
+    def resume(self, rid,*,recovery_only=False,require_pin=False,expected_revision=None):
         with self.tx() as cx:
-            run = cx.execute("SELECT state FROM runs WHERE id=?", (rid,)).fetchone()
+            run = cx.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
             if not run or run["state"] != "hold":
                 raise Conflict("Only a held run can be resumed.")
+            if expected_revision is not None:
+                from .actions import revision
+                if expected_revision!=revision(cx,rid):
+                    raise Conflict("This saved-run action changed. Refresh it before confirming.")
+            if require_pin:
+                from .actions import original_pin
+                original_pin(cx,dict(run),allow_legacy=self.allow_legacy_key)
             if self.retired_video(cx,rid):
                 raise Conflict(RETIRED_PROVIDER)
             if cx.execute("SELECT 1 FROM steps WHERE run_id=? AND state IN ('uncertain','rejected','dispatching')", (rid,)).fetchone():
                 raise Conflict("This run needs provider reconciliation. Resume will not buy a replacement.")
-            cx.execute("UPDATE runs SET state='queued',public_error=NULL,updated=unixepoch() WHERE id=?", (rid,))
-            self.event(cx,rid,"queue","Resume requested; saved steps will be reused")
+            cx.execute("UPDATE runs SET state='queued',recovery_only=?,public_error=NULL,updated=unixepoch() WHERE id=?", (int(recovery_only),rid))
+            self.event(cx,rid,"queue","Recovery requested; new provider purchases are fenced" if recovery_only else "Resume requested; saved steps will be reused")
 
 
 
