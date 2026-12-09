@@ -9,6 +9,7 @@ from unittest.mock import patch
 from cutline import continuity, media, providers
 from cutline.db import Store, storyboard
 from cutline.engine import Engine
+from cutline.legacy_polling import StageDeferred
 
 
 class ReferenceGuidance(unittest.TestCase):
@@ -32,13 +33,15 @@ class ReferenceGuidance(unittest.TestCase):
             with store.tx() as cx:
                 cx.execute("UPDATE runs SET manifest=?,state='running' WHERE id=?",
                            (json.dumps(manifest),rid))
-            engine = Engine(store,providers.Live(key="fixture"))
+            engine = Engine(store,providers.Live(key="fixture"),poll_delay=0)
             shot = manifest[1]
             options = dict(provider=providers.VIDEO_PROVIDER,ceiling=26,shot=shot,
                            prepare_shot=lambda: continuity.prepare(store,rid,directory,shot,manifest))
             with patch.dict("os.environ",{"CUTLINE_REFERENCE_PILOT_RUN":rid}), \
                     patch("cutline.providers.json_body",side_effect=[
                     {"id":"fixture_receipt"},providers.ProviderError("Interrupted")]) as http:
+                with self.assertRaises(StageDeferred):
+                    engine.stage({"id":rid},directory,"shot 2",12,"shot-2.mp4",None,**options)
                 with self.assertRaisesRegex(providers.ProviderError,"Interrupted"):
                     engine.stage({"id":rid},directory,"shot 2",12,"shot-2.mp4",None,**options)
             payload = http.call_args_list[0].args[1]
@@ -57,12 +60,18 @@ class ReferenceGuidance(unittest.TestCase):
                 self.assertGreater(pixel[0],200)
                 self.assertLess(pixel[2],40)
             (directory/"continuity-1-59.jpg").unlink()
-            with patch("cutline.providers.json_body",return_value={"id":"fixture_receipt","status":"completed"}) as http, \
-                    patch.object(providers.Live,"download",side_effect=lambda p,_:p.write_bytes(b"example")):
-                Engine(store,providers.Live(key="fixture")).stage(
+            accepted_bytes=b"example accepted media bytes"
+            completed={"id":"fixture_receipt","status":"completed","steps":[{"type":"model_output", "content":[{
+                "type":"video","mime_type":"video/mp4","data":base64.b64encode(accepted_bytes).decode()}]}]}
+            with patch("cutline.providers.json_body",return_value=completed) as http:
+                restarted=Engine(store,providers.Live(key="fixture"),poll_delay=0)
+                with self.assertRaises(StageDeferred):
+                    restarted.stage({"id":rid},directory,"shot 2",12,"shot-2.mp4",None,**options)
+                restarted.stage(
                     {"id":rid},directory,"shot 2",12,"shot-2.mp4",None,**options)
             http.assert_called_once()
             self.assertTrue(http.call_args.args[0].endswith("/fixture_receipt"))
+            self.assertEqual((directory/"shot-2.mp4").read_bytes(),accepted_bytes)
             self.assertEqual(store.view(rid)["exposure"],26)
 
     def test_new_edit_pins_mode_and_budget_without_enrolling_old_edits(self):
@@ -90,7 +99,10 @@ class ReferenceGuidance(unittest.TestCase):
                     patch("cutline.providers.json_body",side_effect=text_and_voice), \
                     patch.dict("os.environ", {"CUTLINE_REFERENCE_PILOT_RUN":rid}), \
                     patch.object(store,"check_budget", wraps=store.check_budget) as budget:
-                self.assertTrue(engine.tick())
+                for _ in range(8):
+                    self.assertTrue(engine.tick())
+                    if observed:
+                        break
             self.assertEqual([guided for _,guided in observed],[False,True,True,True])
             self.assertEqual([shot["ceiling"] for shot,_ in observed],[56,58,58,58])
             self.assertEqual(budget.call_args.args[-1],230)

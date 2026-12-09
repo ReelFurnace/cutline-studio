@@ -161,7 +161,10 @@ class ProviderSettingsTest(unittest.TestCase):
             "cutline.providers.json_body",
             side_effect=[response, DefiniteRejection("Offline test stopped at narration.")],
         ) as call:
-            self.assertTrue(Engine(store).tick())
+            worker=Engine(store)
+            self.assertTrue(worker.tick())  # Planning returns control to the supervisor.
+            self.assertEqual(call.call_count, 1)
+            self.assertTrue(worker.tick())  # Narration retains the same original pin.
         self.assertEqual(call.call_count, 2)
         endpoint, request, headers = call.call_args_list[0].args
         self.assertIn(DEFAULT_MODELS["text"], endpoint)

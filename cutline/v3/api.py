@@ -17,6 +17,7 @@ from .costing import BudgetLedger
 from .execution import ExecutionRevision, TrustedScope, canonical, compile_execution
 from .manifest import parse_and_validate_manifest
 from .registry import REGISTRY_VERSION, offline_profiles, public_registry
+from .review_service import ReviewError, ReviewService
 from .store import V3Store
 
 API_VERSION = "cutline.api.v3"
@@ -217,11 +218,24 @@ class V3API:
         kind, filename = types[asset.kind]
         return Artifact(path, kind, filename, asset.sha256, asset.size_bytes)
 
+    def _review(self, method, *args):
+        # This scope was constructed by the authenticated WSGI adapter. Request
+        # bodies never supply a reviewer identity, evidence hash or human kind.
+        try:
+            value = getattr(ReviewService(self.store), method)(*args)
+            return {"api_version": API_VERSION, **value}
+        except ReviewError as error:
+            raise APIError(error.status, error.code, error.message) from None
+
     def get(self, path):
         if path == "/api/v3/capabilities":
             return public_registry()
         if path == "/api/v3/runs":
             return {"api_version": API_VERSION, "runs": self.store.list_runs(), "mode": "offline"}
+        review = re.fullmatch(rf"/api/v3/runs/({_RUN})/(?:reviews|review-sessions/(review_session_[a-f0-9]{{32}}))", path)
+        if review:
+            run_id, session_id = review.groups()
+            return self._review("session", run_id, session_id) if session_id else self._review("history", run_id)
         match = re.fullmatch(rf"/api/v3/runs/({_RUN})(?:/exports/(asset_[a-f0-9]{{32}}))?", path)
         if match:
             return self.artifact(*match.groups()) if match.group(2) else self.run(match.group(1))
@@ -234,6 +248,14 @@ class V3API:
             return 200, self.preview(data)
         if path == "/api/v3/runs":
             return 201, self.admit(data)
+        review = re.fullmatch(rf"/api/v3/runs/({_RUN})/review-sessions(?:/(review_session_[a-f0-9]{{32}})/(evidence|submit))?", path)
+        if review:
+            fields(data, {"api_version"}, {"request_id", "kind", "start_frame", "end_frame", "attestation", "note", "dimensions"})
+            run_id, session_id, action = review.groups()
+            body = {key: value for key, value in data.items() if key != "api_version"}
+            value = (self._review("create_session", run_id, body) if session_id is None
+                     else self._review("record_evidence" if action == "evidence" else "submit", run_id, session_id, body))
+            return (200 if value["replayed"] else 201), value
         match = re.fullmatch(rf"/api/v3/runs/({_RUN})/(cancel|resume)", path)
         if match:
             fields(data, {"api_version"})

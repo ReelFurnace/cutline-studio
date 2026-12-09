@@ -542,6 +542,8 @@ class Store:
             if cx.execute("SELECT 1 FROM steps WHERE run_id=? AND state IN ('uncertain','rejected','dispatching')", (rid,)).fetchone():
                 raise Conflict("This run needs provider reconciliation. Resume will not buy a replacement.")
             cx.execute("UPDATE runs SET state='queued',recovery_only=?,public_error=NULL,updated=unixepoch() WHERE id=?", (int(recovery_only),rid))
+            from .legacy_polling import resume_window
+            resume_window(cx, rid)
             self.event(cx,rid,"queue","Recovery requested; new provider purchases are fenced" if recovery_only else "Resume requested; saved steps will be reused")
 
 

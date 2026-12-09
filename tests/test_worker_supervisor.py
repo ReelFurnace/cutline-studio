@@ -199,7 +199,9 @@ class WorkerSupervisorTests(unittest.TestCase):
         self.assertEqual(self.store(self.accounts[1]).view(b)["state"],"queued")
         with self.store().tx(False) as cx:
             self.assertEqual(cx.execute("SELECT count(*) FROM budget_records WHERE run_id=?",(rid,)).fetchone()[0],1)
-            self.assertEqual(cx.execute("SELECT state FROM steps WHERE run_id=? AND name='second'",(rid,)).fetchone()[0],"ready")
+            # A successful paid stage now yields immediately. The global fence
+            # is checked before the next tick can even create the second step.
+            self.assertIsNone(cx.execute("SELECT state FROM steps WHERE run_id=? AND name='second'",(rid,)).fetchone())
 
     def test_worker_fence_loss_stops_next_dispatch_inside_same_tick(self):
         self.exercise_fence_loss()

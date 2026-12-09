@@ -98,13 +98,22 @@ class VisualContinuity(unittest.TestCase):
                     patch("cutline.engine.media.checked_clip"), \
                     patch("cutline.engine.media.render", side_effect=fake_render), \
                     patch("cutline.engine.media.verify"):
-                self.assertTrue(Engine(store, live=providers.Live(key="fixture")).tick())
+                worker=Engine(store, live=providers.Live(key="fixture"),poll_delay=0)
+                for _ in range(16):
+                    self.assertTrue(worker.tick())
+                    if store.view(rid)["state"]=="hold":
+                        break
+                self.assertEqual(store.view(rid)["state"],"hold")
                 self.assertEqual(len(clip_posts), 1)
                 with store.tx(False) as cx:
                     pinned = cx.execute("SELECT manifest FROM runs WHERE id=?", (rid,)).fetchone()[0]
                 self.assertIsNotNone(pinned)
                 store.resume(rid)
-                self.assertTrue(Engine(store, live=providers.Live(key="fixture")).tick())
+                worker=Engine(store, live=providers.Live(key="fixture"),poll_delay=0)
+                for _ in range(32):
+                    self.assertTrue(worker.tick())
+                    if store.view(rid)["state"] in ("review","hold"):
+                        break
 
             result = store.view(rid)
             self.assertEqual(result["state"], "review", result["public_error"])

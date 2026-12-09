@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from cutline import media, providers
 from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REASON, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES, SCRIPT_TOKEN_LIMIT, LEGACY_SCRIPT_BEATS_FAILURE, Store
 from cutline.engine import Engine
+from cutline.legacy_polling import StageDeferred
 from cutline.server import Studio
 
 
@@ -81,11 +82,18 @@ class ProviderContracts(unittest.TestCase):
             with store.tx() as cx:
                 cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
             with patch("cutline.providers.json_body",side_effect=[
-               {"id":receipt},response,{"state":"PROCESSING"},response,{"state":"ACTIVE"},
+               {"id":receipt},response,{"state":"PROCESSING"},{"state":"ACTIVE"},
             ]) as http, patch("cutline.providers.body",return_value=b"fixture mp4 bytes"):
-                Engine(store,live=providers.Live(key="fixture-provider-key"),poll_delay=0).stage({"id":rid},work,"shot 1",11,"shot-1.mp4",None,
-                    provider=providers.VIDEO_PROVIDER,ceiling=56,
-                    shot={"model":providers.VIDEO_MODEL,"prompt":"A rainbow","seconds":7})
+                for _ in range(6):
+                    try:
+                        Engine(store,live=providers.Live(key="fixture-provider-key"),poll_delay=0).stage({"id":rid},work,"shot 1",11,"shot-1.mp4",None,
+                            provider=providers.VIDEO_PROVIDER,ceiling=56,
+                            shot={"model":providers.VIDEO_MODEL,"prompt":"A rainbow","seconds":7})
+                        break
+                    except StageDeferred:
+                        pass
+                else:
+                    self.fail("Accepted file did not complete within its bounded recovery units")
             self.assertEqual(sum(len(c.args)>1 for c in http.call_args_list),1)
             self.assertEqual(store.view(rid)["exposure"],56)
             self.assertEqual(store.view(rid)["steps"][0]["state"],"done")
@@ -237,7 +245,8 @@ class ProviderContracts(unittest.TestCase):
                     store.replace_rejected(rid,10)
 
     def test_historical_output_failure_can_retry_once_without_losing_exposure(self):
-        for reason in (SCRIPT_TOKEN_LIMIT, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES["action"], LEGACY_SCRIPT_BEATS_FAILURE):
+        for reason in (SCRIPT_TOKEN_LIMIT, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES["shape"],
+                       SCRIPT_FIELD_FAILURES["action"], LEGACY_SCRIPT_BEATS_FAILURE):
             with self.subTest(reason=reason), TemporaryDirectory() as d:
                 store=Store(d)
                 rid=store.create("Why tides change","Kore","live",550)
