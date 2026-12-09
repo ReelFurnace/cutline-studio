@@ -9,7 +9,9 @@ jobs:
     runs-on: ubuntu-latest
     # The 695-test media gate used 8 minutes before retained exports and image
     # verification. Keep the full gate bounded without cutting off those steps.
-    timeout-minutes: 20
+    # Temporary parity window only for same-repository draft PR #159 into development.
+    # Restore 20 before any generalized rollout; every other event retains 20.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && github.event.repository.id == 1486099011 && github.event.pull_request.number == 159 && github.event.pull_request.draft == true && github.event.pull_request.head.repo.id == 1486099011 && github.event.pull_request.base.repo.id == 1486099011 && github.base_ref == 'development' && 30 || 20 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -55,7 +57,8 @@ jobs:
       - name: Exercise actual video and speech tools in the isolated image
         run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-arm64:local python -m cutline.v3.preflight
 
-  # Temporary, same-repository PR-only qualification. Existing gates above are unchanged.
+  # Temporary, same-repository PR-only qualification. Legacy commands are unchanged.
+  # Only the explicitly scoped PR #159 parity timeout above differs.
   # No required-check cutover, branch-protection, release, or deployment change.
   ci151_plan:
     if: github.event_name == 'pull_request' && github.head_ref == 'fix/ci-shard-151' && github.event.pull_request.head.repo.full_name == github.repository
@@ -76,6 +79,8 @@ jobs:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
       - run: python -m pip install -r requirements.txt
+      - name: Validate isolated weighted-trial tooling without replacing canonical tests
+        run: python -m unittest discover -s tools/tests -p test_ci151_weighted_trial.py -v
       - name: Syntax and actual media prerequisites
         run: |
           python -m compileall -q cutline
@@ -280,4 +285,187 @@ jobs:
                       "staging_image_arm64": "success" if os.environ["BASE_REF"] == "staging" else "skipped"}
           if os.environ["GITHUB_RUN_ATTEMPT"] != "1" or set(needs) != set(expected) or any(needs[j]["result"] != state for j, state in expected.items()):
               raise SystemExit("Shadow parity not established; legacy failure, missing gate, cancellation, or stale attempt")
+          PY
+
+  # Draft-only PR #159 weighted experiment; never replaces offline/count-shadow.
+  ci151_weighted_plan:
+    if: github.event_name == 'pull_request' && github.event.repository.id == 1486099011 && github.event.pull_request.number == 159 && github.event.pull_request.draft == true && github.event.pull_request.head.repo.id == 1486099011 && github.event.pull_request.base.repo.id == 1486099011 && github.base_ref == 'development' && github.head_ref == 'fix/ci-shard-151'
+    needs: ci151_plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require exact authorized weighted-trial repository and branches
+        run: |
+          test "$GITHUB_REPOSITORY" = 'ReelFurnace/cutline-studio'
+          test "$GITHUB_HEAD_REF" = 'fix/ci-shard-151'
+          test "$GITHUB_BASE_REF" = 'development'
+      - name: Reject rerun attempts
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - name: Require actual media prerequisites for identical discovery
+        run: python -m cutline.v3.preflight
+      - name: Validate pinned profile and actual source, then plan without executing tests
+        run: |
+          mkdir "$RUNNER_TEMP/ci151-weighted-plan"
+          python tools/v3_ci_weighted_trial.py plan --root . --expected-commit "$GITHUB_SHA" --shards 4 --output "$RUNNER_TEMP/ci151-weighted-plan/weighted-plan.json"
+          python tools/v3_ci_weighted_trial.py predict --root . --expected-commit "$GITHUB_SHA" --shards 4 > "$RUNNER_TEMP/ci151-weighted-plan/prediction.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci151-weighted-plan-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ci151-weighted-plan/
+          if-no-files-found: error
+          retention-days: 3
+
+  ci151_weighted_shards:
+    if: github.event_name == 'pull_request' && github.event.repository.id == 1486099011 && github.event.pull_request.number == 159 && github.event.pull_request.draft == true && github.event.pull_request.head.repo.id == 1486099011 && github.event.pull_request.base.repo.id == 1486099011 && github.base_ref == 'development' && github.head_ref == 'fix/ci-shard-151'
+    needs: ci151_weighted_plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - name: Require exact authorized weighted-trial repository and branches
+        run: |
+          test "$GITHUB_REPOSITORY" = 'ReelFurnace/cutline-studio'
+          test "$GITHUB_HEAD_REF" = 'fix/ci-shard-151'
+          test "$GITHUB_BASE_REF" = 'development'
+      - name: Reject rerun attempts before setup
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci151-weighted-plan-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ci151-weighted-plan
+      - name: Require actual media tools on every weighted shard
+        run: python -m cutline.v3.preflight
+      - name: Execute the complete assigned fixture-safe slice with canonical qualification
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python tools/v3_ci_weighted_trial.py run --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci151-weighted-plan/weighted-plan.json" --shard "$SHARD" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/weighted-result-$SHARD.json" --timing-output "$RUNNER_TEMP/weighted-timing-$SHARD.json"
+      - name: Retain authoritative weighted execution result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci151-weighted-shard-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/weighted-result-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Retain non-qualifying weighted timing diagnostics
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci151-weighted-timing-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/weighted-timing-${{ matrix.shard }}.json
+          if-no-files-found: warn
+          retention-days: 3
+
+  # Independent completion point; final parity still waits for all ordinary gates.
+  ci151_weighted_candidate:
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.repository.id == 1486099011 && github.event.pull_request.number == 159 && github.event.pull_request.draft == true && github.event.pull_request.head.repo.id == 1486099011 && github.event.pull_request.base.repo.id == 1486099011 && github.base_ref == 'development' && github.head_ref == 'fix/ci-shard-151' }}
+    needs: [ci151_weighted_plan, ci151_weighted_shards, ci151_media_recovery, ci151_image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require exact authorized weighted-trial repository and branches
+        run: |
+          test "$GITHUB_REPOSITORY" = 'ReelFurnace/cutline-studio'
+          test "$GITHUB_HEAD_REF" = 'fix/ci-shard-151'
+          test "$GITHUB_BASE_REF" = 'development'
+      - name: Reject nonpassing dependencies before checkout or download
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          required = {"ci151_weighted_plan", "ci151_weighted_shards", "ci151_media_recovery", "ci151_image"}
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          if os.environ["GITHUB_RUN_ATTEMPT"] != "1" or set(needs) != required or any(needs[j]["result"] != "success" for j in required):
+              raise SystemExit("Incomplete or nonpassing same-attempt weighted dependencies")
+          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci151-weighted-plan-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ci151-weighted-plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci151-weighted-shard-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/ci151-weighted-results
+      - name: Reject missing or extra weighted artifacts and unexpected contents
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          plan = temp / "ci151-weighted-plan"
+          if {p.name for p in plan.iterdir()} != {"weighted-plan.json", "prediction.json"} or any(not p.is_file() or p.is_symlink() for p in plan.iterdir()):
+              raise SystemExit("Unexpected weighted plan artifact contents")
+          root = temp / "ci151-weighted-results"
+          prefix = "ci151-weighted-shard-{}-{}-{}-".format(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"], os.environ["GITHUB_SHA"])
+          if {p.name for p in root.iterdir()} != {prefix + str(i) for i in range(4)}:
+              raise SystemExit("Missing or unexpected weighted shard artifacts")
+          for i in range(4):
+              directory = root / (prefix + str(i))
+              if not directory.is_dir() or directory.is_symlink():
+                  raise SystemExit("Unexpected weighted artifact directory")
+              entries = list(directory.iterdir())
+              if len(entries) != 1 or entries[0].name != f"weighted-result-{i}.json" or not entries[0].is_file() or entries[0].is_symlink():
+                  raise SystemExit("Unexpected weighted shard contents")
+          PY
+      - name: Require exact current profile, source, inventory, run and complete ordered execution
+        run: |
+          python tools/v3_ci_weighted_trial.py verify --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci151-weighted-plan/weighted-plan.json" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --results "$RUNNER_TEMP"/ci151-weighted-results/*/weighted-result-*.json
+          echo 'Weighted candidate execution qualified. Benchmark comparison and full legacy parity still required; no speedup or release approval implied.' >> "$GITHUB_STEP_SUMMARY"
+
+  ci151_weighted_parity:
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.repository.id == 1486099011 && github.event.pull_request.number == 159 && github.event.pull_request.draft == true && github.event.pull_request.head.repo.id == 1486099011 && github.event.pull_request.base.repo.id == 1486099011 && github.base_ref == 'development' && github.head_ref == 'fix/ci-shard-151' }}
+    needs: [offline, staging_image_arm64, sharded_offline_shadow, ci151_weighted_candidate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require exact authorized weighted-trial repository and branches
+        run: |
+          test "$GITHUB_REPOSITORY" = 'ReelFurnace/cutline-studio'
+          test "$GITHUB_HEAD_REF" = 'fix/ci-shard-151'
+          test "$GITHUB_BASE_REF" = 'development'
+      - name: Require legacy, count-shadow, weighted candidate and exact ARM applicability
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          expected = {"offline": "success", "sharded_offline_shadow": "success",
+                      "ci151_weighted_candidate": "success", "staging_image_arm64": "skipped"}
+          if os.environ["GITHUB_RUN_ATTEMPT"] != "1" or set(needs) != set(expected) or any(needs[j]["result"] != state for j, state in expected.items()):
+              raise SystemExit("Weighted parity not established; no ordinary gate may be bypassed")
           PY

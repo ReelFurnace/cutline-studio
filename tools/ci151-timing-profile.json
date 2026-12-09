@@ -1,0 +1,3642 @@
+{
+  "allocation_policy": "full-gap-to-both-adjacent-safe-blocks-v1",
+  "baseline": {
+    "attempt": 1,
+    "inventory_digest": "1b41ebfe4ced247f5299095a626a3f0076c3112d045aae5171a3c5ee4f2f2da3",
+    "run_id": "48285849243",
+    "schema": 1,
+    "source": {
+      "commit": "d21faa878dea931dd8b8c6addc43e9ce8f93a918",
+      "python": "3.12.16 (main, Oct 26 2026, 02:48:44) [GCC 15.2.0]",
+      "runner_sha256": "a472319468a0a9360857322c72e1028be43b2a49472384debc5c35fe1b4c2a72",
+      "tree": "2bcb6b10d553e6a56ae03bfe6e7b29fba5d3b2e9"
+    }
+  },
+  "blocks": [
+    {
+      "boundary_gap_ns": 42911,
+      "callback_ns": 1123442088,
+      "end": 7,
+      "internal_gap_ns": 318299,
+      "start": 0,
+      "weight_ns": 1123803298
+    },
+    {
+      "boundary_gap_ns": 85451,
+      "callback_ns": 364418367,
+      "end": 15,
+      "internal_gap_ns": 152687,
+      "start": 7,
+      "weight_ns": 364656505
+    },
+    {
+      "boundary_gap_ns": 91041,
+      "callback_ns": 2384728544,
+      "end": 21,
+      "internal_gap_ns": 141929,
+      "start": 15,
+      "weight_ns": 2384961514
+    },
+    {
+      "boundary_gap_ns": 94958,
+      "callback_ns": 3842864293,
+      "end": 30,
+      "internal_gap_ns": 217348,
+      "start": 21,
+      "weight_ns": 3843176599
+    },
+    {
+      "boundary_gap_ns": 79639,
+      "callback_ns": 17611613,
+      "end": 32,
+      "internal_gap_ns": 18144,
+      "start": 30,
+      "weight_ns": 17709396
+    },
+    {
+      "boundary_gap_ns": 70712,
+      "callback_ns": 396120673,
+      "end": 47,
+      "internal_gap_ns": 265827,
+      "start": 32,
+      "weight_ns": 396457212
+    },
+    {
+      "boundary_gap_ns": 80781,
+      "callback_ns": 349400133,
+      "end": 54,
+      "internal_gap_ns": 136577,
+      "start": 47,
+      "weight_ns": 349617491
+    },
+    {
+      "boundary_gap_ns": 91401,
+      "callback_ns": 1551693573,
+      "end": 55,
+      "internal_gap_ns": 0,
+      "start": 54,
+      "weight_ns": 1551784974
+    },
+    {
+      "boundary_gap_ns": 98895,
+      "callback_ns": 782802370,
+      "end": 56,
+      "internal_gap_ns": 0,
+      "start": 55,
+      "weight_ns": 782901265
+    },
+    {
+      "boundary_gap_ns": 88615,
+      "callback_ns": 846883764,
+      "end": 75,
+      "internal_gap_ns": 361363,
+      "start": 56,
+      "weight_ns": 847333742
+    },
+    {
+      "boundary_gap_ns": 76322,
+      "callback_ns": 632098763,
+      "end": 84,
+      "internal_gap_ns": 186599,
+      "start": 75,
+      "weight_ns": 632361684
+    },
+    {
+      "boundary_gap_ns": 86803,
+      "callback_ns": 2943809883,
+      "end": 87,
+      "internal_gap_ns": 60353,
+      "start": 84,
+      "weight_ns": 2943957039
+    },
+    {
+      "boundary_gap_ns": 94487,
+      "callback_ns": 1697534609,
+      "end": 100,
+      "internal_gap_ns": 278741,
+      "start": 87,
+      "weight_ns": 1697907837
+    },
+    {
+      "boundary_gap_ns": 98675,
+      "callback_ns": 226609159,
+      "end": 101,
+      "internal_gap_ns": 0,
+      "start": 100,
+      "weight_ns": 226707834
+    },
+    {
+      "boundary_gap_ns": 87594,
+      "callback_ns": 259660606,
+      "end": 106,
+      "internal_gap_ns": 92092,
+      "start": 101,
+      "weight_ns": 259840292
+    },
+    {
+      "boundary_gap_ns": 64019,
+      "callback_ns": 26957369,
+      "end": 115,
+      "internal_gap_ns": 136426,
+      "start": 106,
+      "weight_ns": 27157814
+    },
+    {
+      "boundary_gap_ns": 66685,
+      "callback_ns": 824008525,
+      "end": 131,
+      "internal_gap_ns": 318738,
+      "start": 115,
+      "weight_ns": 824393948
+    },
+    {
+      "boundary_gap_ns": 74570,
+      "callback_ns": 312984345,
+      "end": 139,
+      "internal_gap_ns": 169367,
+      "start": 131,
+      "weight_ns": 313228282
+    },
+    {
+      "boundary_gap_ns": 80881,
+      "callback_ns": 4428444992,
+      "end": 153,
+      "internal_gap_ns": 338504,
+      "start": 139,
+      "weight_ns": 4428864377
+    },
+    {
+      "boundary_gap_ns": 102451,
+      "callback_ns": 280577949,
+      "end": 163,
+      "internal_gap_ns": 226604,
+      "start": 153,
+      "weight_ns": 280907004
+    },
+    {
+      "boundary_gap_ns": 101520,
+      "callback_ns": 794865519,
+      "end": 170,
+      "internal_gap_ns": 113633,
+      "start": 163,
+      "weight_ns": 795080672
+    },
+    {
+      "boundary_gap_ns": 83597,
+      "callback_ns": 248524861,
+      "end": 172,
+      "internal_gap_ns": 27351,
+      "start": 170,
+      "weight_ns": 248635809
+    },
+    {
+      "boundary_gap_ns": 75020,
+      "callback_ns": 296086956,
+      "end": 187,
+      "internal_gap_ns": 277809,
+      "start": 172,
+      "weight_ns": 296439785
+    },
+    {
+      "boundary_gap_ns": 77935,
+      "callback_ns": 431379050,
+      "end": 198,
+      "internal_gap_ns": 238204,
+      "start": 187,
+      "weight_ns": 431695189
+    },
+    {
+      "boundary_gap_ns": 76884,
+      "callback_ns": 8785915,
+      "end": 199,
+      "internal_gap_ns": 0,
+      "start": 198,
+      "weight_ns": 8862799
+    },
+    {
+      "boundary_gap_ns": 33473,
+      "callback_ns": 841283030,
+      "end": 215,
+      "internal_gap_ns": 420837,
+      "start": 199,
+      "weight_ns": 841737340
+    },
+    {
+      "boundary_gap_ns": 27781,
+      "callback_ns": 62341966,
+      "end": 229,
+      "internal_gap_ns": 272309,
+      "start": 215,
+      "weight_ns": 62642056
+    },
+    {
+      "boundary_gap_ns": 73048,
+      "callback_ns": 2417469762,
+      "end": 247,
+      "internal_gap_ns": 393009,
+      "start": 229,
+      "weight_ns": 2417935819
+    },
+    {
+      "boundary_gap_ns": 85006,
+      "callback_ns": 236255048,
+      "end": 255,
+      "internal_gap_ns": 138516,
+      "start": 247,
+      "weight_ns": 236478570
+    },
+    {
+      "boundary_gap_ns": 207884953,
+      "callback_ns": 10535788493,
+      "end": 267,
+      "internal_gap_ns": 217497200,
+      "start": 255,
+      "weight_ns": 10961170646
+    },
+    {
+      "boundary_gap_ns": 207881248,
+      "callback_ns": 8733272365,
+      "end": 270,
+      "internal_gap_ns": 289399,
+      "start": 267,
+      "weight_ns": 8941443012
+    },
+    {
+      "boundary_gap_ns": 81061,
+      "callback_ns": 2636696637,
+      "end": 277,
+      "internal_gap_ns": 143855,
+      "start": 270,
+      "weight_ns": 2636921553
+    },
+    {
+      "boundary_gap_ns": 89874,
+      "callback_ns": 775140783,
+      "end": 278,
+      "internal_gap_ns": 0,
+      "start": 277,
+      "weight_ns": 775230657
+    },
+    {
+      "boundary_gap_ns": 86158,
+      "callback_ns": 55897603808,
+      "end": 293,
+      "internal_gap_ns": 310151,
+      "start": 278,
+      "weight_ns": 55898000117
+    },
+    {
+      "boundary_gap_ns": 83494,
+      "callback_ns": 1309358997,
+      "end": 313,
+      "internal_gap_ns": 442525,
+      "start": 293,
+      "weight_ns": 1309885016
+    },
+    {
+      "boundary_gap_ns": 64446,
+      "callback_ns": 381347672,
+      "end": 325,
+      "internal_gap_ns": 221917,
+      "start": 313,
+      "weight_ns": 381634035
+    },
+    {
+      "boundary_gap_ns": 57516,
+      "callback_ns": 410979267,
+      "end": 337,
+      "internal_gap_ns": 211153,
+      "start": 325,
+      "weight_ns": 411247936
+    },
+    {
+      "boundary_gap_ns": 72478,
+      "callback_ns": 93181271,
+      "end": 341,
+      "internal_gap_ns": 49012,
+      "start": 337,
+      "weight_ns": 93302761
+    },
+    {
+      "boundary_gap_ns": 62322,
+      "callback_ns": 106916361,
+      "end": 347,
+      "internal_gap_ns": 63395,
+      "start": 341,
+      "weight_ns": 107042078
+    },
+    {
+      "boundary_gap_ns": 43535,
+      "callback_ns": 659749,
+      "end": 352,
+      "internal_gap_ns": 32758,
+      "start": 347,
+      "weight_ns": 736042
+    },
+    {
+      "boundary_gap_ns": 60671,
+      "callback_ns": 482641928,
+      "end": 364,
+      "internal_gap_ns": 280815,
+      "start": 352,
+      "weight_ns": 482983414
+    },
+    {
+      "boundary_gap_ns": 82353,
+      "callback_ns": 272016453,
+      "end": 371,
+      "internal_gap_ns": 131397,
+      "start": 364,
+      "weight_ns": 272230203
+    },
+    {
+      "boundary_gap_ns": 80490,
+      "callback_ns": 1940914939,
+      "end": 391,
+      "internal_gap_ns": 425564,
+      "start": 371,
+      "weight_ns": 1941420993
+    },
+    {
+      "boundary_gap_ns": 82934,
+      "callback_ns": 907724950,
+      "end": 405,
+      "internal_gap_ns": 298114,
+      "start": 391,
+      "weight_ns": 908105998
+    },
+    {
+      "boundary_gap_ns": 82112,
+      "callback_ns": 5574823682,
+      "end": 425,
+      "internal_gap_ns": 495568,
+      "start": 405,
+      "weight_ns": 5575401362
+    },
+    {
+      "boundary_gap_ns": 39548,
+      "callback_ns": 771651681,
+      "end": 430,
+      "internal_gap_ns": 165796,
+      "start": 425,
+      "weight_ns": 771857025
+    },
+    {
+      "boundary_gap_ns": 24347,
+      "callback_ns": 253995247,
+      "end": 446,
+      "internal_gap_ns": 424113,
+      "start": 430,
+      "weight_ns": 254443707
+    },
+    {
+      "boundary_gap_ns": 74793,
+      "callback_ns": 195561918,
+      "end": 472,
+      "internal_gap_ns": 296826,
+      "start": 446,
+      "weight_ns": 195933537
+    },
+    {
+      "boundary_gap_ns": 2115717,
+      "callback_ns": 24101073906,
+      "end": 493,
+      "internal_gap_ns": 5238772610,
+      "start": 472,
+      "weight_ns": 29341962233
+    },
+    {
+      "boundary_gap_ns": 2110048,
+      "callback_ns": 3649367066,
+      "end": 523,
+      "internal_gap_ns": 811190,
+      "start": 493,
+      "weight_ns": 3652288304
+    },
+    {
+      "boundary_gap_ns": 91517,
+      "callback_ns": 221872200,
+      "end": 525,
+      "internal_gap_ns": 25297,
+      "start": 523,
+      "weight_ns": 221989014
+    },
+    {
+      "boundary_gap_ns": 97015,
+      "callback_ns": 555745662,
+      "end": 528,
+      "internal_gap_ns": 56715,
+      "start": 525,
+      "weight_ns": 555899392
+    },
+    {
+      "boundary_gap_ns": 2389534,
+      "callback_ns": 8691329245,
+      "end": 538,
+      "internal_gap_ns": 5110868437,
+      "start": 528,
+      "weight_ns": 13804587216
+    },
+    {
+      "boundary_gap_ns": 46566903712,
+      "callback_ns": 53392458,
+      "end": 571,
+      "internal_gap_ns": 298107,
+      "start": 538,
+      "weight_ns": 46620594277
+    },
+    {
+      "boundary_gap_ns": 46564604252,
+      "callback_ns": 22986479080,
+      "end": 597,
+      "internal_gap_ns": 12060459,
+      "start": 571,
+      "weight_ns": 69563143791
+    },
+    {
+      "boundary_gap_ns": 39799,
+      "callback_ns": 3860610292,
+      "end": 636,
+      "internal_gap_ns": 168228974,
+      "start": 597,
+      "weight_ns": 4028879065
+    },
+    {
+      "boundary_gap_ns": 27265,
+      "callback_ns": 16585372,
+      "end": 667,
+      "internal_gap_ns": 470815,
+      "start": 636,
+      "weight_ns": 17083452
+    },
+    {
+      "boundary_gap_ns": 56140,
+      "callback_ns": 18141496,
+      "end": 671,
+      "internal_gap_ns": 44481,
+      "start": 667,
+      "weight_ns": 18242117
+    },
+    {
+      "boundary_gap_ns": 48364,
+      "callback_ns": 6674487,
+      "end": 687,
+      "internal_gap_ns": 147509,
+      "start": 671,
+      "weight_ns": 6870360
+    },
+    {
+      "boundary_gap_ns": 66169,
+      "callback_ns": 55205861492,
+      "end": 703,
+      "internal_gap_ns": 410613,
+      "start": 687,
+      "weight_ns": 55206338274
+    },
+    {
+      "boundary_gap_ns": 28205854804,
+      "callback_ns": 11984214428,
+      "end": 710,
+      "internal_gap_ns": 157823,
+      "start": 703,
+      "weight_ns": 40190227055
+    },
+    {
+      "boundary_gap_ns": 55651861587,
+      "callback_ns": 26212425040,
+      "end": 738,
+      "internal_gap_ns": 714298,
+      "start": 710,
+      "weight_ns": 81865000925
+    },
+    {
+      "boundary_gap_ns": 54791185496,
+      "callback_ns": 2239900387,
+      "end": 747,
+      "internal_gap_ns": 220472,
+      "start": 738,
+      "weight_ns": 57031306355
+    },
+    {
+      "boundary_gap_ns": 27353267673,
+      "callback_ns": 2622363619,
+      "end": 758,
+      "internal_gap_ns": 267029,
+      "start": 747,
+      "weight_ns": 29975898321
+    },
+    {
+      "boundary_gap_ns": 8179329,
+      "callback_ns": 288060403,
+      "end": 760,
+      "internal_gap_ns": 20469,
+      "start": 758,
+      "weight_ns": 296260201
+    },
+    {
+      "boundary_gap_ns": 81403,
+      "callback_ns": 19895948416,
+      "end": 768,
+      "internal_gap_ns": 158340,
+      "start": 760,
+      "weight_ns": 19896188159
+    },
+    {
+      "boundary_gap_ns": 39382597264,
+      "callback_ns": 4019016950,
+      "end": 792,
+      "internal_gap_ns": 486908,
+      "start": 768,
+      "weight_ns": 43402101122
+    },
+    {
+      "boundary_gap_ns": 79249511752,
+      "callback_ns": 17504635277,
+      "end": 798,
+      "internal_gap_ns": 145651,
+      "start": 792,
+      "weight_ns": 96754292680
+    },
+    {
+      "boundary_gap_ns": 39883510268,
+      "callback_ns": 152792348297,
+      "end": 813,
+      "internal_gap_ns": 416540,
+      "start": 798,
+      "weight_ns": 192676275105
+    },
+    {
+      "boundary_gap_ns": 16593019,
+      "callback_ns": 702837139,
+      "end": 818,
+      "internal_gap_ns": 76708,
+      "start": 813,
+      "weight_ns": 719506866
+    },
+    {
+      "boundary_gap_ns": 62301,
+      "callback_ns": 2208771,
+      "end": 820,
+      "internal_gap_ns": 17114,
+      "start": 818,
+      "weight_ns": 2288186
+    },
+    {
+      "boundary_gap_ns": 68516,
+      "callback_ns": 18678333692,
+      "end": 834,
+      "internal_gap_ns": 346067,
+      "start": 820,
+      "weight_ns": 18678748275
+    },
+    {
+      "boundary_gap_ns": 87960,
+      "callback_ns": 15418303775,
+      "end": 841,
+      "internal_gap_ns": 168729,
+      "start": 834,
+      "weight_ns": 15418560464
+    },
+    {
+      "boundary_gap_ns": 107636,
+      "callback_ns": 9318292474,
+      "end": 850,
+      "internal_gap_ns": 201138,
+      "start": 841,
+      "weight_ns": 9318601248
+    },
+    {
+      "boundary_gap_ns": 98913,
+      "callback_ns": 327077085,
+      "end": 853,
+      "internal_gap_ns": 48277,
+      "start": 850,
+      "weight_ns": 327224275
+    },
+    {
+      "boundary_gap_ns": 78775,
+      "callback_ns": 376208874,
+      "end": 856,
+      "internal_gap_ns": 45557,
+      "start": 853,
+      "weight_ns": 376333206
+    },
+    {
+      "boundary_gap_ns": 76582,
+      "callback_ns": 470063440,
+      "end": 862,
+      "internal_gap_ns": 115948,
+      "start": 856,
+      "weight_ns": 470255970
+    },
+    {
+      "boundary_gap_ns": 71365,
+      "callback_ns": 155962245,
+      "end": 865,
+      "internal_gap_ns": 40968,
+      "start": 862,
+      "weight_ns": 156074578
+    },
+    {
+      "boundary_gap_ns": 35489,
+      "callback_ns": 586919519,
+      "end": 873,
+      "internal_gap_ns": 203880,
+      "start": 865,
+      "weight_ns": 587158888
+    }
+  ],
+  "defining_modules": [
+    "test_account_budget",
+    "test_account_budget",
+    "test_account_budget",
+    "test_account_budget",
+    "test_account_budget",
+    "test_account_budget",
+    "test_account_budget",
+    "test_account_gemini_defaults",
+    "test_account_gemini_defaults",
+    "test_account_gemini_defaults",
+    "test_account_gemini_defaults",
+    "test_account_gemini_defaults",
+    "test_account_gemini_defaults",
+    "test_account_gemini_defaults",
+    "test_account_gemini_defaults",
+    "test_admission_migration",
+    "test_admission_migration",
+    "test_admission_migration",
+    "test_admission_migration",
+    "test_admission_migration",
+    "test_admission_migration",
+    "test_admission_recovery",
+    "test_admission_recovery",
+    "test_admission_recovery",
+    "test_admission_recovery",
+    "test_admission_recovery",
+    "test_admission_recovery",
+    "test_admission_recovery",
+    "test_admission_recovery",
+    "test_admission_recovery",
+    "test_branding",
+    "test_branding",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract",
+    "test_budget_contract_review",
+    "test_budget_contract_review",
+    "test_budget_contract_review",
+    "test_budget_contract_review",
+    "test_budget_contract_review",
+    "test_budget_contract_review",
+    "test_budget_contract_review",
+    "test_caption_export",
+    "test_dev_google_signin",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_google_accounts",
+    "test_legacy_acceptance_capture",
+    "test_legacy_acceptance_capture",
+    "test_legacy_acceptance_capture",
+    "test_legacy_acceptance_capture",
+    "test_legacy_acceptance_capture",
+    "test_legacy_acceptance_capture",
+    "test_legacy_acceptance_capture",
+    "test_legacy_acceptance_capture",
+    "test_legacy_acceptance_capture",
+    "test_legacy_browser_fixture",
+    "test_legacy_browser_fixture",
+    "test_legacy_browser_fixture",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_legacy_cooperative_polling",
+    "test_mascot_toggle",
+    "test_production_budget_guards",
+    "test_production_budget_guards",
+    "test_production_budget_guards",
+    "test_production_budget_guards",
+    "test_production_budget_guards",
+    "test_prompt_contract",
+    "test_prompt_contract",
+    "test_prompt_contract",
+    "test_prompt_contract",
+    "test_prompt_contract",
+    "test_prompt_contract",
+    "test_prompt_contract",
+    "test_prompt_contract",
+    "test_prompt_contract",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_failures",
+    "test_provider_settings",
+    "test_provider_settings",
+    "test_provider_settings",
+    "test_provider_settings",
+    "test_provider_settings",
+    "test_provider_settings",
+    "test_provider_settings",
+    "test_provider_settings",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_public_accounts",
+    "test_publishing",
+    "test_publishing",
+    "test_publishing",
+    "test_publishing",
+    "test_publishing",
+    "test_publishing",
+    "test_publishing",
+    "test_publishing",
+    "test_publishing",
+    "test_publishing",
+    "test_reference_guidance",
+    "test_reference_guidance",
+    "test_reference_guidance",
+    "test_reference_guidance",
+    "test_reference_guidance",
+    "test_reference_guidance",
+    "test_reference_guidance",
+    "test_release_admission",
+    "test_release_admission",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_epoch",
+    "test_release_asset_history",
+    "test_release_asset_history",
+    "test_release_asset_history",
+    "test_release_asset_history",
+    "test_release_asset_history",
+    "test_release_asset_history",
+    "test_release_asset_history",
+    "test_release_asset_history",
+    "test_release_asset_history",
+    "test_release_asset_history",
+    "test_release_asset_history",
+    "test_release_asset_host_review",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_budget_contract",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_deploy",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_director_history",
+    "test_release_review_history",
+    "test_release_review_history",
+    "test_release_review_history",
+    "test_release_review_history",
+    "test_release_review_history",
+    "test_release_review_history",
+    "test_release_review_history",
+    "test_release_review_history",
+    "test_release_timing_history",
+    "test_release_timing_history",
+    "test_release_timing_history",
+    "test_release_timing_history",
+    "test_release_timing_history",
+    "test_release_timing_history",
+    "test_release_timing_history",
+    "test_release_timing_history",
+    "test_release_timing_history",
+    "test_release_timing_history",
+    "test_release_timing_history",
+    "test_release_timing_history",
+    "test_release_timing_history_review",
+    "test_release_timing_history_review",
+    "test_release_timing_history_review",
+    "test_run_actions",
+    "test_run_actions",
+    "test_run_actions",
+    "test_run_actions",
+    "test_run_actions",
+    "test_run_actions",
+    "test_run_actions",
+    "test_storyboard_review",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_studio",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_suggestions",
+    "test_v3_api",
+    "test_v3_api",
+    "test_v3_api",
+    "test_v3_api",
+    "test_v3_api",
+    "test_v3_api",
+    "test_v3_api",
+    "test_v3_api",
+    "test_v3_api",
+    "test_v3_api",
+    "test_v3_api",
+    "test_v3_api",
+    "test_v3_asset_history",
+    "test_v3_asset_history",
+    "test_v3_asset_history",
+    "test_v3_asset_history",
+    "test_v3_asset_history",
+    "test_v3_asset_history",
+    "test_v3_asset_history",
+    "test_v3_asset_history",
+    "test_v3_asset_history",
+    "test_v3_asset_history",
+    "test_v3_asset_history",
+    "test_v3_asset_history",
+    "test_v3_asset_read_policy",
+    "test_v3_asset_read_policy",
+    "test_v3_asset_read_policy",
+    "test_v3_asset_read_policy",
+    "test_v3_calibration",
+    "test_v3_calibration",
+    "test_v3_calibration",
+    "test_v3_calibration",
+    "test_v3_calibration",
+    "test_v3_calibration",
+    "test_v3_calibration_review",
+    "test_v3_calibration_review",
+    "test_v3_calibration_review",
+    "test_v3_calibration_review",
+    "test_v3_calibration_review",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence",
+    "test_v3_candidate_evidence_review",
+    "test_v3_candidate_evidence_review",
+    "test_v3_candidate_evidence_review",
+    "test_v3_candidate_evidence_review",
+    "test_v3_candidate_evidence_review",
+    "test_v3_candidate_evidence_review",
+    "test_v3_candidate_evidence_review",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_inventory",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_ci_timing",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity",
+    "test_v3_continuity_correction_review",
+    "test_v3_continuity_correction_review",
+    "test_v3_continuity_correction_review",
+    "test_v3_continuity_correction_review",
+    "test_v3_continuity_correction_review",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_costing",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_execution",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal",
+    "test_v3_director_journal_review",
+    "test_v3_director_journal_review",
+    "test_v3_director_lineage_review",
+    "test_v3_director_lineage_review",
+    "test_v3_director_lineage_review",
+    "test_v3_director_ui",
+    "test_v3_director_ui",
+    "test_v3_director_ui",
+    "test_v3_director_ui",
+    "test_v3_director_ui",
+    "test_v3_director_ui",
+    "test_v3_director_ui",
+    "test_v3_director_ui",
+    "test_v3_director_ui",
+    "test_v3_director_ui",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_manifest",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_media",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_adapters",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http",
+    "test_v3_provider_http_review",
+    "test_v3_provider_http_review",
+    "test_v3_provider_http_review",
+    "test_v3_provider_http_review",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_quality_report",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_rehearsal",
+    "test_v3_restore_review",
+    "test_v3_restore_review",
+    "test_v3_restore_review",
+    "test_v3_restore_review",
+    "test_v3_restore_review",
+    "test_v3_restore_review",
+    "test_v3_restore_review",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service",
+    "test_v3_review_service_correction_review",
+    "test_v3_review_service_correction_review",
+    "test_v3_review_service_correction_review",
+    "test_v3_review_service_correction_review",
+    "test_v3_review_service_correction_review",
+    "test_v3_review_service_correction_review",
+    "test_v3_review_service_correction_review",
+    "test_v3_review_service_correction_review",
+    "test_v3_review_service_correction_review",
+    "test_v3_review_ui",
+    "test_v3_review_ui",
+    "test_v3_review_ui",
+    "test_v3_review_ui",
+    "test_v3_review_ui",
+    "test_v3_review_ui",
+    "test_v3_review_ui",
+    "test_v3_review_ui",
+    "test_v3_review_ui",
+    "test_v3_review_ui",
+    "test_v3_review_ui",
+    "test_v3_review_ui_independent",
+    "test_v3_review_ui_independent",
+    "test_v3_routes",
+    "test_v3_routes",
+    "test_v3_routes",
+    "test_v3_routes",
+    "test_v3_routes",
+    "test_v3_routes",
+    "test_v3_routes",
+    "test_v3_routes",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_runtime",
+    "test_v3_timing_review",
+    "test_v3_timing_review",
+    "test_v3_timing_review",
+    "test_v3_timing_review",
+    "test_v3_timing_review",
+    "test_v3_timing_review",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_v3_timing_revisions",
+    "test_visual_continuity",
+    "test_visual_continuity",
+    "test_visual_continuity",
+    "test_visual_continuity",
+    "test_visual_continuity",
+    "test_voice_direction",
+    "test_voice_direction",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery",
+    "test_worker_artifact_recovery_review",
+    "test_worker_artifact_recovery_review",
+    "test_worker_artifact_recovery_review",
+    "test_worker_artifact_recovery_review",
+    "test_worker_artifact_recovery_review",
+    "test_worker_artifact_recovery_review",
+    "test_worker_artifact_recovery_review",
+    "test_worker_supervisor",
+    "test_worker_supervisor",
+    "test_worker_supervisor",
+    "test_worker_supervisor",
+    "test_worker_supervisor",
+    "test_worker_supervisor",
+    "test_worker_supervisor",
+    "test_worker_supervisor",
+    "test_worker_supervisor",
+    "test_workspace_boundaries",
+    "test_workspace_boundaries",
+    "test_workspace_boundaries",
+    "test_workspace_name_crashes",
+    "test_workspace_name_crashes",
+    "test_workspace_name_crashes",
+    "test_workspace_names",
+    "test_workspace_names",
+    "test_workspace_names",
+    "test_workspace_names",
+    "test_workspace_names",
+    "test_workspace_names",
+    "test_workspace_settings",
+    "test_workspace_settings",
+    "test_workspace_settings",
+    "test_workspace_youtube",
+    "test_workspace_youtube",
+    "test_workspace_youtube",
+    "test_workspace_youtube",
+    "test_workspace_youtube",
+    "test_workspace_youtube",
+    "test_workspace_youtube",
+    "test_workspace_youtube"
+  ],
+  "evidence": [
+    {
+      "digest": "sha256:56301b77cb4dceb1ffe0b6dab0895278f9de5cd6ad443aefd4e706c3bc4c0287",
+      "id": 16273503578,
+      "name": "ci151-timing-48285849243-1-d21faa878dea931dd8b8c6addc43e9ce8f93a918-0"
+    },
+    {
+      "digest": "sha256:f81a39a27c06fa1004f96447624cf90b686a9a7ebb3e06247ba3364d8afc862d",
+      "id": 16273712427,
+      "name": "ci151-timing-48285849243-1-d21faa878dea931dd8b8c6addc43e9ce8f93a918-1"
+    },
+    {
+      "digest": "sha256:7620945f28257c79c988eb99bdf328e7431287183ece51101412d0f46998164f",
+      "id": 16273778136,
+      "name": "ci151-timing-48285849243-1-d21faa878dea931dd8b8c6addc43e9ce8f93a918-2"
+    },
+    {
+      "digest": "sha256:684cff583d3fe550bddd82b442a3d001fe745ce93db4d4fc38d396c29bbbbaec",
+      "id": 16275800060,
+      "name": "ci151-timing-48285849243-1-d21faa878dea931dd8b8c6addc43e9ce8f93a918-3"
+    },
+    {
+      "digest": "sha256:3956aea35c9bd7aef23c85042f788f81fb1268baca9381cb88daa98b532bd171",
+      "id": 16272514852,
+      "name": "ci151-plan-48285849243-1-d21faa878dea931dd8b8c6addc43e9ce8f93a918"
+    },
+    {
+      "digest": "sha256:6cc096e1db4bc5921d4e8fce1c037f5d51dd3642575e4df1bb41fa29bc3fe0ec",
+      "id": 16274856520,
+      "name": "ci151-shard-48285849243-1-d21faa878dea931dd8b8c6addc43e9ce8f93a918-3"
+    },
+    {
+      "digest": "sha256:6e2e04d83a3ff51f8a962622ffd08c1dd9ef612a3b71fb1f035eb5d1d89846e4",
+      "id": 16274106453,
+      "name": "ci151-shard-48285849243-1-d21faa878dea931dd8b8c6addc43e9ce8f93a918-1"
+    },
+    {
+      "digest": "sha256:cf895a6b5dcec3445d2decd381bdb5943f49fb227c8a20afa087501b983ba636",
+      "id": 16273877822,
+      "name": "ci151-shard-48285849243-1-d21faa878dea931dd8b8c6addc43e9ce8f93a918-2"
+    },
+    {
+      "digest": "sha256:8272ee448b263abf8247bcf8e9b4c46cd68f555b4c07d1c8d112795f8796393a",
+      "id": 16273862442,
+      "name": "ci151-shard-48285849243-1-d21faa878dea931dd8b8c6addc43e9ce8f93a918-0"
+    }
+  ],
+  "largest_outside_gap": {
+    "after": 571,
+    "before": 570,
+    "duration_ns": 46564564453,
+    "shard": 2
+  },
+  "largest_test_callback": {
+    "duration_ns": 78705052489,
+    "end_ns": 449511409812,
+    "kind": "test_callback_span",
+    "occurrence": 809,
+    "shard": 3,
+    "start_ns": 370806357323,
+    "test_id": "test_v3_timing_revisions.MeasuredTimingTests.test_real_worker_exports_below_and_above_four_shots_and_floor_exceedance"
+  },
+  "observed_shards": [
+    {
+      "callback_ns": 25913576949,
+      "outside_ns": 5550092,
+      "shard": 0,
+      "tests": 215,
+      "total_ns": 25919127041
+    },
+    {
+      "callback_ns": 93546785812,
+      "outside_ns": 430372967,
+      "shard": 1,
+      "tests": 215,
+      "total_ns": 93977158779
+    },
+    {
+      "callback_ns": 64569427074,
+      "outside_ns": 57101068095,
+      "shard": 2,
+      "tests": 206,
+      "total_ns": 121670495169
+    },
+    {
+      "callback_ns": 338842382678,
+      "outside_ns": 162276689369,
+      "shard": 3,
+      "tests": 237,
+      "total_ns": 501119072047
+    }
+  ],
+  "schema": "cutline.ci-weighted-profile.v1",
+  "source_blobs": {
+    ".dockerignore": [
+      "100644",
+      "ce8053671247d72d0ed9ef40dbd4df39dcd9084b"
+    ],
+    ".github/workflows/deploy.yml": [
+      "100644",
+      "922d8e91595fec98efb2e76133896431189492ee"
+    ],
+    ".gitignore": [
+      "100644",
+      "9e42d02f396d6446698b442455c56c4a3455e4f1"
+    ],
+    "Dockerfile": [
+      "100644",
+      "50f49d6b2fbc849dd434aca1f594fe5133bfe046"
+    ],
+    "README.md": [
+      "100644",
+      "31332700baa6fe6247c0ac3b3c0793c97e25e59e"
+    ],
+    "compose.yaml": [
+      "100644",
+      "871ff9cdc2baaf94050f66100165ceb6082f58b1"
+    ],
+    "cutline/__init__.py": [
+      "100644",
+      "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+    ],
+    "cutline/account_budget.py": [
+      "100644",
+      "7fd1e5a19ceba34057ca260d970ca3833c102cff"
+    ],
+    "cutline/actions.py": [
+      "100644",
+      "06e5810889c45fd60b42118eaadb66b879c4216b"
+    ],
+    "cutline/admission.py": [
+      "100644",
+      "3a1f40c8b346b009b22f26b219d7fa5a5c2a46fa"
+    ],
+    "cutline/artifact_recovery.py": [
+      "100644",
+      "de680dbbb62fe76233464fb816708a465c1841e9"
+    ],
+    "cutline/budget_contract.py": [
+      "100644",
+      "14fce5e7042709ae034e607e3c5f9f1203659a15"
+    ],
+    "cutline/continuity.py": [
+      "100644",
+      "31df1c49cadcc1c6295e8887c415f5dc9b4bdb3e"
+    ],
+    "cutline/db.py": [
+      "100644",
+      "846fc03d212ec6ec7acfb968e386efb23d7660aa"
+    ],
+    "cutline/engine.py": [
+      "100644",
+      "f3c598c1506e45370a509f876788f79791975880"
+    ],
+    "cutline/google_accounts.py": [
+      "100644",
+      "9db2f15288a7a34b4034e5dbc2b7077868df1e1c"
+    ],
+    "cutline/legacy_polling.py": [
+      "100644",
+      "7fd4e4edb864d49bc86318e07327fd2fce22b265"
+    ],
+    "cutline/media.py": [
+      "100644",
+      "943de5a5857ac97f07a9e658f6068d9dfcf1a573"
+    ],
+    "cutline/prompt_contract.py": [
+      "100644",
+      "9b9b586405b7e381ed0c2549238b319d66ed34fd"
+    ],
+    "cutline/provider_settings.py": [
+      "100644",
+      "72e164bd616f7fc4f16613474bc695318e31d0a5"
+    ],
+    "cutline/providers.py": [
+      "100644",
+      "0f26935ce70dc0d47f2fde89fd6ac0e2fef59b65"
+    ],
+    "cutline/public_accounts.py": [
+      "100644",
+      "73fa7576d15e17ae686280e8a1d16313ae4a898a"
+    ],
+    "cutline/publishing.py": [
+      "100644",
+      "af45dd077e9937dee60a1e7828208a22736f02a7"
+    ],
+    "cutline/schema.sql": [
+      "100644",
+      "108a59112b590bd9d358503a5b4505d5ffe8b5f0"
+    ],
+    "cutline/server.py": [
+      "100644",
+      "a6e15da06ad404e814dd6f53886fd15fc52a3cf6"
+    ],
+    "cutline/suggestions.py": [
+      "100644",
+      "cebe964ef8c6eefde37f99f2110998463e271ae5"
+    ],
+    "cutline/v3/__init__.py": [
+      "100644",
+      "eebeb4556e8f2475484c494ef0473912f9831cf2"
+    ],
+    "cutline/v3/api.py": [
+      "100644",
+      "17dda2cc10df13c2801c625f41780ecb0ba2c9e2"
+    ],
+    "cutline/v3/asset_history.py": [
+      "100644",
+      "e05596aea58f886b5c41abd4899618aa018c4a56"
+    ],
+    "cutline/v3/assets.py": [
+      "100644",
+      "51c05f06c7af62a48cf7fde7c98e6791e2ff7650"
+    ],
+    "cutline/v3/audio.py": [
+      "100644",
+      "136712f424ee30e90626171d33ee410b1e95ace8"
+    ],
+    "cutline/v3/calibration.py": [
+      "100644",
+      "a53a3f29ca74d1d43cbd2853bced5cf9154478e9"
+    ],
+    "cutline/v3/continuity.py": [
+      "100644",
+      "56da1d6749d23b9e9fee336e0a5676a281cd7a0f"
+    ],
+    "cutline/v3/costing.py": [
+      "100644",
+      "28dde72aef0b4a8d99cc2ad5d7af6bb6667e6f8e"
+    ],
+    "cutline/v3/director.py": [
+      "100644",
+      "c0971c49f45e77f568df4b5ffeb97f061d9cb0e2"
+    ],
+    "cutline/v3/director_execution.py": [
+      "100644",
+      "e0e431d2e66b5952a318b7b540c83db9b19d5ece"
+    ],
+    "cutline/v3/director_journal.py": [
+      "100644",
+      "951787b564d143e2376279d0acb1b0179c373499"
+    ],
+    "cutline/v3/execution.py": [
+      "100644",
+      "ef4e4f69fc8ba59fe67af1cf2b585ab123d8bc10"
+    ],
+    "cutline/v3/integration.py": [
+      "100644",
+      "fa57e2cce9ad72ead7d6cabcd9da62ef22d18852"
+    ],
+    "cutline/v3/manifest.py": [
+      "100644",
+      "7146c1dcc2e76fe0b76a7f1dd9fa4c76e98010fa"
+    ],
+    "cutline/v3/media_probe.py": [
+      "100644",
+      "7ad831f7316f394fd3c616d22f3b8735ca24a250"
+    ],
+    "cutline/v3/preflight.py": [
+      "100644",
+      "3efabe7df22d1a8ba3c022b74acef0a0deff7540"
+    ],
+    "cutline/v3/provider_adapters.py": [
+      "100644",
+      "a81c4de3149e460bb182e2322a82320dc6e5cd6e"
+    ],
+    "cutline/v3/provider_http.py": [
+      "100644",
+      "a999cc1807a09c39133288262935c9ed53d2263a"
+    ],
+    "cutline/v3/quality_report.py": [
+      "100644",
+      "a35feeb996acd74c2b39293af15226a86d167cd9"
+    ],
+    "cutline/v3/registry.py": [
+      "100644",
+      "0638f8c0e5d07f37b6a669e1aacc014ea608d275"
+    ],
+    "cutline/v3/render.py": [
+      "100644",
+      "2920be08f3721da70419360663f2182208235bcc"
+    ],
+    "cutline/v3/review_service.py": [
+      "100644",
+      "56df35c3bd42637747d5e3a8f695dd1c6bc90608"
+    ],
+    "cutline/v3/store.py": [
+      "100644",
+      "55a1181ed4ab36e2acb39b6bc0820931f0c60729"
+    ],
+    "cutline/v3/timeline.py": [
+      "100644",
+      "d3343d099f00126c0503304758151a5e10a42809"
+    ],
+    "cutline/v3/timing_revisions.py": [
+      "100644",
+      "a7a93b8538a8a632f848ea709f5fc3880a5ee8bd"
+    ],
+    "cutline/v3/worker.py": [
+      "100644",
+      "d4263ff5605b99928569aefb6d376ae2b868d451"
+    ],
+    "cutline/worker_supervisor.py": [
+      "100644",
+      "860a5e5717b5c35b5c0912c191f69e13af430363"
+    ],
+    "cutline/workspaces.py": [
+      "100644",
+      "5c3aff0af219ae4783d92419b12ba1a6b5d5ecbc"
+    ],
+    "deploy/node404/deploy-cutline": [
+      "100755",
+      "953c0e7da3e4137a2c95d26a5ee53d5da20983aa"
+    ],
+    "docs/DEPLOY.md": [
+      "100644",
+      "d5349152e3a3a3c5b171839b687843a23e952593"
+    ],
+    "docs/ci151-shadow-validation.md": [
+      "100644",
+      "2f470562381b1f378dea7752687cf2d6202d0583"
+    ],
+    "docs/ci151-timing-diagnostics.md": [
+      "100644",
+      "494a15b9d964c4d74f728778fe39a6c983d901a5"
+    ],
+    "docs/google-and-settings.md": [
+      "100644",
+      "e6bc88194d31a918427ce43ce99ff37794f2e1c4"
+    ],
+    "docs/launch.md": [
+      "100644",
+      "580fefbec5dc3c9aede3e71bb774a5673c38e280"
+    ],
+    "docs/legacy-recovery.md": [
+      "100644",
+      "99d0e679d4c94a8085469233f9bdbac50ebe39d1"
+    ],
+    "docs/local-google-signin.md": [
+      "100644",
+      "266be9986f78a798cf1733e7ba854f64827f3a20"
+    ],
+    "docs/short-quality-review.md": [
+      "100644",
+      "cc8817e2041d946fc09e4db26cd54f41db011665"
+    ],
+    "docs/v3/README.md": [
+      "100644",
+      "90822b268d74b920312b9fe7b8f32fe92be3e2b9"
+    ],
+    "docs/v3/adr-001-adaptive-production-contract.md": [
+      "100644",
+      "c52073c0a87a895819c3e5f6cc7fe40b43dd5f75"
+    ],
+    "docs/v3/architecture-acceptance-2026-12-09.md": [
+      "100644",
+      "cc7258731cd54987de00a3b16869e272400b4868"
+    ],
+    "docs/v3/architecture-acceptance-independent-review-2026-12-09.md": [
+      "100644",
+      "dcb230722ddedbb5fbf1193d6a0747332da9c571"
+    ],
+    "docs/v3/artifact-storage-recovery-independent-review.md": [
+      "100644",
+      "297f6bea51a75f725ec0d7cff12d60a1285b2b5d"
+    ],
+    "docs/v3/artifact-storage-recovery.md": [
+      "100644",
+      "bffdc93dc492131f31ca06c3d31b49cf8b6946ab"
+    ],
+    "docs/v3/asset-history-deployment-contract.md": [
+      "100644",
+      "663a27423f745e2842dd60fda177152fc49d205a"
+    ],
+    "docs/v3/asset-history-host-independent-review.md": [
+      "100644",
+      "02197fd629fd04a9f780893ca14b35c8e3dfaa43"
+    ],
+    "docs/v3/asset-history-upgrade-contract.md": [
+      "100644",
+      "23ad49f629ba4a52ad336a9cb16d810112c5d94e"
+    ],
+    "docs/v3/board-execution-ledger-2026-12-09.md": [
+      "100644",
+      "a73908dd6f316eb91699a265982ea5a74b991814"
+    ],
+    "docs/v3/budget-contract-independent-review-2026-12-09.md": [
+      "100644",
+      "484d32c11a6afe739d20f37328bbf50818ab1596"
+    ],
+    "docs/v3/budget-writer-contract.md": [
+      "100644",
+      "76f1255f543045fed006cad4cfee3bda499d551d"
+    ],
+    "docs/v3/calibration-accounting.md": [
+      "100644",
+      "3ede89a39fb6326a6c83ca06c57815fba1247132"
+    ],
+    "docs/v3/calibration-independent-review-2026-12-09.md": [
+      "100644",
+      "facb75dcdf8957584ae2401f2a50b09ac0e28874"
+    ],
+    "docs/v3/candidate-evidence-independent-review-2026-12-09.md": [
+      "100644",
+      "5d4686bdc737fc8ed2ede2e4ddaa522bf23245a0"
+    ],
+    "docs/v3/candidate-evidence.md": [
+      "100644",
+      "1c8c9caf89d33051fed46efe657790c4ab6e6916"
+    ],
+    "docs/v3/continuity-correction-independent-review.md": [
+      "100644",
+      "df3e40f08be121d5388c50770830e92e55bfdb82"
+    ],
+    "docs/v3/development-legacy-review-2026-12-09.md": [
+      "100644",
+      "7982fc833b6ef57310d5562244bf2a3a4345c777"
+    ],
+    "docs/v3/development-loop.md": [
+      "100644",
+      "eb94799edf550715678dae2edc79fbf18d67e5cd"
+    ],
+    "docs/v3/director-history-deployment-contract.md": [
+      "100644",
+      "b9c1d0b698d27977394d98a8790ad550e0dbbca6"
+    ],
+    "docs/v3/director-host-independent-review.md": [
+      "100644",
+      "9fd5005bf1035fe361401b9b0782c363cc737fb1"
+    ],
+    "docs/v3/director-lineage-independent-review-2026-12-09.md": [
+      "100644",
+      "28509bfb22912ef5b8e1246b62de880d9bda1406"
+    ],
+    "docs/v3/durable-director-journal-independent-review.md": [
+      "100644",
+      "667ff1490c2ae0159665e00a89f7dfeb8d0276a9"
+    ],
+    "docs/v3/durable-director-journal.md": [
+      "100644",
+      "6c3236d1229af14654448b989aba18872e302fd0"
+    ],
+    "docs/v3/durable-quality-review-service.md": [
+      "100644",
+      "a02859985c6cb28f664ae1236ea33d53caebc4a9"
+    ],
+    "docs/v3/durable-quality-service-correction-review.md": [
+      "100644",
+      "7b6fb425233311e86b0c3103ae3dba3ec751db75"
+    ],
+    "docs/v3/durable-quality-service-independent-review.md": [
+      "100644",
+      "8a9b717b5165522951bdd86716f00acaad8975bd"
+    ],
+    "docs/v3/entity-reference-contract.md": [
+      "100644",
+      "7a42238839b28d93d14c2614fdeebc1b90d86edc"
+    ],
+    "docs/v3/evidence/architecture-contracts-2026-12-09.json": [
+      "100644",
+      "a1b615d1cf824faac999b97cc0b1093d346631f5"
+    ],
+    "docs/v3/evidence/isolated-restore-2026-12-09.json": [
+      "100644",
+      "501b1994be293060e17b57e97532fdfb1f9faf36"
+    ],
+    "docs/v3/evidence/legacy-recovery-http-2026-12-09.json": [
+      "100644",
+      "ced5aeaf1164d5e2b84796c13821a3516eeedd60"
+    ],
+    "docs/v3/evidence/measured-timing-independent-review-2026-12-09.json": [
+      "100644",
+      "9c22d35d650fd65950eb867a7a317e007b7fb931"
+    ],
+    "docs/v3/execution-increment-contract-2026-12-09.md": [
+      "100644",
+      "2451e79a397c99c4b214f2832dc76c13783c9402"
+    ],
+    "docs/v3/execution-independent-review-2026-12-09.md": [
+      "100644",
+      "fb05f81a2a11772ca9c50f9acb0a02a80f1de275"
+    ],
+    "docs/v3/execution-validation-2026-12-09.md": [
+      "100644",
+      "97b75af00a6f4f9b973f7cbceeb8ac46d62f13c7"
+    ],
+    "docs/v3/human-quality-review-ui-independent-review.md": [
+      "100644",
+      "6bade2a5b49a0f8954440033e104e5f7f03a80d0"
+    ],
+    "docs/v3/human-quality-review-ui.md": [
+      "100644",
+      "e0e162b5661ce1791ca38956d5cba598bc40d969"
+    ],
+    "docs/v3/independent-review-2026-12-09.md": [
+      "100644",
+      "9d42eaccda599e18619ab8356664e5c533c3fe2a"
+    ],
+    "docs/v3/isolated-restore-independent-review.md": [
+      "100644",
+      "9f76feea7248076a3d4a44f7d85e3add6be00f49"
+    ],
+    "docs/v3/isolated-restore-integration-2026-12-09.md": [
+      "100644",
+      "68624d60f0be01ac81d88ad815a198f9d708c297"
+    ],
+    "docs/v3/isolated-restore-rehearsal.md": [
+      "100644",
+      "2e7e3314ea228fcfe5a8a9d4f9381efbc3be1ba4"
+    ],
+    "docs/v3/legacy-acceptance-audit-2026-12-09.md": [
+      "100644",
+      "d0a64843721979efa96b53af8d44f7b93be27c98"
+    ],
+    "docs/v3/legacy-browser-evidence-guide.md": [
+      "100644",
+      "d20864bb7e702b262b32e7c516a1728fdd5c96eb"
+    ],
+    "docs/v3/legacy-cooperative-provider-recovery.md": [
+      "100644",
+      "1b919d63851c001e063ba18991db6caa7809f56f"
+    ],
+    "docs/v3/legacy-disposition-completion-2026-12-09.md": [
+      "100644",
+      "8b8257c7fe4aa901e5fa005e9e029e6bbb48faf9"
+    ],
+    "docs/v3/legacy-disposition-completion-independent-review.md": [
+      "100644",
+      "40b46d3039adeb031b20218829150530cc132e7e"
+    ],
+    "docs/v3/legacy-polling-correction-independent-review.md": [
+      "100644",
+      "15b91f3dad2e963a86122e87541946cfae8db5df"
+    ],
+    "docs/v3/measured-editorial-timing.md": [
+      "100644",
+      "aa95a069d3d75573b9cd04eb33597595f150693d"
+    ],
+    "docs/v3/measured-timing-independent-review-2026-12-09.md": [
+      "100644",
+      "722847e80226b85d9ed0ace4cd7663a9fa347d2f"
+    ],
+    "docs/v3/media-execution-contract.md": [
+      "100644",
+      "1654813914cf91d22f9cc6c8f828963f37cede62"
+    ],
+    "docs/v3/media-independent-review-2026-12-09.md": [
+      "100644",
+      "9d88149050d1c70aecf24ba8e5b8496844cc1c60"
+    ],
+    "docs/v3/offline-provider-adapter-contract.md": [
+      "100644",
+      "f5a5b04160298ae0fd98798dbb781704641cec4d"
+    ],
+    "docs/v3/open-pr-disposition.md": [
+      "100644",
+      "bfc9dd799ce7b16df8acc5973ea6c9f199539001"
+    ],
+    "docs/v3/provider-capabilities-2026-12-09.json": [
+      "100644",
+      "f4f6d1f55973574e3e3c82519cad7df74f2e4c20"
+    ],
+    "docs/v3/provider-capabilities-2026-12-09.md": [
+      "100644",
+      "5f672e2718b73850179de76021bf7cc60e88ff1e"
+    ],
+    "docs/v3/provider-contract-research-addendum.md": [
+      "100644",
+      "2c864cb77934023f76c19ed9487087f338d31262"
+    ],
+    "docs/v3/provider-http-independent-review-2026-12-09.md": [
+      "100644",
+      "6f933bfd940cffd63996055055bf95708ba2d3ce"
+    ],
+    "docs/v3/provider-http-library-contract.md": [
+      "100644",
+      "f00bc88381dcb380d2da4462c975e3079b8d625b"
+    ],
+    "docs/v3/provider-independent-review-2026-12-09.md": [
+      "100644",
+      "565c88825cbebd56313b328a6462a14979ef4d61"
+    ],
+    "docs/v3/provider-migration-validation-2026-12-09.md": [
+      "100644",
+      "8c117e9e1d35c0e0d897239a53d4f2374697c1a8"
+    ],
+    "docs/v3/qa-review-2026-12-09.md": [
+      "100644",
+      "fd6cb329079ef945aa325f15371be23712c8f318"
+    ],
+    "docs/v3/quality-report-contract.md": [
+      "100644",
+      "2d9a3f03403c4e3384aea34aaeaf7de927bfe3a0"
+    ],
+    "docs/v3/review-history-deployment-contract.md": [
+      "100644",
+      "c26119ac966dee3eeca2911e25df41bb08617416"
+    ],
+    "docs/v3/review-history-host-independent-review.md": [
+      "100644",
+      "71a14a37c05d1dc572f005d21adc54ea16641653"
+    ],
+    "docs/v3/review_evidence/legacy_polling_correction_probe.py": [
+      "100644",
+      "05c905d7fd0d3e4bc2f02328c92739d8c3aacac2"
+    ],
+    "docs/v3/review_evidence/quality_service_boundary_probe.py": [
+      "100644",
+      "3b5d7abc7caf39bd64f0581a1f23f016b72a02ab"
+    ],
+    "docs/v3/source-bound-director-preview.md": [
+      "100644",
+      "b0b8b93a37f9b0ac0d56a9e96f782373da4ac348"
+    ],
+    "docs/v3/supervisor-quality-independent-review-2026-12-09.md": [
+      "100644",
+      "9e42830cf1c8d7f2d2513384fc4a3d1b1b04ea5a"
+    ],
+    "docs/v3/timing-history-deployment-contract.md": [
+      "100644",
+      "f2b1a105da9f56330ac5a657fe53258f490da020"
+    ],
+    "docs/v3/timing-host-independent-review-2026-12-09.md": [
+      "100644",
+      "907a8d1fafafe6b7340b945bf606d1986df7ef71"
+    ],
+    "docs/v3/verification-2026-12-09.md": [
+      "100644",
+      "340b742db21fcf3a8441baf8f6b2f59951c616d6"
+    ],
+    "docs/visual-continuity.md": [
+      "100644",
+      "4db67007f3bca7dd2bc030862e89b46e79be8e9b"
+    ],
+    "requirements.txt": [
+      "100644",
+      "68b1350ebfe40b3c7b9d7b944929e6125d38a24d"
+    ],
+    "tests/choice-refresh.cjs": [
+      "100644",
+      "32640e54662fbef264641a77274207c1dd6a53cc"
+    ],
+    "tests/create-recovery.cjs": [
+      "100644",
+      "d68e34734c612edd82b81d499d16980f92428544"
+    ],
+    "tests/director-ui.cjs": [
+      "100644",
+      "240d91d79d2c8b5e49c8c97b21d52f7ff4c26562"
+    ],
+    "tests/fixtures/director_predecessor_cf460ca/README.md": [
+      "100644",
+      "09cef0d396fac0fe32117509f708864fd9b3802e"
+    ],
+    "tests/fixtures/director_predecessor_cf460ca/api.py": [
+      "100644",
+      "405201f5cfc9d1283fa2dca695e984bb06748e13"
+    ],
+    "tests/fixtures/director_predecessor_cf460ca/integration.py": [
+      "100644",
+      "218471067ad2e37cbdf35e2ae4ca0cc41cc70ae2"
+    ],
+    "tests/fixtures/director_predecessor_cf460ca/sha256.json": [
+      "100644",
+      "47b5a3d2065e55ca8e81e79921caf55dedaca9a1"
+    ],
+    "tests/fixtures/director_predecessor_cf460ca/store.py": [
+      "100644",
+      "2fa662d64ef9e453b30cf18c7e042c6bded7b1a7"
+    ],
+    "tests/fixtures/legacy_main_7d4911/README.md": [
+      "100644",
+      "f1562e416f7628f49bd4de8936367450e8514162"
+    ],
+    "tests/fixtures/legacy_main_7d4911/db.py": [
+      "100644",
+      "ad48c858630c3d7f0763deee4ec68ddd1dfaabc8"
+    ],
+    "tests/fixtures/legacy_main_7d4911/engine.py": [
+      "100644",
+      "c41b975490c69564e4881fc3a00c898e1eadadea"
+    ],
+    "tests/fixtures/legacy_main_7d4911/schema.sql": [
+      "100644",
+      "8f12003e9b545489f573c497b3747b9300911031"
+    ],
+    "tests/fixtures/legacy_main_7d4911/sha256.json": [
+      "100644",
+      "084292fb05361c7512ee389533ead3eb1cafa05b"
+    ],
+    "tests/fixtures/short_quality.json": [
+      "100644",
+      "eda609478583d33dd86bf9d8675730c4031909e7"
+    ],
+    "tests/fixtures/v3_continuity/entity_bible.json": [
+      "100644",
+      "c36c2d83748415726e09180dbf69ec1b0db43a98"
+    ],
+    "tests/fixtures/v3_continuity/seven_shot_draft.json": [
+      "100644",
+      "5a708a535f434803a70829370e5c10732be9577d"
+    ],
+    "tests/fixtures/v3_director/README.md": [
+      "100644",
+      "d3656a9b66c12b9c1d5ae78b033e825075ae4b4e"
+    ],
+    "tests/fixtures/v3_director/corpus.json": [
+      "100644",
+      "9730e437c3ce16718c14569bb6a5cbc72d880761"
+    ],
+    "tests/fixtures/v3_director/measured_editorial_edits.json": [
+      "100644",
+      "f042eb8a5430942272720fb18211f22670e0d282"
+    ],
+    "tests/fixtures/v3_manifest/2_shots.json": [
+      "100644",
+      "90b7cd5d7c4b3a8ef272d6049bbda3fc1b18509a"
+    ],
+    "tests/fixtures/v3_manifest/4_shots.json": [
+      "100644",
+      "ac96b8d377f1be157507742d5bb897ecaec69e50"
+    ],
+    "tests/fixtures/v3_manifest/7_shots.json": [
+      "100644",
+      "86f447d27e5f2ba67fee45c34d9247c127804539"
+    ],
+    "tests/historical_v3_reader.py": [
+      "100644",
+      "fc7173f00d04f3ecee81742ff3678332d80f4a49"
+    ],
+    "tests/library-pagination.cjs": [
+      "100644",
+      "8371ea72cf74cb3838d76e7c9bada355c85ead2e"
+    ],
+    "tests/review-ui.cjs": [
+      "100644",
+      "e642327928862a4ff58040b3e9dae137dd3ddf2a"
+    ],
+    "tests/run-actions.cjs": [
+      "100644",
+      "f1c6ba3b5fef00359e9aa217dfcdf636b95c6909"
+    ],
+    "tests/run-create-recovery.py": [
+      "100644",
+      "8b965d4f3b7f5193886e9b3cee12ed24a16fa7a0"
+    ],
+    "tests/storyboard-review.cjs": [
+      "100644",
+      "f9aa27bd885c633b2901de0551ae85c415e47b6b"
+    ],
+    "tests/test_account_budget.py": [
+      "100644",
+      "22a6b6328d7eb52cc2fd6a7d9fb6214975b1b171"
+    ],
+    "tests/test_account_gemini_defaults.py": [
+      "100644",
+      "330869601483795668ceb03d9730ae6ad1875e99"
+    ],
+    "tests/test_admission_migration.py": [
+      "100644",
+      "af79619b43152e505c007c50fb76fc5349fdcfbb"
+    ],
+    "tests/test_admission_recovery.py": [
+      "100644",
+      "23fcc46ecfdf676920389336328167f0d5b7749f"
+    ],
+    "tests/test_branding.py": [
+      "100644",
+      "ce3a4232b0e5910b9aa2f51feb15bd10cc5605d3"
+    ],
+    "tests/test_budget_contract.py": [
+      "100644",
+      "b7126ead50888d70b3879428a82d1658950417a5"
+    ],
+    "tests/test_budget_contract_review.py": [
+      "100644",
+      "28c682104c789e1d0fe0cb12825cb70ce51851fa"
+    ],
+    "tests/test_caption_export.py": [
+      "100644",
+      "954a8da2ad91abf72ffc2ed73dd1b801e9ef41a7"
+    ],
+    "tests/test_dev_google_signin.py": [
+      "100644",
+      "e23eb24630df866b69ae5501121ce323293d3d2f"
+    ],
+    "tests/test_google_accounts.py": [
+      "100644",
+      "715030ce15115a563edfc8744e8b95c0e35d3a47"
+    ],
+    "tests/test_legacy_acceptance_capture.py": [
+      "100644",
+      "0614b94cdb36d7b4fbc947238cf3c6d9009403ad"
+    ],
+    "tests/test_legacy_browser_fixture.py": [
+      "100644",
+      "abe1d1bddfe36bd5355da6633a018af4fe986049"
+    ],
+    "tests/test_legacy_cooperative_polling.py": [
+      "100644",
+      "a0b14b47a2d9a358de3b41399c25d7445e1c25b4"
+    ],
+    "tests/test_mascot_toggle.py": [
+      "100644",
+      "ccb946b92fe325ef74ea4fb8574357cf9e739ec4"
+    ],
+    "tests/test_production_budget_guards.py": [
+      "100644",
+      "4d4be96b70124261a5b30a537f92980990e68ff3"
+    ],
+    "tests/test_prompt_contract.py": [
+      "100644",
+      "b61ff7025fa3de28756bd390e2709da7a4fbfe54"
+    ],
+    "tests/test_provider_failures.py": [
+      "100644",
+      "eee77f8bc2bb00eefd9cbf8011a6a1a89c7b48a3"
+    ],
+    "tests/test_provider_settings.py": [
+      "100644",
+      "5a21e732508038a024edffda188b1d8480df15b5"
+    ],
+    "tests/test_public_accounts.py": [
+      "100644",
+      "0434896d90fb3263b99502f9bad877d840ba6b32"
+    ],
+    "tests/test_publishing.py": [
+      "100644",
+      "6a794bb02a109c40ce9778aa7ad9e7fcc4f86703"
+    ],
+    "tests/test_reference_guidance.py": [
+      "100644",
+      "977045ec676401fe61384f37ac7515fc3850658f"
+    ],
+    "tests/test_release_admission.py": [
+      "100644",
+      "584b6a4f68c6e62dc2d9e4fd6b21272c3576eef6"
+    ],
+    "tests/test_release_asset_epoch.py": [
+      "100644",
+      "cb9d34777a8b31f7bb5f837e8da67d651a9004f7"
+    ],
+    "tests/test_release_asset_history.py": [
+      "100644",
+      "8644e85fa3891867d5ff9d523e3434f6c13fabf0"
+    ],
+    "tests/test_release_asset_host_review.py": [
+      "100644",
+      "bdc5516216fd7d0f1e54783359a2d31beb262059"
+    ],
+    "tests/test_release_budget_contract.py": [
+      "100644",
+      "9fba4892055b813e6b61a47f8ef36959b36d10f5"
+    ],
+    "tests/test_release_deploy.py": [
+      "100644",
+      "cf43eb5e4bace7db9cc7ca412cc78f1e15bf87a7"
+    ],
+    "tests/test_release_director_history.py": [
+      "100644",
+      "7fde2ec49f98f30ce30abd9a8ff2ce810bf53243"
+    ],
+    "tests/test_release_review_history.py": [
+      "100644",
+      "c88ac64d2d483eee17f0e448353e896729c6526d"
+    ],
+    "tests/test_release_timing_history.py": [
+      "100644",
+      "46019976d10c8b9a763db2673e220db310c927c8"
+    ],
+    "tests/test_release_timing_history_review.py": [
+      "100644",
+      "952b9f945a822e90bb1725bef1b89af13fd4ec0d"
+    ],
+    "tests/test_run_actions.py": [
+      "100644",
+      "f724f70384671cd061a69f6442d343dfc1135a7e"
+    ],
+    "tests/test_storyboard_review.py": [
+      "100644",
+      "21508b75865a57930f43b430a5825c194c3a9ade"
+    ],
+    "tests/test_studio.py": [
+      "100644",
+      "e824199bbcb1b3bcd960a8de1fa9abb4692b7c58"
+    ],
+    "tests/test_suggestions.py": [
+      "100644",
+      "a9214dbc4056d3d583a87ab5bc2ee100af7e24ed"
+    ],
+    "tests/test_v3_api.py": [
+      "100644",
+      "2ade88d518aa99f7b7c0fd976e74f0ef0b595606"
+    ],
+    "tests/test_v3_asset_history.py": [
+      "100644",
+      "c332437b04e26fa9293f6647118956ceacf517b4"
+    ],
+    "tests/test_v3_asset_read_policy.py": [
+      "100644",
+      "b4ff0361a7c3d921c122ff0280e1b1a8291e8880"
+    ],
+    "tests/test_v3_calibration.py": [
+      "100644",
+      "d85676039ce68f543f8ec3bdd4cbf3bf45041779"
+    ],
+    "tests/test_v3_calibration_review.py": [
+      "100644",
+      "7b61ece6ab24d014e40c251bec14186fffec0858"
+    ],
+    "tests/test_v3_candidate_evidence.py": [
+      "100644",
+      "929e4edcb56fc6e601deb3aa15fb100d46d4ed9a"
+    ],
+    "tests/test_v3_candidate_evidence_review.py": [
+      "100644",
+      "3bd26245b5a9aa9b60f3e83081f3f1f278313534"
+    ],
+    "tests/test_v3_ci_inventory.py": [
+      "100644",
+      "99713c382c12de3d6eb2dd82a1c97466dfe13956"
+    ],
+    "tests/test_v3_ci_timing.py": [
+      "100644",
+      "124fbbc063087d35caa82d1f6d15471df75fe46b"
+    ],
+    "tests/test_v3_continuity.py": [
+      "100644",
+      "3f17395752846231d90906789b8798326ee6dcc1"
+    ],
+    "tests/test_v3_continuity_correction_review.py": [
+      "100644",
+      "1ea661325b3ce162f0010f9a47663ec14bdebb68"
+    ],
+    "tests/test_v3_costing.py": [
+      "100644",
+      "dd62496393ef7f1de99c0d25ab0934d1e257a832"
+    ],
+    "tests/test_v3_director.py": [
+      "100644",
+      "b3a51a6588a2c0300b40ba8952f5ab9a369da05c"
+    ],
+    "tests/test_v3_director_execution.py": [
+      "100644",
+      "5631c184febd3c08e3fcafacc44aa4f1b076ad90"
+    ],
+    "tests/test_v3_director_journal.py": [
+      "100644",
+      "c9a7ea9a09984b64e4b5e1a3b8d22258ee1069b0"
+    ],
+    "tests/test_v3_director_journal_review.py": [
+      "100644",
+      "c12a334cab85fc86a29fad65a43e26f57cf9a7d0"
+    ],
+    "tests/test_v3_director_lineage_review.py": [
+      "100644",
+      "1e3b83affa0f33fd8da89a3a376a6bbeed84df5b"
+    ],
+    "tests/test_v3_director_ui.py": [
+      "100644",
+      "d30fbb0bf973c272151bf1f6f998ec72638b1b9c"
+    ],
+    "tests/test_v3_manifest.py": [
+      "100644",
+      "85ab537e08581a9510e92155e16a0d83ef90871a"
+    ],
+    "tests/test_v3_media.py": [
+      "100644",
+      "e1d50c0cc63dd39e1fd6286529fa30f7add2637f"
+    ],
+    "tests/test_v3_provider_adapters.py": [
+      "100644",
+      "64acb3b339066b2ad8ff3dfaaa1aba4ce0731a33"
+    ],
+    "tests/test_v3_provider_http.py": [
+      "100644",
+      "6a33386e2f89a23bb07cb2fcbeb241c812fbafec"
+    ],
+    "tests/test_v3_provider_http_review.py": [
+      "100644",
+      "2cf14dcb9987c3977ad3cea5418c05b5b16df28e"
+    ],
+    "tests/test_v3_quality_report.py": [
+      "100644",
+      "e6545795019e187d850fb13b1780e8f6da6e0485"
+    ],
+    "tests/test_v3_restore_rehearsal.py": [
+      "100644",
+      "5fe10cc26ca089cb3ccdd1330dc6f9f0e79a806b"
+    ],
+    "tests/test_v3_restore_review.py": [
+      "100644",
+      "88a3d1cb88fd041515e3d491fdf9a834d08ed2e4"
+    ],
+    "tests/test_v3_review_service.py": [
+      "100644",
+      "ecf27caf813a5f5f5b1d0200dc9bf0519f20db26"
+    ],
+    "tests/test_v3_review_service_correction_review.py": [
+      "100644",
+      "16c4c7fd6fbf3ab674ad93834a4767ed419369dc"
+    ],
+    "tests/test_v3_review_ui.py": [
+      "100644",
+      "d569c2cd519c7a726cba2952ad90c48919ca9250"
+    ],
+    "tests/test_v3_review_ui_independent.py": [
+      "100644",
+      "1b6506c0020449b59513b78cc98497348e5fa57f"
+    ],
+    "tests/test_v3_routes.py": [
+      "100644",
+      "a4ad6d49f641a5a090594a08cf4e4bac9c28865f"
+    ],
+    "tests/test_v3_runtime.py": [
+      "100644",
+      "5d993ec312252013cb41bddffe895d4a8fc2c3f8"
+    ],
+    "tests/test_v3_timing_review.py": [
+      "100644",
+      "ee7e56f2ea121556491d7f85e81d4116cf8236de"
+    ],
+    "tests/test_v3_timing_revisions.py": [
+      "100644",
+      "4d0f74a12de8b1c7f013cead18875cdbef218a5d"
+    ],
+    "tests/test_visual_continuity.py": [
+      "100644",
+      "4e0bb8226ecffe096e8189a0782f65ec8ea77b70"
+    ],
+    "tests/test_voice_direction.py": [
+      "100644",
+      "1f69a5cfaef6d27fd45d5be0a0454baaa5f55962"
+    ],
+    "tests/test_worker_artifact_recovery.py": [
+      "100644",
+      "1282b6914821ca035e96f984dc5fa45f2456caf3"
+    ],
+    "tests/test_worker_artifact_recovery_review.py": [
+      "100644",
+      "851609ab08aa800d53a3973d341df05eec4e60ec"
+    ],
+    "tests/test_worker_supervisor.py": [
+      "100644",
+      "6cfabf405e7f39645461b3214cda8798aba3a0cc"
+    ],
+    "tests/test_workspace_boundaries.py": [
+      "100644",
+      "ca2418c5745e39fb0b0be6814b16eb1399ffe466"
+    ],
+    "tests/test_workspace_name_crashes.py": [
+      "100644",
+      "e645c04232c5bdbacb36bd4cfdec6dc9aa5cdd8f"
+    ],
+    "tests/test_workspace_names.py": [
+      "100644",
+      "04401b86cab4ee3407c415284ef84fec677c7b94"
+    ],
+    "tests/test_workspace_settings.py": [
+      "100644",
+      "6776b6d6fd4295c33db563528b499192f7dd53aa"
+    ],
+    "tests/test_workspace_youtube.py": [
+      "100644",
+      "384110ea1391ce2ec1af70e86b0d60c8705fe8b9"
+    ],
+    "tests/youtube-consent.cjs": [
+      "100644",
+      "e1bbbe5d328c1eed626e07abb830c1a7ea510bbc"
+    ],
+    "tools/dev_google_signin.py": [
+      "100644",
+      "4bc759853e37bdd68c4539cd28b7d2c3364e3887"
+    ],
+    "tools/legacy_browser_fixture.py": [
+      "100644",
+      "1abe0b5747fcc58edd6be9d029bdb8aef15ea4b4"
+    ],
+    "tools/v3_candidate_evidence.py": [
+      "100644",
+      "948adaf83a6f1d6c20a9bc22186dc6b41c92541a"
+    ],
+    "tools/v3_ci_inventory.py": [
+      "100644",
+      "6e5775290b96c944630f59c6f5dd39ebe9b733d3"
+    ],
+    "tools/v3_measured_timing_fixture.py": [
+      "100644",
+      "43dd5f1393521f4c7c5d998df2f2d41a606661a3"
+    ],
+    "tools/v3_plan_preview.py": [
+      "100644",
+      "7084171d932ff7550af2577edcaecf6d296df1bc"
+    ],
+    "tools/v3_render_fixture.py": [
+      "100644",
+      "8dd64ddf78b085e3beec2095400013098b88b0bd"
+    ],
+    "tools/v3_restore_inventory.py": [
+      "100644",
+      "1bf5c6dd16928318f50fa091d1ac23c60beeca00"
+    ],
+    "tools/v3_restore_rehearsal.py": [
+      "100644",
+      "963e549a18d54816cf18b2e35db013b9eeb3e401"
+    ],
+    "web/auth.css": [
+      "100644",
+      "595959a07dec989661bc85e46a604307ee4fd398"
+    ],
+    "web/controls.css": [
+      "100644",
+      "647360719be12a8d0a459f17b8c4415204e96be1"
+    ],
+    "web/controls.js": [
+      "100644",
+      "14f34206c9e55773c9a89b8a6dd8f5a063900af7"
+    ],
+    "web/director.css": [
+      "100644",
+      "154ecb4abcc2d60526458cf48f0a14ae33d3023a"
+    ],
+    "web/director.html": [
+      "100644",
+      "b8e0f5d26b7b7e429b35a01a98ee0472415eaf90"
+    ],
+    "web/director.js": [
+      "100644",
+      "46c37e3348f79d15fd5a23b0c0104fc49742cf66"
+    ],
+    "web/edit-bay.css": [
+      "100644",
+      "daec70edde9c6806033769b9262f1417095b0839"
+    ],
+    "web/home-mark.svg": [
+      "100644",
+      "224eba61ae31d84175855eedc7d77b1d6f0c8202"
+    ],
+    "web/home.css": [
+      "100644",
+      "f3dc5cd74992547bfb79ec63ca00b1b40476868c"
+    ],
+    "web/home.html": [
+      "100644",
+      "32334f979629c7d11ef10e45e7d0b4939fec6d74"
+    ],
+    "web/home.js": [
+      "100644",
+      "b6970ac1d626667babfdbead0b725bf7292c472c"
+    ],
+    "web/index.html": [
+      "100644",
+      "5cb55e247991167bb80946f1928b7120e7666d79"
+    ],
+    "web/library.html": [
+      "100644",
+      "dbe7364cf5eb881993c4b3852e361a44c85998e5"
+    ],
+    "web/onboarding.html": [
+      "100644",
+      "f7a079076ff7cda52f9e7ff0e9d679412fc4071f"
+    ],
+    "web/onboarding.js": [
+      "100644",
+      "048f10b3172ad8e2ee8766a83778184f228b5d1d"
+    ],
+    "web/privacy.html": [
+      "100644",
+      "9312f3afbd9a77e15023824489d96d75c9c66fd3"
+    ],
+    "web/public-sign-in.html": [
+      "100644",
+      "857e69dc3889306297abaedd41af03a2c0fe9694"
+    ],
+    "web/publishing.css": [
+      "100644",
+      "b5935b11a69187d67beda76f6e83714ba6b873e6"
+    ],
+    "web/publishing.html": [
+      "100644",
+      "a34a84cc7a5ba970237d4a35b8732b43f9e01afd"
+    ],
+    "web/publishing.js": [
+      "100644",
+      "d9f2be2d58340b2dabd530ebe87df8784b100b11"
+    ],
+    "web/review.css": [
+      "100644",
+      "6009896d7a4b3f3798308d7372e2e58a9c6fb2f4"
+    ],
+    "web/review.html": [
+      "100644",
+      "8b0f8f59628a97def92e8dd69ea61b43c426f065"
+    ],
+    "web/review.js": [
+      "100644",
+      "7cfd75fce778e5f7eac1781ac1c5206f69ae96f4"
+    ],
+    "web/run.html": [
+      "100644",
+      "c635cb28f57e9c0f7470a670601e462dcb6681ac"
+    ],
+    "web/runs.html": [
+      "100644",
+      "92f1125c1ec32b0a720f7195d90fde38c0a93e44"
+    ],
+    "web/settings.css": [
+      "100644",
+      "a284e4e31dc1f3d27393cb2b1e675dcf8217b740"
+    ],
+    "web/settings.html": [
+      "100644",
+      "33adb4d650841f15567cb34d3d073e124b7ded68"
+    ],
+    "web/settings.js": [
+      "100644",
+      "4e4fbccb16da9bae41321806c1cac5c93787557f"
+    ],
+    "web/shell.css": [
+      "100644",
+      "9b2e1d55280d9516bd91d7138172ddbfa31a7d25"
+    ],
+    "web/shell.js": [
+      "100644",
+      "6711eec5eb2007a4ba7b67389d071eaa03521323"
+    ],
+    "web/sign-in.html": [
+      "100644",
+      "df78a8c048c41c27e11669113de702a90707b2d2"
+    ],
+    "web/studio.css": [
+      "100644",
+      "7acb410955549967ba767a96fb8031e264189b62"
+    ],
+    "web/studio.js": [
+      "100644",
+      "236e96c6d3281e9311b82291e11a3323af90984d"
+    ],
+    "web/terms.html": [
+      "100644",
+      "9954bb06b9a8f12f29d9a3526cc8b78713d923ef"
+    ]
+  },
+  "test_ids": [
+    "test_account_budget.AccountBudgetTests.test_corrupt_and_legacy_uninitialized_registered_ledgers_block",
+    "test_account_budget.AccountBudgetTests.test_crashed_dispatch_reservation_survives_utc_day_and_month_rollover",
+    "test_account_budget.AccountBudgetTests.test_dispatch_from_independent_processes_uses_one_account_budget",
+    "test_account_budget.AccountBudgetTests.test_missing_registered_ledger_blocks_and_is_not_recreated",
+    "test_account_budget.AccountBudgetTests.test_two_workspace_dispatches_cannot_multiply_budget",
+    "test_account_budget.AccountBudgetTests.test_utc_day_and_month_have_distinct_settled_exposure",
+    "test_account_budget.AccountBudgetTests.test_workspace_is_initialized_before_catalog_activation",
+    "test_account_gemini_defaults.AccountGeminiTests.test_account_rotation_and_removal_do_not_change_pins_across_restart",
+    "test_account_gemini_defaults.AccountGeminiTests.test_admission_pins_snapshot_while_account_default_changes",
+    "test_account_gemini_defaults.AccountGeminiTests.test_default_workspace_uses_own_db_and_other_account_cannot_inherit",
+    "test_account_gemini_defaults.AccountGeminiTests.test_pin_collision_fails_closed_and_does_not_mutate_a_valid_old_version",
+    "test_account_gemini_defaults.AccountGeminiTests.test_preserve_original_server_key_once_and_respect_removal",
+    "test_account_gemini_defaults.AccountGeminiTests.test_snapshot_is_private_and_ui_only_returns_opted_in_mask",
+    "test_account_gemini_defaults.AccountGeminiTests.test_unreadable_account_key_never_falls_back_or_leaks_mask",
+    "test_account_gemini_defaults.AccountGeminiTests.test_workspace_override_disabling_and_explicit_inheritance_keep_old_pins",
+    "test_admission_migration.AdmissionPersistenceBoundaries.test_changed_saved_payload_holds_without_rewriting_original_identity",
+    "test_admission_migration.AdmissionPersistenceBoundaries.test_committed_work_under_terminal_rejection_holds_without_erasing_history",
+    "test_admission_migration.AdmissionPersistenceBoundaries.test_interruption_after_slot_confirmation_adopts_the_original_run",
+    "test_admission_migration.PopulatedAdmissionMigration.test_incomplete_first_bootstrap_holds_then_recovers_idempotently",
+    "test_admission_migration.PopulatedAdmissionMigration.test_marker_without_committed_tables_never_becomes_an_empty_index",
+    "test_admission_migration.PopulatedAdmissionMigration.test_populated_legacy_snapshot_preserves_pins_receipts_and_counts",
+    "test_admission_recovery.AdmissionRoutes.test_concurrent_accounts_reserve_exact_ceiling",
+    "test_admission_recovery.AdmissionRoutes.test_crash_after_local_commit_adopts_original_without_second_run",
+    "test_admission_recovery.AdmissionRoutes.test_crash_before_commit_releases_only_after_fenced_snapshot",
+    "test_admission_recovery.AdmissionRoutes.test_cross_account_same_request_id_has_no_shared_result",
+    "test_admission_recovery.AdmissionRoutes.test_lookup_unknown_while_first_writer_is_in_flight_never_fences_it",
+    "test_admission_recovery.AdmissionRoutes.test_lost_success_and_concurrent_same_id_converge",
+    "test_admission_recovery.AdmissionRoutes.test_missing_index_is_not_recreated_as_empty",
+    "test_admission_recovery.AdmissionRoutes.test_missing_tenant_retains_capacity_but_healthy_account_can_admit",
+    "test_admission_recovery.AdmissionRoutes.test_terminal_409_and_400_fence_late_requests_and_allow_new_id",
+    "test_branding.Branding.test_all_pages_share_the_reelfurnace_mark",
+    "test_branding.Branding.test_favicon_is_scalable_and_privacy_has_contact",
+    "test_budget_contract.BudgetContractTests.test_already_open_old_connection_recompiles_purchase_after_migration",
+    "test_budget_contract.BudgetContractTests.test_cached_old_writer_has_no_connection_local_purchase_authority",
+    "test_budget_contract.BudgetContractTests.test_contract_version_is_immutable_even_through_insert_or_replace",
+    "test_budget_contract.BudgetContractTests.test_database_restore_before_contract_cannot_erase_file_epoch",
+    "test_budget_contract.BudgetContractTests.test_historical_source_bytes_match_reviewed_snapshot",
+    "test_budget_contract.BudgetContractTests.test_interrupted_installation_is_held_not_recreated",
+    "test_budget_contract.BudgetContractTests.test_missing_database_with_retained_epoch_is_not_recreated",
+    "test_budget_contract.BudgetContractTests.test_new_writer_refuses_sibling_view_rewritten_by_old_reader",
+    "test_budget_contract.BudgetContractTests.test_old_accepted_receipt_and_local_reuse_remain_possible",
+    "test_budget_contract.BudgetContractTests.test_old_replacement_preserves_past_exposure_but_cannot_purchase_again",
+    "test_budget_contract.BudgetContractTests.test_old_store_rewrites_view_but_cannot_record_a_new_purchase",
+    "test_budget_contract.BudgetContractTests.test_old_writer_cannot_bypass_reservation_with_zero_paid_estimate",
+    "test_budget_contract.BudgetContractTests.test_populated_legacy_upgrade_is_atomic_idempotent_and_preserves_rows",
+    "test_budget_contract.BudgetContractTests.test_sibling_validation_and_sum_share_one_schema_snapshot",
+    "test_budget_contract.BudgetContractTests.test_unknown_or_missing_contract_and_trigger_fail_without_reset",
+    "test_budget_contract_review.BudgetContractBoundaryReview.test_changed_trigger_sql_is_held_without_repairing_the_authority",
+    "test_budget_contract_review.BudgetContractBoundaryReview.test_current_write_snapshot_excludes_historical_view_replacement",
+    "test_budget_contract_review.BudgetContractBoundaryReview.test_precontract_v3_schema_with_hidden_exposure_cannot_install_an_epoch",
+    "test_budget_contract_review.BudgetContractBoundaryReview.test_sigkill_after_first_launch_cannot_leave_paid_incoming_configuration",
+    "test_budget_contract_review.BudgetContractBoundaryReview.test_sigkill_before_contract_commit_preserves_history_and_holds_reopen",
+    "test_budget_contract_review.BudgetContractBoundaryReview.test_sigkill_before_incoming_start_keeps_only_capable_paused_override",
+    "test_budget_contract_review.BudgetContractBoundaryReview.test_unknown_activation_hold_cannot_be_reset_by_first_transition",
+    "test_caption_export.CaptionExport.test_opt_in_burn_preserves_plain_export_and_spend",
+    "test_dev_google_signin.LocalGoogleSignIn.test_https_login_owner_and_member_without_production_dependencies",
+    "test_google_accounts.GoogleAccountsTests.test_disabled_without_https_subject_and_separate_clients",
+    "test_google_accounts.GoogleAccountsTests.test_durable_connection_disabled_without_a_usable_storage_key",
+    "test_google_accounts.GoogleAccountsTests.test_expired_session_and_youtube_snapshot_are_not_served_and_pruned",
+    "test_google_accounts.GoogleAccountsTests.test_failed_channel_fetch_preserves_accepted_grant_and_check_recovers",
+    "test_google_accounts.GoogleAccountsTests.test_failed_revoke_hides_metadata_and_halts_refresh_and_reconnect_until_retry",
+    "test_google_accounts.GoogleAccountsTests.test_foreign_scope_and_late_response_after_disconnect_never_saved",
+    "test_google_accounts.GoogleAccountsTests.test_late_google_grant_after_session_loss_can_only_be_revoked",
+    "test_google_accounts.GoogleAccountsTests.test_legacy_channel_snapshot_does_not_become_durable_authorization",
+    "test_google_accounts.GoogleAccountsTests.test_other_session_revocation_keeps_only_current_session",
+    "test_google_accounts.GoogleAccountsTests.test_owner_isolation_and_key_rotation_do_not_expose_or_replace_grant",
+    "test_google_accounts.GoogleAccountsTests.test_pending_capacity_cleanup_and_cancel",
+    "test_google_accounts.GoogleAccountsTests.test_pkce_session_hash_revocation_and_config_rotation",
+    "test_google_accounts.GoogleAccountsTests.test_readonly_link_requires_owner_and_stores_encrypted_refresh_and_metadata",
+    "test_google_accounts.GoogleAccountsTests.test_refresh_confirmed_invalid_grant_requires_reconnect",
+    "test_google_accounts.GoogleAccountsTests.test_restart_refresh_rotation_and_no_plaintext",
+    "test_google_accounts.GoogleAccountsTests.test_settings_returns_401_if_google_session_expires_before_read",
+    "test_google_accounts.GoogleAccountsTests.test_state_and_lock_prevent_concurrent_account_actions",
+    "test_google_accounts.GoogleAccountsTests.test_untrusted_claims_never_create_session",
+    "test_google_accounts.GoogleAccountsTests.test_wrong_browser_duplicate_state_replay_and_expiry",
+    "test_legacy_acceptance_capture.AcceptanceCapture.test_acceptance_write_failure_rolls_back_receipt_cursor_and_journal_together",
+    "test_legacy_acceptance_capture.AcceptanceCapture.test_initial_inline_bytes_survive_acceptance_commit_crash_without_any_read",
+    "test_legacy_acceptance_capture.AcceptanceCapture.test_initial_inline_write_crash_replays_private_journal_locally",
+    "test_legacy_acceptance_capture.AcceptanceCapture.test_initial_observation_is_immutable_and_not_exposed_in_public_run",
+    "test_legacy_acceptance_capture.AcceptanceCapture.test_initial_only_uri_survives_crash_immediately_after_acceptance_commit",
+    "test_legacy_acceptance_capture.AcceptanceCapture.test_invalid_initial_receipt_holds_original_receipt_and_reservation",
+    "test_legacy_acceptance_capture.AcceptanceCapture.test_oversized_initial_retains_known_receipt_without_large_journal",
+    "test_legacy_acceptance_capture.AcceptanceCapture.test_sql_replace_cannot_reset_cursor_or_replace_initial_history",
+    "test_legacy_acceptance_capture.AcceptanceCapture.test_unserializable_initial_retains_known_receipt_and_capture_error",
+    "test_legacy_browser_fixture.LegacyBrowserFixtureTests.test_fixture_blocks_provider_transport_and_external_socket_before_io",
+    "test_legacy_browser_fixture.LegacyBrowserFixtureTests.test_isolated_replacement_uses_real_consent_and_stale_quote_routes",
+    "test_legacy_browser_fixture.LegacyBrowserFixtureTests.test_live_disabled_fixture_captures_actual_redacted_pin_recovery",
+    "test_legacy_cooperative_polling.CooperativePolling.test_backoff_and_read_counts_survive_engine_restart",
+    "test_legacy_cooperative_polling.CooperativePolling.test_changed_run_pin_fails_before_another_provider_read",
+    "test_legacy_cooperative_polling.CooperativePolling.test_crash_after_durable_read_intent_does_not_reset_budget_or_submit",
+    "test_legacy_cooperative_polling.CooperativePolling.test_crash_after_inline_identity_before_bytes_recovers_original_read",
+    "test_legacy_cooperative_polling.CooperativePolling.test_cursor_history_and_media_identity_cannot_be_deleted_or_changed",
+    "test_legacy_cooperative_polling.CooperativePolling.test_initial_uri_survives_restart_and_files_progress_on_separate_ticks",
+    "test_legacy_cooperative_polling.CooperativePolling.test_inline_response_is_durable_and_next_tick_is_entirely_local",
+    "test_legacy_cooperative_polling.CooperativePolling.test_partial_or_unknown_helper_schema_is_never_recreated",
+    "test_legacy_cooperative_polling.CooperativePolling.test_pending_operation_yields_after_one_read_and_other_run_progresses",
+    "test_legacy_cooperative_polling.CooperativePolling.test_read_window_expiry_holds_until_explicit_resume_hook",
+    "test_legacy_cooperative_polling.CooperativePolling.test_transient_read_failure_defers_same_receipt_with_bounded_retry_after",
+    "test_legacy_cooperative_polling.CooperativePolling.test_unknown_status_or_receipt_holds_without_replacement",
+    "test_legacy_cooperative_polling.SupervisorFairness.test_pending_accepted_video_allows_healthy_legacy_and_real_v3_claim_to_progress",
+    "test_mascot_toggle.MascotToggle.test_stable_name_preserves_state_tooltip_and_saved_preference",
+    "test_production_budget_guards.ProductionBudgetGuards.test_cached_store_never_recreates_missing_database",
+    "test_production_budget_guards.ProductionBudgetGuards.test_equal_workspace_eligibility_respects_independent_master_switch",
+    "test_production_budget_guards.ProductionBudgetGuards.test_established_account_root_not_recreated_after_loss",
+    "test_production_budget_guards.ProductionBudgetGuards.test_initialized_suggestion_ledger_is_not_recreated_if_missing",
+    "test_production_budget_guards.ProductionBudgetGuards.test_production_does_not_initialize_missing_root_database",
+    "test_prompt_contract.PromptContractTests.test_bad_fresh_plan_never_saves_artifact_or_retries",
+    "test_prompt_contract.PromptContractTests.test_duplicate_json_and_nonfinite_constants_are_rejected",
+    "test_prompt_contract.PromptContractTests.test_every_advertised_max_fits_compiled_video_prompt",
+    "test_prompt_contract.PromptContractTests.test_fresh_plan_compiles_exact_transcripts_and_handoffs",
+    "test_prompt_contract.PromptContractTests.test_multigenre_offline_benchmark",
+    "test_prompt_contract.PromptContractTests.test_nested_provider_json_does_not_escape_as_worker_error",
+    "test_prompt_contract.PromptContractTests.test_refrain_and_long_specialized_words_are_not_structural_failures",
+    "test_prompt_contract.PromptContractTests.test_saved_legacy_pairs_are_not_recompiled",
+    "test_prompt_contract.PromptContractTests.test_suggestion_text_preserves_non_latin_writing",
+    "test_provider_failures.ProviderContracts.test_billing_rejected_script_can_retry_once_with_confirmation_and_ledger",
+    "test_provider_failures.ProviderContracts.test_completed_interaction_waits_for_same_processing_file",
+    "test_provider_failures.ProviderContracts.test_cutover_keeps_legacy_receipt_and_budget_without_contacting_any_provider",
+    "test_provider_failures.ProviderContracts.test_gemini_default_unary_wav_and_raw_pcm_normalize_to_same_speech",
+    "test_provider_failures.ProviderContracts.test_gemini_definite_response_retains_exposure_and_cannot_auto_retry",
+    "test_provider_failures.ProviderContracts.test_gemini_motion_uses_one_key_and_a_restartable_720p_receipt",
+    "test_provider_failures.ProviderContracts.test_gemini_structured_response_is_converted_to_render_contract",
+    "test_provider_failures.ProviderContracts.test_historical_output_failure_can_retry_once_without_losing_exposure",
+    "test_provider_failures.ProviderContracts.test_http_400_is_distinct_from_timeout_and_does_not_echo_body",
+    "test_provider_failures.ProviderContracts.test_long_interaction_audio_is_stopped_before_saving_next_beat",
+    "test_provider_failures.ProviderContracts.test_malformed_or_mislabeled_audio_never_emits_a_saved_artifact",
+    "test_provider_failures.ProviderContracts.test_narration_line_wrap_is_normalized_without_another_call",
+    "test_provider_failures.ProviderContracts.test_one_explicit_narration_replacement_preserves_saved_script_and_both_exposures",
+    "test_provider_failures.ProviderContracts.test_script_safety_refusal_is_not_eligible_for_paid_retry",
+    "test_provider_failures.ProviderContracts.test_truncated_gemini_output_reports_provider_finish_reason",
+    "test_provider_failures.ProviderContracts.test_video_file_uses_canonical_google_download_and_refuses_foreign_uri",
+    "test_provider_settings.ProviderSettingsTest.test_matching_env_pin_can_recover_after_workspace_key_cutover",
+    "test_provider_settings.ProviderSettingsTest.test_only_saved_workspace_key_gets_explicit_mask",
+    "test_provider_settings.ProviderSettingsTest.test_paid_deployment_requires_owner_even_without_environment_key",
+    "test_provider_settings.ProviderSettingsTest.test_real_worker_polls_accepted_receipt_with_original_key_after_removal",
+    "test_provider_settings.ProviderSettingsTest.test_real_worker_polls_env_receipt_after_settings_cutover",
+    "test_provider_settings.ProviderSettingsTest.test_real_worker_uses_pinned_creative_preferences_and_original_key",
+    "test_provider_settings.ProviderSettingsTest.test_rejects_unpriced_models_and_unusable_storage_without_writing_state",
+    "test_provider_settings.ProviderSettingsTest.test_write_only_rotation_and_removal_keep_old_run_pins",
+    "test_public_accounts.PublicAccountsTests.test_accounts_share_rules_but_never_a_gemini_default",
+    "test_public_accounts.PublicAccountsTests.test_dormant_workspace_revocation_maintenance_stays_account_scoped",
+    "test_public_accounts.PublicAccountsTests.test_hosted_run_limit_blocks_new_admission_but_idempotent_lookup_survives",
+    "test_public_accounts.PublicAccountsTests.test_library_paginates_finished_shorts_in_stable_workspace_order",
+    "test_public_accounts.PublicAccountsTests.test_lost_admission_response_can_be_replayed_after_account_key_removal",
+    "test_public_accounts.PublicAccountsTests.test_onboarding_required_key_optional_no_legacy_funding",
+    "test_public_accounts.PublicAccountsTests.test_production_owner_cannot_queue_or_resume_offline_demo",
+    "test_public_accounts.PublicAccountsTests.test_provider_mask_is_authenticated_and_workspace_scoped",
+    "test_public_accounts.PublicAccountsTests.test_public_landing_is_read_only_and_owner_password_cannot_sign_in",
+    "test_public_accounts.PublicAccountsTests.test_separate_subjects_same_email_and_workspace_ids_never_share_private_data",
+    "test_public_accounts.PublicAccountsTests.test_session_rotation_and_sign_out_do_not_change_another_account",
+    "test_public_accounts.PublicAccountsTests.test_youtube_http_callback_is_bound_to_original_workspace_account_and_single_use",
+    "test_public_accounts.PublicAccountsTests.test_youtube_http_logout_during_exchange_requires_origin_only_revocation",
+    "test_public_accounts.PublicAccountsTests.test_youtube_policy_is_public_and_linking_requires_current_consent",
+    "test_publishing.PublishingTests.test_cancel_and_tick_race_has_one_terminal_event",
+    "test_publishing.PublishingTests.test_cancel_is_idempotent_never_runs_and_frees_pending_slot",
+    "test_publishing.PublishingTests.test_concurrent_replays_create_one_schedule",
+    "test_publishing.PublishingTests.test_failed_tick_transaction_keeps_schedule_due_and_emits_success_only_on_retry",
+    "test_publishing.PublishingTests.test_migrates_branch_preview_schedules_without_retaining_channel_identity",
+    "test_publishing.PublishingTests.test_missing_due_export_blocks_without_simulating_then_new_schedule_can_be_created",
+    "test_publishing.PublishingTests.test_requires_approved_run_and_saved_export_evidence",
+    "test_publishing.PublishingTests.test_requires_valid_bounded_time",
+    "test_publishing.PublishingTests.test_restart_and_concurrent_due_ticks_simulate_once_without_provider_or_media_changes",
+    "test_publishing.PublishingTests.test_timezone_normalization_idempotency_and_payload_conflict",
+    "test_reference_guidance.ReferenceGuidance.test_changed_pinned_image_refuses_to_dispatch",
+    "test_reference_guidance.ReferenceGuidance.test_guided_wire_adapter_fails_closed_without_images",
+    "test_reference_guidance.ReferenceGuidance.test_new_edit_pins_mode_and_budget_without_enrolling_old_edits",
+    "test_reference_guidance.ReferenceGuidance.test_only_named_private_run_can_enroll_and_old_global_switch_is_ignored",
+    "test_reference_guidance.ReferenceGuidance.test_review_has_correct_cuts_without_provider_metadata",
+    "test_reference_guidance.ReferenceGuidance.test_unset_or_retargeted_selector_stops_new_guided_dispatch",
+    "test_reference_guidance.ReferenceGuidance.test_worker_uses_edited_frame_and_reuses_receipt_after_restart",
+    "test_release_admission.ReleaseAdmissionTests.test_active_worker_or_admission_in_another_process_refuses_rollout",
+    "test_release_admission.ReleaseAdmissionTests.test_deploy_first_blocks_create_resume_replace_without_blocking_readiness",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_activated_epoch_refuses_an_old_reader_before_registry_or_volume_access",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_activated_epoch_rejects_an_incompatible_fallback_before_any_write",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_asset_epoch_cannot_hide_missing_spending_activation_history",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_compatible_same_image_validates_without_mutating_storage_or_host_epoch",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_corrupt_epoch_or_paid_history_is_not_reset_by_same_image_retry",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_first_asset_transition_requires_actual_paid_off_before_registry",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_first_transition_interruptions_preserve_capable_paused_recovery",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_image_and_workflow_declare_the_same_capability_and_protocol",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_predecessor_graph_is_not_auto_upgraded_during_first_transition",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_readiness_failure_never_restarts_the_spending_only_predecessor",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_same_image_first_epoch_retains_capable_paid_off_configuration",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_same_image_retry_checks_real_queue_receipt_and_guard_every_time",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_same_image_retry_still_requires_the_exact_verified_revision",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_spending_compatible_incoming_image_without_reader_capability_is_refused",
+    "test_release_asset_epoch.AssetEpochReleaseTests.test_spending_only_protocol_cannot_authorize_the_new_helper",
+    "test_release_asset_history.AssetHistoryPreflight.test_altered_asset_table_is_not_silently_accepted",
+    "test_release_asset_history.AssetHistoryPreflight.test_altered_guard_and_unknown_guard_version_are_held",
+    "test_release_asset_history.AssetHistoryPreflight.test_correct_asset_guard_does_not_hide_queued_or_accepted_work",
+    "test_release_asset_history.AssetHistoryPreflight.test_exact_asset_table_indexes_and_guards_match_host_fingerprint",
+    "test_release_asset_history.AssetHistoryPreflight.test_legacy_only_store_does_not_gain_an_asset_graph",
+    "test_release_asset_history.AssetHistoryPreflight.test_missing_graph_or_spending_dependency_is_refused",
+    "test_release_asset_history.AssetHistoryPreflight.test_missing_original_guard_or_index_is_not_recreated",
+    "test_release_asset_history.AssetHistoryPreflight.test_orphan_asset_prefixed_objects_without_graph_are_refused_intact",
+    "test_release_asset_history.AssetHistoryPreflight.test_recognized_predecessor_is_held_without_automatic_upgrade",
+    "test_release_asset_history.AssetHistoryPreflight.test_retained_assets_and_review_history_are_read_without_imports_or_writes",
+    "test_release_asset_history.AssetHistoryPreflight.test_unknown_prefixed_or_attached_object_is_refused",
+    "test_release_asset_host_review.AssetHostBoundaryReview.test_first_epoch_fallback_to_capable_predecessor_retains_paid_hold",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_account_budget_protocol_is_not_writer_contract_authority",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_account_only_incoming_digest_is_rejected_before_switch",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_activated_host_refuses_account_only_predecessor_before_registry_io",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_compatible_rollout_and_fallback_cannot_clear_retained_activation_hold",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_corrupt_host_epoch_is_not_treated_as_first_installation",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_first_transition_does_not_reset_unknown_paid_activation_history",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_first_transition_killed_during_readiness_leaves_actual_launch_paid_off",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_graph_unknown_version_partial_schema_and_unknown_state_are_held",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_held_legacy_receipt_and_unknown_purchase_are_not_idle",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_orphaned_attempt_receipt_cannot_hide_behind_a_terminal_node",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_process_interruption_leaves_capable_paused_override_and_epoch",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_provider_journal_receipt_is_checked_even_if_money_was_marked_settled",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_real_v3_queued_run_and_held_accepted_node_block_replacement",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_same_image_retry_verifies_paid_hold_without_activating_runtime_flags",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_spend_unknown_or_accepted_without_graph_is_not_idle",
+    "test_release_budget_contract.ReleaseBudgetContractTests.test_terminal_graph_is_idle_and_precontract_restore_is_not",
+    "test_release_deploy.ReleaseDeployTests.test_accepts_exact_capability_protocol",
+    "test_release_deploy.ReleaseDeployTests.test_compatible_fallback_keeps_rollout_flags",
+    "test_release_deploy.ReleaseDeployTests.test_failed_compatible_fallback_readiness_stops_before_releasing_lock",
+    "test_release_deploy.ReleaseDeployTests.test_first_contract_transition_keeps_actual_and_saved_paid_features_off",
+    "test_release_deploy.ReleaseDeployTests.test_first_rollout_stops_legacy_before_epoch_and_never_reopens_it",
+    "test_release_deploy.ReleaseDeployTests.test_idle_check_includes_member_databases_and_refuses_missing_root",
+    "test_release_deploy.ReleaseDeployTests.test_missing_legacy_gate_refuses_production_rollout",
+    "test_release_deploy.ReleaseDeployTests.test_override_is_last_and_all_paid_off_flags_are_verified",
+    "test_release_deploy.ReleaseDeployTests.test_readiness_retries_startup_connection_reset",
+    "test_release_deploy.ReleaseDeployTests.test_refuses_immutable_downgrade_before_switch",
+    "test_release_deploy.ReleaseDeployTests.test_refuses_paid_legacy_before_registry_or_activation",
+    "test_release_deploy.ReleaseDeployTests.test_rejects_legacy_invocation_before_registry_or_host_access",
+    "test_release_deploy.ReleaseDeployTests.test_restricts_image_namespace_and_format",
+    "test_release_deploy.ReleaseDeployTests.test_verify_never_accepts_anonymous_run_listing",
+    "test_release_director_history.DirectorHistoryPreflight.test_assessment_requires_its_response_even_when_intent_exists",
+    "test_release_director_history.DirectorHistoryPreflight.test_exact_predecessor_readers_preserve_complete_journal_and_omit_its_routes",
+    "test_release_director_history.DirectorHistoryPreflight.test_exact_predecessor_worker_does_not_dispatch_or_replay_retained_local_intent",
+    "test_release_director_history.DirectorHistoryPreflight.test_exact_runtime_and_host_fingerprint_include_all_37_objects",
+    "test_release_director_history.DirectorHistoryPreflight.test_interrupted_final_local_intent_is_retained_without_automatic_retry",
+    "test_release_director_history.DirectorHistoryPreflight.test_later_correction_cannot_hide_a_gap_or_unassessed_prior_intent",
+    "test_release_director_history.DirectorHistoryPreflight.test_legacy_only_database_does_not_gain_a_journal",
+    "test_release_director_history.DirectorHistoryPreflight.test_missing_context_job_intent_and_result_owners_are_refused",
+    "test_release_director_history.DirectorHistoryPreflight.test_missing_or_changed_guard_and_altered_table_are_held_intact",
+    "test_release_director_history.DirectorHistoryPreflight.test_orphan_prefixed_objects_without_journal_are_held_intact",
+    "test_release_director_history.DirectorHistoryPreflight.test_partial_journal_or_missing_core_dependency_is_not_recreated",
+    "test_release_director_history.DirectorHistoryPreflight.test_prefixed_and_unprefixed_attached_unknown_objects_are_held",
+    "test_release_director_history.DirectorHistoryPreflight.test_request_rejected_before_attempt_is_a_complete_terminal_history",
+    "test_release_director_history.DirectorHistoryPreflight.test_retained_completed_queued_and_uncertain_imports_stay_read_only",
+    "test_release_director_history.DirectorHistoryPreflight.test_supported_director_family_cannot_hide_changed_asset_or_review_guard",
+    "test_release_director_history.DirectorHistoryPreflight.test_supported_director_family_cannot_hide_graph_queue_or_receipt_hold",
+    "test_release_director_history.DirectorHistoryPreflight.test_terminal_result_requires_all_attempt_receipts_and_assessments",
+    "test_release_director_history.DirectorHistoryPreflight.test_wrong_metadata_contract_scope_or_missing_singleton_is_held",
+    "test_release_review_history.ReviewHistoryPreflight.test_exact_application_schema_matches_reviewed_host_fingerprint",
+    "test_release_review_history.ReviewHistoryPreflight.test_missing_or_changed_insert_guard_is_refused_intact",
+    "test_release_review_history.ReviewHistoryPreflight.test_partial_review_table_family_is_not_recreated",
+    "test_release_review_history.ReviewHistoryPreflight.test_retained_review_with_missing_run_is_refused_without_repair",
+    "test_release_review_history.ReviewHistoryPreflight.test_review_prefixed_non_table_without_review_family_is_refused_intact",
+    "test_release_review_history.ReviewHistoryPreflight.test_supported_review_family_does_not_bypass_live_queue_hold",
+    "test_release_review_history.ReviewHistoryPreflight.test_unknown_review_object_is_not_silently_accepted",
+    "test_release_review_history.ReviewHistoryPreflight.test_wrong_metadata_contract_or_scope_is_refused_with_original_schema",
+    "test_release_timing_history.TimingHistoryPreflight.test_exact_ten_objects_and_combined_director_review_contracts_are_read_only",
+    "test_release_timing_history.TimingHistoryPreflight.test_legacy_database_never_gains_timing_history",
+    "test_release_timing_history.TimingHistoryPreflight.test_metadata_version_contract_and_exact_scope_remain_pinned",
+    "test_release_timing_history.TimingHistoryPreflight.test_missing_altered_guards_and_changed_table_hold_without_recreation",
+    "test_release_timing_history.TimingHistoryPreflight.test_missing_parent_run_or_execution_revision_is_retained_and_held",
+    "test_release_timing_history.TimingHistoryPreflight.test_orphan_prefix_objects_without_timing_family_hold",
+    "test_release_timing_history.TimingHistoryPreflight.test_partial_family_or_missing_execution_and_spending_history_hold",
+    "test_release_timing_history.TimingHistoryPreflight.test_unknown_prefixed_and_unprefixed_attached_objects_hold",
+    "test_release_timing_history.TimingHistoryPreflight.test_valid_timing_family_cannot_hide_asset_review_or_director_guard_loss",
+    "test_release_timing_history.TimingHistoryPreflight.test_valid_timing_family_cannot_hide_queued_work_or_original_receipt",
+    "test_release_timing_history.TimingPredecessorReaders.test_exact_predecessor_executes_the_existing_child_contract_without_regenerating_sources",
+    "test_release_timing_history.TimingPredecessorReaders.test_exact_predecessor_preserves_unadmitted_history_and_has_no_timing_routes_or_consumer",
+    "test_release_timing_history_review.CombinedPlanningHistoryReview.test_old_worker_completes_admitted_timing_edit_and_preserves_all_director_states",
+    "test_release_timing_history_review.TimingHostReaderReview.test_historical_loader_restores_canonical_imports_after_success_or_exception",
+    "test_release_timing_history_review.TimingHostReaderReview.test_historical_reader_cannot_open_another_authenticated_account_scope",
+    "test_run_actions.RunActions.test_action_revision_fences_poll_button_from_becoming_paid_continue",
+    "test_run_actions.RunActions.test_another_account_cannot_inspect_or_recover_run",
+    "test_run_actions.RunActions.test_global_pause_allows_original_receipt_check_but_no_dispatch",
+    "test_run_actions.RunActions.test_local_rebuild_needs_no_key_and_no_enabled_provider",
+    "test_run_actions.RunActions.test_missing_original_pin_never_uses_new_saved_key",
+    "test_run_actions.RunActions.test_paid_replacement_requires_current_quote_confirmation_and_original_pin",
+    "test_run_actions.RunActions.test_removed_current_key_preserves_original_poll_and_stops_before_purchase",
+    "test_storyboard_review.StoryboardReviewTests.test_storyboard_and_player_use_the_same_authorized_completed_run",
+    "test_studio.State.test_accepted_receipt_survives_download_validation_failure",
+    "test_studio.State.test_budget_denial_writes_no_reservation_and_cannot_override",
+    "test_studio.State.test_complete_real_local_render_reaches_review_then_approve",
+    "test_studio.State.test_distinct_pages_and_library_are_private_and_settings_never_echo_key",
+    "test_studio.State.test_duplicate_submission_is_atomic",
+    "test_studio.State.test_explicit_replacement_keeps_failed_charge_and_remaining_cost",
+    "test_studio.State.test_guarded_http_and_media_ranges",
+    "test_studio.State.test_network_error_never_resubmits",
+    "test_studio.State.test_restart_adopts_atomic_output_without_provider_call",
+    "test_studio.State.test_restart_unknown_dispatch_fails_closed",
+    "test_studio.State.test_saved_long_aoede_narration_is_paced_without_repurchase",
+    "test_studio.State.test_short_narration_uses_bounded_slowdown_and_matching_shot_lengths",
+    "test_studio.State.test_unauthenticated_paused_studio_preserves_hold_when_resume_clicked",
+    "test_studio.State.test_whole_invalid_edit_fails_before_buying_any_shot",
+    "test_studio.State.test_workspace_budget_counts_unresolved_past_window",
+    "test_suggestions.PublicTopicSuggestions.test_account_scoped_access_cooldown_and_history",
+    "test_suggestions.TopicSuggestions.test_authenticated_confirmed_workspace_endpoint_only",
+    "test_suggestions.TopicSuggestions.test_confirmed_rejection_settles_exposure_and_shows_actionable_error",
+    "test_suggestions.TopicSuggestions.test_confirmed_unusable_gemini_output_is_not_an_unknown_charge",
+    "test_suggestions.TopicSuggestions.test_cooldown_survives_new_app_instance_and_blocks_before_gemini",
+    "test_suggestions.TopicSuggestions.test_current_signals_only_and_no_xml_expansion",
+    "test_suggestions.TopicSuggestions.test_daily_volume_does_not_block_a_scope_outside_its_cooldown",
+    "test_suggestions.TopicSuggestions.test_no_fabrication_or_second_call",
+    "test_suggestions.TopicSuggestions.test_original_idea_allowed_even_when_trends_exist",
+    "test_suggestions.TopicSuggestions.test_original_idea_still_checks_for_duplicate_and_does_not_retry",
+    "test_suggestions.TopicSuggestions.test_original_idea_when_feed_missing_stale_or_invalid_through_endpoint",
+    "test_suggestions.TopicSuggestions.test_other_workspace_cannot_inherit_a_legacy_environment_key",
+    "test_suggestions.TopicSuggestions.test_paid_suggestion_reserves_before_call_and_blocks_sibling_generation",
+    "test_suggestions.TopicSuggestions.test_parallel_requests_in_one_scope_admit_only_one_attempt",
+    "test_suggestions.TopicSuggestions.test_rejects_reworded_short_and_excludes_foreign_and_demo_history",
+    "test_suggestions.TopicSuggestions.test_returns_editable_description_and_counts_account_spend_without_queueing",
+    "test_suggestions.TopicSuggestions.test_sibling_generation_denies_suggestion_before_gemini",
+    "test_suggestions.TopicSuggestions.test_single_bounded_wire_request_with_thinking_headroom",
+    "test_suggestions.TopicSuggestions.test_uncertain_provider_result_keeps_reservation_across_periods",
+    "test_suggestions.TopicSuggestions.test_valid_signal_index_does_not_allow_an_unrelated_brief",
+    "test_v3_api.V3APITests.test_admission_requires_shared_authority_and_confirmation",
+    "test_v3_api.V3APITests.test_cancel_is_authoritative_and_never_marks_an_export_ready",
+    "test_v3_api.V3APITests.test_changed_plan_under_same_request_is_explicit_conflict",
+    "test_v3_api.V3APITests.test_cross_workspace_plan_run_and_artifact_are_unavailable",
+    "test_v3_api.V3APITests.test_explicit_feature_and_mode_gates_never_substitute_a_demo",
+    "test_v3_api.V3APITests.test_lost_ack_replays_same_revision_even_after_preview_expiry",
+    "test_v3_api.V3APITests.test_preview_is_not_admission_and_summaries_are_variable",
+    "test_v3_api.V3APITests.test_profile_scope_and_measurement_authority_cannot_be_supplied",
+    "test_v3_api.V3APITests.test_unknown_asset_binding_rejected_before_plan_is_saved",
+    "test_v3_api.V3APITests.test_versioned_runs_do_not_enter_the_legacy_worker_queue",
+    "test_v3_api.V3JSONTests.test_reject_duplicate_keys_deep_oversize_nonfinite_and_invalid_unicode",
+    "test_v3_api.V3JSONTests.test_valid_large_v3_body_can_exceed_legacy_five_kilobytes",
+    "test_v3_asset_history.AssetHistoryTests.test_altered_guard_is_held_without_repair",
+    "test_v3_asset_history.AssetHistoryTests.test_busy_queue_and_active_worker_lock_hold_preflight",
+    "test_v3_asset_history.AssetHistoryTests.test_changed_inventory_or_wrong_scope_does_not_authorize_upgrade",
+    "test_v3_asset_history.AssetHistoryTests.test_colliding_asset_inserts_are_refused_for_every_identity_key",
+    "test_v3_asset_history.AssetHistoryTests.test_explicit_upgrade_is_one_additive_trigger_with_unchanged_history_and_idempotent_replay",
+    "test_v3_asset_history.AssetHistoryTests.test_fresh_and_reopened_graph_install_and_validate_the_same_guard",
+    "test_v3_asset_history.AssetHistoryTests.test_interruption_after_guard_creation_rolls_back_and_explicit_retry_preserves_rows",
+    "test_v3_asset_history.AssetHistoryTests.test_missing_guard_holds_constructor_and_retained_asset_access_before_file_reads",
+    "test_v3_asset_history.AssetHistoryTests.test_partial_graph_is_never_filled_in_by_constructor",
+    "test_v3_asset_history.AssetHistoryTests.test_published_older_constructor_statements_preserve_the_added_guard",
+    "test_v3_asset_history.AssetHistoryTests.test_unrecognized_predecessor_and_changed_media_preserve_every_record",
+    "test_v3_asset_history.AssetHistoryTests.test_unscoped_base_store_cannot_bypass_the_asset_transaction_fence",
+    "test_v3_asset_read_policy.AssetReadPolicyTests.test_changed_size_and_hash_are_refused_without_rewriting_revision",
+    "test_v3_asset_read_policy.AssetReadPolicyTests.test_directory_source_is_rejected_without_registering_an_asset",
+    "test_v3_asset_read_policy.AssetReadPolicyTests.test_registered_path_that_is_no_longer_regular_is_rejected_for_both_read_modes",
+    "test_v3_asset_read_policy.AssetReadPolicyTests.test_source_and_saved_artifact_open_nonblocking_before_regular_file_validation",
+    "test_v3_calibration.CalibrationTests.test_decoded_transient_fixture_exposes_sparse_sampling_gap",
+    "test_v3_calibration.CalibrationTests.test_denominator_keeps_missing_excluded_and_uncertain",
+    "test_v3_calibration.CalibrationTests.test_disagreement_is_unresolved_until_distinct_adjudicator",
+    "test_v3_calibration.CalibrationTests.test_single_review_never_supplies_decisive_human_label",
+    "test_v3_calibration.CalibrationTests.test_stale_duplicate_unknown_and_exclusion_rejected",
+    "test_v3_calibration.CalibrationTests.test_transient_blind_spot",
+    "test_v3_calibration_review.CalibrationIndependentReview.test_complete_inventory_partitions_without_dropping_unavailable_attempts",
+    "test_v3_calibration_review.CalibrationIndependentReview.test_every_frozen_input_pin_participates_in_stale_result_rejection",
+    "test_v3_calibration_review.CalibrationIndependentReview.test_exclusion_cannot_hide_evaluated_human_or_critic_result",
+    "test_v3_calibration_review.CalibrationIndependentReview.test_half_open_frame_coverage_does_not_count_neighboring_frames",
+    "test_v3_calibration_review.CalibrationIndependentReview.test_inconclusive_adjudication_retains_disagreement_and_never_becomes_error_label",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_changed_export_or_metadata_rejected",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_changed_manifest_revision_and_nested_gates_are_rejected",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_complete_integrity_index_and_expected_source_binding",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_disabled_git_filemode_cannot_hide_executable_change",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_final_validation_failure_retains_only_held_index",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_held_or_paid_or_creative_claim_is_not_offline_evidence",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_index_flags_cannot_hide_modified_source_bytes",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_missing_case_or_file_never_passes",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_report_read_is_bounded_and_unique_key_json",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_source_identity_requires_exact_clean_commit",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_symlink_artifact_and_path_traversal_rejected",
+    "test_v3_candidate_evidence.CandidateEvidenceTests.test_untracked_prompt_also_invalidates_clean_identity",
+    "test_v3_candidate_evidence_review.CandidateEvidenceBoundaryReview.test_assume_unchanged_cannot_hide_changed_working_source",
+    "test_v3_candidate_evidence_review.CandidateEvidenceBoundaryReview.test_final_validation_failure_never_publishes_a_pass_index",
+    "test_v3_candidate_evidence_review.CandidateEvidenceBoundaryReview.test_git_filemode_false_cannot_hide_changed_executable_mode",
+    "test_v3_candidate_evidence_review.CandidateEvidenceBoundaryReview.test_manifest_prompt_is_bound_to_the_execution_digest",
+    "test_v3_candidate_evidence_review.CandidateEvidenceBoundaryReview.test_nested_offline_claims_cannot_contradict_the_envelope",
+    "test_v3_candidate_evidence_review.CandidateEvidenceBoundaryReview.test_run_revision_must_match_the_admitted_plan",
+    "test_v3_candidate_evidence_review.CandidateEvidenceBoundaryReview.test_skip_worktree_cannot_hide_changed_working_source",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_actual_expected_failure_unexpected_success_and_skipped_subtest_fail",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_actual_failed_and_skipped_tests_make_shards_fail",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_changed_inventory_fails_even_with_recomputed_self_digest",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_cli_full_plan_run_verify_and_missing_result_nonzero",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_custom_suite_semantics_fail_closed_instead_of_being_flattened",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_deterministic_complete_module_preserving_partition",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_duplicate_json_keys_and_nonfinite_values_rejected",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_exact_execution_multiplicities_not_just_sets_or_counts",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_import_failure_fails_discovery",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_imported_ids_preserve_multiplicity_and_defining_module_order",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_load_tests_order_and_module_fixture_lifecycle_are_preserved",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_missing_duplicate_unknown_and_nonpassing_shards_fail_closed",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_new_source_test_module_invalidates_old_plan",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_ordinary_unittest_A_B_A_module_and_class_fixture_parity",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_overlapping_module_intervals_coalesce_and_only_safe_cuts_remain",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_same_execution_counts_in_wrong_order_fail_closed",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_second_A_setup_failure_is_not_hidden_by_sharding",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_skipped_failure_and_incomplete_problem_evidence_cannot_claim_pass",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_source_inventory_run_attempt_and_module_binding",
+    "test_v3_ci_inventory.InventoryQualificationTests.test_wrong_sha_dirty_checkout_and_empty_shards_fail_closed",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_A_B_A_module_class_fixtures_and_repeated_occurrences_unchanged",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_actual_module_and_class_fixture_work_is_outside_test_callbacks",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_cli_preserves_failed_exit_and_result_when_timing_write_fails",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_cli_timing_cannot_alias_plan_or_result",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_clock_failure_never_masks_unittest_failures_errors_or_skips",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_clock_reversal_is_incomplete_not_a_negative_duration_measurement",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_exact_result_and_partition_unchanged_with_timing_enabled",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_existing_timing_artifact_never_overwritten_or_changes_result",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_fixture_failure_remains_rejected_and_diagnostics_incomplete",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_intervals_separate_test_callbacks_from_fixture_and_runner_gaps",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_source_run_attempt_and_occurrence_identity_are_retained",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_timing_cannot_substitute_for_qualifying_result",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_timing_path_inside_checkout_is_rejected_before_execution",
+    "test_v3_ci_timing.DiagnosticTimingTests.test_timing_write_failure_never_masks_nonpassing_result",
+    "test_v3_continuity.ContinuityTests.test_approval_supersession_is_explicit_and_withdrawal_survives_missing_media",
+    "test_v3_continuity.ContinuityTests.test_busy_review_does_not_block_or_publish_a_second_binding",
+    "test_v3_continuity.ContinuityTests.test_cross_tenant_and_untrusted_json_records_are_unavailable",
+    "test_v3_continuity.ContinuityTests.test_deleted_tampered_and_retyped_media_are_rejected",
+    "test_v3_continuity.ContinuityTests.test_history_capacity_reserves_a_final_withdrawal_revision",
+    "test_v3_continuity.ContinuityTests.test_immutable_bible_versions_and_approvals_bind_exact_revision",
+    "test_v3_continuity.ContinuityTests.test_malformed_drafts_fail_with_bounded_public_codes",
+    "test_v3_continuity.ContinuityTests.test_media_dimensions_bytes_and_compression_are_verified",
+    "test_v3_continuity.ContinuityTests.test_missing_rights_and_unknown_state_do_not_become_references",
+    "test_v3_continuity.ContinuityTests.test_model_cannot_claim_reference_or_rights_authority",
+    "test_v3_continuity.ContinuityTests.test_old_binding_policy_is_retained_and_requires_explicit_rebinding",
+    "test_v3_continuity.ContinuityTests.test_provider_prepare_preserves_text_and_holds_every_conditioned_request",
+    "test_v3_continuity.ContinuityTests.test_reference_authority_checks_foreign_media_and_required_evidence",
+    "test_v3_continuity.ContinuityTests.test_reference_binding_accepts_two_four_and_seven_shots",
+    "test_v3_continuity.ContinuityTests.test_reference_count_mode_and_capability_drift_hold_before_preparation",
+    "test_v3_continuity.ContinuityTests.test_review_ancestry_requires_one_complete_linear_chain",
+    "test_v3_continuity.ContinuityTests.test_selection_is_deterministic_for_pinned_revisions_and_survives_restart",
+    "test_v3_continuity.ContinuityTests.test_variable_shots_nonadjacent_identity_handoff_locations_and_transformation",
+    "test_v3_continuity.ContinuityTests.test_withdrawal_remains_authoritative_for_every_record_enumeration_order",
+    "test_v3_continuity.ContinuityTests.test_withdrawn_unrelated_media_cannot_poison_a_location_only_plan",
+    "test_v3_continuity_correction_review.AssetContractReview.test_fresh_graph_preserves_preexisting_legacy_receipt_and_budget",
+    "test_v3_continuity_correction_review.AssetContractReview.test_growth_during_verification_is_refused_with_one_bounded_sentinel_byte",
+    "test_v3_continuity_correction_review.AssetContractReview.test_missing_nonasset_graph_guard_refuses_reopen_without_constructor_repair",
+    "test_v3_continuity_correction_review.AssetContractReview.test_provider_and_reference_review_locks_hold_offline_inspection",
+    "test_v3_continuity_correction_review.ReferenceAuthorityReview.test_explicit_reapproval_extends_withdrawal_without_reviving_old_binding",
+    "test_v3_costing.LedgerTests.test_charge_correction_above_authority_holds_all_account_queues",
+    "test_v3_costing.LedgerTests.test_cross_scope_inspection_and_reconciliation_are_denied",
+    "test_v3_costing.LedgerTests.test_late_receipt_preserves_original_operation_and_pin",
+    "test_v3_costing.LedgerTests.test_noncharge_and_repeated_evidence_do_not_double_release",
+    "test_v3_costing.LedgerTests.test_reopen_preserves_shared_exposure_and_legacy_cannot_bypass",
+    "test_v3_costing.LedgerTests.test_same_intent_reserves_once_and_dispatches_once",
+    "test_v3_costing.LedgerTests.test_stale_and_unpriced_quote_never_reserve",
+    "test_v3_costing.LedgerTests.test_stale_concurrent_reconciliation_rejected_and_audit_immutable",
+    "test_v3_costing.LedgerTests.test_two_workspaces_race_for_last_budget_one_wins",
+    "test_v3_costing.LedgerTests.test_uncertainty_survives_window_rollover_and_restart",
+    "test_v3_costing.QuoteTests.test_digest_binds_request_revision_rate_and_scope",
+    "test_v3_costing.QuoteTests.test_integer_pricing_ignores_decimal_context",
+    "test_v3_costing.QuoteTests.test_malformed_bounds_and_ambiguous_exclusions_fail",
+    "test_v3_costing.QuoteTests.test_missing_inputs_and_unknown_rates_never_become_zero",
+    "test_v3_costing.QuoteTests.test_round_each_purchase_before_summing_not_final_trim",
+    "test_v3_costing.QuoteTests.test_unaligned_minimum_is_rounded_to_a_billable_increment",
+    "test_v3_director.DirectorTests.test_bounded_correction_preserves_rejected_attempt_and_exact_digest",
+    "test_v3_director.DirectorTests.test_callback_cannot_mutate_original_brief_or_capability_map_for_correction",
+    "test_v3_director.DirectorTests.test_claim_reference_integrity_and_unknown_citations",
+    "test_v3_director.DirectorTests.test_equal_duration_cases_have_different_motivated_coverage",
+    "test_v3_director.DirectorTests.test_imported_instruction_is_data_and_cannot_change_trusted_contract",
+    "test_v3_director.DirectorTests.test_invalid_request_limits_and_provenance_stop_before_callback",
+    "test_v3_director.DirectorTests.test_invalid_unicode_can_be_corrected_without_crashing_or_losing_original",
+    "test_v3_director.DirectorTests.test_local_preview_cli_reports_only_offline_draft_and_held_gates",
+    "test_v3_director.DirectorTests.test_malformed_envelopes_never_produce_a_manifest_or_dispatch",
+    "test_v3_director.DirectorTests.test_narration_and_duration_constraints_cannot_be_silently_changed",
+    "test_v3_director.DirectorTests.test_nonfiction_without_claim_map_is_rejected_and_inference_stays_held",
+    "test_v3_director.DirectorTests.test_oversized_output_is_not_retained_or_replayed",
+    "test_v3_director.DirectorTests.test_public_summary_omits_brief_source_and_raw_response_content",
+    "test_v3_director.DirectorTests.test_purposeful_repeat_and_intentional_transformation_remain_valid",
+    "test_v3_director.DirectorTests.test_quiet_story_changes_pacing_without_forcing_more_scenes",
+    "test_v3_director.DirectorTests.test_response_schema_and_result_are_defensive_copies",
+    "test_v3_director.DirectorTests.test_reviewed_fixture_states_match_visible_actions_and_scene_contexts",
+    "test_v3_director.DirectorTests.test_semantic_manifest_failures_are_returned_without_fallback",
+    "test_v3_director.DirectorTests.test_source_size_and_conflicting_duration_stop_before_callback",
+    "test_v3_director.DirectorTests.test_supported_but_unused_required_mode_is_rejected",
+    "test_v3_director.DirectorTests.test_total_model_call_budget_and_correction_budget_both_apply",
+    "test_v3_director.DirectorTests.test_unaffordable_video_lower_bound_cannot_be_accepted",
+    "test_v3_director.DirectorTests.test_unknown_model_exception_is_not_retried_or_leaked",
+    "test_v3_director.DirectorTests.test_unknown_required_mode_stops_before_model_callback",
+    "test_v3_director.DirectorTests.test_versioned_twelve_case_corpus_has_two_per_group_and_valid_complete_outputs",
+    "test_v3_director.DirectorTests.test_voice_crosses_three_cuts_then_an_explicit_silent_ending",
+    "test_v3_director_execution.DirectorExecutionTests.test_authenticated_private_page_has_bounded_links_and_no_off_switch_bypass",
+    "test_v3_director_execution.DirectorExecutionTests.test_case_variant_orphan_objects_hold_fresh_and_populated_families",
+    "test_v3_director_execution.DirectorExecutionTests.test_concurrent_generic_create_before_final_transaction_cannot_be_adopted",
+    "test_v3_director_execution.DirectorExecutionTests.test_exact_saved_context_claims_compiler_and_execution_select_the_run",
+    "test_v3_director_execution.DirectorExecutionTests.test_expiry_and_policy_hold_block_new_admission_but_not_historical_identity",
+    "test_v3_director_execution.DirectorExecutionTests.test_generic_request_cannot_acquire_lineage_even_with_identical_revision",
+    "test_v3_director_execution.DirectorExecutionTests.test_link_and_graph_rollback_together_and_deferred_foreign_key_is_enforced",
+    "test_v3_director_execution.DirectorExecutionTests.test_missing_guard_and_foreign_attached_object_are_held_without_repair",
+    "test_v3_director_execution.DirectorExecutionTests.test_one_saved_decision_has_one_admission_and_identifiers_never_rebind",
+    "test_v3_director_execution.DirectorExecutionTests.test_only_authoritative_rejected_slot_exposes_safe_new_request_outcome",
+    "test_v3_director_execution.DirectorExecutionTests.test_prepare_and_admit_exact_retries_survive_reopen_and_lost_acknowledgement",
+    "test_v3_director_execution.DirectorExecutionTests.test_public_confirmation_cannot_supply_manifest_source_scope_or_paid_grants",
+    "test_v3_director_execution.DirectorExecutionTests.test_rejected_uncertain_and_unsupported_results_cannot_get_a_preview",
+    "test_v3_director_execution.DirectorExecutionTests.test_routed_auth_scope_intent_release_and_flags_preserve_no_admission",
+    "test_v3_director_execution.DirectorExecutionTests.test_schema_guard_covers_replace_keys_hidden_rowids_and_partial_objects",
+    "test_v3_director_execution.DirectorExecutionTests.test_sibling_context_and_job_never_change_original_selected_binding",
+    "test_v3_director_execution.DirectorExecutionTests.test_unknown_attached_index_and_fresh_orphan_family_are_refused",
+    "test_v3_director_execution.DirectorLineageMediaTests.test_cancel_during_shared_admission_preserves_parent_hold_and_rolls_back_link",
+    "test_v3_director_execution.DirectorLineageMediaTests.test_measured_child_and_lineage_rollback_together_then_exact_retry_is_historical",
+    "test_v3_director_execution.DirectorLineageMediaTests.test_preexisting_generic_timing_admission_never_gains_director_lineage",
+    "test_v3_director_execution.DirectorLineageMediaTests.test_routed_measured_child_keeps_original_sources_and_actual_decodable_export",
+    "test_v3_director_journal.DirectorJournalTests.test_all_twelve_supplied_cases_keep_their_independent_story_shapes_in_history",
+    "test_v3_director_journal.DirectorJournalTests.test_authenticated_public_accounts_cannot_read_or_reuse_another_source_context",
+    "test_v3_director_journal.DirectorJournalTests.test_bound_source_prompt_claims_and_compiled_revision_remain_offline_unverified",
+    "test_v3_director_journal.DirectorJournalTests.test_callback_exception_is_redacted_uncertain_and_never_reinvoked",
+    "test_v3_director_journal.DirectorJournalTests.test_caller_cannot_supply_provenance_scope_or_spending_authority",
+    "test_v3_director_journal.DirectorJournalTests.test_changed_policy_retains_history_but_holds_new_attempts_and_claims",
+    "test_v3_director_journal.DirectorJournalTests.test_concurrent_replay_sees_uncertainty_without_cancelling_original_callback",
+    "test_v3_director_journal.DirectorJournalTests.test_correction_limit_retains_every_rejection_without_fallback",
+    "test_v3_director_journal.DirectorJournalTests.test_cross_workspace_evidence_and_source_revision_are_unavailable",
+    "test_v3_director_journal.DirectorJournalTests.test_exact_context_job_and_result_replay_survive_reopen_without_callback",
+    "test_v3_director_journal.DirectorJournalTests.test_exact_schema_includes_automatic_primary_and_unique_indexes",
+    "test_v3_director_journal.DirectorJournalTests.test_failed_initialization_rolls_back_and_partial_family_is_retained_without_repair",
+    "test_v3_director_journal.DirectorJournalTests.test_flag_disabled_preserves_existing_journal_and_does_not_initialize_fresh_family",
+    "test_v3_director_journal.DirectorJournalTests.test_immutable_retained_records_refuse_routine_update_delete_and_replace",
+    "test_v3_director_journal.DirectorJournalTests.test_intent_is_durable_before_callback_and_rejection_before_correction",
+    "test_v3_director_journal.DirectorJournalTests.test_invalid_brief_is_retained_with_zero_attempts_and_replayable_rejection",
+    "test_v3_director_journal.DirectorJournalTests.test_limits_do_not_delete_history_or_prevent_exact_replay",
+    "test_v3_director_journal.DirectorJournalTests.test_missing_family_guard_holds_without_automatic_schema_repair",
+    "test_v3_director_journal.DirectorJournalTests.test_new_source_revision_never_silently_rebinds_existing_request",
+    "test_v3_director_journal.DirectorJournalTests.test_nonfiction_fabricated_source_and_unsupported_capability_reject_without_dispatch",
+    "test_v3_director_journal.DirectorJournalTests.test_observer_storage_failure_stops_correction_and_preserves_received_response",
+    "test_v3_director_journal.DirectorJournalTests.test_ordinary_v3_preview_matches_saved_execution_binding_but_keeps_source_and_timing_holds",
+    "test_v3_director_journal.DirectorJournalTests.test_process_exit_after_assessment_reuses_saved_rejection_and_result_identity",
+    "test_v3_director_journal.DirectorJournalTests.test_process_exit_after_intent_holds_exact_original_attempt",
+    "test_v3_director_journal.DirectorJournalTests.test_process_exit_after_response_revalidates_without_callback",
+    "test_v3_director_journal.DirectorJournalTests.test_process_exit_after_result_is_lost_ack_read_only_replay",
+    "test_v3_director_journal.DirectorJournalTests.test_quote_constraint_is_exact_under_a_changed_decimal_context",
+    "test_v3_director_journal.DirectorJournalTests.test_real_authenticated_wsgi_creation_evidence_replay_and_scope_guards",
+    "test_v3_director_journal.DirectorJournalTests.test_unknown_response_stays_uncertain_before_assessment_commit",
+    "test_v3_director_journal.DirectorJournalTests.test_unprefixed_attached_objects_hold_without_changing_history",
+    "test_v3_director_journal_review.DirectorJournalReadReview.test_api_replay_after_policy_change_retains_historical_evidence",
+    "test_v3_director_journal_review.DirectorJournalReadReview.test_authenticated_reads_preserve_an_unmatched_intent",
+    "test_v3_director_lineage_review.IndependentLineageReviewTests.test_case_variant_orphan_is_a_hold_and_is_not_bootstrapped",
+    "test_v3_director_lineage_review.IndependentLineageReviewTests.test_expiration_between_check_and_transaction_keeps_no_link_or_run",
+    "test_v3_director_lineage_review.IndependentLineageReviewTests.test_postcommit_conflict_never_reports_safe_new_admission",
+    "test_v3_director_ui.DirectorReviewUI.test_authoritative_nonadmission_is_distinct_from_unknown_conflict",
+    "test_v3_director_ui.DirectorReviewUI.test_feature_disable_and_reenable_keep_original_pending_save",
+    "test_v3_director_ui.DirectorReviewUI.test_import_renders_real_variable_plan_source_and_narration_choices",
+    "test_v3_director_ui.DirectorReviewUI.test_lost_job_ack_never_replaces_original_body_with_edited_form",
+    "test_v3_director_ui.DirectorReviewUI.test_lost_preview_and_run_acknowledgements_never_duplicate_admission",
+    "test_v3_director_ui.DirectorReviewUI.test_lost_source_context_ack_preserves_both_original_stage_identifiers_after_reload",
+    "test_v3_director_ui.DirectorReviewUI.test_source_markup_is_text_and_failed_read_preserves_inputs",
+    "test_v3_director_ui.DirectorReviewUI.test_storage_failure_and_late_scope_responses_cannot_send_or_reveal_another_save",
+    "test_v3_director_ui.DirectorReviewUI.test_validation_rejection_requires_explicit_revised_request",
+    "test_v3_director_ui.DirectorTimingUI.test_measured_editor_retains_explicit_decisions_and_original_lineage_across_lost_acks",
+    "test_v3_manifest.ManifestTests.test_all_execution_candidates_fail_closed_with_no_io",
+    "test_v3_manifest.ManifestTests.test_capability_checks_distinguish_model_mode_duration_and_size",
+    "test_v3_manifest.ManifestTests.test_decimal_quote_applies_per_shot_minimum_and_billing_increment",
+    "test_v3_manifest.ManifestTests.test_declared_recurrence_is_independent_of_collection_order",
+    "test_v3_manifest.ManifestTests.test_deep_json_and_giant_integers_do_not_escape_as_exceptions",
+    "test_v3_manifest.ManifestTests.test_dependencies_reject_cycles_self_edges_and_forbidden_kinds",
+    "test_v3_manifest.ManifestTests.test_digest_is_deterministic_and_covers_profile_and_limit_context",
+    "test_v3_manifest.ManifestTests.test_duplicate_content_requires_intent_and_repetition_graph_is_acyclic",
+    "test_v3_manifest.ManifestTests.test_duplicate_json_keys_and_nonfinite_numbers_fail_before_schema",
+    "test_v3_manifest.ManifestTests.test_error_output_is_deterministic_and_bounded",
+    "test_v3_manifest.ManifestTests.test_external_reference_can_be_relevant_without_forcing_previous_shot",
+    "test_v3_manifest.ManifestTests.test_generated_dependency_boundaries_accept_chains_and_reject_rings",
+    "test_v3_manifest.ManifestTests.test_generated_reference_dependencies_and_revisions_are_enforced",
+    "test_v3_manifest.ManifestTests.test_identifiers_and_required_text_are_bounded_and_nonblank",
+    "test_v3_manifest.ManifestTests.test_ids_are_globally_unique_and_references_have_correct_kinds",
+    "test_v3_manifest.ManifestTests.test_invalid_utf8_and_lone_surrogates_are_rejected",
+    "test_v3_manifest.ManifestTests.test_known_video_estimate_can_reject_but_never_authorize_budget",
+    "test_v3_manifest.ManifestTests.test_missing_prices_never_become_zero_or_complete",
+    "test_v3_manifest.ManifestTests.test_payload_byte_limits_include_multibyte_text",
+    "test_v3_manifest.ManifestTests.test_policy_rejects_floor_above_target_and_target_above_maximum",
+    "test_v3_manifest.ManifestTests.test_primary_track_gaps_overlaps_and_out_of_source_trims_fail",
+    "test_v3_manifest.ManifestTests.test_public_manifest_and_schema_copies_cannot_change_validated_state",
+    "test_v3_manifest.ManifestTests.test_quote_and_budget_check_ignore_ambient_decimal_context",
+    "test_v3_manifest.ManifestTests.test_recurring_entity_changes_need_explicit_transformations",
+    "test_v3_manifest.ManifestTests.test_resource_limits_are_ceilings_and_can_be_tightened",
+    "test_v3_manifest.ManifestTests.test_same_duration_accepts_two_four_seven_shots_and_independent_audio",
+    "test_v3_manifest.ManifestTests.test_scene_membership_and_coverage_are_explicit",
+    "test_v3_manifest.ManifestTests.test_silence_is_explicit_and_not_mistaken_for_missing_narration",
+    "test_v3_manifest.ManifestTests.test_target_is_a_preference_and_minimum_is_optional",
+    "test_v3_manifest.ManifestTests.test_types_are_exact_including_bool_as_integer",
+    "test_v3_manifest.ManifestTests.test_unknown_fields_and_parse_errors_do_not_echo_sensitive_payload",
+    "test_v3_manifest.ManifestTests.test_unknown_versions_never_reinterpret_legacy_content",
+    "test_v3_manifest.ManifestTests.test_unused_or_reused_generated_sources_are_rejected",
+    "test_v3_media.MediaTests.test_audio_byte_and_sample_limits_and_clipping_measurement",
+    "test_v3_media.MediaTests.test_audio_mismatch_and_unverified_speech_trims_hold",
+    "test_v3_media.MediaTests.test_captions_use_measured_utterance_windows_and_never_claim_words",
+    "test_v3_media.MediaTests.test_changed_revision_and_existing_export_are_not_overwritten",
+    "test_v3_media.MediaTests.test_conditioning_is_explicitly_unsupported",
+    "test_v3_media.MediaTests.test_corrupt_video_audio_wrong_extension_and_symlink_are_rejected",
+    "test_v3_media.MediaTests.test_disk_and_process_failure_preserve_existing_assets",
+    "test_v3_media.MediaTests.test_frozen_and_missing_audio_exports_fail_actual_validation",
+    "test_v3_media.MediaTests.test_fully_silent_run_mutes_native_tones_and_has_no_speech_node",
+    "test_v3_media.MediaTests.test_invalid_coverage_unknown_modes_and_caption_boundaries",
+    "test_v3_media.MediaTests.test_malicious_filename_is_only_a_file_argument",
+    "test_v3_media.MediaTests.test_measured_narration_crosses_cuts_and_ends_before_explicit_silence",
+    "test_v3_media.MediaTests.test_minimum_is_optional_and_distinct_from_target",
+    "test_v3_media.MediaTests.test_missing_or_forged_measurement_is_held",
+    "test_v3_media.MediaTests.test_real_worker_exports_two_four_seven_unequal_shots_at_same_duration",
+    "test_v3_media.MediaTests.test_resume_after_source_commit_reuses_original_revision",
+    "test_v3_media.MediaTests.test_sentence_boundaries_preserve_abbreviations_numbers_and_repeated_words",
+    "test_v3_media.MediaTests.test_short_video_fails_without_freeze_padding",
+    "test_v3_media.MediaTests.test_source_24fps_duration_is_preserved_and_only_output_is_30fps",
+    "test_v3_media.MediaTests.test_timeline_digest_is_repeatable_and_defensive",
+    "test_v3_media.MediaTests.test_tool_timeout_cancellation_and_output_limits_are_bounded",
+    "test_v3_media.MediaTests.test_two_measured_segments_share_one_shot_with_mixed_rates_and_channels",
+    "test_v3_media.MediaTests.test_unaligned_caption_source_is_inconclusive_and_text_is_escaped",
+    "test_v3_media.MediaTests.test_variable_frame_rate_and_extreme_dimensions_are_explicit_holds",
+    "test_v3_media.PCMResourceTests.test_motion_generator_enforces_small_temporary_ceiling",
+    "test_v3_media.PCMResourceTests.test_python_pcm_write_respects_file_and_temporary_limits_before_publication",
+    "test_v3_provider_adapters.AdapterJournalTests.test_cancel_before_submit_makes_no_provider_call",
+    "test_v3_provider_adapters.AdapterJournalTests.test_cancel_is_one_intent_and_keeps_financial_uncertainty",
+    "test_v3_provider_adapters.AdapterJournalTests.test_changed_uri_is_held_and_original_locator_retained",
+    "test_v3_provider_adapters.AdapterJournalTests.test_completed_file_processing_is_not_download_ready",
+    "test_v3_provider_adapters.AdapterJournalTests.test_crash_after_dispatch_before_ack_keeps_create_count_one",
+    "test_v3_provider_adapters.AdapterJournalTests.test_crash_between_shared_ledger_intent_and_transport_never_posts",
+    "test_v3_provider_adapters.AdapterJournalTests.test_expired_file_retains_original_receipt_and_never_repurchases",
+    "test_v3_provider_adapters.AdapterJournalTests.test_file_read_budget_survives_restart",
+    "test_v3_provider_adapters.AdapterJournalTests.test_http_rejection_never_releases_or_automatically_retries",
+    "test_v3_provider_adapters.AdapterJournalTests.test_live_transport_is_impossible_without_explicit_fixture",
+    "test_v3_provider_adapters.AdapterJournalTests.test_lost_ack_and_crash_after_intent_never_resubmit",
+    "test_v3_provider_adapters.AdapterJournalTests.test_one_create_and_immutable_receipt_even_after_restart",
+    "test_v3_provider_adapters.AdapterJournalTests.test_original_receipt_and_model_cannot_be_replaced_during_poll",
+    "test_v3_provider_adapters.AdapterJournalTests.test_oversized_creation_response_retains_dispatch_uncertainty",
+    "test_v3_provider_adapters.AdapterJournalTests.test_pins_and_scoped_reservation_are_required_before_io",
+    "test_v3_provider_adapters.AdapterJournalTests.test_poll_backoff_limit_and_deadline_are_durable",
+    "test_v3_provider_adapters.AdapterJournalTests.test_rate_limit_retry_after_is_bounded_without_new_create",
+    "test_v3_provider_adapters.AdapterJournalTests.test_receipt_and_uri_survive_strict_response_failure",
+    "test_v3_provider_adapters.AdapterJournalTests.test_received_receipt_is_recovered_after_crash_before_ledger_ack",
+    "test_v3_provider_adapters.AdapterJournalTests.test_redirects_oversize_and_malformed_headers_fail_without_exposing_details",
+    "test_v3_provider_adapters.AdapterJournalTests.test_terminal_conflict_and_stale_observation_preserve_original_state",
+    "test_v3_provider_adapters.AdapterJournalTests.test_unsupported_continuation_and_failed_async_are_not_new_purchase_intents",
+    "test_v3_provider_adapters.AdapterJournalTests.test_valid_later_observation_cannot_clear_identity_conflict",
+    "test_v3_provider_adapters.AdapterMediaTests.test_already_received_bytes_and_saved_asset_need_no_original_credential",
+    "test_v3_provider_adapters.AdapterMediaTests.test_corrupt_download_is_held_without_repurchase",
+    "test_v3_provider_adapters.AdapterMediaTests.test_crash_after_asset_commit_recovers_same_revision_without_download",
+    "test_v3_provider_adapters.AdapterMediaTests.test_downloaded_bytes_must_match_authoritative_file_hash",
+    "test_v3_provider_adapters.AdapterMediaTests.test_file_active_download_verifies_hash_and_size",
+    "test_v3_provider_adapters.AdapterMediaTests.test_inline_cache_evicts_prior_attempt_but_recovers_without_new_create",
+    "test_v3_provider_adapters.AdapterMediaTests.test_inline_media_is_decoded_persisted_and_reused_without_io",
+    "test_v3_provider_adapters.AdapterMediaTests.test_media_digest_remains_pinned_when_intermediate_poll_has_only_uri",
+    "test_v3_provider_adapters.AdapterMediaTests.test_saved_media_corruption_is_held_and_not_replaced",
+    "test_v3_provider_adapters.AdapterMediaTests.test_unrelated_asset_cannot_be_completed_using_copied_request_metadata",
+    "test_v3_provider_adapters.RequestContractTests.test_bounded_strict_json_rejects_duplicates_nonfinite_depth_and_surrogates",
+    "test_v3_provider_adapters.RequestContractTests.test_file_readiness_and_identity_are_independent",
+    "test_v3_provider_adapters.RequestContractTests.test_request_roundtrip_pins_every_identity_and_uses_raw_rest_shape",
+    "test_v3_provider_adapters.RequestContractTests.test_unsupported_requests_are_rejected_before_any_transport",
+    "test_v3_provider_adapters.RequestContractTests.test_untrusted_uris_never_become_download_destinations",
+    "test_v3_provider_adapters.RequestContractTests.test_wire_shape_rejects_sdk_shortcuts_unknown_fields_and_bad_usage",
+    "test_v3_provider_http.HTTPTests.test_all_allowed_operations_use_exact_methods_and_no_extra_request",
+    "test_v3_provider_http.HTTPTests.test_allowlist_rejects_user_host_path_credentials_and_query_injection",
+    "test_v3_provider_http.HTTPTests.test_atomic_claim_refusal_does_not_reach_network",
+    "test_v3_provider_http.HTTPTests.test_bodies_are_read_in_bounded_chunks_and_response_is_closed",
+    "test_v3_provider_http.HTTPTests.test_body_and_resource_limits_fail_before_lookup",
+    "test_v3_provider_http.HTTPTests.test_compressed_ambiguous_or_injected_headers_fail_closed",
+    "test_v3_provider_http.HTTPTests.test_credential_exception_redacted_and_secret_repr_is_hidden",
+    "test_v3_provider_http.HTTPTests.test_declared_oversize_is_refused_without_reading_body",
+    "test_v3_provider_http.HTTPTests.test_default_disabled_performs_no_lookup_claim_or_io",
+    "test_v3_provider_http.HTTPTests.test_enabled_flag_without_all_trusted_authorities_cannot_dispatch",
+    "test_v3_provider_http.HTTPTests.test_exact_request_permit_pins_scope_method_body_and_limits",
+    "test_v3_provider_http.HTTPTests.test_expired_foreign_or_changed_request_permits_are_refused",
+    "test_v3_provider_http.HTTPTests.test_http_rejection_preserves_status_without_claiming_no_charge",
+    "test_v3_provider_http.HTTPTests.test_invalid_permit_lifetime_and_malformed_status_are_rejected",
+    "test_v3_provider_http.HTTPTests.test_local_deadline_before_open_is_definitely_not_sent",
+    "test_v3_provider_http.HTTPTests.test_media_download_streams_to_private_spool_and_cleans_it",
+    "test_v3_provider_http.HTTPTests.test_missing_original_credential_and_foreign_account_do_not_fallback",
+    "test_v3_provider_http.HTTPTests.test_missing_public_or_symlink_spool_is_refused_before_network",
+    "test_v3_provider_http.HTTPTests.test_open_timeout_is_uncertain_and_never_retried",
+    "test_v3_provider_http.HTTPTests.test_opener_cannot_reclassify_a_started_attempt_as_definitely_unsent",
+    "test_v3_provider_http.HTTPTests.test_partial_response_and_read_failure_are_uncertain",
+    "test_v3_provider_http.HTTPTests.test_permit_claim_error_is_safe_and_not_a_dispatch",
+    "test_v3_provider_http.HTTPTests.test_permit_expiring_during_credential_lookup_never_dispatches",
+    "test_v3_provider_http.HTTPTests.test_permit_replay_refused_before_second_secret_lookup_or_io",
+    "test_v3_provider_http.HTTPTests.test_redirect_status_or_changed_final_location_is_rejected",
+    "test_v3_provider_http.HTTPTests.test_request_header_injection_revision_drift_and_redirect_flag_fail",
+    "test_v3_provider_http.HTTPTests.test_secure_opener_disables_proxy_redirect_and_tls_key_logging",
+    "test_v3_provider_http.HTTPTests.test_server_secret_echo_and_cookies_are_not_forwarded_in_headers",
+    "test_v3_provider_http.HTTPTests.test_slow_chunks_trigger_checked_deadline_and_close_response",
+    "test_v3_provider_http.HTTPTests.test_spool_allocation_error_is_safe_and_no_dispatch",
+    "test_v3_provider_http.HTTPTests.test_undeclared_oversize_stops_at_limit_plus_one",
+    "test_v3_provider_http_review.IndependentHTTPReview.test_committed_claim_with_lost_ack_never_reaches_network_or_replays",
+    "test_v3_provider_http_review.IndependentHTTPReview.test_private_symlink_spool_refuses_before_claim_or_request",
+    "test_v3_provider_http_review.IndependentHTTPReview.test_real_default_urllib_handler_chain_does_not_follow_redirects",
+    "test_v3_provider_http_review.IndependentHTTPReview.test_two_instances_and_a_restart_share_one_durable_claim",
+    "test_v3_quality_report.QualityReportTests.test_all_source_claims_need_cited_positive_review",
+    "test_v3_quality_report.QualityReportTests.test_automated_reviewer_cannot_certify_human_acceptance",
+    "test_v3_quality_report.QualityReportTests.test_bad_json_and_unavailable_review",
+    "test_v3_quality_report.QualityReportTests.test_human_quality_acceptance_requires_complete_evidence",
+    "test_v3_quality_report.QualityReportTests.test_inconclusive_is_not_hidden_by_other_scores",
+    "test_v3_quality_report.QualityReportTests.test_intentional_silence_and_no_caption_tracks",
+    "test_v3_quality_report.QualityReportTests.test_invalid_rows_fail_closed",
+    "test_v3_quality_report.QualityReportTests.test_invalid_trusted_evidence_rejected",
+    "test_v3_quality_report.QualityReportTests.test_known_false_claim_overrides_pass_even_if_not_cited",
+    "test_v3_quality_report.QualityReportTests.test_missing_audio_or_captions_cannot_be_pass",
+    "test_v3_quality_report.QualityReportTests.test_missing_claim_review_and_incomplete_source_map_block_factual_pass",
+    "test_v3_quality_report.QualityReportTests.test_quiet_long_take_does_not_require_motion_threshold",
+    "test_v3_quality_report.QualityReportTests.test_sparse_temporal_sample_cannot_certify_motion",
+    "test_v3_quality_report.QualityReportTests.test_stale_hash_or_rubric_blocks_assessment",
+    "test_v3_quality_report.QualityReportTests.test_technical_failure_or_uncertainty_prevents_acceptance",
+    "test_v3_quality_report.QualityReportTests.test_technical_pass_cannot_hide_creative_failure",
+    "test_v3_restore_rehearsal.ActualMediaRestore.test_real_legacy_and_v3_exports_original_receipt_recovery_and_roll_forward",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_actual_post_snapshot_receipts_reservations_and_catalog_restore",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_busy_snapshot_fence_is_not_bypassed",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_changed_completion_markers_hold_before_constructors_or_receipt_writes",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_epoch_loss_or_incapable_image_holds_before_creating_target",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_incomplete_backup_and_disk_failure_preserve_source_and_cannot_restore",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_interrupted_restore_is_held_and_never_overwrites_an_existing_copy",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_missing_corrupt_or_extra_backup_bytes_are_not_accepted",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_missing_tail_keeps_restored_history_inspectable_and_held",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_post_snapshot_suggestion_exposure_is_not_silently_omitted",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_receipt_commit_before_ledger_interruption_recovers_same_reservation",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_reconciliation_interruptions_keep_receipt_and_retry_without_duplicates",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_restore_marker_paths_and_missing_snapshot_evidence_are_held",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_symlink_artifact_does_not_escape_inventory",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_tail_digest_completeness_and_unknown_requests_hold_before_replay",
+    "test_v3_restore_rehearsal.RestoreFixtures.test_unknown_schema_catalog_omission_and_missing_pin_hold_without_repair",
+    "test_v3_restore_review.IndependentRestoreReview.test_each_restore_marker_must_bind_the_expected_checkpoint_before_receipt_writes",
+    "test_v3_restore_review.IndependentRestoreReview.test_post_backup_member_spending_is_not_hidden_by_owner_receipt_replay",
+    "test_v3_restore_review.IndependentRestoreReview.test_restore_marker_schema_and_paid_hold_semantics_are_required",
+    "test_v3_restore_review.IndependentRestoreReview.test_restored_original_read_deadline_does_not_restart_after_reconciliation",
+    "test_v3_restore_review.IndependentRestoreReview.test_truncated_verification_marker_does_not_count_as_verified_restore",
+    "test_v3_restore_review.IndependentRestoreReview.test_uncatalogued_database_holds_inventory_without_initialization",
+    "test_v3_restore_review.IndependentRestoreReview.test_verification_marker_must_not_follow_a_link_to_another_copy",
+    "test_v3_review_service.ReviewServiceTests.test_actual_authenticated_wsgi_routes_preserve_auth_origin_scope_and_body_guards",
+    "test_v3_review_service.ReviewServiceTests.test_actual_narrated_export_without_complete_captions_cannot_attest_caption_comparison",
+    "test_v3_review_service.ReviewServiceTests.test_alternate_unique_key_cannot_replace_history_with_a_fresh_primary_id",
+    "test_v3_review_service.ReviewServiceTests.test_cancelled_state_holds_new_writes_and_replayed_old_verdict",
+    "test_v3_review_service.ReviewServiceTests.test_changed_original_request_cannot_be_hidden_behind_an_unchanged_verdict",
+    "test_v3_review_service.ReviewServiceTests.test_changed_replays_or_new_evidence_after_submission_cannot_rewrite_history",
+    "test_v3_review_service.ReviewServiceTests.test_concurrent_lost_ack_retries_commit_one_evidence_and_one_decision",
+    "test_v3_review_service.ReviewServiceTests.test_expiry_blocks_open_writes_but_preserves_identical_submitted_history",
+    "test_v3_review_service.ReviewServiceTests.test_explicit_attestation_kinds_and_measured_bounds_are_enforced",
+    "test_v3_review_service.ReviewServiceTests.test_explicit_failure_dominates_other_high_scores_and_inconclusive_checks",
+    "test_v3_review_service.ReviewServiceTests.test_failure_before_transaction_commit_cannot_leave_a_partial_decision",
+    "test_v3_review_service.ReviewServiceTests.test_foreign_derived_artifact_pointer_is_not_a_valid_review_binding",
+    "test_v3_review_service.ReviewServiceTests.test_foreign_session_evidence_run_and_workspace_do_not_cross_boundaries",
+    "test_v3_review_service.ReviewServiceTests.test_malformed_or_unavailable_ratings_are_retained_as_inconclusive",
+    "test_v3_review_service.ReviewServiceTests.test_missing_or_changed_actual_render_bytes_hold_reviews_without_regeneration",
+    "test_v3_review_service.ReviewServiceTests.test_missing_replacement_guard_requires_explicit_history_restoration",
+    "test_v3_review_service.ReviewServiceTests.test_new_render_identity_requires_new_session_even_if_content_is_equal",
+    "test_v3_review_service.ReviewServiceTests.test_replace_and_insert_or_replace_cannot_replace_any_history_row",
+    "test_v3_review_service.ReviewServiceTests.test_review_history_cannot_be_overwritten_and_partial_schema_is_not_recreated",
+    "test_v3_review_service.ReviewServiceTests.test_rowid_alias_replacement_cannot_evade_primary_and_unique_key_guards",
+    "test_v3_review_service.ReviewServiceTests.test_rubric_change_invalidates_session_without_changing_prior_decision",
+    "test_v3_review_service.ReviewServiceTests.test_saved_verdict_is_rederived_from_original_report_not_a_recomputed_checksum",
+    "test_v3_review_service.ReviewServiceTests.test_server_binds_actual_measured_export_execution_and_rubric",
+    "test_v3_review_service.ReviewServiceTests.test_session_evidence_and_decision_idempotency_survive_restart",
+    "test_v3_review_service.ReviewServiceTests.test_temporal_samples_do_not_mint_full_playback_or_audio_evidence",
+    "test_v3_review_service.ReviewServiceTests.test_trusted_context_flags_identity_and_paths_cannot_be_supplied",
+    "test_v3_review_service.ReviewServiceTests.test_unknown_factual_intent_stays_inconclusive_even_after_full_attestations",
+    "test_v3_review_service.ReviewServiceTests.test_unknown_schema_objects_and_retention_caps_fail_closed",
+    "test_v3_review_service_correction_review.ReviewCorrectionTests.test_changed_evidence_with_new_checksum_cannot_retain_old_passing_dimensions",
+    "test_v3_review_service_correction_review.ReviewCorrectionTests.test_later_collision_rolls_back_entire_multirow_statement_without_resetting_transaction",
+    "test_v3_review_service_correction_review.ReviewCorrectionTests.test_old_populated_schema_without_any_insert_guards_is_held_and_never_reset",
+    "test_v3_review_service_correction_review.ReviewCorrectionTests.test_one_replacement_cannot_delete_two_rows_via_primary_and_alternate_unique_keys",
+    "test_v3_review_service_correction_review.ReviewCorrectionTests.test_original_four_table_replacement_probe_now_refused_with_guards_unchanged",
+    "test_v3_review_service_correction_review.ReviewCorrectionTests.test_physical_rowid_aliases_cannot_bypass_noncolliding_logical_keys",
+    "test_v3_review_service_correction_review.ReviewCorrectionTests.test_prior_expired_evidence_probe_preserves_saved_record_and_refuses_write",
+    "test_v3_review_service_correction_review.ReviewCorrectionTests.test_prior_partial_caption_probe_still_requires_complete_comparison",
+    "test_v3_review_service_correction_review.ReviewCorrectionTests.test_saved_acceptance_cannot_be_forged_with_new_decision_or_binding_checksums",
+    "test_v3_review_ui.HumanReviewUI.test_actual_video_captions_and_evidence_stay_authenticated_private_and_pinned",
+    "test_v3_review_ui.HumanReviewUI.test_authenticated_gated_page_and_escaped_server_scope",
+    "test_v3_review_ui.HumanReviewUI.test_dom_actual_release_fence_refusal_preserves_request_and_retries_once",
+    "test_v3_review_ui.HumanReviewUI.test_dom_expired_session_keeps_notes_and_requires_new_attestations",
+    "test_v3_review_ui.HumanReviewUI.test_dom_failed_refresh_and_storage_failure_preserve_notes_without_writes",
+    "test_v3_review_ui.HumanReviewUI.test_dom_lost_ack_exact_retry_survives_reload_and_changed_fields",
+    "test_v3_review_ui.HumanReviewUI.test_dom_lost_submission_ack_requires_exact_manual_replay_even_when_history_exists",
+    "test_v3_review_ui.HumanReviewUI.test_dom_manual_evidence_ratings_keyboard_cancel_and_immutable_history",
+    "test_v3_review_ui.HumanReviewUI.test_dom_scope_change_unloads_media_and_stale_response_cannot_restore_it",
+    "test_v3_review_ui.HumanReviewUI.test_scope_pins_compare_authenticated_scope_without_selecting_it",
+    "test_v3_review_ui.HumanReviewUI.test_scope_query_is_bounded_and_session_link_is_not_free_form",
+    "test_v3_review_ui_independent.ReviewUIAccountPins.test_same_workspace_account_switch_holds_old_header_and_native_pins",
+    "test_v3_review_ui_independent.ReviewUIAccountPins.test_scope_pins_do_not_authenticate_an_anonymous_local_studio",
+    "test_v3_routes.V3Routes.test_authenticated_request_to_measured_mp4_and_scoped_range_download",
+    "test_v3_routes.V3Routes.test_cancel_resume_and_disable_preserve_capacity_semantics",
+    "test_v3_routes.V3Routes.test_explicit_auth_flag_scope_and_origin_guards",
+    "test_v3_routes.V3Routes.test_global_dispatch_fence_propagates_before_a_v3_handler",
+    "test_v3_routes.V3Routes.test_large_variable_preview_uses_strict_bounded_json",
+    "test_v3_routes.V3Routes.test_legacy_and_v3_share_hosted_capacity_and_cross_account_scope",
+    "test_v3_routes.V3Routes.test_lost_ack_and_concurrent_replay_keep_one_run_and_capacity_slot",
+    "test_v3_routes.V3Routes.test_release_fence_prevents_preview_and_admission",
+    "test_v3_runtime.RuntimeTests.test_accepted_operation_polls_original_receipt_without_new_attempt",
+    "test_v3_runtime.RuntimeTests.test_altered_node_contract_is_held_before_handler",
+    "test_v3_runtime.RuntimeTests.test_asset_binding_reuses_owned_bytes_and_cross_workspace_is_denied",
+    "test_v3_runtime.RuntimeTests.test_asset_paths_and_metadata_do_not_escape_public_serialization",
+    "test_v3_runtime.RuntimeTests.test_cancel_retains_inflight_receipt_and_completed_assets",
+    "test_v3_runtime.RuntimeTests.test_cancelled_local_run_can_explicitly_resume_unchanged_assets",
+    "test_v3_runtime.RuntimeTests.test_completed_ancestors_are_reused_after_restart",
+    "test_v3_runtime.RuntimeTests.test_crash_retries_stop_at_durable_local_attempt_limit",
+    "test_v3_runtime.RuntimeTests.test_dependency_order_is_not_visual_array_order",
+    "test_v3_runtime.RuntimeTests.test_idempotent_admission_and_changed_request_conflict",
+    "test_v3_runtime.RuntimeTests.test_invalid_receipt_holds_without_crashing_worker_or_resubmitting",
+    "test_v3_runtime.RuntimeTests.test_materialized_request_pins_resolved_ancestor_hashes",
+    "test_v3_runtime.RuntimeTests.test_pending_poll_yields_and_keeps_receipt",
+    "test_v3_runtime.RuntimeTests.test_recover_persisted_output_before_completion_without_regeneration",
+    "test_v3_runtime.RuntimeTests.test_revision_defensive_copies_digest_and_database_immutability",
+    "test_v3_runtime.RuntimeTests.test_stale_claim_cannot_commit_after_recovery",
+    "test_v3_runtime.RuntimeTests.test_strict_scope_and_live_gate",
+    "test_v3_runtime.RuntimeTests.test_tampered_asset_holds_descendants_without_rebuying_source",
+    "test_v3_runtime.RuntimeTests.test_two_admissions_with_same_key_create_one_graph",
+    "test_v3_runtime.RuntimeTests.test_unbound_owned_asset_and_another_nodes_output_cannot_complete_claim",
+    "test_v3_runtime.RuntimeTests.test_uncertain_dispatch_is_not_replayed_after_crash",
+    "test_v3_runtime.RuntimeTests.test_unhandled_handler_error_is_redacted_and_retry_keeps_sources",
+    "test_v3_runtime.RuntimeTests.test_variable_graph_executes_and_preserves_legacy_queue",
+    "test_v3_runtime.RuntimeTests.test_worker_file_lock_prevents_reclaim_during_active_handler",
+    "test_v3_timing_review.TimingBoundaryReview.test_exact_admitted_retry_returns_history_after_parent_cancel_without_new_admission",
+    "test_v3_timing_review.TimingBoundaryReview.test_fully_silent_revision_preserves_declared_silence_without_an_audio_purchase",
+    "test_v3_timing_review.TimingBoundaryReview.test_orphan_prefixed_objects_hold_without_creating_the_history_family",
+    "test_v3_timing_review.TimingBoundaryReview.test_other_account_cannot_select_a_parent_or_saved_timing_plan",
+    "test_v3_timing_review.TimingBoundaryReview.test_source_binding_changed_during_admission_cannot_insert_a_child",
+    "test_v3_timing_review.TimingBoundaryReview.test_source_seconds_use_rational_frame_rate_and_named_decisions_preserve_order",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_actual_api_auth_scope_intent_release_and_exact_lost_ack_recovery",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_all_ten_original_speech_holds_need_and_retain_explicit_measured_revisions",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_cancellation_between_measurement_and_admission_is_checked_inside_transaction",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_capability_version_change_holds_the_saved_decision_instead_of_recompiling_it",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_changed_original_bytes_hold_without_recalculating_a_new_proposal",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_delayed_two_utterances_over_a_long_take_keep_internal_silence_and_absolute_captions",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_exact_proposal_replay_restart_and_changed_decisions_do_not_rewrite_history",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_explicit_new_proposal_preserves_prior_proposal_and_original_source_provenance",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_new_history_tables_reject_replace_primary_unique_and_rowid_collisions",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_original_quote_credential_receipt_and_reserved_exposure_are_unchanged",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_parent_and_source_holds_never_become_another_purchase",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_real_worker_exports_below_and_above_four_shots_and_floor_exceedance",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_rounding_preserves_exact_samples_and_caption_offsets_across_three_cuts",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_uncovered_motion_bounds_and_public_measurement_forgery_are_refused",
+    "test_v3_timing_revisions.MeasuredTimingTests.test_unknown_attached_schema_object_is_held_without_rewriting_saved_proposals",
+    "test_visual_continuity.VisualContinuity.test_a_dragon_remains_valid_when_it_is_the_planned_subject",
+    "test_visual_continuity.VisualContinuity.test_bad_plan_is_rejected_before_any_narration_or_video",
+    "test_visual_continuity.VisualContinuity.test_height_run_pins_visual_handoffs_and_resumes_same_request",
+    "test_visual_continuity.VisualContinuity.test_invalid_anchor_shape_is_not_silently_truncated",
+    "test_visual_continuity.VisualContinuity.test_legacy_pairs_are_read_unchanged_without_replanning",
+    "test_voice_direction.VoiceDirectionTests.test_beat_direction_preserves_exact_transcript_voice_and_single_request",
+    "test_voice_direction.VoiceDirectionTests.test_unknown_beat_does_not_index_or_inject_direction",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_accepted_download_recovers_after_real_fsync_repair_and_supervisor_restart",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_changed_saved_inline_bytes_wait_for_original_hash_and_recover_locally",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_corrupt_completed_artifact_recovers_after_validated_local_restore",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_idle_and_unrelated_success_do_not_clear_pending_artifact_health",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_invalid_new_provider_media_remains_per_run_hold",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_last_download_allowance_lost_to_write_failure_holds_without_an_extra_read",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_missing_completed_artifact_recovers_after_local_restore_without_purchase",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_missing_original_pin_during_storage_backoff_stays_user_action_hold",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_restart_between_run_marker_and_root_health_commit_recovers_backoff",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_synchronous_published_valid_artifact_is_adopted_after_directory_fsync_failure",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_synchronous_write_uncertainty_never_repeats_paid_request",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_unscoped_preparation_fault_is_not_acknowledged_by_earlier_completed_stages",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_window_expiring_inside_successful_probe_does_not_send_read",
+    "test_worker_artifact_recovery.ArtifactRecoveryTests.test_window_expiry_during_backoff_becomes_explicit_hold_before_another_probe",
+    "test_worker_artifact_recovery_review.ArtifactRecoveryReviewTests.test_download_cap_precedes_storage_probe_and_original_read",
+    "test_worker_artifact_recovery_review.ArtifactRecoveryReviewTests.test_file_status_cap_precedes_storage_probe_and_original_read",
+    "test_worker_artifact_recovery_review.ArtifactRecoveryReviewTests.test_marked_file_status_preflight_failure_sends_no_get_and_consumes_no_read",
+    "test_worker_artifact_recovery_review.ArtifactRecoveryReviewTests.test_marked_poll_preflight_failure_sends_no_get_and_consumes_no_read",
+    "test_worker_artifact_recovery_review.ArtifactRecoveryReviewTests.test_maximum_backoff_survives_restart_and_other_workspace_keeps_progressing",
+    "test_worker_artifact_recovery_review.ArtifactRecoveryReviewTests.test_poll_cap_precedes_storage_probe_and_original_read",
+    "test_worker_artifact_recovery_review.ArtifactRecoveryReviewTests.test_recovering_one_marked_step_does_not_clear_another_pending_step",
+    "test_worker_supervisor.WorkerSupervisorTests.test_backoff_and_diagnostics_survive_supervisor_restart",
+    "test_worker_supervisor.WorkerSupervisorTests.test_claim_failure_isolated_and_accepted_operation_recovers",
+    "test_worker_supervisor.WorkerSupervisorTests.test_global_authority_loss_stops_next_dispatch_inside_same_tick",
+    "test_worker_supervisor.WorkerSupervisorTests.test_locked_workspace_claim_has_bounded_delay_for_healthy_account",
+    "test_worker_supervisor.WorkerSupervisorTests.test_open_failure_isolated_and_accepted_operation_recovers",
+    "test_worker_supervisor.WorkerSupervisorTests.test_run_read_failure_isolated_and_accepted_operation_recovers",
+    "test_worker_supervisor.WorkerSupervisorTests.test_single_worker_guard_rejects_overlap",
+    "test_worker_supervisor.WorkerSupervisorTests.test_untracked_post_migration_run_holds_global_worker",
+    "test_worker_supervisor.WorkerSupervisorTests.test_worker_fence_loss_stops_next_dispatch_inside_same_tick",
+    "test_workspace_boundaries.WorkspaceBoundaries.test_provider_key_and_model_pins_are_private_across_workspaces",
+    "test_workspace_boundaries.WorkspaceBoundaries.test_publishing_rehearsal_is_not_available_in_the_web_app",
+    "test_workspace_boundaries.WorkspaceBoundaries.test_workspace_switch_scopes_runs_and_rejects_stale_mutation",
+    "test_workspace_name_crashes.WorkspaceNameCrashRecovery.test_legacy_name_collision_migration_preserves_all_retained_references",
+    "test_workspace_name_crashes.WorkspaceNameCrashRecovery.test_process_killed_after_cache_commit_before_journal_removal",
+    "test_workspace_name_crashes.WorkspaceNameCrashRecovery.test_process_killed_after_catalog_commit_before_cache_write",
+    "test_workspace_names.WorkspaceNames.test_committed_rename_recovers_crash_before_cache_write",
+    "test_workspace_names.WorkspaceNames.test_default_rename_and_other_account_duplicate_are_allowed",
+    "test_workspace_names.WorkspaceNames.test_migration_generated_suffix_does_not_steal_prior_or_later_name",
+    "test_workspace_names.WorkspaceNames.test_migration_uses_legacy_visible_names_and_records_collision",
+    "test_workspace_names.WorkspaceNames.test_parallel_rename_commits_only_one_normalized_name",
+    "test_workspace_names.WorkspaceNames.test_routes_use_unicode_authority_and_release_previous_name",
+    "test_workspace_settings.WorkspaceSettingsTests.test_defaults_save_and_run_data_remain_separate",
+    "test_workspace_settings.WorkspaceSettingsTests.test_google_and_youtube_flows_are_separate_through_wsgi",
+    "test_workspace_settings.WorkspaceSettingsTests.test_public_sign_in_keeps_runs_private_and_youtube_requires_http_post",
+    "test_workspace_youtube.WorkspaceYouTubeTests.test_callbacks_require_original_workspace_account_and_exact_session_before_exchange",
+    "test_workspace_youtube.WorkspaceYouTubeTests.test_disabled_linking_does_not_make_background_google_calls",
+    "test_workspace_youtube.WorkspaceYouTubeTests.test_each_account_and_workspace_keeps_its_own_connection",
+    "test_workspace_youtube.WorkspaceYouTubeTests.test_maintenance_preserves_rotated_grant_not_metadata_after_expiry",
+    "test_workspace_youtube.WorkspaceYouTubeTests.test_pre_policy_oauth_state_cannot_exchange_a_code",
+    "test_workspace_youtube.WorkspaceYouTubeTests.test_retains_durable_scope_but_refuses_legacy_alias_and_foreign_cipher",
+    "test_workspace_youtube.WorkspaceYouTubeTests.test_signout_during_google_exchange_only_saves_pending_revocation_in_origin",
+    "test_workspace_youtube.WorkspaceYouTubeTests.test_transient_maintenance_and_unconfirmed_disconnect_retry_after_restart"
+  ]
+}
