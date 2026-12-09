@@ -41,6 +41,7 @@ def capacity_snapshot(store):
 
 def install(studio):
     studio.v3_offline_enabled = os.getenv("CUTLINE_V3_OFFLINE") == "1"
+    studio.v3_review_ui_enabled = studio.v3_offline_enabled and os.getenv("CUTLINE_V3_REVIEW_UI") == "1"
     studio.tenants.admission.register_kind("v3", 1, capacity_snapshot)
 
 

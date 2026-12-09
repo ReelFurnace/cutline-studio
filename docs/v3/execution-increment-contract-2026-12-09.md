@@ -2,6 +2,11 @@
 
 Date: 9 December 2026 (Asia/Calcutta). Inspected tree: `a2e389ea1e34c75af1c97873804a6fcb32a43cbf`, matching foundation PR #125. This is an implementation contract, not live-provider qualification.
 
+Historical implementation plan: the [architecture acceptance record](architecture-acceptance-2026-12-09.md)
+reconciles the actual merged execution/media/recovery/review behavior and remaining
+gates at its exact source snapshot. Preserve this plan's original evidence scope;
+its future-tense descriptions are not the current integration status.
+
 ## Goal and ownership
 
 Ship a working offline path from a validated arbitrary-shot draft through durable named graph nodes, actual moving video/audio artifacts, measured independent tracks, an MP4 and technical evidence. Restart reuses immutable completed outputs. Cancellation stops new work while preserving history. Unknown submission outcomes remain held. A synthetic clip verifies software behavior and is never described as a real AI-generated or production-qualified result.

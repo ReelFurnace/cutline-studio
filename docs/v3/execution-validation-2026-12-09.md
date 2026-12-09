@@ -1,5 +1,10 @@
 # V3 execution checkpoint — 9 December 2026
 
+Historical publication checkpoint. The [architecture acceptance record](architecture-acceptance-2026-12-09.md)
+identifies a later exact merged snapshot, including cooperative polling and durable
+quality review. The source/test counts and board statuses below describe this
+earlier checkpoint and must not be read as current delivery state.
+
 This is the recovery checkpoint for the ongoing development loop. It describes
 an offline implementation increment, not a production release or live AI quality
 qualification. The native project and issue #33 remain the delivery authority.

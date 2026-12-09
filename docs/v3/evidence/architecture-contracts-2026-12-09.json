@@ -1,0 +1,555 @@
+{
+  "schema_version": "cutline.architecture-evidence.v1",
+  "record_date": "2026-12-09",
+  "timezone": "Asia/Kolkata",
+  "source": {
+    "development_commit": "f180de557d9eb28d7fe64a5864e04e4175a9474d",
+    "local_equivalent_commit": "d93404520b5e5aa27501628150e8449320b29911",
+    "source_tree": "57c94a07f97a38f65c780acf9031dd2a659cd0b2"
+  },
+  "scope": "Offline contract checks and hand-authored fixture compilation. Review-service tests create actual local media with simulated playback attestations. No provider or account calls, human creative playback, deployment or independent sign-off.",
+  "fixture": {
+    "path": "tests/fixtures/v3_director/corpus.json",
+    "sha256": "2872fc4551e06734839894f4efb740ee4d5761256b3194e7a01e7e6b7e0df488",
+    "prompt_version": "cutline.director.v3.1",
+    "provenance": "hand_authored_fixture"
+  },
+  "compiler": {
+    "schema": "cutline.execution.v1",
+    "version": "offline-compiler-1",
+    "scope": {
+      "account_id": "architecture_fixture",
+      "workspace_id": "default"
+    },
+    "capability_revisions": {
+      "fixture-video": "offline-motion-1"
+    },
+    "provider_dispatch_authorized": false,
+    "production_qualified": false,
+    "socket_attempts": 0
+  },
+  "digest_note": "The corpus director digest uses its synthetic fixture-1 capability and quote context. The compilation digest uses server offline-motion-1; the different context intentionally produces a different validated draft digest. Execution additionally binds trusted scope and graph.",
+  "contract_suite": {
+    "modules": [
+      "test_v3_manifest",
+      "test_v3_director",
+      "test_v3_runtime",
+      "test_v3_costing",
+      "test_v3_api",
+      "test_admission_recovery",
+      "test_legacy_acceptance_capture",
+      "test_legacy_cooperative_polling",
+      "test_v3_review_service",
+      "test_v3_quality_report",
+      "test_v3_review_service_correction_review",
+      "test_release_review_history"
+    ],
+    "command": "PYTHONPATH=tests python -m unittest test_v3_manifest test_v3_director test_v3_runtime test_v3_costing test_v3_api test_admission_recovery test_legacy_acceptance_capture test_legacy_cooperative_polling test_v3_review_service test_v3_quality_report test_v3_review_service_correction_review test_release_review_history",
+    "environment_note": "Python 3.12.16 with repository requirements supplied by the shared test dependency directory and local FFmpeg/Flite prerequisites.",
+    "summary": [
+      "Ran 203 tests in 86.250s",
+      "",
+      "OK"
+    ],
+    "passed": 203,
+    "seconds": 86.25,
+    "log_sha256": "644f79d226e29cd34763e10b0478719a60cd7a37e67e383529598c630de7a9e1"
+  },
+  "compile_checks": {
+    "cases": 12,
+    "revision_roundtrips": 12,
+    "live_mode_rejections": 12,
+    "draft_execution_rejections": 12
+  },
+  "cases": [
+    {
+      "case_id": "science_prism_30",
+      "scene_count": 1,
+      "shot_count": 4,
+      "audio_count": 2,
+      "duration_frames": 900,
+      "corpus_director_manifest_digest": "935cc61566fccacda11b37e6157c097942d41986e08d41c819b6f0bb8bc35e3a",
+      "offline_compiler_draft_digest": "fd00d40408ea21141cc873ec2c999514ae2b805c5f6890edf4d933e80fb6ad11",
+      "execution_digest": "11366b5d3aa6af6eedca17a865ceb2c596be2523d07f98794283853a76aa204b",
+      "node_kinds": {
+        "audio": 1,
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 4
+      },
+      "narration_crosses_cuts": [
+        {
+          "audio_id": "audio_voice",
+          "crossed_cut_frames": [
+            180,
+            420,
+            630
+          ]
+        }
+      ],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    },
+    {
+      "case_id": "science_water_cycle_30",
+      "scene_count": 4,
+      "shot_count": 7,
+      "audio_count": 2,
+      "duration_frames": 900,
+      "corpus_director_manifest_digest": "5bc78872f4c79113f5476f49d4fe2fba4a60742e03753f29329e4bbb779e4b74",
+      "offline_compiler_draft_digest": "552fedad054d7ec3965821843e3daef4618735f8ebda040c9c3edd1d676ad5e4",
+      "execution_digest": "955dd418f6f26e661d32426d72f11dc2d5706cc35ba473577c6fec681111e1c0",
+      "node_kinds": {
+        "audio": 1,
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 7
+      },
+      "narration_crosses_cuts": [
+        {
+          "audio_id": "audio_voice",
+          "crossed_cut_frames": [
+            120,
+            240,
+            360,
+            480,
+            600
+          ]
+        }
+      ],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    },
+    {
+      "case_id": "suspense_door_30",
+      "scene_count": 1,
+      "shot_count": 2,
+      "audio_count": 2,
+      "duration_frames": 900,
+      "corpus_director_manifest_digest": "3c741a90a15f4ba45f4c3a85d3f833ae1e5404ced44e8ebbd6fd893277c67ef9",
+      "offline_compiler_draft_digest": "161e78e5d997754d3f25f7ed4d4f2d70e36f0335c20eeab1ea55b1b7eedb2209",
+      "execution_digest": "b3c146ee18a81040b11c00245a2e5d8fdca4b384b916bb13b3f295ee00475e02",
+      "node_kinds": {
+        "audio": 1,
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 2
+      },
+      "narration_crosses_cuts": [
+        {
+          "audio_id": "audio_voice",
+          "crossed_cut_frames": [
+            450
+          ]
+        }
+      ],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [
+        {
+          "shot_id": "shot_2",
+          "entity_id": "entity_subject",
+          "reason": "The door visibly opens during the reveal; it must remain open at the end of the shot."
+        }
+      ],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    },
+    {
+      "case_id": "suspense_pendulum_30",
+      "scene_count": 1,
+      "shot_count": 4,
+      "audio_count": 2,
+      "duration_frames": 900,
+      "corpus_director_manifest_digest": "a0ef2c6336946bbbae1490aa754940f49da17342bd39a22f5d2f3acf16187301",
+      "offline_compiler_draft_digest": "c162dd91b52f364656833cc946a92ec6129c04a80dee4e3a0a8f269e4e12bfdf",
+      "execution_digest": "d661892784872f4b89a959b286cc756332984d4a5b431544452a898c6161f0b2",
+      "node_kinds": {
+        "audio": 1,
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 4
+      },
+      "narration_crosses_cuts": [
+        {
+          "audio_id": "audio_voice",
+          "crossed_cut_frames": [
+            180,
+            420,
+            630
+          ]
+        }
+      ],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    },
+    {
+      "case_id": "recurring_courier_30",
+      "scene_count": 3,
+      "shot_count": 5,
+      "audio_count": 2,
+      "duration_frames": 900,
+      "corpus_director_manifest_digest": "b50dc14a9a66a93b780b0e1b210de83f97eb842941d37ad9458bce6a644a38b2",
+      "offline_compiler_draft_digest": "8e61cf65705b331c9a8601cd130fd402307ff75a5e4a8ae27b8736946f6142c6",
+      "execution_digest": "f1daec9c7de061bd052a8f6fe73f6b83f0e366cc6b2b94777b8d1374d2d5ff6e",
+      "node_kinds": {
+        "audio": 1,
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 5
+      },
+      "narration_crosses_cuts": [
+        {
+          "audio_id": "audio_voice",
+          "crossed_cut_frames": [
+            150,
+            330,
+            510,
+            690
+          ]
+        }
+      ],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [
+        {
+          "shot_id": "shot_1",
+          "entity_id": "entity_subject",
+          "reason": "The courier visibly receives the parcel."
+        },
+        {
+          "shot_id": "shot_2",
+          "entity_id": "entity_subject",
+          "reason": "The courier walks from the counter to the workshop exit."
+        },
+        {
+          "shot_id": "shot_3",
+          "entity_id": "entity_subject",
+          "reason": "A location cut follows the workshop exit; the courier crosses without changing the parcel or clothing."
+        },
+        {
+          "shot_id": "shot_4",
+          "entity_id": "entity_subject",
+          "reason": "The delivery continues from the crossing to the destination; the courier visibly knocks."
+        },
+        {
+          "shot_id": "shot_5",
+          "entity_id": "entity_subject",
+          "reason": "The handoff visibly transfers the parcel to the recipient."
+        }
+      ],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    },
+    {
+      "case_id": "recurring_glass_30",
+      "scene_count": 1,
+      "shot_count": 7,
+      "audio_count": 2,
+      "duration_frames": 900,
+      "corpus_director_manifest_digest": "ca134fd8cf4ee3b707ab39ab3cb863b1f251737740e343ffc05ebb56ffe8914a",
+      "offline_compiler_draft_digest": "53ca8d28a9ae3d2d885b9e08e39a0c96b5db8aa604cbd02c49f02c65f50de040",
+      "execution_digest": "04c88caf7fd67a3c8665f7bee617da780c2883d15ff540f72292149a7b724114",
+      "node_kinds": {
+        "audio": 1,
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 7
+      },
+      "narration_crosses_cuts": [
+        {
+          "audio_id": "audio_voice",
+          "crossed_cut_frames": [
+            120,
+            240,
+            360,
+            480,
+            600
+          ]
+        }
+      ],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [
+        {
+          "shot_id": "shot_4",
+          "entity_id": "entity_subject",
+          "reason": "The story explicitly calls for an on-screen material transformation."
+        }
+      ],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    },
+    {
+      "case_id": "documentary_route_30",
+      "scene_count": 3,
+      "shot_count": 4,
+      "audio_count": 2,
+      "duration_frames": 900,
+      "corpus_director_manifest_digest": "99203ff0032c75825f2734e3a2f16706ca2f9516a478b64dcd33912244990ab5",
+      "offline_compiler_draft_digest": "225e68976b3d01591102ad1d6f04d1897d76e50e03f99dfb6c117671a86397e7",
+      "execution_digest": "7c9508efbd5c5c31bae0871209c1982b441e973e91a6bf8fe3554e3983aa7844",
+      "node_kinds": {
+        "audio": 1,
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 4
+      },
+      "narration_crosses_cuts": [
+        {
+          "audio_id": "audio_voice",
+          "crossed_cut_frames": [
+            180,
+            420,
+            630
+          ]
+        }
+      ],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    },
+    {
+      "case_id": "documentary_workshop_45",
+      "scene_count": 3,
+      "shot_count": 5,
+      "audio_count": 2,
+      "duration_frames": 1350,
+      "corpus_director_manifest_digest": "69fcad3089ddd69ffe647830ad7f7c5dc5a56ff4bbf30cf43addc6652324cb8a",
+      "offline_compiler_draft_digest": "0e06ae1a77d1cbb2193b16211ec4f53159ab66da4ddecd93538c52533f5f4207",
+      "execution_digest": "6381982f4053e3e5d2cbed3d1f625099d8e6727ba144767b0d80eb6694ef16e1",
+      "node_kinds": {
+        "audio": 1,
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 5
+      },
+      "narration_crosses_cuts": [
+        {
+          "audio_id": "audio_voice",
+          "crossed_cut_frames": [
+            270,
+            540,
+            810,
+            1080
+          ]
+        }
+      ],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    },
+    {
+      "case_id": "product_bottle_30",
+      "scene_count": 1,
+      "shot_count": 7,
+      "audio_count": 2,
+      "duration_frames": 900,
+      "corpus_director_manifest_digest": "123e220dbfdf33ce63e9fa4e3fff9f41827f27da1249112bfafa85abdea96485",
+      "offline_compiler_draft_digest": "a17e4f9f85dad641da7dcaca940415b9d90ad0fdde349cf00c78f2fbd3f48c54",
+      "execution_digest": "4403ab7cec12bbd115e6925026771e59d29371985c65588d8fda25e2a7a36f13",
+      "node_kinds": {
+        "audio": 1,
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 7
+      },
+      "narration_crosses_cuts": [
+        {
+          "audio_id": "audio_voice",
+          "crossed_cut_frames": [
+            120,
+            240,
+            360,
+            480,
+            600
+          ]
+        }
+      ],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [
+        {
+          "shot_id": "shot_1",
+          "entity_id": "entity_subject",
+          "reason": "A hand visibly places the bottle on the table."
+        },
+        {
+          "shot_id": "shot_2",
+          "entity_id": "entity_subject",
+          "reason": "Fingers visibly grasp the bottle."
+        },
+        {
+          "shot_id": "shot_3",
+          "entity_id": "entity_subject",
+          "reason": "The hand visibly twists and removes the cap."
+        },
+        {
+          "shot_id": "shot_4",
+          "entity_id": "entity_subject",
+          "reason": "The hand tilts the bottle while keeping the cap off."
+        },
+        {
+          "shot_id": "shot_5",
+          "entity_id": "entity_subject",
+          "reason": "The hand returns the bottle upright and visibly replaces the cap."
+        },
+        {
+          "shot_id": "shot_6",
+          "entity_id": "entity_subject",
+          "reason": "The bottle is visibly placed into the bag."
+        },
+        {
+          "shot_id": "shot_7",
+          "entity_id": "entity_subject",
+          "reason": "The person lifts the bag with the bottle inside."
+        }
+      ],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    },
+    {
+      "case_id": "product_notebook_30",
+      "scene_count": 1,
+      "shot_count": 4,
+      "audio_count": 2,
+      "duration_frames": 900,
+      "corpus_director_manifest_digest": "e90c15d4c16f02f8f7d6d12cff133aaae57707ccb62b09ef23c534a7d97f963b",
+      "offline_compiler_draft_digest": "fca6155d1508bb7f66522025c8efa82c539cb54fe2d0508f72a9dd501ea63f2c",
+      "execution_digest": "a2b79b171ffb07edb46c14bd1934aa7bcdc1a922361eccdc80f742218941d06b",
+      "node_kinds": {
+        "audio": 1,
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 4
+      },
+      "narration_crosses_cuts": [
+        {
+          "audio_id": "audio_voice",
+          "crossed_cut_frames": [
+            180,
+            420,
+            630
+          ]
+        }
+      ],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [
+        {
+          "shot_id": "shot_1",
+          "entity_id": "entity_subject",
+          "reason": "The hands visibly open the cover."
+        },
+        {
+          "shot_id": "shot_2",
+          "entity_id": "entity_subject",
+          "reason": "The hands turn pages and stop at a blank page."
+        },
+        {
+          "shot_id": "shot_3",
+          "entity_id": "entity_subject",
+          "reason": "The pencil visibly draws the idea on the page."
+        },
+        {
+          "shot_id": "shot_4",
+          "entity_id": "entity_subject",
+          "reason": "The hands revisit the drawing; the rolling pencil comes to rest without the drawing disappearing."
+        }
+      ],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    },
+    {
+      "case_id": "silent_window_15",
+      "scene_count": 1,
+      "shot_count": 2,
+      "audio_count": 1,
+      "duration_frames": 450,
+      "corpus_director_manifest_digest": "97062c2dd83192d513a334f2a742fab6983524dc0b7d7487b34d6afb7031c743",
+      "offline_compiler_draft_digest": "6b4ab80752fc23cb3f13c8e596ea6f11c3ffe86a3c427f5485a93a7d630734e7",
+      "execution_digest": "954520f6542afa4cfc31a1d8a49d35719b7d00d8e3d6f2e82263d96a662489eb",
+      "node_kinds": {
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 2
+      },
+      "narration_crosses_cuts": [],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    },
+    {
+      "case_id": "silent_window_30",
+      "scene_count": 1,
+      "shot_count": 2,
+      "audio_count": 1,
+      "duration_frames": 900,
+      "corpus_director_manifest_digest": "41217fa52c77d6525672be91e2155df7b263009f3c6c634064349173690e8941",
+      "offline_compiler_draft_digest": "bcd895a9a40ec2f07c8eb8cd75d123157c62157d645521713cab335ed23769ef",
+      "execution_digest": "70cddcc02e5cf7f7397f3dfd00dcded066b5bffd257c353c20975695355515d4",
+      "node_kinds": {
+        "captions": 1,
+        "render": 1,
+        "silence": 1,
+        "timeline": 1,
+        "verify": 1,
+        "video": 2
+      },
+      "narration_crosses_cuts": [],
+      "explicit_silence_segments": 1,
+      "declared_entity_changes": [],
+      "roundtrip_valid": true,
+      "live_rejected": true,
+      "draft_execution_authority_rejected": true
+    }
+  ]
+}
