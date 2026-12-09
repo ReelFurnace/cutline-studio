@@ -184,6 +184,7 @@ async function req(url,data) {
   if (!result.ok) {
     const failure=Error(response.error||"The studio could not complete the request.");
     failure.status=result.status;
+    failure.response=response;
     throw failure;
   }
   return response;
@@ -195,6 +196,23 @@ function acknowledged(id) {
   $("confirm").checked=false;
   location.assign("/runs/"+id);
 }
+function sameSubmission(response,entry,scope) {
+  if (workspaceChanged||pageScope!==scope||submission?.id!==entry?.id) return false;
+  const outcome=response?.admission;
+  if (!outcome||outcome.request_id!==entry.id||outcome.workspace_scope!==scope) {
+    recovery("The response could not be matched to this account and request. Keep the saved request and reload before continuing.");
+    return false;
+  }
+  return true;
+}
+function definitiveNonAdmission(response,entry,scope,message) {
+  if (!sameSubmission(response,entry,scope)||response.admission.status!=="rejected"||response.admission.safe_to_start_new!==true) return false;
+  rememberSubmission(null);
+  recovery();
+  $("confirm").checked=false;
+  error(message||"This request was not admitted. Review the settings and authorize a new request when ready.");
+  return true;
+}
 function createBusy(value) {
   locked=value;
   $("check-submission").disabled=value;
@@ -203,9 +221,12 @@ function createBusy(value) {
 $("check-submission")?.addEventListener("click",async () => {
   if (locked||!submission) return;
   createBusy(true);
+  const entry=submission,scope=pageScope;
   try {
-    const r=await req("/api/submissions/"+submission.id);
-    if (r.id!==null) acknowledged(r.id);
+    const r=await req("/api/submissions/"+entry.id);
+    if (!sameSubmission(r,entry,scope)) return;
+    if (r.admission.status==="admitted"&&r.id!==null) acknowledged(r.id);
+    else if (definitiveNonAdmission(r,entry,scope)) return;
     else recovery("This submission hasn’t appeared yet. If it is still in transit, it could still be accepted. Retry the same settings to reuse its ID.");
   } catch (_) { recovery(maybeQueued); }
   finally { createBusy(false); }
@@ -216,7 +237,8 @@ $("new")?.addEventListener("submit",async event => {
   if (!$("confirm").checked) { error("Authorize this run’s spend before starting.");return; }
   createBusy(true);
   error();
-  let fresh=false, sent=false;
+  let sent=false,entry=null;
+  const scope=pageScope;
   try {
     const payload={topic:$("topic").value.trim(),voice:$("voice").value,mode:"live",
       cap:Math.round(Number($("cap").value)*100),confirmed:$("confirm").checked};
@@ -228,26 +250,25 @@ $("new")?.addEventListener("submit",async event => {
     }
     if(!submission) {
       rememberSubmission({signature,id:crypto.randomUUID()});
-      fresh=true;
     }
+    entry=submission;
     sent=true;
-    const r=await req("/api/runs",{...payload,request_id:submission.id});
-    acknowledged(r.id);
+    const r=await req("/api/runs",{...payload,request_id:entry.id});
+    if (sameSubmission(r,entry,scope)&&r.admission.status==="admitted") acknowledged(r.id);
   } catch (err) {
     if (!sent) { error(err.message);return; }
-    if (fresh&&err.status===400) {
-      try { rememberSubmission(null); recovery(); error(err.message); }
-      catch (_) { recovery(maybeQueued); }
-    } else recovery(maybeQueued);
+    try {
+      if (!definitiveNonAdmission(err.response,entry,scope,err.message)&&pageScope===scope&&!workspaceChanged) recovery(maybeQueued);
+    } catch (_) { recovery(maybeQueued); }
   } finally { createBusy(false); }
 });
-function action(label,id,verb,style="secondary") {
+function action(label,id,verb,style="secondary",payload={}) {
   const b=el("button",label,style), key=id+verb;
   b.type="button";b.disabled=controls.has(key);
   b.onclick=async () => {
     if (controls.has(key)) return;
     controls.add(key);b.disabled=true;error();
-    try { await req("/api/runs/"+id+"/"+verb,{});await refresh(); }
+    try { await req("/api/runs/"+id+"/"+verb,payload);await refresh(); }
     catch (err) { error(err.message); }
     finally {controls.delete(key);b.disabled=false;}
   };
@@ -275,7 +296,7 @@ function offerReplacement(data,failed) {
       controls.add(key);$("replace-confirm").disabled=true;
       error();
       try {
-        await req("/api/runs/"+data.id+"/replace",{ceiling:failed.ceiling,confirmed:true,...(failed.kind?{kind:failed.kind}:{})});
+        await req("/api/runs/"+data.id+"/replace",{ceiling:failed.ceiling,quote_id:failed.quote_id,confirmed:true,...(failed.kind?{kind:failed.kind}:{})});
         dialog.close();
         await refresh();
       } catch(err) {
@@ -388,7 +409,7 @@ function reviewStoryboard(data,player) {
 function render(data) {
   if (data.id!==current) return;
   // An unchanged response should not reset playback, focus, or open disclosures.
-  const view=JSON.stringify([data,liveEnabled]);
+  const view=JSON.stringify(data);
   if (view===lastRunView) return;
   lastRunView=view;
   $("run-title").textContent=data.topic;
@@ -478,21 +499,15 @@ function render(data) {
     if(board) bottom.append(board);
     bottom.append(toolbar);
   }
-  if (data.state==="hold"&&(data.mode==="live"&&liveEnabled)&&!data.steps.some(x=>["uncertain","dispatching","rejected"].includes(x.state)))
-    if(!data.retired_provider)buttons.append(action("Resume saved run",data.id,"resume"));
-  if(data.state==="hold"&&data.mode==="live"&&liveEnabled&&!data.steps.some(x=>["uncertain","dispatching","accepted"].includes(x.state))) {
-    const failed=data.replacement;
-    if(failed) buttons.append(offerReplacement(data,failed));
-  }
-  if (data.state==="hold"&&data.mode==="live"&&!buttons.childElementCount) {
-    let reason="There’s no safe retry available for this run. Any saved work and estimated exposure are kept.";
-    if (data.retired_provider) reason="This provider is no longer supported. Saved outputs and estimated exposure are kept.";
-    else if (!liveEnabled) reason="Generation is paused or the workspace key isn’t ready. Saved work is kept.";
-    else if (data.steps.some(step=>["uncertain","dispatching"].includes(step.state)))
-      reason="Retry is blocked because Gemini may already have accepted the request. No duplicate request will be sent.";
-    else if (data.steps.some(step=>step.state==="rejected"&&step.name==="script"))
-      reason="No further script retry is available for this run. Earlier estimated exposure is kept.";
-    bottom.append(el("p",reason,"small"));
+  if(data.state==="hold"&&data.mode==="live") {
+    const resume=data.actions?.resume, replacement=data.actions?.replace;
+    if(resume?.eligible) buttons.append(action(resume.label,data.id,"resume","secondary",{intent:resume.kind,revision:resume.revision}));
+    if(replacement?.eligible&&replacement.quote) buttons.append(offerReplacement(data,replacement.quote));
+    const messages=[resume?.message,replacement?.eligible?replacement.message:null].filter(Boolean);
+    const status=el("p",messages.join(" ")||"Recovery eligibility could not be checked. Refresh this saved run before continuing.","small");
+    status.setAttribute("role","status");
+    status.setAttribute("aria-live","polite");
+    bottom.append(status);
   }
   if(buttons.childElementCount) bottom.append(buttons);
   if(steps.childElementCount) bottom.append(el("h2","Generation timeline"),steps);

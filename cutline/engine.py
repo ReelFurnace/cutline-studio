@@ -7,6 +7,7 @@ import time
 
 from . import continuity, media
 from .db import Conflict, RETIRED_PROVIDER
+from .admission import AuthorityUnavailable
 from .provider_settings import ProviderSettingsError, load_for_run
 from .providers import AssetPending, DefiniteRejection, InvalidOutput, Live, ProviderError, TEXT_CEILING, VIDEO_CENTS_PER_SECOND, VIDEO_MODEL, VIDEO_PROVIDER, VOICE_CEILING
 
@@ -28,9 +29,11 @@ def script_preferences(run):
 
 
 class Engine:
-    def __init__(self, store, live=None, poll_delay=5, *, allow_live=True):
+    def __init__(self, store, live=None, poll_delay=5, *, allow_live=True,claim_timeout=0.1):
         self.store, self.live, self.poll_delay = store, live, poll_delay
         self.allow_live=allow_live
+        self.claim_timeout=claim_timeout
+        self.dispatch_guard=None
 
     def serve(self, quit_event):
         with (self.store.root / "worker.lock").open("a") as lock:
@@ -42,7 +45,7 @@ class Engine:
                     quit_event.wait(0.5)
 
     def tick(self):
-        with self.store.tx() as cx:
+        with self.store.tx(timeout=self.claim_timeout) as cx:
             row = cx.execute("SELECT * FROM runs WHERE state='queued' ORDER BY created,rowid LIMIT 1").fetchone()
             if not row:
                 return False
@@ -51,6 +54,8 @@ class Engine:
             self.store.event(cx,rid,"worker","Worker picked up this Short")
         try:
             self.run(dict(row))
+        except AuthorityUnavailable:
+            raise
         except (Conflict,media.MediaError,ProviderError,ProviderSettingsError) as error:
             self.store.hold(rid,str(error))
         except Exception as error:
@@ -83,6 +88,8 @@ class Engine:
             raise ProviderError(UNCERTAIN)
         if state == "uncertain":
             raise ProviderError(UNCERTAIN)
+        if provider and state=="ready" and run.get("recovery_only"):
+            raise Conflict("Recovery stopped before a new paid step. Review the saved run before continuing generation.")
         if not provider:
             try:
                 def prepare(candidate):
@@ -94,6 +101,8 @@ class Engine:
                 self.store.transition(rid,name,"retryable",reason="Local step did not save an output.")
                 raise
         elif shot is None:
+            if self.dispatch_guard:
+                self.dispatch_guard(rid)
             self.store.dispatch(rid,name)
             try:
                 # Store the completed artifact before marking the paid step done.
@@ -112,6 +121,8 @@ class Engine:
             if state == "ready":
                 if prepare_shot:
                     shot = prepare_shot()
+                if self.dispatch_guard:
+                    self.dispatch_guard(rid)
                 self.store.dispatch(rid,name)
                 try:
                     receipt = adapter.submit(shot)
@@ -161,17 +172,20 @@ class Engine:
         directory = self.store.root / rid
         directory.mkdir(mode=0o700,exist_ok=True)
         live = run["mode"] == "live"
+        recovering=bool(run.get("recovery_only"))
         adapter, video_model = self.live, VIDEO_MODEL
         if live:
-            if not self.allow_live:
+            if not self.allow_live and not recovering:
                 raise ProviderError("This workspace supports offline demos only.")
             with self.store.tx(False) as cx:
                 if self.store.retired_video(cx,rid):
                     raise Conflict(RETIRED_PROVIDER)
-                if adapter is None:
-                    key, models = load_for_run(cx, run, allow_legacy=self.store.allow_legacy_key)
+                needs_network=not recovering or bool(cx.execute("SELECT 1 FROM steps WHERE run_id=? AND state='accepted'",(rid,)).fetchone())
+                if adapter is None and needs_network:
+                    from .actions import original_pin
+                    key, models = original_pin(cx, run, allow_legacy=self.store.allow_legacy_key)
                     adapter, video_model = Live(key=key, models=models), models["video"]
-            if not adapter.enabled:
+            if needs_network and not recovering and not adapter.enabled:
                 raise ProviderError("Live generation isn't enabled for this studio.")
         if not (directory/"preflight.mp4").exists():
             def preflight(p):

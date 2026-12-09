@@ -102,7 +102,7 @@ class AccountBudgetTests(unittest.TestCase):
             work="a"*32
             # Legacy versions inserted the catalog entry before initializing its DB.
             with root.tx() as cx:
-                cx.execute("INSERT INTO owner_workspaces VALUES (?,?)",(work,"History"))
+                cx.execute("INSERT INTO owner_workspaces(id,name,name_key) VALUES (?,?,?)",(work,"History","history"))
             rid=self.ready(root,100)
             with self.assertRaisesRegex(Conflict,"spending ledger is unavailable"):
                 root.dispatch(rid,"test")

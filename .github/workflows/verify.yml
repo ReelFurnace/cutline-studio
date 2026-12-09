@@ -13,12 +13,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
       - run: python -m pip install -r requirements.txt
       - run: python -m compileall -q cutline && node --check web/studio.js && node --check web/settings.js && node --check web/publishing.js && node --check web/home.js
+      - name: Require actual V3 media tools before tests
+        run: python -m cutline.v3.preflight
       - run: python -m unittest discover -s tests -v
       - run: python tests/run-create-recovery.py
-      - run: docker compose config --quiet && docker compose build
+      - run: docker compose config --quiet && docker build --tag cutline-v3-ci:local .
         env:
           CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
+      - name: Verify media in the built image without network access
+        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.v3.preflight
+        env:
+          CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
+  staging_image_arm64:
+    if: github.ref == 'refs/heads/staging' || github.base_ref == 'staging'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the staging candidate for the production architecture
+        run: docker build --tag cutline-v3-arm64:local .
+      - name: Exercise actual video and speech tools in the isolated image
+        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-arm64:local python -m cutline.v3.preflight
 

@@ -76,6 +76,13 @@ class AccountBudget:
             # The catalog only publishes an initialized database. A missing old
             # entry is indistinguishable from a lost ledger, so it also blocks.
             with self._read(path) as other:
+                # Older workspaces may not have a V3 table yet; an initialized
+                # V3 discrepancy is an account-wide dispatch hold, not just a
+                # local UI warning. Never bypass it by selecting another queue.
+                if other.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                 "AND name='v3_spend_holds'").fetchone():
+                    if other.execute("SELECT 1 FROM v3_spend_holds LIMIT 1").fetchone():
+                        raise Conflict("Account spending is held for an audited billing discrepancy.")
                 total += other.execute(
                     "SELECT coalesce(sum(ceiling),0) FROM all_exposure "
                     "WHERE created>=? OR disposition='reserved'", (window,)

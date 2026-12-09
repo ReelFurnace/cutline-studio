@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS runs (
  topic TEXT NOT NULL,
  voice TEXT NOT NULL,
  mode TEXT NOT NULL CHECK(mode IN ('fixture','live')),
+ recovery_only INTEGER NOT NULL DEFAULT 0 CHECK(recovery_only IN (0,1)),
  cap INTEGER NOT NULL CHECK(cap BETWEEN 0 AND 10000),
  manifest TEXT,
  public_error TEXT,
@@ -85,6 +86,61 @@ CREATE TABLE IF NOT EXISTS replaced_script_attempts (
  PRIMARY KEY(run_id,step),
  FOREIGN KEY(run_id,step) REFERENCES steps(run_id,name)
 );
+-- V3 uses an independent graph queue, but shares account spending authority.
+-- Installing this before the view makes every Store open preserve V3 exposure.
+CREATE TABLE IF NOT EXISTS v3_spend_reservations (
+ attempt_id TEXT PRIMARY KEY,
+ scope TEXT NOT NULL,
+ run_id TEXT NOT NULL,
+ revision_id TEXT NOT NULL,
+ request_digest TEXT NOT NULL,
+ quote_digest TEXT NOT NULL,
+ quote_json TEXT NOT NULL,
+ credential_version TEXT NOT NULL,
+ provider_model TEXT NOT NULL,
+ authorized_cents INTEGER NOT NULL CHECK(authorized_cents>0),
+ run_cap_cents INTEGER NOT NULL CHECK(run_cap_cents>0),
+ ceiling INTEGER NOT NULL CHECK(ceiling>=0),
+ state TEXT NOT NULL CHECK(state IN ('prepared','dispatching','accepted','uncertain','settled','released','corrected')),
+ disposition TEXT NOT NULL CHECK(disposition IN ('reserved','exposure')),
+ receipt_ref TEXT,
+ created INTEGER NOT NULL DEFAULT (unixepoch()),
+ updated INTEGER NOT NULL DEFAULT (unixepoch()),
+ billing_at INTEGER,
+ version INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS v3_spend_scope ON v3_spend_reservations(scope,run_id);
+CREATE TABLE IF NOT EXISTS v3_spend_events (
+ id INTEGER PRIMARY KEY,
+ attempt_id TEXT NOT NULL REFERENCES v3_spend_reservations(attempt_id),
+ action TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ reason TEXT NOT NULL,
+ evidence_ref TEXT,
+ before_json TEXT NOT NULL,
+ after_json TEXT NOT NULL,
+ created INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE TABLE IF NOT EXISTS v3_spend_evidence (
+ evidence_id TEXT NOT NULL,
+ attempt_id TEXT NOT NULL REFERENCES v3_spend_reservations(attempt_id),
+ digest TEXT NOT NULL,
+ evidence_json TEXT NOT NULL,
+ PRIMARY KEY(evidence_id,attempt_id)
+);
+CREATE TABLE IF NOT EXISTS v3_spend_holds (
+ attempt_id TEXT PRIMARY KEY REFERENCES v3_spend_reservations(attempt_id),
+ reason TEXT NOT NULL,
+ created INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE TRIGGER IF NOT EXISTS v3_spend_events_immutable_update BEFORE UPDATE ON v3_spend_events
+ BEGIN SELECT RAISE(ABORT,'Spending audit events are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS v3_spend_events_immutable_delete BEFORE DELETE ON v3_spend_events
+ BEGIN SELECT RAISE(ABORT,'Spending audit events are immutable'); END;
+CREATE TRIGGER IF NOT EXISTS v3_spend_evidence_immutable_update BEFORE UPDATE ON v3_spend_evidence
+ BEGIN SELECT RAISE(ABORT,'Spending evidence is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS v3_spend_evidence_immutable_delete BEFORE DELETE ON v3_spend_evidence
+ BEGIN SELECT RAISE(ABORT,'Spending evidence is immutable'); END;
 BEGIN IMMEDIATE;
 DROP VIEW IF EXISTS all_exposure;
 CREATE VIEW all_exposure AS
@@ -94,7 +150,10 @@ CREATE VIEW all_exposure AS
  UNION ALL
  SELECT run_id,step,ceiling,'exposure' AS disposition,created FROM replaced_narration_attempts
  UNION ALL
- SELECT run_id,step,ceiling,'exposure' AS disposition,created FROM replaced_script_attempts;
+ SELECT run_id,step,ceiling,'exposure' AS disposition,created FROM replaced_script_attempts
+ UNION ALL
+ SELECT run_id,attempt_id AS step,ceiling,disposition,
+        coalesce(billing_at,created) AS created FROM v3_spend_reservations;
 COMMIT;
 
 

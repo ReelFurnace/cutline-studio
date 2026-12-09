@@ -84,7 +84,9 @@ const context={document:{getElementById:id=>nodes[id],createElement:tag=>{
   assert.equal(board.open,true);
   context.held={...data,state:"hold",mode:"live",exposure:10,cap:550,
       public_error:"Script output invalid",steps:[{name:"script",state:"rejected"}],
-      replacement:{name:"script",ceiling:10,kind:"script_output"}};
+      replacement:{name:"script",ceiling:10,kind:"script_output"},
+      actions:{resume:{eligible:false,message:"Review the paid replacement."},
+        replace:{eligible:true,message:"Explicit confirmation is required.",quote:{name:"script",ceiling:10,kind:"script_output",quote_id:"a".repeat(64)}}}};
   vm.runInNewContext("liveEnabled=true; render(held)",context);
   const retry=body.lastElementChild.children.find(n=>n.className==="buttons").children[0];
   assert.match(retry.textContent,/Retry script/);
@@ -92,8 +94,8 @@ const context={document:{getElementById:id=>nodes[id],createElement:tag=>{
   assert.equal(nodes.replacement.open,true);
   assert.match(nodes["replacement-quote"].textContent,/\$0\.10/);
   assert.match(nodes["replacement-quote"].textContent,/continues within your original run cap/);
-  vm.runInNewContext('render({...held,replacement:null,steps:[{name:"script",state:"uncertain"}]})',context);
-  assert.ok(body.lastElementChild.children.some(n=>/Retry is blocked/.test(n.textContent)));
+  vm.runInNewContext('render({...held,replacement:null,steps:[{name:"script",state:"uncertain"}],actions:{resume:{eligible:false,message:"Gemini may already have accepted the request. Reconcile its original exposure before retrying."},replace:{eligible:false}}})',context);
+  assert.ok(body.lastElementChild.children.some(n=>n.attrs.role==="status"&&/already have accepted/.test(n.textContent)));
   assert.ok(!body.lastElementChild.children.some(n=>n.className==="buttons"));
   assert.ok(requests.every(([,method])=>method==="GET"));
   console.log("PASS: completed storyboard points, same protected video source, independent thumbnails, seek and persistence.");

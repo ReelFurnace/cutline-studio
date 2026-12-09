@@ -164,6 +164,7 @@ jobs:
           docker exec "$cid" ffmpeg -nostdin -v error -f lavfi \
             -i color=c=black:s=64x64:r=10 -t 0.3 -c:v libx264 -pix_fmt yuv420p /tmp/ci-smoke.mp4
           docker exec "$cid" ffmpeg -nostdin -v error -xerror -i /tmp/ci-smoke.mp4 -f null -
+          docker exec "$cid" python -m cutline.v3.preflight
 
   deploy:
     needs: publish

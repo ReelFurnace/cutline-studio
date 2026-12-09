@@ -10,7 +10,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from cutline import media, providers
-from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REASON, SCRIPT_CONTINUITY_FAILURE, SCRIPT_TOKEN_LIMIT, Store
+from cutline.db import Conflict, NARRATION_FORMAT_FAILURE, SCRIPT_BILLING_REASON, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES, SCRIPT_TOKEN_LIMIT, LEGACY_SCRIPT_BEATS_FAILURE, Store
 from cutline.engine import Engine
 from cutline.server import Studio
 
@@ -237,7 +237,7 @@ class ProviderContracts(unittest.TestCase):
                     store.replace_rejected(rid,10)
 
     def test_historical_output_failure_can_retry_once_without_losing_exposure(self):
-        for reason in (SCRIPT_TOKEN_LIMIT, SCRIPT_CONTINUITY_FAILURE):
+        for reason in (SCRIPT_TOKEN_LIMIT, SCRIPT_CONTINUITY_FAILURE, SCRIPT_FIELD_FAILURES["action"], LEGACY_SCRIPT_BEATS_FAILURE):
             with self.subTest(reason=reason), TemporaryDirectory() as d:
                 store=Store(d)
                 rid=store.create("Why tides change","Kore","live",550)
@@ -296,9 +296,9 @@ class ProviderContracts(unittest.TestCase):
             call.assert_called_once()
 
     def test_billing_rejected_script_can_retry_once_with_confirmation_and_ledger(self):
-        with TemporaryDirectory() as d, patch.dict("os.environ",{"CUTLINE_ENABLE_LIVE":"1"}):
+        with TemporaryDirectory() as d, patch.dict("os.environ",{"CUTLINE_ENABLE_LIVE":"1","CUTLINE_GEMINI_KEY":"offline-billing-retry-original-key"}):
             store=Store(d)
-            rid=store.create("Why the Geminids come from an asteroid","Charon","live",400)
+            rid=store.create("Why the Geminids come from an asteroid","Charon","live",400,pin_provider=True)
             work=store.root/rid
             work.mkdir()
             studio=Studio(store,"temporary-fixture-password")
@@ -308,18 +308,20 @@ class ProviderContracts(unittest.TestCase):
                     cx.execute("UPDATE runs SET state='running' WHERE id=?",(rid,))
             def billing_refusal(_):
                 return providers.body("https://example.invalid",{"prompt":"test"})
-            def replace(payload,authenticated=True):
-                raw=json.dumps(payload).encode()
-                headers={"REQUEST_METHOD":"POST","PATH_INFO":f"/api/runs/{rid}/replace",
+            def request(payload=None,authenticated=True):
+                raw=json.dumps(payload).encode() if payload is not None else b""
+                headers={"REQUEST_METHOD":"POST" if payload is not None else "GET",
+                         "PATH_INFO":f"/api/runs/{rid}"+("/replace" if payload is not None else ""),
                          "CONTENT_TYPE":"application/json","CONTENT_LENGTH":str(len(raw)),
                          "HTTP_X_CUTLINE_INTENT":"studio","HTTP_X_CUTLINE_WORKSPACE":"default",
                          "wsgi.input":io.BytesIO(raw)}
                 if authenticated:
                     headers["HTTP_AUTHORIZATION"]=studio.credential
                 codes=[]
-                b"".join(studio(headers,lambda status,_:codes.append(int(status.split()[0]))))
-                return codes[0]
-            quote={"kind":"script_billing","ceiling":10,"confirmed":True}
+                response=b"".join(studio(headers,lambda status,_:codes.append(int(status.split()[0]))))
+                return codes[0],json.loads(response)
+            def replace(payload,authenticated=True):
+                return request(payload,authenticated)[0]
             start()
             with patch("cutline.providers.build_opener") as opener:
                 opener.return_value.open.side_effect=HTTPError("https://example.invalid",402,"hidden",{},
@@ -328,6 +330,11 @@ class ProviderContracts(unittest.TestCase):
                     engine.stage({"id":rid},work,"script",0,"script.json",billing_refusal,provider="gemini",ceiling=10)
                 self.assertEqual(str(err.exception),SCRIPT_BILLING_REASON)
                 store.hold(rid,str(err.exception))
+                status,view=request()
+                self.assertEqual(status,200)
+                self.assertTrue(view["actions"]["replace"]["eligible"])
+                quote={**view["actions"]["replace"]["quote"],"confirmed":True}
+                self.assertEqual(quote["kind"],"script_billing")
                 self.assertEqual(store.view(rid)["replacement"],{"name":"script","ceiling":10,"kind":"script_billing"})
                 with self.assertRaises(Conflict):
                     store.resume(rid)

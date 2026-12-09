@@ -152,6 +152,11 @@ class PublicAccountsTests(TestCase):
         self.assertEqual(self.post("/api/runs",{**request,"mode":"fixture","cap":0},alice,scope)[0],409)
         private="unused-alice-api-key-fixture"
         self.assertEqual(self.post("/api/providers/key",{"key":private},alice,scope)[0],200)
+        # A definitive rejection fences its ID permanently; corrected input
+        # starts a new explicitly authorized request, never resurrects it.
+        rejected=self.post("/api/runs",request,alice,scope)[2]
+        self.assertTrue(rejected["admission"]["safe_to_start_new"])
+        request["request_id"]=str(uuid4())
         code,_,data=self.post("/api/runs",request,alice,scope)
         self.assertEqual(code,201)
         self.assertEqual(self.post("/api/runs",request,alice,scope)[2]["id"],data["id"])
@@ -501,6 +506,7 @@ class PublicAccountsTests(TestCase):
             store.create("Saved fixture "+str(i),"Kore","fixture",0)
         with store.tx() as db: db.execute("UPDATE runs SET state='approved'")
         payload={"topic":"A star’s life","mode":"live","voice":"Kore","cap":400,"confirmed":True,"request_id":str(uuid4())}
-        self.assertEqual(self.post("/api/runs",payload,alice,scope)[0],409)
         rid=store.create(payload["topic"],"Kore","live",400,payload["request_id"],pin_provider=True)
         self.assertEqual(self.post("/api/runs",payload,alice,scope)[2]["id"],rid)
+        denied={**payload,"request_id":str(uuid4())}
+        self.assertEqual(self.post("/api/runs",denied,alice,scope)[0],409)

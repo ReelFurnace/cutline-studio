@@ -21,6 +21,7 @@ with TemporaryDirectory() as data, patch.dict(os.environ,{"CUTLINE_ENABLE_LIVE":
         try:
             subprocess.run(["node","tests/choice-refresh.cjs"],check=True)
             subprocess.run(["node","tests/library-pagination.cjs"],check=True)
+            subprocess.run(["node","tests/run-actions.cjs"],check=True)
             subprocess.run(["node","tests/youtube-consent.cjs"],check=True)
             subprocess.run(["node","tests/create-recovery.cjs",f"http://127.0.0.1:{server.server_port}"],check=True)
         finally:
