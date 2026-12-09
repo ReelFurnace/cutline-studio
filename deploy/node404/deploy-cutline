@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Root-owned Cutline-only deployment entrypoint; never executes repository code on node404."""
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -31,6 +32,7 @@ BUDGET_CONTRACT_LABEL = "io.reelfurnace.cutline.budget-contract"
 BUDGET_CONTRACT_PROTOCOL = "--require-budget-contract-v1"
 BUDGET_CONTRACT_MARKER = "budget-contract-v1"
 PAID_ACTIVATION_MARKER = "paid-activation-required-v1"
+REVIEW_SCHEMA_FINGERPRINT = "b3c306052e586be0cb1aa3a70c946edb62fe67990e3dc3613398377838255f04"
 PAID_OFF = {
     "CUTLINE_ENABLE_LIVE": "0",
     "CUTLINE_PUBLIC_LIVE": "0",
@@ -195,6 +197,32 @@ def _states(db, table, column, known):
     return values
 
 
+def _assert_review_history(db):
+    # Reviewed cutline.review-service.v1 tables and all immutability guards.
+    # Compare inert SQLite metadata; never import or execute application code.
+    objects = sorted((name, kind, " ".join((sql or "").strip().rstrip(";").split()))
+                     for name, kind, sql in db.execute(
+                         "SELECT name,type,sql FROM sqlite_master WHERE name GLOB 'v3_review_*'"))
+    fingerprint = hashlib.sha256(json.dumps(objects, separators=(",", ":")).encode()).hexdigest()
+    if fingerprint != REVIEW_SCHEMA_FINGERPRINT:
+        raise RuntimeError("Unknown or incomplete V3 review contract; restore compatible history before rollout.")
+    scopes = list(db.execute("SELECT account_id,workspace_id FROM v3_workspace WHERE singleton=1"))
+    if len(scopes) != 1:
+        raise RuntimeError("The V3 review workspace identity is unavailable.")
+    scope = json.dumps({"account_id": scopes[0][0], "workspace_id": scopes[0][1]},
+                       sort_keys=True, separators=(",", ":"))
+    metadata = list(db.execute("SELECT singleton,version,contract,scope FROM v3_review_schema"))
+    if metadata != [(1, 1, "cutline.review-service.v1", scope)]:
+        raise RuntimeError("The saved V3 review version or workspace is unsupported.")
+    if (db.execute("SELECT 1 FROM v3_review_sessions s LEFT JOIN v3_runs r ON r.id=s.run_id "
+                   "WHERE r.id IS NULL LIMIT 1").fetchone()
+            or db.execute("SELECT 1 FROM v3_review_evidence e LEFT JOIN v3_review_sessions s ON s.id=e.session_id "
+                          "WHERE s.id IS NULL LIMIT 1").fetchone()
+            or db.execute("SELECT 1 FROM v3_review_decisions d LEFT JOIN v3_review_sessions s ON s.id=d.session_id "
+                          "WHERE s.id IS NULL LIMIT 1").fetchone()):
+        raise RuntimeError("The saved V3 review history has missing owners; restore compatible evidence.")
+
+
 def _assert_database_idle(db, directory, *, require_contract):
     # The helper never imports application code. Only the explicitly reviewed
     # schema versions below may participate in an unattended image switch.
@@ -202,15 +230,20 @@ def _assert_database_idle(db, directory, *, require_contract):
     spend = {"v3_spend_reservations", "v3_spend_events", "v3_spend_evidence", "v3_spend_holds"}
     graph = {"v3_workspace", "v3_runs", "v3_nodes", "v3_attempts", "v3_assets", "v3_events", "v3_execution_revisions"}
     provider = {"v3_provider_attempts", "v3_provider_events"}
-    known = spend | graph | provider | {"v3_api_plans"}
+    review = {"v3_review_schema", "v3_review_sessions", "v3_review_evidence", "v3_review_decisions"}
+    has_review_objects = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_review_*' LIMIT 1").fetchone() is not None
+    known = spend | graph | provider | review | {"v3_api_plans"}
     if {name for name in tables if name.startswith("v3_")} - known:
         raise RuntimeError("Unknown V3 schema; compatible forward repair is required.")
-    for group in (spend, graph, provider):
+    for group in (spend, graph, provider, review):
         if tables & group and not group <= tables:
             raise RuntimeError("Incomplete V3 schema; restore compatible evidence before rollout.")
-    if tables & (graph | provider | {"v3_api_plans"}) and not spend <= tables:
+    if has_review_objects and not review <= tables:
+        raise RuntimeError("Incomplete V3 review schema; restore compatible evidence before rollout.")
+    if tables & (graph | provider | review | {"v3_api_plans"}) and not spend <= tables:
         raise RuntimeError("The V3 spending history is incomplete.")
-    if tables & (provider | {"v3_api_plans"}) and not graph <= tables:
+    if tables & (provider | review | {"v3_api_plans"}) and not graph <= tables:
         raise RuntimeError("The V3 execution history is incomplete.")
     marker = directory / BUDGET_CONTRACT_MARKER
     marked = os.path.lexists(marker)
@@ -246,6 +279,8 @@ def _assert_database_idle(db, directory, *, require_contract):
         phases = _states(db, "v3_provider_attempts", "phase", {"prepared", "dispatching", "accepted", "completed", "failed", "cancelled", "uncertain", "hold", "downloaded", "rejected"})
         if phases - {"prepared", "downloaded", "rejected"}:
             raise RuntimeError("A retained V3 provider operation needs reconciliation before replacement.")
+    if has_review_objects:
+        _assert_review_history(db)
 
 
 def assert_idle(mount, *, require_contract=False):
