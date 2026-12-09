@@ -94,6 +94,19 @@ class LineageHostTests(unittest.TestCase):
         sources = [ast.parse(p.read_text()) for p in (PREDECESSOR, release.path)]
         for name in ("deploy", "switch", "assert_gate_image", "write_override"):
             nodes = [next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name) for tree in sources]
+            if name == "deploy":
+                # Managed launches must be routed while the SAME outer mutex
+                # is held. Allow only that explicit prologue difference.
+                # Continue comparing the entire remaining legacy function AST,
+                # including idle checks, same-image, rollback and activation.
+                original = next(n for n in nodes[0].body if isinstance(n, ast.With))
+                self.assertEqual(ast.dump(original.body[0]), ast.dump(ast.parse(
+                    "fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)").body[0]))
+                route = ast.parse("with host_release_mutex() as lock:\n"
+                    "    if managed_config_present():\n"
+                    "        return managed_deploy(sha, image, username, token, lock)").body[0]
+                original.items = route.items
+                original.body[0] = route.body[0]
             self.assertEqual(ast.dump(nodes[0]), ast.dump(nodes[1]), name)
 
     def test_incomplete_prerequisites_are_held(self):
