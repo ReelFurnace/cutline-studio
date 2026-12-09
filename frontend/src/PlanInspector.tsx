@@ -34,10 +34,15 @@ function Details({value}: {value: Review}) {
 export function PlanInspector({context, reads}: {context: PageContext; reads: PlanReads}) {
   const [state, setState] = useState<State>({kind: "loading"});
   const [refresh, setRefresh] = useState(0);
-  const errorRef = useRef<HTMLDivElement>(null), halted = useRef(false);
+  const errorRef = useRef<HTMLDivElement>(null), halted = useRef(false), refreshQueued = useRef(false);
+  const requestRefresh = (): void => {
+    if (state.kind === "loading" || halted.current || refreshQueued.current) return;
+    refreshQueued.current = true;
+    setRefresh(value => value + 1);
+  };
   useEffect(() => {
     let controller = new AbortController(), generation = 0, disposed = false;
-    const pause = (): void => { generation++; controller.abort(); setState({kind: "paused"}); };
+    const pause = (): void => { generation++; controller.abort(); refreshQueued.current = false; setState({kind: "paused"}); };
     const load = async (): Promise<void> => {
       if (disposed || halted.current || document.visibilityState === "hidden") return;
       controller.abort(); controller = new AbortController(); const current = ++generation;
@@ -50,6 +55,8 @@ export function PlanInspector({context, reads}: {context: PageContext; reads: Pl
         if (disposed || current !== generation) return;
         halted.current = error instanceof ScopeChanged;
         setState({kind: "error", halted: halted.current, message: error instanceof Error ? error.message : "Saved state could not be read."});
+      } finally {
+        if (!disposed && current === generation) refreshQueued.current = false;
       }
     };
     const focus = (): void => { void load(); };
@@ -66,11 +73,12 @@ export function PlanInspector({context, reads}: {context: PageContext; reads: Pl
       <p>Caller-supplied offline import. Source support is unverified; factual approval, creative acceptance and production qualification are not established.</p>
       <p>This page reads saved evidence only. It cannot create a decision, start a run or call a provider. Existing local previews use calibration media and do not depict the requested scenes.</p>
     </section>
-    <div className="buttons"><button type="button" className="secondary" onClick={() => setRefresh(value => value + 1)} disabled={state.kind === "loading" || halted.current}>Refresh saved evidence</button>
+    <div className="buttons"><button type="button" className="secondary" onClick={requestRefresh} disabled={halted.current} aria-disabled={state.kind === "loading" || halted.current} aria-busy={state.kind === "loading"}>Refresh saved evidence</button>
       <a href={scopedLink(context, "/plan-inspector")}>All imported plans</a>
       <a href={scopedLink(context, `/director${context.job ? `/${context.job}` : ""}`)}>Open original plan review</a></div>
-    {state.kind === "loading" && <p role="status">Checking saved evidence…</p>}
-    {state.kind === "paused" && <p role="status">Evidence hidden while this page is inactive. Returning checks the current account and workspace.</p>}
+    <p role="status" aria-live="polite" aria-atomic="true">{state.kind === "loading" ? "Checking saved evidence…"
+      : state.kind === "paused" ? "Evidence hidden while this page is inactive. Returning checks the current account and workspace."
+      : state.kind === "history" || state.kind === "review" ? "Saved evidence loaded." : ""}</p>
     {state.kind === "error" && <div role="alert" tabIndex={-1} ref={errorRef} className="notice">{state.message}</div>}
     {state.kind === "history" && <section className="panel"><h2>Imported plans</h2>{state.value.jobs.length === 0 ? <p>No imported plans are saved in this workspace.</p>
       : <ul>{state.value.jobs.map(job => <li key={job.id}><a href={scopedLink(context, `/plan-inspector/${job.id}`)}>Imported plan · {new Date(job.created * 1000).toISOString()} · {job.request}</a></li>)}</ul>}</section>}
