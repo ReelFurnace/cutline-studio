@@ -92,7 +92,7 @@ $("suggest-topic")?.addEventListener("click",async () => {
       try { response=await req("/api/topic-suggestion",{confirmed:true}); }
       catch (err) {
         if (err.status) throw err;
-        throw Error("The suggestion response was lost. Gemini may already have been called. Your brief wasn’t changed.");
+        throw Error("The suggestion response was lost. Gemini may already have been called. Your brief wasn’t changed. Asking again can incur a separate charge. See Suggestion charges below.");
       }
       requireSuggestionScope(response,scope);
       if (!response.suggestion) {

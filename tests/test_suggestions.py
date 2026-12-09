@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from cryptography.fernet import Fernet
 
 from cutline import suggestions
-from cutline.db import Conflict, DAILY_CAP, Store
+from cutline.db import Conflict, DAILY_CAP, MONTHLY_CAP, Store
 from cutline.providers import DefiniteRejection, InvalidOutput, Live, ProviderError
 from cutline.provider_settings import DEFAULT_MODELS, TEXT_CEILING, save_settings
 from cutline.server import Studio
@@ -134,6 +134,56 @@ class TopicSuggestions(TestCase):
             cx.execute("UPDATE account_suggestion_spend SET created=0")
         with self.assertRaisesRegex(Conflict,"UTC day"):
             self.root.reserve_topic_suggestion(DAILY_CAP)
+        # Isolate the monthly window: the real daily limit would reject first.
+        with patch("cutline.db.DAILY_CAP",MONTHLY_CAP+TEXT_CEILING), self.assertRaisesRegex(Conflict,"UTC month"):
+            self.root.reserve_topic_suggestion(MONTHLY_CAP)
+        with self.root.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM account_suggestion_spend").fetchone()[0],1)
+
+    def test_timeout_response_explains_hold_without_exposing_private_details_or_retrying(self):
+        self.adapter.gemini.side_effect=ProviderError("private transport body with unused-fixture-key")
+        draft=suggestions.draft
+        with patch("cutline.server.suggestions.draft",
+                   side_effect=lambda *a, **kw: draft(*a, **kw, fetch=self.fetch, live=self.provider)):
+            with self.assertLogs(level="WARNING"):
+                status,payload=self.req()
+            self.assertEqual(status,503)
+            self.assertEqual(set(payload),{"error"})
+            self.assertIn("not a confirmed charge",payload["error"])
+            self.assertIn("separate charge",payload["error"])
+            self.assertIn("Suggestion charges",payload["error"])
+            self.assertEqual(self.req()[0],429)
+        self.adapter.gemini.assert_called_once()
+        # Restart is not evidence. The attempt stays reserved without leaking
+        # its ID, the provider body, the credential, or the workspace brief.
+        reopened=Store(self.root.root,require_existing=True)
+        with reopened.tx(False) as cx:
+            holds=cx.execute("SELECT id,ceiling,disposition FROM account_suggestion_spend").fetchall()
+        self.assertEqual(len(holds),1)
+        self.assertEqual(tuple(holds[0])[1:],(TEXT_CEILING,"reserved"))
+        for sensitive in (holds[0]["id"], "private transport body", "unused-fixture-key", self.profile["brief"]):
+            self.assertNotIn(sensitive,payload["error"])
+
+    def test_create_serves_read_only_suggestion_help_without_creating_spend(self):
+        auth="Basic "+base64.b64encode(b"owner:owner-fixture-only").decode()
+        status=[]
+        raw=b"".join(self.studio({"PATH_INFO":"/create","REQUEST_METHOD":"GET",
+                                  "HTTP_AUTHORIZATION":auth},
+                                 lambda code,headers:status.append(code))).decode()
+        self.assertEqual(status,["200 OK"])
+        part=raw.split('<details id="suggest-charge-help"',1)
+        self.assertEqual(len(part),2)
+        help_text=part[1].split("</details>",1)[0]
+        self.assertIn("<summary>Suggestion charges</summary>",help_text)
+        self.assertIn("Check saved suggestion",help_text)
+        self.assertIn("If the studio says the estimate is still reserved",help_text)
+        self.assertIn("not a confirmed charge",help_text)
+        self.assertIn("cannot tell whether a reservation was made",help_text)
+        self.assertIn("A provider rejection does not prove the final billed amount",help_text)
+        self.assertIn("API key",help_text)
+        self.assertNotRegex(help_text,r"<(?:a|button|form|script|input)\b")
+        with self.root.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM account_suggestion_spend").fetchone()[0],0)
 
     def test_single_bounded_wire_request_with_thinking_headroom(self):
         with patch("cutline.providers.json_body", return_value={"candidates":[

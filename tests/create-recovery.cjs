@@ -292,6 +292,9 @@ async function checkOnboarding() {
   assert.equal(failing.nodes.get("queue").disabled,false);
   assert.equal(failing.dom.activeElement,failing.nodes.get("voice"));
   assert.match(failing.nodes.get("suggest-status").textContent,/may already have been called/);
+  assert.match(failing.nodes.get("suggest-status").textContent,/separate charge/);
+  assert.doesNotMatch(failing.nodes.get("suggest-status").textContent,/still reserved/);
+  assert.deepEqual(failing.sent,[{confirmed:true}]);
   assert.doesNotMatch(failing.nodes.get("suggest-topic").textContent,/saved suggestion/i);
   const reconnect=page(base,{suggestion:idea,workspaceChecks:[Error("connection lost"),"default","default"]});
   await reconnect.ready();
