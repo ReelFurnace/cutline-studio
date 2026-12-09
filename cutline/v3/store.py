@@ -6,8 +6,20 @@ import re
 import uuid
 
 from ..db import Conflict
-from .execution import ExecutionRevision, TrustedScope, canonical, digest_json
+from .execution import COMPILER_VERSION, EXECUTION_SCHEMA, ExecutionRevision, TrustedScope, canonical, digest_json
 from . import asset_history
+
+
+class UnsupportedSavedRevision(Conflict):
+    """An identity-verified, in-scope archive names a reader we don't support."""
+
+
+def _unique_archive_keys(pairs):
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        raise ValueError("Ambiguous saved execution envelope.")
+    return document
+
 
 _SUBMISSION = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _RECEIPT = re.compile(r"[A-Za-z0-9_-]{1,200}\Z")
@@ -180,12 +192,32 @@ class V3Store:
 
     def load_revision(self, run_id) -> ExecutionRevision:
         with self.tx(False) as cx:
-            row = cx.execute("SELECT e.document,e.digest FROM v3_execution_revisions e JOIN v3_runs r "
+            row = cx.execute("SELECT e.id,e.document,e.digest,r.request_digest FROM v3_execution_revisions e JOIN v3_runs r "
                              "ON r.revision_id=e.id WHERE r.id=?", (run_id,)).fetchone()
         if row is None:
             raise Conflict("The execution run is unavailable in this workspace.")
         try:
-            revision = ExecutionRevision.from_dict(json.loads(row["document"]))
+            document = json.loads(row["document"])
+            if isinstance(document, dict):
+                versions = (document.get("schema_version"), document.get("compiler_version"))
+                if (all(isinstance(v, str) and v.strip() for v in versions)
+                        and versions != (EXECUTION_SCHEMA, COMPILER_VERSION)):
+                    # Do not interpret unknown graphs. Only classify records whose
+                    # shared immutable envelope and tenant binding we can verify.
+                    # Keep the supported reader's semantics unchanged. A key
+                    # hidden by JSON's last-value-wins behavior is not proof
+                    # of a trustworthy future-version envelope, at any depth.
+                    json.loads(row["document"], object_pairs_hook=_unique_archive_keys)
+                    metadata = {"revision_id", "digest", "provider_dispatch_authorized", "production_qualified"}
+                    if (document.get("scope") == self.scope.to_dict()
+                            and document.get("provider_dispatch_authorized") is False
+                            and document.get("production_qualified") is False
+                            and document.get("revision_id") == row["id"] == "execution_" + row["digest"]
+                            and document.get("digest") == row["digest"] == row["request_digest"]
+                            and digest_json({k: v for k, v in document.items() if k not in metadata}) == row["digest"]):
+                        raise UnsupportedSavedRevision("A compatible reader is required for this saved execution revision.")
+                    raise ValueError()
+            revision = ExecutionRevision.from_dict(document)
             if revision.digest != row["digest"] or revision.scope != self.scope:
                 raise ValueError()
             return revision
