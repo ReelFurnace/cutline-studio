@@ -1,38 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { scopedLink, ScopeChanged, type History, type Manifest, type PageContext, type Review } from "./contract";
+import { scopedLink, ScopeChanged, type History, type PageContext, type Review } from "./contract";
 import { type PlanReads } from "./read-client";
+import { PlanStory, formatFrameDuration as duration } from "./PlanStory";
 
-const duration = (frames: number): string => `${(frames / 30).toFixed(2)} s (${frames} frames)`;
 type State = {kind: "loading" | "paused"} | {kind: "error"; message: string; halted: boolean}
   | {kind: "history"; value: History} | {kind: "review"; value: Review};
-
-function Story({manifest}: {manifest: Manifest}) {
-  return <>
-    <section className="panel"><h2>Events and scenes</h2><ol>{manifest.scenes.map(scene => <li key={scene.id}>
-      <h3>{scene.description}</h3><p>{scene.events.map(id => manifest.events.find(event => event.id === id)?.description).join(" → ")}</p>
-    </li>)}</ol></section>
-    <section className="panel"><h2>Shot coverage</h2><p>{manifest.video.length} planned shots · {duration(manifest.duration)} total. These are editorial timings; actual media still needs measurement.</p>
-      <ol>{manifest.video.map(placement => {
-        const shot = manifest.shots.find(item => item.id === placement.source)!;
-        return <li key={placement.id} data-shot={shot.id}>
-          <h3>{shot.purpose}</h3><p><strong>{duration(placement.start)} → {duration(placement.start + placement.duration)}</strong></p>
-          <p>Shot length: {duration(placement.duration)} · Scene: {shot.scene}</p><p>{shot.prompt}</p>
-          {shot.states.map(state => <p key={state.entity}>{state.entity}: {state.start} → {state.end}{state.reason ? `; ${state.reason}` : ""}</p>)}
-          {shot.repeat !== null && <p>Intentional return: {shot.repeat}</p>}
-        </li>;
-      })}</ol>
-    </section>
-    <section className="panel"><h2>Narration and intentional silence</h2><ol>{manifest.sound.map(placement => {
-      const source = manifest.audio.find(item => item.id === placement.source)!;
-      const cuts = manifest.video.filter(item => item.start > placement.start && item.start < placement.start + placement.duration).length;
-      return <li key={placement.id}><h3>{source.kind === "silence" ? "Intentional silence" : "Narration"}</h3>
-        <p>{duration(placement.start)} → {duration(placement.start + placement.duration)}</p>
-        <p>{source.kind === "silence" ? "An explicit silent placement in the saved plan." : source.text}</p>
-        <p>Crosses {cuts} visual {cuts === 1 ? "cut" : "cuts"}. Planned timing; speech has not been approved by this inspector.</p>
-      </li>;
-    })}</ol></section>
-  </>;
-}
 
 function Details({value}: {value: Review}) {
   return <>
@@ -45,7 +17,7 @@ function Details({value}: {value: Review}) {
     {value.state !== "valid_draft" && <p role="status">This saved plan is held, rejected or incomplete. This inspector cannot resume it or create a preview decision.</p>}
     {value.issues.length > 0 && <ul>{value.issues.map((issue, index) => <li key={index}><strong>{issue.code}</strong>: {issue.message} {issue.path} {issue.action}</li>)}</ul>}
     </section>
-    {value.manifest ? <Story manifest={value.manifest}/> : <section className="panel"><h2>Structured plan unavailable</h2><p>No current structured manifest can be displayed. The retained history remains available in the original plan review.</p></section>}
+    {value.manifest ? <PlanStory manifest={value.manifest}/> : <section className="panel"><h2>Structured plan unavailable</h2><p>No current structured manifest can be displayed. The retained history remains available in the original plan review.</p></section>}
     <section className="panel"><h2>Supplied sources and claims</h2><p>Source support remains unverified. A claim labelled “supported_claim” is part of the imported response; this inspector does not verify it.</p>
       {value.sources.length === 0 && <p>No source records were supplied.</p>}
       {value.sources.map(source => <section key={source.id}><h3>{source.title} · {source.id}</h3><p className="inspector-preserve">{source.text}</p>
