@@ -30,6 +30,7 @@ ACCOUNT_BUDGET_MARKER = "account-budget-v1"
 BUDGET_CONTRACT_LABEL = "io.reelfurnace.cutline.budget-contract"
 BUDGET_CONTRACT_PROTOCOL = "--require-budget-contract-v1"
 BUDGET_CONTRACT_MARKER = "budget-contract-v1"
+PAID_ACTIVATION_MARKER = "paid-activation-required-v1"
 PAID_OFF = {
     "CUTLINE_ENABLE_LIVE": "0",
     "CUTLINE_PUBLIC_LIVE": "0",
@@ -106,6 +107,15 @@ def budget_contract_activated():
         return False
     if not protected(marker).is_file() or marker.read_text() != "1\n":
         raise RuntimeError("Invalid spending writer activation marker.")
+    return True
+
+
+def paid_activation_required():
+    marker = CONFIG / PAID_ACTIVATION_MARKER
+    if not os.path.lexists(marker):
+        return False
+    if not protected(marker).is_file() or marker.read_text() != "1\n":
+        raise RuntimeError("Invalid paid-feature activation hold; operator review is required.")
     return True
 
 
@@ -287,13 +297,16 @@ def switch(image, previous, runtime, *, prior_budget_compatible, budget_activate
     if contract_activated and not budget_activated:
         raise RuntimeError("The protected spending activation history is incomplete.")
     safe_runtime = dict(runtime, **PAID_OFF)
+    retained_activation_hold = paid_activation_required()
+    activation_held = not compatible or retained_activation_hold
+    effective_runtime = safe_runtime if activation_held else runtime
     current = CONFIG / "current.image.json"
     with tempfile.TemporaryDirectory(prefix="cutline-rollout-", dir=CONFIG) as temp:
         incoming, rollback = Path(temp) / "incoming.json", Path(temp) / "rollback.json"
-        write_override(incoming, image, runtime)
+        write_override(incoming, image, effective_runtime)
         # A pre-contract Store rewrites the shared view even with all paid
         # switches off. Never start that image on a potentially migrated volume.
-        write_override(rollback, previous if compatible else image, runtime if compatible else safe_runtime)
+        write_override(rollback, previous if compatible else image, effective_runtime)
         invoke(*compose(incoming, "config", "--quiet"))
         invoke(*compose(rollback, "config", "--quiet"))
         try:
@@ -301,6 +314,7 @@ def switch(image, previous, runtime, *, prior_budget_compatible, budget_activate
                 # Persist only the capable image before stopping the legacy
                 # container. SIGKILL cannot leave a durable old-image fallback.
                 write_override(current, image, safe_runtime)
+                write_production_file(CONFIG / PAID_ACTIVATION_MARKER, "1\n")
                 invoke(*compose(rollback, "stop", "studio"))
             if not budget_activated:
                 write_production_file(CONFIG / ACCOUNT_BUDGET_MARKER, "1\n")
@@ -308,8 +322,12 @@ def switch(image, previous, runtime, *, prior_budget_compatible, budget_activate
                 write_production_file(CONFIG / BUDGET_CONTRACT_MARKER, "1\n")
             invoke(*compose(incoming, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
             assert_gate_mounted()
-            verify(runtime)
-            write_override(current, image, runtime)
+            if activation_held:
+                assert_paid_off()
+            verify(effective_runtime)
+            write_override(current, image, effective_runtime)
+            if activation_held:
+                print("The compatible image is ready with paid features held. Separate operator-reviewed activation is required.")
         except (RuntimeError, OSError, subprocess.SubprocessError):
             if not compatible:
                 write_override(current, image, safe_runtime)
@@ -317,11 +335,13 @@ def switch(image, previous, runtime, *, prior_budget_compatible, budget_activate
                 print("Readiness failed; the capable image is stopped with paid features disabled. "
                       "Do not reopen this volume with the old image; compatible forward repair is required.", file=sys.stderr)
                 raise
-            write_override(current, previous, runtime)
+            write_override(current, previous, effective_runtime)
             try:
                 invoke(*compose(rollback, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
                 assert_gate_mounted()
-                verify(runtime)
+                if activation_held:
+                    assert_paid_off()
+                verify(effective_runtime)
             except (RuntimeError, OSError, subprocess.SubprocessError):
                 invoke(*compose(rollback, "stop", "studio"))
                 raise
@@ -368,8 +388,13 @@ def deploy(sha, digest, username, token):
                     if not budget_activated:
                         write_production_file(CONFIG / ACCOUNT_BUDGET_MARKER, "1\n")
                     write_production_file(CONFIG / BUDGET_CONTRACT_MARKER, "1\n")
-            verify(runtime)
-            print("Cutline is already at the requested immutable image.")
+            if paid_activation_required():
+                assert_paid_off()
+                verify(dict(runtime, **PAID_OFF))
+                print("Cutline is already at the requested immutable image with paid features held; separate activation is required.")
+            else:
+                verify(runtime)
+                print("Cutline is already at the requested immutable image.")
             return
         with tempfile.TemporaryDirectory(prefix="cutline-ghcr-") as auth:
             invoke(DOCKER, "--config", auth, "login", "ghcr.io", "--username", username,

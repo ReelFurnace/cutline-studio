@@ -91,7 +91,7 @@ class ReleaseDeployTests(unittest.TestCase):
                                contract_activated=activated and not legacy)
             self.assertTrue(marker.exists())
             self.assertEqual(json.loads(runtime.read_text()), FLAGS)
-            self.assertEqual(assert_off.call_count, 0)
+            self.assertEqual(assert_off.call_count, 1 if legacy else 0)
             self.assertEqual(json.loads(current.read_text())["services"]["studio"]["image"], NEW if legacy else OLD)
             return commands, json.loads(current.read_text())["services"]["studio"]["environment"]
 
@@ -119,7 +119,7 @@ class ReleaseDeployTests(unittest.TestCase):
                          [(NEW, "up"), (OLD, "up"), (OLD, "stop")])
         self.assertEqual({k: env[k] for k in FLAGS}, FLAGS)
 
-    def test_compatible_retry_only_enables_paid_policy_on_new_image(self):
+    def test_first_contract_transition_keeps_actual_and_saved_paid_features_off(self):
         with tempfile.TemporaryDirectory() as temp:
             config = Path(temp)
             (config / app.ACCOUNT_BUDGET_MARKER).write_text("1\n")
@@ -127,14 +127,16 @@ class ReleaseDeployTests(unittest.TestCase):
             original_runtime.write_text(json.dumps(FLAGS))
             app.write_override(config / "current.image.json", OLD, dict(FLAGS, **PAID_OFF))
             with patch.object(app, "CONFIG", config), patch.object(app, "compose", return_value=("fake",)), \
-                 patch.object(app, "invoke"), patch.object(app, "assert_gate_mounted"), patch.object(app, "verify"):
+                 patch.object(app, "invoke"), patch.object(app, "assert_gate_mounted"), patch.object(app, "verify"), \
+                 patch.object(app, "assert_paid_off") as assert_off:
                 app.switch(NEW, OLD, FLAGS, prior_budget_compatible=True, budget_activated=True,
                            prior_contract_compatible=False, contract_activated=False)
             self.assertEqual(json.loads(original_runtime.read_text()), FLAGS)
             current = json.loads((config / "current.image.json").read_text())["services"]["studio"]
             self.assertEqual(current["image"], NEW)
-            self.assertEqual({k: current["environment"][k] for k in FLAGS}, FLAGS)
-            self.assertNotIn("CUTLINE_ENABLE_LIVE", current["environment"])
+            self.assertEqual({k: current["environment"][k] for k in PAID_OFF}, PAID_OFF)
+            self.assertEqual((config / app.PAID_ACTIVATION_MARKER).read_text(), "1\n")
+            assert_off.assert_called_once()
 
     def test_rejects_legacy_invocation_before_registry_or_host_access(self):
         with patch.object(app.sys, "argv", ["deploy-cutline", SHA, DIGEST, "actor"]), \

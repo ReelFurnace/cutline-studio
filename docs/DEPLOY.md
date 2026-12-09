@@ -32,7 +32,15 @@ the existing SQLite database and fails closed if it is missing.
 The protected host `production/budget-contract-v1` epoch is separate from every
 workspace's `budget-contract-v1` file. Before the first capable image starts, the
 helper stops an incompatible predecessor, saves a durable override naming only
-the capable image with paid calls disabled, and fsyncs the host epoch. An
+the capable image with paid calls disabled, and fsyncs the host epoch. The
+incoming container itself is also launched with every paid switch off, and its
+actual flags are checked before readiness. The helper retains a protected
+`production/paid-activation-required-v1` marker after successful readiness;
+same-image retries, later compatible deployments and fallbacks cannot silently
+enable paid work while that marker exists. The helper never clears the marker.
+Operator-reviewed paid activation is a separate release decision tied to the
+validated candidate, account evidence and authorized spend. Do not remove or
+change a marker to work around a failed gate. An
 incompatible image is never an automatic fallback after this point. Merely
 opening its Store can replace the accounting view and hide V3 reservations,
 even when its paid switches are off. Failed readiness on this first transition

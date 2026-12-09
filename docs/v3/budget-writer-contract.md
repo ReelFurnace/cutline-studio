@@ -66,12 +66,26 @@ made idle merely by marking its run held or its node failed.
 
 Before first activation with an incompatible predecessor, the helper persists
 a paid-off override naming the new capable image, stops the old project
-container, and persists host epochs before starting the new image. If readiness
+container, and persists host epochs before starting the new image. The actual
+incoming Compose override also disables all three paid switches; a saved
+fallback file alone cannot pause a running container if the helper dies. A
+protected `paid-activation-required-v1` marker is fsynced before launch, actual
+container flags are checked, and successful readiness leaves the paid hold in
+place. Same-image retries, later compatible rollouts and compatible fallbacks
+honor this marker. This helper never clears it or enables paid features as a
+side effect of completing the first migration. Separate operator-reviewed
+activation remains a release gate.
+
+If readiness
 fails, it stops the capable image and requires forward repair. It never starts
 the incompatible predecessor on that volume, including in a purported read-only
 fallback: its Store constructor itself can rewrite the view. A previous
 contract-compatible image may be restored. If its readiness also fails, it is
 stopped before the lock is released.
+
+Already compatible deployments without the activation-hold marker retain their
+existing configured rollout policy. This change does not claim a general
+crash-safe paid-activation protocol for that separate operational state.
 
 ## Evidence and limits
 

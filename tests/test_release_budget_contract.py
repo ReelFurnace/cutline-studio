@@ -102,6 +102,88 @@ class ReleaseBudgetContractTests(unittest.TestCase):
             marker.write_text("1\n")
             self.assertTrue(app.budget_contract_activated())
 
+    def test_first_transition_killed_during_readiness_leaves_actual_launch_paid_off(self):
+        class Crash(BaseException):
+            pass
+        with TemporaryDirectory() as temp:
+            config = Path(temp)
+            launched = []
+            def command(override, *args):
+                if args[0] == "up":
+                    launched.append(json.loads(override.read_text())["services"]["studio"])
+                return ("disposable-compose",)
+            with patch.object(app, "CONFIG", config), patch.object(app, "compose", side_effect=command), \
+                    patch.object(app, "invoke"), patch.object(app, "assert_gate_mounted"), \
+                    patch.object(app, "assert_paid_off") as actual_flags, \
+                    patch.object(app, "verify", side_effect=Crash):
+                with self.assertRaises(Crash):
+                    app.switch(release.NEW, release.OLD, release.FLAGS,
+                        prior_budget_compatible=True, budget_activated=False,
+                        prior_contract_compatible=False, contract_activated=False)
+            self.assertEqual(len(launched), 1)
+            self.assertEqual(launched[0]["image"], release.NEW)
+            self.assertEqual({key: launched[0]["environment"][key] for key in app.PAID_OFF}, app.PAID_OFF)
+            self.assertEqual((config / app.PAID_ACTIVATION_MARKER).read_text(), "1\n")
+            actual_flags.assert_called_once()
+
+    def test_compatible_rollout_and_fallback_cannot_clear_retained_activation_hold(self):
+        with TemporaryDirectory() as temp:
+            config = Path(temp)
+            (config / app.PAID_ACTIVATION_MARKER).write_text("1\n")
+            launched = []
+            def command(override, *args):
+                if args[0] == "up":
+                    launched.append(json.loads(override.read_text())["services"]["studio"])
+                return ("disposable-compose",)
+            with patch.object(app, "CONFIG", config), patch.object(app, "protected", side_effect=lambda p: p), \
+                    patch.object(app, "compose", side_effect=command), patch.object(app, "invoke"), \
+                    patch.object(app, "assert_gate_mounted"), patch.object(app, "assert_paid_off") as actual_flags, \
+                    patch.object(app, "verify", side_effect=[RuntimeError("not ready"), None]):
+                with self.assertRaisesRegex(RuntimeError, "not ready"):
+                    app.switch(release.NEW, release.OLD, release.FLAGS,
+                        prior_budget_compatible=True, budget_activated=True,
+                        prior_contract_compatible=True, contract_activated=True)
+            self.assertEqual([item["image"] for item in launched], [release.NEW, release.OLD])
+            for item in launched:
+                self.assertEqual({key: item["environment"][key] for key in app.PAID_OFF}, app.PAID_OFF)
+            saved = json.loads((config / "current.image.json").read_text())["services"]["studio"]
+            self.assertEqual({key: saved["environment"][key] for key in app.PAID_OFF}, app.PAID_OFF)
+            self.assertEqual((config / app.PAID_ACTIVATION_MARKER).read_text(), "1\n")
+            self.assertEqual(actual_flags.call_count, 2)
+
+    def test_same_image_retry_verifies_paid_hold_without_activating_runtime_flags(self):
+        with TemporaryDirectory() as temp:
+            config = Path(temp)
+            for name in (app.ACCOUNT_BUDGET_MARKER, app.BUDGET_CONTRACT_MARKER, app.PAID_ACTIVATION_MARKER):
+                (config / name).write_text("1\n")
+            with patch.object(app, "CONFIG", config), patch.object(app, "runtime_config", return_value=release.FLAGS), \
+                    patch.object(app.os, "geteuid", return_value=0), patch.object(app, "protected", side_effect=lambda p: p), \
+                    patch.object(app, "output", side_effect=[release.NEW, "same-id", "same-id"]), \
+                    patch.object(app, "image_label", return_value="1"), patch.object(app, "assert_gate_mounted"), \
+                    patch.object(app, "assert_paid_off") as actual_flags, patch.object(app, "verify") as verify, \
+                    patch.object(app, "invoke") as invoke:
+                app.deploy(release.SHA, release.DIGEST, "actor", release.TOKEN)
+            actual_flags.assert_called_once()
+            verify.assert_called_once_with(dict(release.FLAGS, **app.PAID_OFF))
+            invoke.assert_not_called()
+            self.assertEqual((config / app.PAID_ACTIVATION_MARKER).read_text(), "1\n")
+
+    def test_first_transition_does_not_reset_unknown_paid_activation_history(self):
+        with TemporaryDirectory() as temp:
+            config = Path(temp)
+            marker = config / app.PAID_ACTIVATION_MARKER
+            marker.write_text("2\n")
+            with patch.object(app, "CONFIG", config), patch.object(app, "protected", side_effect=lambda p: p), \
+                    patch.object(app, "invoke") as invoke, patch.object(app, "write_override") as override:
+                with self.assertRaisesRegex(RuntimeError, "Invalid paid-feature activation hold"):
+                    app.switch(release.NEW, release.OLD, release.FLAGS,
+                        prior_budget_compatible=True, budget_activated=False,
+                        prior_contract_compatible=False, contract_activated=False)
+            self.assertEqual(marker.read_text(), "2\n")
+            self.assertEqual(list(config.iterdir()), [marker])
+            invoke.assert_not_called()
+            override.assert_not_called()
+
     def test_held_legacy_receipt_and_unknown_purchase_are_not_idle(self):
         for state in ("accepted", "dispatching", "uncertain"):
             with self.subTest(state=state), TemporaryDirectory() as temp:
