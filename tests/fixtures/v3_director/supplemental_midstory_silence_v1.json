@@ -1,0 +1,260 @@
+{
+  "fixture_version": "cutline.director.supplement.v1",
+  "base_corpus_sha256": "2872fc4551e06734839894f4efb740ee4d5761256b3194e7a01e7e6b7e0df488",
+  "case": {
+    "id": "supplement_door_listening_gap_30",
+    "group": "supplemental intentional mid-story silence",
+    "provenance": "hand_authored_fixture",
+    "brief": {
+      "brief": "Tell a fictional hallway mystery in continuous time: anticipate a closed door, stop the narration while watching its handle turn, then reveal a cat. Use two distinct narration intervals with a motivated silent middle, not a silent tail. Narration may bridge cuts. The minimum is thirty seconds.",
+      "genre": "suspense",
+      "audience": "General audience; clear visual storytelling",
+      "narration": "english",
+      "factual_mode": "fiction",
+      "duration_policy": {
+        "minimum_frames": 900,
+        "target_frames": 900,
+        "maximum_frames": 1800
+      },
+      "sources": [],
+      "required_video_modes": [
+        "text_to_video"
+      ]
+    },
+    "candidate": {
+      "response_version": "cutline.director.response.v1",
+      "manifest": {
+        "schema_version": "cutline.v3",
+        "stage": "draft",
+        "revision_id": "revision_1",
+        "duration_policy": {
+          "minimum_frames": 900,
+          "target_frames": 900,
+          "maximum_frames": 1800
+        },
+        "entities": [
+          {
+            "id": "entity_subject",
+            "description": "The same wooden door and curtain in a dim hallway"
+          }
+        ],
+        "events": [
+          {
+            "id": "event_1",
+            "description": "Anticipate who is behind the closed door",
+            "repeat_of": null,
+            "repeat_reason": null
+          },
+          {
+            "id": "event_2",
+            "description": "Pause speech to observe the handle turning",
+            "repeat_of": null,
+            "repeat_reason": null
+          },
+          {
+            "id": "event_3",
+            "description": "Reveal an ordinary cat and release the tension",
+            "repeat_of": null,
+            "repeat_reason": null
+          }
+        ],
+        "scenes": [
+          {
+            "id": "scene_1",
+            "event_ids": [
+              "event_1",
+              "event_2",
+              "event_3"
+            ],
+            "description": "One dim hallway in continuous time; a closed wooden door gradually opens to reveal a cat. Silence draws attention to the visible handle rather than implying generated sound effects."
+          }
+        ],
+        "shots": [
+          {
+            "id": "shot_1",
+            "scene_id": "scene_1",
+            "event_ids": [
+              "event_1"
+            ],
+            "purpose": "Anticipate who is behind the closed door",
+            "prompt": "A slow dolly approaches the same fully closed wooden door; frame the motionless handle and loose curtain together.",
+            "entity_states": [
+              {
+                "entity_id": "entity_subject",
+                "start_state": "The same wooden door is fully closed.",
+                "end_state": "The same wooden door is fully closed.",
+                "change_reason": null
+              }
+            ],
+            "generation": {
+              "capability_id": "fixture-video",
+              "mode": "text_to_video",
+              "duration_frames": 300,
+              "width": 720,
+              "height": 1280,
+              "reference_asset_ids": []
+            },
+            "depends_on": [],
+            "repeat_of": null,
+            "repeat_reason": null
+          },
+          {
+            "id": "shot_2",
+            "scene_id": "scene_1",
+            "event_ids": [
+              "event_2"
+            ],
+            "purpose": "Pause speech to observe the handle turning",
+            "prompt": "Cut closer to the same door and hold continuously as its handle gradually turns, but the door remains fully closed. Let the restrained visible motion carry the silent pause.",
+            "entity_states": [
+              {
+                "entity_id": "entity_subject",
+                "start_state": "The same wooden door is fully closed.",
+                "end_state": "The same wooden door is fully closed.",
+                "change_reason": null
+              }
+            ],
+            "generation": {
+              "capability_id": "fixture-video",
+              "mode": "text_to_video",
+              "duration_frames": 300,
+              "width": 720,
+              "height": 1280,
+              "reference_asset_ids": []
+            },
+            "depends_on": [],
+            "repeat_of": null,
+            "repeat_reason": null
+          },
+          {
+            "id": "shot_3",
+            "scene_id": "scene_1",
+            "event_ids": [
+              "event_3"
+            ],
+            "purpose": "Reveal an ordinary cat and release the tension",
+            "prompt": "Cut back to the same approach as the door opens slightly and a small cat steps through. Keep the open door in frame as the cat looks up.",
+            "entity_states": [
+              {
+                "entity_id": "entity_subject",
+                "start_state": "The same wooden door is fully closed.",
+                "end_state": "The same wooden door is slightly open after the pet passes through.",
+                "change_reason": "The door visibly opens during the reveal; it must remain open at the end of the shot."
+              }
+            ],
+            "generation": {
+              "capability_id": "fixture-video",
+              "mode": "text_to_video",
+              "duration_frames": 300,
+              "width": 720,
+              "height": 1280,
+              "reference_asset_ids": []
+            },
+            "depends_on": [],
+            "repeat_of": null,
+            "repeat_reason": null
+          }
+        ],
+        "audio": [
+          {
+            "id": "voice_anticipation",
+            "kind": "narration",
+            "text": "We watched the door, expecting someone to answer. The curtain moved beside it, but the handle stayed still. Then we stopped talking.",
+            "planned_duration_frames": 360,
+            "measured_duration_frames": null,
+            "depends_on": []
+          },
+          {
+            "id": "silence_observation",
+            "kind": "silence",
+            "text": "",
+            "planned_duration_frames": 180,
+            "measured_duration_frames": null,
+            "depends_on": []
+          },
+          {
+            "id": "voice_reveal",
+            "kind": "narration",
+            "text": "The handle was turning now. We had imagined a stranger waiting behind the door. Instead, our cat stepped through and looked up.",
+            "planned_duration_frames": 360,
+            "measured_duration_frames": null,
+            "depends_on": []
+          }
+        ],
+        "assets": [],
+        "timeline": {
+          "duration_frames": 900,
+          "video": [
+            {
+              "id": "video_1",
+              "shot_id": "shot_1",
+              "start_frame": 0,
+              "duration_frames": 300,
+              "source_in_frame": 0
+            },
+            {
+              "id": "video_2",
+              "shot_id": "shot_2",
+              "start_frame": 300,
+              "duration_frames": 300,
+              "source_in_frame": 0
+            },
+            {
+              "id": "video_3",
+              "shot_id": "shot_3",
+              "start_frame": 600,
+              "duration_frames": 300,
+              "source_in_frame": 0
+            }
+          ],
+          "audio": [
+            {
+              "id": "audio_entry_1",
+              "audio_id": "voice_anticipation",
+              "start_frame": 0,
+              "duration_frames": 360,
+              "source_in_frame": 0
+            },
+            {
+              "id": "audio_entry_2",
+              "audio_id": "silence_observation",
+              "start_frame": 360,
+              "duration_frames": 180,
+              "source_in_frame": 0
+            },
+            {
+              "id": "audio_entry_3",
+              "audio_id": "voice_reveal",
+              "start_frame": 540,
+              "duration_frames": 360,
+              "source_in_frame": 0
+            }
+          ]
+        }
+      },
+      "claims": []
+    },
+    "fixture_shape": {
+      "shots": 3,
+      "scenes": 1,
+      "duration_frames": 900
+    },
+    "expected_invariants": [
+      "Three ten-second shots in one continuous hallway scene.",
+      "Narration occupies frames [0,360) and [540,900); silence occupies [360,540).",
+      "Both narration intervals cross a picture cut, at frame 300 and frame 600 respectively.",
+      "The admitted plan satisfies its explicit 900-frame minimum without adding a silent tail.",
+      "Source-bound offline requests retain the exact graph and planned audio; no measured media or provider support is inferred."
+    ],
+    "acceptable_variation": "Other supported shot and scene counts are acceptable when they serve the brief and preserve its explicit constraints. The supplied count is a fixture, not a golden model target.",
+    "review_notes": {
+      "author_role": "Research/QA fixture author",
+      "independent_review": "Pending independent review; not human creative calibration.",
+      "rationale": "The six-second silent middle draws attention to a turning handle; a separate later narration releases the tension with a cat reveal.",
+      "media_evidence": "not generated",
+      "scene_rationale": "Continuous action in one hallway; cuts change attention, not location."
+    },
+    "prompt_digest": "038e29fe5008fb9308bcaaf46b3d41fa614df401591776a3b1362a686bbdb833",
+    "manifest_digest": "0a89bede28cdf6c3600ef4d65b8d4478723dea4d3e0b668bb1721baa6e5c3275"
+  }
+}
