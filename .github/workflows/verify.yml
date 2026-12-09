@@ -5,7 +5,34 @@ on:
 permissions:
   contents: read
 jobs:
-  offline:
+  # Exact-case routing is computed without checkout, not by case-insensitive expressions.
+  ci_route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      source: ${{ github.sha }}
+      run: ${{ github.run_id }}
+      attempt: ${{ github.run_attempt }}
+      mode: ${{ steps.route.outputs.mode }}
+    steps:
+      - id: route
+        name: Select complete development shards or untouched monolithic execution
+        run: |
+          python - <<'PY'
+          import os
+          development = ((os.environ["GITHUB_EVENT_NAME"] == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "development")
+                         or (os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF"] == "refs/heads/development"))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("mode=" + ("development" if development else "monolithic") + "\n")
+          PY
+
+  offline_monolithic:
+    if: needs.ci_route.outputs.mode == 'monolithic'
+    needs: ci_route
+    outputs:
+      source: ${{ github.sha }}
+      run: ${{ github.run_id }}
+      attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-latest
     # The 695-test media gate used 8 minutes before retained exports and image
     # verification. Keep the full gate bounded without cutting off those steps.
@@ -45,6 +72,10 @@ jobs:
         env:
           CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
   staging_image_arm64:
+    outputs:
+      source: ${{ github.sha }}
+      run: ${{ github.run_id }}
+      attempt: ${{ github.run_attempt }}
     if: github.ref == 'refs/heads/staging' || github.base_ref == 'staging'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -55,3 +86,242 @@ jobs:
       - name: Exercise actual video and speech tools in the isolated image
         run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-arm64:local python -m cutline.v3.preflight
 
+
+  dev_inventory:
+    if: needs.ci_route.outputs.mode == 'development'
+    needs: ci_route
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      source: ${{ github.sha }}
+      run: ${{ github.run_id }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - name: Preserve all existing syntax checks
+        run: python -m compileall -q cutline && node --check web/studio.js && node --check web/settings.js && node --check web/publishing.js && node --check web/home.js && node --check web/review.js && node --check web/director.js
+      - name: Require actual media tools and discover every canonical occurrence
+        run: |
+          python -m cutline.v3.preflight
+          python tools/v3_ci_inventory.py plan --root . --expected-commit "$GITHUB_SHA" --shards 4 --output "$RUNNER_TEMP/inventory.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-inventory-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/inventory.json
+          if-no-files-found: error
+          retention-days: 3
+
+  dev_shards:
+    if: needs.ci_route.outputs.mode == 'development'
+    needs: [ci_route, dev_inventory]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      source: ${{ github.sha }}
+      run: ${{ github.run_id }}
+      attempt: ${{ github.run_attempt }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-inventory-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ci-inventory
+      - run: python -m cutline.v3.preflight
+      - name: Execute the complete ordered fixture-safe slice
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python tools/v3_ci_inventory.py run --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --shard "$SHARD" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/result-$SHARD.json"
+      - name: Retain authoritative success or failure result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-result-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/result-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 3
+
+  dev_evidence:
+    if: needs.ci_route.outputs.mode == 'development'
+    needs: ci_route
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      source: ${{ github.sha }}
+      run: ${{ github.run_id }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - run: python -m cutline.v3.preflight
+      - run: python tests/run-create-recovery.py
+      - name: Retain and verify actual exports for this exact development source
+        id: evidence
+        run: |
+          python tools/v3_candidate_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/cutline-v3-evidence"
+          python tools/v3_candidate_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/cutline-v3-evidence" --verify
+      - name: Upload actual evidence including held cases
+        if: ${{ !cancelled() && steps.evidence.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/cutline-v3-evidence/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  dev_image:
+    if: needs.ci_route.outputs.mode == 'development'
+    needs: ci_route
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      source: ${{ github.sha }}
+      run: ${{ github.run_id }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - run: docker compose config --quiet && docker build --tag cutline-v3-ci:local .
+        env:
+          CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
+      - name: Verify media in the built image without network access
+        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.v3.preflight
+        env:
+          CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
+
+  dev_inventory_verify:
+    if: ${{ !cancelled() && needs.ci_route.outputs.mode == 'development' }}
+    needs: [ci_route, dev_inventory, dev_shards]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      source: ${{ github.sha }}
+      run: ${{ github.run_id }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Reject failed or stale-attempt prerequisites before downloads
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          expected = {"ci_route", "dev_inventory", "dev_shards"}
+          receipt = {"source": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
+          if set(needs) != expected or any(needs[j]["result"] != "success" or any(needs[j]["outputs"].get(k) != v for k,v in receipt.items()) for j in expected):
+              raise SystemExit("Missing, failed, cancelled, skipped or stale-attempt inventory execution; rerun all jobs")
+          PY
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-inventory-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ci-inventory
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci-result-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/ci-results
+      - name: Require exact artifact layout before canonical verification
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          plan = temp / "ci-inventory"
+          if {p.name for p in plan.iterdir()} != {"inventory.json"} or not (plan/"inventory.json").is_file() or (plan/"inventory.json").is_symlink():
+              raise SystemExit("Unexpected inventory artifact")
+          root = temp / "ci-results"
+          prefix = "ci-result-{}-{}-{}-".format(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"], os.environ["GITHUB_SHA"])
+          if {p.name for p in root.iterdir()} != {prefix+str(i) for i in range(4)}:
+              raise SystemExit("Missing or extra shard artifact")
+          for i in range(4):
+              directory = root/(prefix+str(i))
+              if not directory.is_dir() or directory.is_symlink():
+                  raise SystemExit("Unexpected artifact directory")
+              entries = list(directory.iterdir())
+              if len(entries) != 1 or entries[0].name != f"result-{i}.json" or not entries[0].is_file() or entries[0].is_symlink():
+                  raise SystemExit("Unexpected shard artifact content")
+          PY
+      - name: Verify every ordered occurrence and source/run/attempt binding
+        run: python tools/v3_ci_inventory.py verify --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --results "$RUNNER_TEMP"/ci-results/*/result-*.json
+
+  # The single stable final result is NEVER skipped by branch/dependency conditions.
+  # Always runs only bounded status checks: no source checkout, downloads, or network.
+  offline:
+    if: ${{ always() }}
+    needs: [ci_route, offline_monolithic, dev_inventory, dev_shards, dev_evidence, dev_image, dev_inventory_verify, staging_image_arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Explicitly reject workflow cancellation before status verification
+        if: ${{ cancelled() }}
+        run: exit 1
+      - name: Fail closed on every required gate, applicability and identity
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          ARM_APPLICABLE: ${{ github.ref == 'refs/heads/staging' || github.base_ref == 'staging' }}
+        run: |
+          python - <<'PY'
+          import json, os
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          development = ((os.environ["GITHUB_EVENT_NAME"] == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "development")
+                         or (os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF"] == "refs/heads/development"))
+          mode = "development" if development else "monolithic"
+          required = {"ci_route": "success", "offline_monolithic": "skipped" if development else "success",
+                      "staging_image_arm64": "success" if os.environ["ARM_APPLICABLE"] == "true" else "skipped"}
+          required.update({j: "success" if development else "skipped" for j in
+                           ("dev_inventory", "dev_shards", "dev_evidence", "dev_image", "dev_inventory_verify")})
+          receipt = {"source": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
+          if os.environ["ARM_APPLICABLE"] not in ("true", "false") or set(needs) != set(required):
+              raise SystemExit("Offline verification incomplete or cancelled")
+          for job, expected in required.items():
+              if needs[job]["result"] != expected:
+                  raise SystemExit(f"Offline verification blocked by {job}: expected {expected}")
+              if expected == "success" and any(needs[job]["outputs"].get(k) != v for k,v in receipt.items()):
+                  raise SystemExit(f"Offline verification rejects stale source/run/attempt for {job}; rerun all jobs")
+          if needs["ci_route"]["outputs"].get("mode") != mode:
+              raise SystemExit("Offline verification route mismatch")
+          print("All applicable offline gates passed for this exact source, run and attempt")
+          PY
+      - name: Explicitly reject cancellation arriving during status verification
+        if: ${{ cancelled() }}
+        run: exit 1
