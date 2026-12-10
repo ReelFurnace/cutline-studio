@@ -11,6 +11,7 @@ import unittest
 
 from cutline.v3.execution import canonical, digest_json
 from cutline.v3.api import API_VERSION
+from historical_director_policy import predecessor_director_policy
 from test_v3_director import RecordingModel, profiles
 from cutline.v3.director import plan_draft
 import test_v3_director_benchmark as benchmark
@@ -40,12 +41,21 @@ class SupplementalDirectorTests(BridgeFixture, unittest.TestCase):
         self.assertEqual(SUPPLEMENT["fixture_version"], "cutline.director.supplement.v1")
         case = SUPPLEMENT["case"]
         self.assertEqual(case["provenance"], "hand_authored_fixture")
+        # Keep the authored v3.1 evidence intact; check today's prompt separately.
+        with predecessor_director_policy(self) as (historical, _):
+            self.assert_supplement_draft(case, historical.plan_draft,
+                                         "cutline.director.v3.1", case["prompt_digest"])
+        self.assert_supplement_draft(case, plan_draft, "cutline.director.v3.2",
+                                     "5e1c375969c7c74ea6de94eed9ad474d004718fa41f57ca95a0e0364065fd2dc")
+
+    def assert_supplement_draft(self, case, planner, version, prompt_digest):
         model = RecordingModel([canonical(case["candidate"])])
-        result = plan_draft(case["brief"], model=model, capabilities=profiles(), provenance="hand_authored_fixture")
+        result = planner(case["brief"], model=model, capabilities=profiles(), provenance="hand_authored_fixture")
         self.assertEqual(result.outcome, "valid_draft", result.to_dict())
-        self.assertEqual(model.calls[0].prompt_digest, case["prompt_digest"])
-        self.assertEqual(result.manifest_digest, case["manifest_digest"])
         self.assertEqual(len(model.calls), 1)
+        self.assertEqual(model.calls[0].prompt_version, version)
+        self.assertEqual(model.calls[0].prompt_digest, prompt_digest)
+        self.assertEqual(result.manifest_digest, case["manifest_digest"])
         self.assertFalse(result.dispatch_authorized)
 
     def test_two_distinct_narration_intervals_and_midstory_silence_survive_saved_plan_admission(self):
