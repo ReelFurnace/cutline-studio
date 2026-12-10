@@ -299,7 +299,13 @@
   }
   function importPayload() {
     const target = integer($("target").value, 15, 60, "Preferred length"), maximum = integer($("maximum").value, target, 60, "Maximum length");
-    const minimum = $("minimum").value.trim() ? integer($("minimum").value, 15, target, "Minimum length") * 30 : null;
+    const floor = $("minimum").value.trim();
+    if (/^\d+$/.test(floor) && Number(floor) > 60)
+      throw new Error("This offline preview supports up to 60 seconds. Your minimum was not shortened and nothing was sent.");
+    const minimumSeconds = floor ? integer(floor, 15, 60, "Original minimum") : null;
+    if (minimumSeconds !== null && minimumSeconds > target)
+      throw new Error(`The minimum is ${minimumSeconds} s, but the preferred length is ${target} s. Check both against the original brief; the preferred length cannot be below its minimum. Nothing was sent.`);
+    const minimum = minimumSeconds === null ? null : minimumSeconds * 30;
     if (!["fiction", "nonfiction"].includes($("factual").value)) throw new Error("Choose fiction or nonfiction explicitly.");
     if (!$("brief").value.trim() || !$("response").value.trim()) throw new Error("Provide the original brief and the saved structured response.");
     if (new TextEncoder().encode($("response").value).length > 262144) throw new Error("The imported response exceeds the supported size.");

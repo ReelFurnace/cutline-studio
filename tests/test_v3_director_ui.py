@@ -102,6 +102,9 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
     def test_import_renders_real_variable_plan_source_and_narration_choices(self):
         self.dom("import_review")
 
+    def test_duration_import_explains_floor_without_rewriting_the_original_policy(self):
+        self.dom("duration_import")
+
     def test_lost_source_context_ack_preserves_both_original_stage_identifiers_after_reload(self):
         self.dom("lost_context")
 

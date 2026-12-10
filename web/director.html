@@ -49,11 +49,11 @@
 <div><label for="director-audience">Audience</label><input id="director-audience" maxlength="512" placeholder="Unspecified"></div>
 <div><label for="director-narration">Narration</label><select id="director-narration"><option value="english">English speech</option><option value="none">Intentional silence</option></select></div>
 <div><label for="director-factual">Factual intent</label><select id="director-factual" required><option value="">Choose explicitly</option><option value="fiction">Fiction</option><option value="nonfiction">Nonfiction or factual claims</option></select></div>
-<div><label for="director-target">Preferred length, seconds</label><input id="director-target" type="number" min="15" max="60" step="1" value="30" required></div>
-<div><label for="director-maximum">Maximum length, seconds</label><input id="director-maximum" type="number" min="15" max="60" step="1" value="60" required></div>
-<div><label for="director-minimum">Optional minimum, seconds</label><input id="director-minimum" type="number" min="15" max="60" step="1" placeholder="No minimum"></div>
+<div><label for="director-target">Original preferred length, seconds</label><input id="director-target" type="number" min="15" max="60" step="1" value="30" required></div>
+<div><label for="director-maximum">Original maximum, seconds</label><input id="director-maximum" type="number" min="15" max="60" step="1" value="60" required></div>
+<div><label for="director-minimum">Original minimum, seconds (if set)</label><input id="director-minimum" aria-describedby="director-duration-help" type="number" min="15" step="1" placeholder="No minimum"></div>
 </div>
-<p class="small">Minimum, preferred length and maximum are separate. A minimum does not force an exact output length.</p>
+<p id="director-duration-help" class="small">Enter the timing from the original brief, not the measured video length. A minimum is a floor. The preferred length may be longer, and this offline preview supports up to 60 seconds. Longer plans are not shortened to fit.</p>
 <details><summary>Supplied sources and required modes</summary>
 <label for="director-sources">Source records</label>
 <textarea id="director-sources" rows="5" spellcheck="false">[]</textarea>
