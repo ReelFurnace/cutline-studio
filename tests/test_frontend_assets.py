@@ -5,6 +5,7 @@ Actual Vite output is required by frontend_preflight in the build/image jobs.
 Neither suite is a browser or creative-video acceptance test.
 """
 import copy
+from html.parser import HTMLParser
 from io import BytesIO
 import json
 import os
@@ -115,7 +116,7 @@ class InspectorWSGITests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.web = Path(self.fixture.temp.name) / "web"
         self.web.mkdir()
-        for name in ("plan-inspector.html", "director.html"):
+        for name in ("plan-inspector.html", "director.html", "review.html", "shell.css", "shell.js"):
             shutil.copyfile(server.WEB / name, self.web / name)
         create_build(self.web / "plan-inspector-build")
         patched = patch.object(server, "WEB", self.web)
@@ -161,6 +162,62 @@ class InspectorWSGITests(unittest.TestCase):
             self.assertEqual((head_status, head, int(head_headers["Content-Length"])), (200, b"", len(payload)))
             self.assertEqual(self.request(path, authenticated=False)[0], 401)
         self.assertIn(b"/director.js", self.request("/director")[2])
+        self.assertEqual(self.fixture.counts(), before)
+
+    def test_review_family_uses_studio_rail_on_real_index_and_deep_links(self):
+        class Structure(HTMLParser):
+            def __init__(self, page):
+                super().__init__()
+                self.tags = []
+                self.feed(page.decode())
+
+            def handle_starttag(self, tag, attrs):
+                self.tags.append((tag, dict(attrs)))
+
+            def select(self, tag, **attrs):
+                return [a for name, a in self.tags if name == tag
+                        and all(a.get(k) == v for k, v in attrs.items())]
+
+        fixture_id = "00000000-0000-4000-a000-000000000001"
+        director_id = "director_job_" + "1" * 32
+        self.fixture.studio.v3_review_ui_enabled = True
+        before = self.fixture.counts()
+        core = {"/create", "/runs", "/library", "/publishing", "/settings"}
+        for index, suffix, main, frontend in (
+            ("/director", director_id, "director-main", "/director.js"),
+            ("/reviews", fixture_id, "review-main", "/review.js"),
+            ("/plan-inspector", director_id, "inspector-main", PREFIX + SCRIPT),
+        ):
+            for path in (index, index + "/" + suffix):
+                with self.subTest(path=path):
+                    status, headers, page = self.request(path)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(headers["Cache-Control"], "private, no-store")
+                    self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
+                    doc = Structure(page)
+                    self.assertIn("studio-shell", doc.select("body")[0]["class"].split())
+                    self.assertEqual(len(doc.select("main", id=main)), 1)
+                    self.assertEqual(len(doc.select("aside", id="studio-sidebar")), 1)
+                    toggle, = doc.select("button", id="sidebar-collapse")
+                    self.assertEqual(toggle["aria-controls"], "studio-sidebar")
+                    current, = doc.select("a", **{"aria-current": "page"})
+                    self.assertEqual(current["href"], index)
+                    self.assertTrue(current["aria-label"])
+                    self.assertTrue(core.issubset({link.get("href") for link in doc.select("a")}))
+                    self.assertTrue(doc.select("a", href="#" + main))
+                    self.assertEqual(len(doc.select("script", src="/shell.js")), 1)
+                    self.assertEqual(len(doc.select("script", src=frontend)), 1)
+                    sheets = [a["href"] for a in doc.select("link", rel="stylesheet")]
+                    self.assertEqual(sheets.count("/shell.css"), 1)
+                    self.assertEqual(sheets[-1], "/controls.css")
+                    self.assertEqual(self.request(path, authenticated=False)[0], 401)
+                    code, _, stale = self.request(path, query="workspace_scope=other")
+                    self.assertEqual(code, 409)
+                    self.assertEqual(json.loads(stale)["code"], "WORKSPACE_CHANGED")
+        self.assertEqual(self.request("/shell.js", authenticated=False)[0], 401)
+        self.assertEqual(self.request("/shell.css", authenticated=False)[0], 401)
+        self.assertEqual(self.request("/shell.js")[0], 200)
+        self.assertEqual(self.request("/shell.css")[0], 200)
         self.assertEqual(self.fixture.counts(), before)
 
     def test_scope_mismatch_unknown_query_and_unlisted_assets_hold(self):
