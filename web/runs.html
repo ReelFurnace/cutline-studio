@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-rf-mode="operate">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,8 +11,8 @@
 <link rel="stylesheet" href="/shell.css">
 <link rel="stylesheet" href="/edit-bay.css">
 <script defer src="/shell.js"></script>
-<link rel="stylesheet" href="/controls.css">
 <script defer src="/controls.js"></script>
+<link rel="stylesheet" href="/controls.css">
 </head>
 <body class="studio-shell">
 <a href="#main" class="skip">Skip to content</a>
@@ -21,7 +21,7 @@
 <main id="main">
 <p id="error" role="alert" hidden></p>
 <p><!-- v3-review-link --> <!-- v3-director-link --></p>
-<div class="page-heading"><div><p class="eyebrow">STUDIO / PRODUCTION</p><h1>Runs</h1><p class="page-deck">Follow Shorts from the queue to review. Pick up a run that needs attention.</p></div><a class="link-button" href="/create">＋ New Short</a></div><section class="panel history" aria-labelledby="run-list-title"><div class="collection-toolbar"><h2 id="run-list-title">Recent runs</h2><div><label for="runs-filter">Status</label><select id="runs-filter"><option value="all">All runs</option><option value="active">In progress</option><option value="hold">Needs attention</option><option value="finished">Ready or approved</option></select></div></div><ul id="runs" aria-label="Recent runs"><li class="collection-empty" role="status">Loading runs…</li></ul></section></main>
+<div class="page-heading"><div><h1>Runs</h1><p class="page-deck">Follow Shorts from the queue to review. Pick up a run that needs attention.</p></div><a class="link-button" href="/create">＋ New Short</a></div><section class="panel history" aria-labelledby="run-list-title"><div class="collection-toolbar"><h2 id="run-list-title">Recent runs</h2><div><label for="runs-filter">Status</label><select id="runs-filter"><option value="all">All runs</option><option value="active">In progress</option><option value="hold">Needs attention</option><option value="finished">Ready or approved</option></select></div></div><ul id="runs" aria-label="Recent runs"><li class="collection-empty" role="status">Loading runs…</li></ul></section></main>
 <footer>ReelFurnace <span><a href="/privacy">Privacy</a></span></footer>
 </body></html>
 

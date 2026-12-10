@@ -69,19 +69,25 @@ export function PlanInspector({context, reads}: {context: PageContext; reads: Pl
   }, [context, reads, refresh]);
   useEffect(() => { if (state.kind === "error") errorRef.current?.focus(); }, [state]);
   return <>
-    <section className="panel" aria-labelledby="inspector-holds"><h2 id="inspector-holds">What this saved plan establishes</h2>
+    <section className="panel inspector-boundary" aria-labelledby="inspector-holds"><h2 id="inspector-holds">What this saved plan establishes</h2>
       <p>Caller-supplied offline import. Source support is unverified; factual approval, creative acceptance and production qualification are not established.</p>
       <p>This page reads saved evidence only. It cannot create a decision, start a run or call a provider. Existing local previews use calibration media and do not depict the requested scenes.</p>
     </section>
-    <div className="buttons"><button type="button" className="secondary" onClick={requestRefresh} disabled={halted.current} aria-disabled={state.kind === "loading" || halted.current} aria-busy={state.kind === "loading"}>Refresh saved evidence</button>
+    <div className="buttons inspector-actions"><button type="button" className="secondary" onClick={requestRefresh} disabled={halted.current} aria-disabled={state.kind === "loading" || halted.current} aria-busy={state.kind === "loading"}>Refresh saved evidence</button>
       <a href={scopedLink(context, "/plan-inspector")}>All imported plans</a>
       <a href={scopedLink(context, `/director${context.job ? `/${context.job}` : ""}`)}>Open original plan review</a></div>
-    <p role="status" aria-live="polite" aria-atomic="true">{state.kind === "loading" ? "Checking saved evidence…"
+    <p className="inspector-read-status" role="status" aria-live="polite" aria-atomic="true">{state.kind === "loading" ? "Checking saved evidence…"
       : state.kind === "paused" ? "Evidence hidden while this page is inactive. Returning checks the current account and workspace."
       : state.kind === "history" || state.kind === "review" ? "Saved evidence loaded." : ""}</p>
     {state.kind === "error" && <div role="alert" tabIndex={-1} ref={errorRef} className="notice">{state.message}</div>}
     {state.kind === "history" && <section className="panel"><h2>Imported plans</h2>{state.value.jobs.length === 0 ? <p>No imported plans are saved in this workspace.</p>
-      : <ul>{state.value.jobs.map(job => <li key={job.id}><a href={scopedLink(context, `/plan-inspector/${job.id}`)}>Imported plan · {new Date(job.created * 1000).toISOString()} · {job.request}</a></li>)}</ul>}</section>}
+      : <ul className="inspector-history">{state.value.jobs.map(job => {
+        const when = new Date(job.created * 1000), recorded = when.toISOString();
+        return <li key={job.id}><a href={scopedLink(context, `/plan-inspector/${job.id}`)}>
+          <strong>Imported plan · <time dateTime={recorded}>{when.getUTCDate()}-{when.getUTCMonth() + 1}-{when.getUTCFullYear()} · {recorded.slice(11, 19)} UTC</time></strong>
+          <span className="inspector-history-stamp">Request ID: <code>{job.request}</code></span>
+        </a></li>;
+      })}</ul>}</section>}
     {state.kind === "review" && <Details value={state.value}/>}
   </>;
 }
