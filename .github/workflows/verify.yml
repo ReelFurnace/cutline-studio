@@ -183,7 +183,7 @@ jobs:
       - name: Execute the complete ordered fixture-safe slice
         env:
           SHARD: ${{ matrix.shard }}
-        run: python tools/v3_ci_inventory.py run --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --shard "$SHARD" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/result-$SHARD.json"
+        run: python tools/v3_ci_inventory.py run --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --shard "$SHARD" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/result-$SHARD.json" --timing-output "$RUNNER_TEMP/timing-$SHARD.json"
       - name: Retain authoritative success or failure result
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -191,6 +191,18 @@ jobs:
           name: ci-result-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/result-${{ matrix.shard }}.json
           if-no-files-found: error
+          retention-days: 3
+
+      # Diagnostic only: never selected by the ci-result-* acceptance download.
+      - name: Retain optional shard timings
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-timing-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/timing-${{ matrix.shard }}.json
+          if-no-files-found: ignore
           retention-days: 3
 
   dev_evidence:
