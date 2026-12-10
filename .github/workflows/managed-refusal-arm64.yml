@@ -1,0 +1,102 @@
+name: Isolated ARM64 managed startup refusal
+on:
+  push:
+    branches: [qa/managed-refusal-arm64]
+    paths: [.github/workflows/managed-refusal-arm64.yml]
+permissions:
+  contents: read
+jobs:
+  refusal:
+    if: github.repository == 'ReelFurnace/cutline-studio' && github.event_name == 'push' && github.event.created == true && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 && github.actor == github.event.sender.login && github.event.sender.type == 'User' && github.ref == 'refs/heads/qa/managed-refusal-arm64'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify scope and daemon
+        shell: bash
+        env:
+          RUNNER_CATEGORY: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = 3faedb4f782362a716e41132276c8224f03857a8
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/managed-refusal-arm64.yml
+          test "$RUNNER_CATEGORY" = github-hosted
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = aarch64
+          systemd-detect-virt --vm
+          for tool in docker flock python3 stat; do command -v "$tool" >/dev/null; done
+          test -S /var/run/docker.sock
+          test "$(stat -Lc %u /var/run/docker.sock)" = 0
+          unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+          d=(docker --host unix:///var/run/docker.sock)
+          test "$("${d[@]}" version --format '{{.Server.Os}}/{{.Server.Arch}}')" = linux/arm64
+          # Fail closed on unknown security-option names. No daemon reconfiguration.
+          "${d[@]}" info --format '{{json .SecurityOptions}}' | python3 -c 'import json,sys; a=json.load(sys.stdin); assert type(a) is list and all(type(s) is str for s in a); names={s.split(",")[0] for s in a}; sys.exit(0 if "name=seccomp" in names and names <= {"name=seccomp","name=apparmor","name=cgroupns","name=selinux"} else 1)'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 205d1da1a7579055b663efa4ce4662855f04a4a4
+          persist-credentials: false
+          path: candidate
+      - name: Build exact source and observe refusal without a launch ticket
+        shell: bash
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 205d1da1a7579055b663efa4ce4662855f04a4a4
+          test "$(uname -m)" = aarch64
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+          d=(docker --host unix:///var/run/docker.sock)
+          test "$("${d[@]}" version --format '{{.Server.Os}}/{{.Server.Arch}}')" = linux/arm64
+          r="$(mktemp -d)"
+          git archive HEAD Dockerfile requirements.txt cutline web .dockerignore | tar -x -C "$r"
+          "${d[@]}" build --platform linux/arm64 --iidfile "$RUNNER_TEMP/refusal-iid" "$r"
+          iid="$(cat "$RUNNER_TEMP/refusal-iid")"
+          [[ "$iid" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$("${d[@]}" image inspect "$iid" --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}')" = "$iid linux/arm64 10001:10001"
+          job="$(cat /proc/sys/kernel/random/uuid)"
+          v="cutline-ci-refusal-$job"
+          if "${d[@]}" volume inspect "$v" --format '{{.Name}}' >/dev/null 2>&1; then exit 1; fi
+          test "$("${d[@]}" volume create --driver local --label "cutline.fixture.job=$job" "$v")" = "$v"
+          cid=''
+          cleanup() {
+            if [[ "$cid" =~ ^[0-9a-f]{64}$ ]]; then "${d[@]}" rm -f "$cid" >/dev/null || :; fi
+            if [[ "$("${d[@]}" volume inspect --format '{{index .Labels "cutline.fixture.job"}}' "$v")" == "$job" ]]; then "${d[@]}" volume rm "$v" >/dev/null || :; fi
+          }
+          trap cleanup EXIT
+          owned() { test "$("${d[@]}" volume inspect --format '{{.Name}} {{.Driver}} {{.Scope}} {{index .Labels "cutline.fixture.job"}}' "$v")" = "$v local local $job"; }
+          owned
+          safe=(--network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 10001:10001)
+          # Empty image /data is owned by the app user. Seed and verify with the same UID.
+          "${d[@]}" run --rm "${safe[@]}" --mount "type=volume,src=$v,dst=/data" "$iid" python -c 'from pathlib import Path; p=Path("/data"); assert list(p.iterdir())==[]; (p/"fixture-sentinel").write_bytes(b"cutline-ci-v1\n")'
+          snapshot='from pathlib import Path; import stat,hashlib; p=Path("/data"); a=list(p.iterdir()); assert [i.name for i in a]==["fixture-sentinel"]; s=a[0].lstat(); assert stat.S_ISREG(s.st_mode) and a[0].read_bytes()==b"cutline-ci-v1\n"; root=p.stat(); print(root.st_ino,root.st_mtime_ns,root.st_ctime_ns,s.st_ino,s.st_uid,s.st_gid,s.st_mode,s.st_size,s.st_mtime_ns,s.st_ctime_ns,hashlib.sha256(a[0].read_bytes()).hexdigest())'
+          snap() { owned || return 1; "${d[@]}" run --rm "${safe[@]}" --mount "type=volume,src=$v,dst=/data,readonly" "$iid" python -c "$snapshot"; }
+          before="$(snap)"
+          lifecycle=(--env CUTLINE_LIFECYCLE_MODE=managed --env CUTLINE_MANAGED_LAUNCH=/run/cutline-managed/ticket.json --env CUTLINE_ENABLE_LIVE=0 --env CUTLINE_PUBLIC_LIVE=0 --env CUTLINE_ENABLE_TOPIC_SUGGESTIONS=0 --env CUTLINE_PUBLIC_SIGNUP=0 --env CUTLINE_ADMISSION_LOCK=/run/cutline-admission.lock)
+          owned
+          # Independent unpatched constructor check. Fail for any other refusal path.
+          "${d[@]}" run --rm "${safe[@]}" "${lifecycle[@]}" --mount "type=volume,src=$v,dst=/data,readonly" "$iid" python -c 'import errno
+          from cutline.managed_lifecycle import ManagedLifecycle, TICKET
+          assert str(TICKET)=="/run/cutline-managed/ticket.json" and not TICKET.parent.exists()
+          try: ManagedLifecycle("/data")
+          except FileNotFoundError as e:
+              assert e.errno==errno.ENOENT and e.filename=="cutline-managed"
+          else:
+              raise RuntimeError("missing authority not refused")'
+
+          owned
+          cid="$("${d[@]}" create "${safe[@]}" --restart=no --label "cutline.fixture.job=$job" --mount "type=volume,src=$v,dst=/data" "${lifecycle[@]}" "$iid" python -m cutline.server --host 127.0.0.1 --data /data)"
+          [[ "$cid" =~ ^[0-9a-f]{64}$ ]]
+          test "$("${d[@]}" inspect --type container --format '{{.Id}} {{.Image}} {{.Config.User}} {{.HostConfig.NetworkMode}} {{len .Mounts}} {{(index .Mounts 0).Name}} {{(index .Mounts 0).Destination}} {{(index .Mounts 0).RW}}' "$cid")" = "$cid $iid 10001:10001 none 1 $v /data true"
+          "${d[@]}" start "$cid" >/dev/null
+          code="$(timeout 30 "${d[@]}" wait "$cid")"
+          test "$code" = 2
+          test "$("${d[@]}" inspect --type container --format '{{.State.Status}} {{.State.OOMKilled}} {{.RestartCount}}' "$cid")" = 'exited false 0'
+          # Match exact sanitized diagnostic; never echo raw container logs.
+          "${d[@]}" logs "$cid" 2>&1 | grep -Ex '([[:alnum:]_. /-]+): error: MANAGED_LIFECYCLE_UNAVAILABLE: paired host authority or startup failed\.' >/dev/null
+          test "$(snap)" = "$before"
+          printf '%s\n' "ARM64 candidate $iid (UID 10001): absent authority refused; synthetic sentinel volume unchanged. No port published, no provider network. No positive startup or rollback exercised." >> "$GITHUB_STEP_SUMMARY"
