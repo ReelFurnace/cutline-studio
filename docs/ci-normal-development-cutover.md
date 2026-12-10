@@ -165,3 +165,37 @@ removed/repeated IDs, A/B/A intervals, impossible safe cuts and modified hints
 between plan/run. Both weighting and fallback must execute the same complete
 canonical inventory. No hint or predicted time may rescue a failed, skipped,
 cancelled or incomplete test result.
+
+### Reading timings from ordinary development checks
+
+Normal development push and PR checks use ordered **count**, not runtime-weighted, shards.
+Each existing shard execution also asks the runner for its optional diagnostic trace. It does
+not run tests twice. In the workflow run's Artifacts, find
+`ci-timing-<run>-<attempt>-<sha>-<shard>`; each has a single JSON file and expires after
+three days. The separate `ci-result-*` artifacts remain the only shard results that qualify.
+Only use a trace after verifying that the matching authoritative shard result passed. A
+“complete” diagnostic means callbacks closed, not that tests passed. A missing or incomplete
+trace, failed upload, failed test or cancelled run never substitutes for a passing result.
+
+Use the artifact matching the run, attempt and source you are reviewing. Compare several
+completed runs. Rank `test_callback_span` intervals by `duration_ns`; check
+`outside_test_callbacks_ns` separately so class/module setup isn't attributed to an
+individual test. These are elapsed times, not CPU usage or runner queue time. For example,
+after extracting one diagnostic locally:
+
+```sh
+jq -e 'select(.diagnostic_only == true and .qualifies_acceptance == false and .status == "complete")
+  | {shard, outside_callbacks_seconds: (.outside_test_callbacks_ns / 1e9),
+     slowest: ([.intervals[] | select(.kind == "test_callback_span")]
+               | sort_by(.duration_ns) | reverse | .[:10]
+               | map({test: .test_id, seconds: (.duration_ns / 1e9)}))}' timing-3.json
+```
+
+The trace contains versioned source/run identifiers, Python version, discovered test/module
+identifiers, occurrence indexes and relative clock measurements. Don't place secrets or
+customer data in test identifiers. No environment dump, runner logs, test payloads, provider
+receipts or application files are included. The optional upload targets one exact file in
+the runner temporary directory, after authoritative result upload. The best-effort upload has
+a one-minute step limit within the existing 20-minute job deadline; it does not extend that
+deadline. No job reads a timing
+artifact to select tests, decide success, deploy or promote.
