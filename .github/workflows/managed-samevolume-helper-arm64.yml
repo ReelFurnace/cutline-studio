@@ -1,0 +1,105 @@
+name: Isolated ARM64 same-volume fixture downgrade
+on:
+  push:
+    branches: [qa/managed-samevolume-helper-arm64]
+    paths: ['.github/workflows/managed-samevolume-helper-arm64.yml', 'qa/managed-samevolume-helper/**']
+permissions:
+  contents: read
+jobs:
+  positive:
+    if: github.repository == 'ReelFurnace/cutline-studio' && github.event_name == 'push' && github.event.created == true && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 && github.actor == github.event.sender.login && github.event.sender.type == 'User' && github.ref == 'refs/heads/qa/managed-samevolume-helper-arm64'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify scope and daemon
+        shell: bash
+        env:
+          RUNNER_CATEGORY: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = 3faedb4f782362a716e41132276c8224f03857a8
+          diff -u <(printf '%s\n' .github/workflows/managed-samevolume-helper-arm64.yml qa/managed-samevolume-helper/controller.py qa/managed-samevolume-helper/fixture_overlay.py qa/managed-samevolume-helper/idle_case.py qa/managed-samevolume-helper/prestart-read-seam.patch qa/managed-samevolume-helper/protected_snapshot.py qa/managed-samevolume-helper/rollback_tail.py qa/managed-samevolume-helper/sealed_runner.py) <(git diff --name-only HEAD^ HEAD)
+          echo '0de10fb94909896aaf61bb879a235317493e888b05ee5125ba156baf4b5b23bf  qa/managed-samevolume-helper/controller.py' | sha256sum --check --status
+          echo 'eafb4bb8b905ec15978ac408204d3c1281fc69fe98e72f22ec5dbe616cafaa9e  qa/managed-samevolume-helper/fixture_overlay.py' | sha256sum --check --status
+          echo 'bca6f62e3de18a135c892d24c249f88bd3a272c12d62338b6bc7e1c194a7fb28  qa/managed-samevolume-helper/idle_case.py' | sha256sum --check --status
+          echo 'fee30fb033efeec1f73ff442920a904bfe686329bab4e04d8c74ac32ab12fff0  qa/managed-samevolume-helper/prestart-read-seam.patch' | sha256sum --check --status
+          echo '421af1e6945a240c558cc4945ccaf2a98fa324014924a3f71f1f2375749dd053  qa/managed-samevolume-helper/protected_snapshot.py' | sha256sum --check --status
+          echo '3df9894a0751422cf8679c1b854820054fc06f4a2d999b77f534bfa27f35f271  qa/managed-samevolume-helper/sealed_runner.py' | sha256sum --check --status
+          echo '0463aabfd2bd482c16cef67768831e54c1977f406b4cb76c60909a8139b67f1a  qa/managed-samevolume-helper/rollback_tail.py' | sha256sum --check --status
+          test "$RUNNER_CATEGORY" = github-hosted
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = aarch64
+          systemd-detect-virt --vm
+          for tool in docker flock python3 stat; do command -v "$tool" >/dev/null; done
+          test -S /var/run/docker.sock
+          test "$(stat -Lc %u /var/run/docker.sock)" = 0
+          unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+          d=(docker --host unix:///var/run/docker.sock)
+          test "$("${d[@]}" version --format '{{.Server.Os}}/{{.Server.Arch}}')" = linux/arm64
+          # Fail closed on unknown security-option names. No daemon reconfiguration.
+          "${d[@]}" info --format '{{json .SecurityOptions}}' | python3 -c 'import json,sys; a=json.load(sys.stdin); assert type(a) is list and all(type(s) is str for s in a); names={s.split(",")[0] for s in a}; sys.exit(0 if "name=seccomp" in names and names <= {"name=seccomp","name=apparmor","name=cgroupns","name=selinux"} else 1)'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 205d1da1a7579055b663efa4ce4662855f04a4a4
+          persist-credentials: false
+          path: candidate
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 05d7e2fad60735fbeaa889336b6d54552862b279
+          persist-credentials: false
+          path: predecessor-source
+      - name: Transport only the pinned predecessor tree and its commit
+        shell: bash
+        working-directory: predecessor-source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 05d7e2fad60735fbeaa889336b6d54552862b279
+          test "$(git rev-parse 'HEAD^{tree}')" = f0f1ef6073c21ae321c36962c4793806a1a9287d
+          test ! -e ../frozen-predecessor.pack
+          { git rev-parse HEAD 'HEAD^{tree}'; git ls-tree -r -t --format='%(objectname)' HEAD; } | sort -u | git pack-objects --stdout > ../frozen-predecessor.pack
+      - name: Build independently pinned verifier and fixture application
+        shell: bash
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 205d1da1a7579055b663efa4ce4662855f04a4a4
+          unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+          d=(docker --host unix:///var/run/docker.sock)
+          qa="$GITHUB_WORKSPACE/qa/managed-samevolume-helper"
+          v="$(mktemp -d)"; c="$(mktemp -d)"
+          git archive HEAD Dockerfile requirements.txt cutline deploy tools web .dockerignore | tar -x -C "$v"
+          git archive HEAD Dockerfile requirements.txt cutline web .dockerignore | tar -x -C "$c"
+          cp "$qa/idle_case.py" "$qa/protected_snapshot.py" "$v/"
+          printf '\nCOPY deploy/node404/deploy-cutline /app/deploy/node404/deploy-cutline\nCOPY tools/ /app/tools/\nCOPY idle_case.py protected_snapshot.py /app/\n' >> "$v/Dockerfile"
+          # Exact explicit archive includes no .git, credentials, user data or workspace.
+          printf '!deploy/\n!deploy/**\n!tools/\n!tools/**\n!idle_case.py\n!protected_snapshot.py\n' >> "$v/.dockerignore"
+          python3 "$qa/fixture_overlay.py" "$c/cutline/managed_lifecycle.py"
+          python3 - "$c/cutline" > fixture-source.digest <<'PY'
+          from pathlib import Path
+          from hashlib import sha256
+          import sys
+          root=Path(sys.argv[1]);h=sha256()
+          for p in sorted(root.rglob('*.py')):
+              assert p.is_file() and not p.is_symlink(); b=p.read_bytes()
+              h.update(p.relative_to(root).as_posix().encode()+b'\0'+len(b).to_bytes(8,'big')+b)
+          print(h.hexdigest())
+          PY
+          "${d[@]}" build --platform linux/arm64 --iidfile "$RUNNER_TEMP/ci-positive-verifier.iid" "$v"
+          "${d[@]}" build --platform linux/arm64 --iidfile "$RUNNER_TEMP/ci-positive-app.iid" "$c"
+          git apply --check "$qa/prestart-read-seam.patch"
+          git apply "$qa/prestart-read-seam.patch"
+      - name: Exercise paired app on disposable synthetic volume
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Scope checks above and ephemeral hosted runner are mandatory; no OCI or host SSH.
+          sudo -n /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 CI_FIXTURE_RUNNER=github-hosted-arm64 /usr/bin/python3 -I "$GITHUB_WORKSPACE/qa/managed-samevolume-helper/sealed_runner.py" "$(cat "$RUNNER_TEMP/ci-positive-app.iid")" "$(cat "$RUNNER_TEMP/ci-positive-verifier.iid")"
+          echo 'Controlled downgrade: fixture candidate and pinned predecessor HTTP verified sequentially on the same synthetic volume; protected receipts preserved. Not induced-failure recovery, released-image provenance or deployment.' >> "$GITHUB_STEP_SUMMARY"
