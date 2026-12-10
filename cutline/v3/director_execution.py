@@ -305,7 +305,19 @@ class DirectorExecution:
                               "execution_digest": revision.digest, "current_binding": "not_checked",
                               "admission": self._admitted(cx, saved["id"])})
         binding = view["result"].get("execution_binding") if view["result"] else None
-        return {"job_id": job_id, "scope": self.scope, "state": view["state"],
+        # Only project known compiler findings from this scoped, verified result.
+        # The shared _projection is part of saved admission identity: do not change it.
+        findings = []
+        if view["state"] == "valid_draft" and binding and not binding["valid_offline_structure"]:
+            known = {"VIDEO_PLACEMENT_ORDER", "AUDIO_PLACEMENT_ORDER", "SPEECH_TRIM_UNVERIFIED",
+                     "OFFLINE_CONDITIONING_UNSUPPORTED"}
+            for issue in binding["issues"]:
+                if issue["code"] in known:
+                    findings.append({key: issue[key] for key in ("code", "path", "message", "action")})
+            if not findings:
+                findings.append({"code": "OFFLINE_PREVIEW_UNAVAILABLE", "path": "", "message":
+                    "This draft cannot be prepared by the offline renderer.", "action": "Keep the original draft for review."})
+        return {"job_id": job_id, "scope": self.scope, "state": view["state"], "preview_findings": findings,
                 "source_context_revision_id": view["source_context_revision_id"],
                 "source_context_sha256": view["source_context_sha256"], "review": self._projection(view),
                 "can_prepare": view["state"] == "valid_draft" and bool(binding and binding["valid_offline_structure"]),

@@ -132,6 +132,9 @@
       ["Source revision", value.source_context_revision_id]]);
     $("brief-view").textContent = r.brief.brief;
     $("issues").replaceChildren(...r.issues.map(i => el("li", `${i.code}: ${i.message}${i.path ? ` (${i.path})` : ""}${i.remediation ? ` — ${i.remediation}` : ""}`)));
+    for (const i of value.preview_findings || []) {
+      $("issues").append(el("li", `Offline preview · ${i.code}: ${i.message}${i.path ? ` (${i.path})` : ""} ${i.action}`));
+    }
     for (const id of ["scenes", "shots", "audio", "claims", "sources-view", "attempts", "plans"]) $(id).replaceChildren();
     if (m) {
       const events = new Map(m.events.map(e => [e.id, e])), shots = new Map(m.shots.map(s => [s.id, s])), audio = new Map(m.audio.map(a => [a.id, a]));

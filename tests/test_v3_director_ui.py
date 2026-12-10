@@ -102,6 +102,11 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
     def test_import_renders_real_variable_plan_source_and_narration_choices(self):
         self.dom("import_review")
 
+    def test_compiler_hold_explained_without_another_request(self):
+        requests = self.dom("compile_hold")
+        self.assertFalse(any("/evidence" in req["path"] for req in requests))
+        self.assertEqual(self.lineage_counts()["budget_records"], 0)
+
     def test_duration_import_explains_floor_without_rewriting_the_original_policy(self):
         self.dom("duration_import")
 
