@@ -1,0 +1,14 @@
+{
+  "fixture_version": "cutline.director.dependent-handoff.v1",
+  "provenance": "hand_authored_offline_dependency_overlay",
+  "base_fixture": "supplemental_midstory_silence_v1.json",
+  "base_fixture_sha256": "5de8892e007cb4548d7f0328213cd24851166efe318551403b50707a3a8372c8",
+  "case_id": "supplement_door_local_dependency_30",
+  "dependent_shot_id": "shot_2",
+  "prerequisite_shot_id": "shot_1",
+  "depends_on": ["shot_1"],
+  "purpose": "Exercise durable prerequisite identity handoff before a later offline shot executes; this edge is scheduling and input provenance only, not visual reference conditioning.",
+  "generation_mode": "text_to_video",
+  "reference_asset_ids": [],
+  "motion_fixture": "cutline.v3.render.offline_handlers/video (moving_testsrc2)"
+}

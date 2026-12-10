@@ -22,7 +22,7 @@ from .manifest import parse_and_validate_manifest
 from .registry import REGISTRY_VERSION, offline_profiles, public_registry
 from .review_service import ReviewError, ReviewService
 from .timing_revisions import TimingError, TimingService
-from .store import V3Store
+from .store import UnsupportedSavedRevision, V3Store
 
 API_VERSION = "cutline.api.v3"
 MAX_BODY = 262144
@@ -201,11 +201,19 @@ class V3API:
             ticket.confirm(run_id=rid, active=True)
         return {"api_version": API_VERSION, "id": rid, "replayed": False}
 
+    def _saved_revision(self, run_id):
+        try:
+            return self.store.load_revision(run_id)
+        except UnsupportedSavedRevision:
+            raise APIError(409, "SAVED_REVISION_UNSUPPORTED",
+                           "This app version cannot read the saved execution revision. "
+                           "Use a compatible version to inspect or resume the original run.") from None
+
     def run(self, run_id):
         result = self.store.get_run(run_id)
         if result is None:
             raise APIError(404, "RUN_UNAVAILABLE", "The run is unavailable in this workspace.")
-        revision = self.store.load_revision(run_id)
+        revision = self._saved_revision(run_id)
         manifest = revision.manifest
         result["scope"] = self.scope.to_dict()
         result["execution_digest"] = revision.digest
@@ -368,7 +376,7 @@ class V3API:
             if action == "resume":
                 if self.admission is None:
                     raise APIError(503, "ADMISSION_UNAVAILABLE", "The shared queue authority is unavailable.")
-                with self.admission("resume_"+run_id, self.store.load_revision(run_id).digest,
+                with self.admission("resume_"+run_id, self._saved_revision(run_id).digest,
                                     new_run=False, run_id=run_id) as ticket:
                     self.store.resume(run_id)
                     ticket.confirm(run_id=run_id, active=True)

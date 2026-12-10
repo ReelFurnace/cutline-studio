@@ -36,6 +36,11 @@
 <button type="button" id="suggest-topic" class="secondary" disabled aria-describedby="suggest-note">✦ Suggest a topic</button>
 <p id="suggest-note" class="small">Drafts a Short prompt for this workspace. Uses one Gemini text request, which may incur a charge. It won’t start a video.</p>
 <p id="suggest-status" class="small" role="status" aria-live="polite"></p>
+<details id="suggest-charge-help" class="small"><summary>Suggestion charges</summary>
+<p>If the studio says the estimate is still reserved, it counts against your account budget. A reservation is not a confirmed charge. If your browser lost the response, this page cannot tell whether a reservation was made. A provider rejection does not prove the final billed amount either.</p>
+<p>To check billed usage, review the Google project that owns your Gemini API key. A missing charge doesn’t clear a studio reservation. If you ask your studio operator for help, give the approximate time and time zone, not your API key or prompt.</p>
+<p><strong>Suggest a topic</strong> can start another paid request. <strong>Check saved suggestion</strong>, when shown, only checks the workspace for a draft already received in this tab. It won’t call Gemini again or check billing.</p>
+</details>
 <p id="suggest-preview" class="small" hidden></p>
 <button type="button" id="apply-suggestion" class="secondary" hidden>Use suggested brief</button>
 <p id="suggest-evidence" class="small" hidden>Trend signal: <span id="suggest-signal"></span> · <a id="suggest-source" href="https://trends.google.com/trending" target="_blank" rel="noopener noreferrer">Google Trends</a></p>
