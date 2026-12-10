@@ -17,7 +17,7 @@ from .assets import AssetStore
 from .costing import BudgetLedger
 from .director_journal import DirectorJournal, JournalError
 from .director_execution import DirectorExecution, LineageError
-from .execution import ExecutionRevision, TrustedScope, canonical, compile_execution
+from .execution import ExecutionRevision, TrustedScope, canonical, compile_execution, offline_placement_issues
 from .manifest import parse_and_validate_manifest
 from .registry import REGISTRY_VERSION, offline_profiles, public_registry
 from .review_service import ReviewError, ReviewService
@@ -185,6 +185,15 @@ class V3API:
             return {"api_version": API_VERSION, "id": previous["id"], "replayed": True}
         if int(time.time()) >= plan["expires"]:
             raise APIError(409, "PLAN_EXPIRED", "Preview the plan again before starting a new local run.")
+        # A preview may have been made just before this worker constraint was
+        # enforced. Replay above remains historical; block only a new admission.
+        try:
+            issues = offline_placement_issues(revision.manifest)
+        except (KeyError, TypeError, ValueError):
+            raise APIError(409, "PLAN_INTEGRITY", "The stored plan is unsupported or changed. Restore compatible evidence.") from None
+        if issues:
+            raise APIError(422, "INVALID_PLAN", "The plan needs correction before local execution.",
+                           details=[issue.to_dict() for issue in issues])
         if self.admission is None:
             raise APIError(503, "ADMISSION_UNAVAILABLE", "The shared queue authority is unavailable; no run was queued.")
         with self.admission(data["request_id"], revision.digest, new_run=True) as ticket:
