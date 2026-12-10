@@ -1,6 +1,6 @@
 # Director journal predecessor compatibility fixture
 
-`api.py`, `integration.py`, `store.py` and `timeline.py` are exact committed source bytes from
+`api.py`, `execution.py`, `integration.py`, `store.py` and `timeline.py` are exact committed source bytes from
 `cf460ca6fecb66b89ab6065f825752e204fa2328`, the composed application immediately
 before the durable director journal. They are inert regression fixtures, not
 alternate application entrypoints or an executable deployment image.
@@ -16,6 +16,11 @@ predecessor did not. Its retained `timeline.py` is the original dependency
 recovered from the identical blob in development commit
 `da5daf2e9cab59117173eeb7daf9e979367faca8`. The historical renderer and
 reviewer are reloaded against this copy, not the installed compiler.
+
+The historical compiler admitted nonzero narration source offsets; the current
+offline compiler rejects them at preview, while the worker still checks old
+graphs at measured assembly. The preserved compiler uses its own trusted scope
+and revision types throughout the historical fixture, not current classes.
 
 The timing integration retains `store.py` at its original SHA-256
 `32b10e83669c3851ee89cb61a26b715c1bc23fe09020c7c06aa0e8b6f1fdd847`.

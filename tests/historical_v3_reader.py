@@ -36,6 +36,12 @@ def predecessor_modules(case):
                 stack.enter_context(patch.dict(sys.modules, {canonical: module}))
             return module
 
+        old_execution = load("cutline.v3._predecessor_execution", PREDECESSOR / "execution.py", "cutline.v3.execution")
+        # The original store imports this module from its parent package;
+        # both its constructor and its history checks require the original scope type.
+        old_history = load("cutline.v3._predecessor_asset_history", ROOT / "cutline/v3/asset_history.py",
+                           "cutline.v3.asset_history")
+        stack.enter_context(patch.object(sys.modules["cutline.v3"], "asset_history", old_history, create=True))
         old_store = load("cutline.v3._predecessor_store", PREDECESSOR / "store.py", "cutline.v3.store")
         load("cutline.v3._predecessor_timeline", PREDECESSOR / "timeline.py", "cutline.v3.timeline")
         # These hash-checked modules bind timeline functions or V3Store at
@@ -45,6 +51,10 @@ def predecessor_modules(case):
         load("cutline.v3._predecessor_worker", ROOT / "cutline/v3/worker.py", "cutline.v3.worker")
         api = load("cutline.v3._predecessor_api", PREDECESSOR / "api.py", "cutline.v3.api")
         integration = load("cutline.v3._predecessor_integration", PREDECESSOR / "integration.py")
+        case.assertIs(api.compile_execution, old_execution.compile_execution)
+        case.assertIs(integration.TrustedScope, old_execution.TrustedScope)
+        case.assertIs(old_history.TrustedScope, old_execution.TrustedScope)
+        case.assertIs(old_store.asset_history, old_history)
         case.assertIs(api.V3Store, old_store.V3Store)
         case.assertIs(integration.V3Store, old_store.V3Store)
         case.assertEqual(Path(sys.modules[old_store.V3Store.__module__].__file__), PREDECESSOR / "store.py")
