@@ -146,6 +146,31 @@ async function main() {
     p.n("refresh").click(); await ready(p); assert.equal(postCount(p), 2);
     assert.equal(p.doc.activeElement, p.n("state-title"));
     assert.equal(p.n("sources-view").querySelectorAll("script").length, 0);
+  } else if (scenario === "duration_import") {
+    const p = page(); await ready(p); fill(p, fixture);
+    // The import must never invent bounds for a response or silently lower a floor.
+    const originalResponse = p.n("response").value;
+    for (const [floor, diagnostic] of [
+      ["45", /minimum is 45 s.*preferred length is 30 s.*original brief/i],
+      ["61", /offline preview.*60 seconds.*not shortened/i],
+    ]) {
+      p.n("minimum").value = floor; p.n("import-form").dispatch("submit"); await tick();
+      assert.match(p.n("error").textContent, diagnostic);
+      assert.equal(p.n("minimum").value, floor); assert.equal(p.n("target").value, "30");
+      assert.equal(p.n("maximum").value, "60"); assert.equal(p.n("response").value, originalResponse);
+      assert.equal(postCount(p), 0); assert.equal(p.pending(), null);
+    }
+    // An actual saved 45 s plan with a nondefault original maximum still imports unchanged.
+    const sample = JSON.parse(fs.readFileSync("tests/fixtures/v3_director/corpus.json", "utf8"))
+      .cases.find(entry => entry.id === "documentary_workshop_45");
+    const policy = {minimum_frames: 1350, target_frames: 1350, maximum_frames: 1650};
+    sample.candidate.manifest.duration_policy = {...policy}; sample.brief.duration_policy = {...policy};
+    await imported(p, sample);
+    const job = JSON.parse(posts(p)[1].body);
+    assert.deepEqual(job.brief.duration_policy, policy); assert.equal(job.responses[0], JSON.stringify(sample.candidate));
+    assert.equal(postCount(p), 2);
+    const counts = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(counts.runs, 0); assert.equal(counts.money, 0);
   } else if (["lost_context", "lost_job"].includes(scenario)) {
     const storage = new Map(), p = page(storage); await ready(p); fill(p, fixture);
     p.loseNextWrite = true; p.losePath = scenario === "lost_context" ? "/api/v3/director/contexts" : "/api/v3/director/jobs";
