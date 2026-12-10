@@ -60,7 +60,7 @@ jobs:
       source: ${{ github.sha }}
       run: ${{ github.run_id }}
       attempt: ${{ github.run_attempt }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Retain #153's 30m bound for monolithic fallback: its inspector Docker build
     # previously outlasted 20m. Development shards stay 20m; final offline stays 2m.
     timeout-minutes: 30
@@ -122,7 +122,7 @@ jobs:
   dev_inventory:
     if: needs.ci_route.outputs.mode == 'development'
     needs: ci_route
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       source: ${{ github.sha }}
@@ -154,7 +154,7 @@ jobs:
   dev_shards:
     if: needs.ci_route.outputs.mode == 'development'
     needs: [ci_route, dev_inventory]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
       source: ${{ github.sha }}
@@ -196,7 +196,7 @@ jobs:
   dev_evidence:
     if: needs.ci_route.outputs.mode == 'development'
     needs: ci_route
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
       source: ${{ github.sha }}
@@ -258,7 +258,7 @@ jobs:
   dev_inventory_verify:
     if: ${{ !cancelled() && needs.ci_route.outputs.mode == 'development' }}
     needs: [ci_route, dev_inventory, dev_shards]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       source: ${{ github.sha }}
