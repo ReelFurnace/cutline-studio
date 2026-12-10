@@ -185,7 +185,11 @@ def draft(root, store, workspace, *, allow_legacy=False, inherited_key=None, acc
         match = re.match(r"^Provider returned HTTP (\d{3});", str(error))
         reason = "HTTP " + match.group(1) if match else "transport or unverified response"
         logging.warning("Topic suggestion %s: outcome unconfirmed (%s)", attempt, reason)
-        raise SuggestionUnavailable("Gemini couldn’t confirm the suggestion. Your brief was not changed, and its estimated cost remains reserved.") from None
+        raise SuggestionUnavailable(
+            "Gemini didn’t confirm the result. Your brief was not changed. The estimated cost is "
+            "still reserved, not a confirmed charge. Asking again can incur a separate charge. "
+            "See Suggestion charges on Create for help."
+        ) from None
     spend.settle_topic_suggestion(attempt)
     try:
         data = structured_output(parts)

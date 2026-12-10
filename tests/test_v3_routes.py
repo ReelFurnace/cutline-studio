@@ -2,10 +2,12 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
+from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -16,9 +18,12 @@ from cutline.db import Store
 from cutline.server import Studio
 from cutline.v3.api import API_VERSION
 from cutline.v3.audio import synthesize_offline
+from cutline.v3.manifest import parse_and_validate_manifest
+from cutline.v3.registry import offline_profiles
 from cutline.v3.integration import WorkspaceWorker, capacity_snapshot, worker_factory
 from cutline.worker_supervisor import Supervisor
 from tools.v3_render_fixture import SCRIPT, fixture_manifest
+from historical_v3_reader import predecessor_modules
 
 
 class V3Routes(unittest.TestCase):
@@ -57,6 +62,103 @@ class V3Routes(unittest.TestCase):
         return self.call("/api/v3/runs", data={"api_version": API_VERSION, "plan_id": plan["plan_id"],
             "request_id": request_id or str(uuid4()), "confirmed_offline": True}, **kwargs)
 
+    def archive_fixture(self, plan, mutate, *, bad_digest=False, duplicate_scope=False, historical_receipt=False):
+        """Insert a historical synthetic revision without enabling an unknown writer."""
+        from cutline.v3.execution import canonical, digest_json
+        rid = str(uuid4())
+        with self.root.tx() as cx:
+            document = json.loads(cx.execute("SELECT document FROM v3_execution_revisions WHERE id=?",
+                                             (plan["revision_id"],)).fetchone()[0])
+            mutate(document)
+            content = {k: v for k, v in document.items()
+                       if k not in {"revision_id", "digest", "production_qualified", "provider_dispatch_authorized"}}
+            digest = digest_json(content)
+            document.update(revision_id="execution_" + digest, digest=digest)
+            if bad_digest:
+                document["digest"] = "0" * 64
+            encoded = canonical(document)
+            if duplicate_scope:
+                scope_field = '"scope":' + canonical(document['scope'])
+                self.assertIn(scope_field, encoded)
+                encoded = encoded.replace(scope_field, '"scope":{"workspace_id":"earlier",' + canonical(document['scope'])[1:], 1)
+            cx.execute("INSERT INTO v3_execution_revisions(id,digest,document) VALUES (?,?,?)",
+                       (document["revision_id"], digest, encoded))
+            cx.execute("INSERT INTO v3_runs(id,revision_id,request_id,request_digest,state) VALUES (?,?,?,?,'running')",
+                       (rid, document["revision_id"], str(uuid4()), digest))
+        if historical_receipt:
+            # Model the original writer's graph and reservation *before* the
+            # hold/archive. They share the real immutable graph identity. No
+            # production guard is removed, and neither the revision nor the
+            # original spending entry is rewritten when opened by today's API.
+            from dataclasses import replace
+            from cutline.v3.costing import BudgetLedger
+            from test_v3_costing import quote, reserve
+            ledger = BudgetLedger(self.root, 'owner/default')
+            original_quote = replace(quote(run=rid, amount=100000), revision_id=document['revision_id'], request_digest=digest)
+            reserve(ledger, original_quote, 'synthetic-uncertain')
+            self.assertTrue(ledger.mark_dispatching('synthetic-uncertain'))
+            ledger.record_outcome('synthetic-uncertain', state='uncertain', receipt_ref='fixture-receipt-retained')
+        with self.root.tx() as cx:
+            cx.execute("UPDATE v3_runs SET state='hold' WHERE id=?",(rid,))
+            cx.execute("INSERT INTO v3_events(run_id,kind,detail) VALUES (?,'archived','Synthetic offline archive')", (rid,))
+        return rid
+
+    def test_archived_version_errors_are_paired_and_preserve_saved_evidence(self):
+        from cutline.v3.costing import BudgetLedger
+        with patch('socket.socket', side_effect=AssertionError('offline recovery must not create sockets')):
+            plan = self.plan()
+            healthy = self.admit(plan)[2]['id']
+            legacy = self.root.create('Retained legacy identity fixture', 'Kore', 'fixture', 0)
+            legacy_path = '/api/runs/' + legacy
+            legacy_before = self.call(legacy_path)
+            self.assertEqual(legacy_before[0], 200)
+            archived = [self.archive_fixture(plan, lambda d: d.update(schema_version='cutline.execution.future-fixture'), historical_receipt=True),
+                        self.archive_fixture(plan, lambda d: d.update(compiler_version='future-compiler-fixture'))]
+            ledger = BudgetLedger(self.root, 'owner/default')
+            receipt = ledger.inspect('synthetic-uncertain')
+            self.assertEqual(receipt['run_id'],archived[0])
+            self.assertEqual(receipt['state'],'uncertain')
+            with self.root.tx(False) as cx:
+                retained=cx.execute('SELECT b.receipt_ref,b.revision_id,r.revision_id FROM v3_spend_reservations b JOIN v3_runs r ON b.run_id=r.id WHERE b.attempt_id=?',('synthetic-uncertain',)).fetchone()
+            self.assertEqual(retained[0],'fixture-receipt-retained');self.assertEqual(retained[1],retained[2])
+            artifact = self.root.root / legacy / 'retained-fixture.bin'
+            artifact.parent.mkdir(exist_ok=True); artifact.write_bytes(b'retained offline artifact identity')
+            def snapshot():
+                return {p.relative_to(self.root.root): sha256(p.read_bytes()).hexdigest()
+                        for p in self.root.root.rglob('*') if p.is_file() and
+                        (p.name.endswith(('.sqlite3', '.sqlite3-wal')) or p==artifact)}
+            before = snapshot()
+            for rid in archived:
+                path='/api/v3/runs/'+rid
+                get=self.call(path); self.assertEqual(snapshot(),before)
+                post=self.call(path+'/resume', data={'api_version':API_VERSION}); self.assertEqual(snapshot(), before)
+                self.assertEqual((get[0],post[0]),(409,409)); self.assertEqual(get[2],post[2]); self.assertEqual(get[2], {
+                    'api_version':API_VERSION, 'code':'SAVED_REVISION_UNSUPPORTED',
+                    'error':'This app version cannot read the saved execution revision. Use a compatible version to inspect or resume the original run.'})
+            self.assertEqual(ledger.inspect('synthetic-uncertain'),receipt)
+            self.assertEqual(self.call(legacy_path)[2],legacy_before[2]);self.assertEqual(self.call('/api/v3/runs/'+healthy)[0],200)
+            self.assertEqual(snapshot(),before)
+
+    def test_wrong_scope_corruption_missing_and_temporarily_unavailable_are_not_unsupported_versions(self):
+        from cutline.v3.store import V3Store
+        plan=self.plan(); healthy=self.admit(plan)[2]['id']
+        detail='/api/v3/runs/'+healthy
+        ineligible=self.call(detail+'/resume',data={'api_version':API_VERSION})
+        self.assertEqual((ineligible[0],ineligible[2]),(409,{'error':'Only a held or cancelled offline execution can resume.'}))
+        archived=[self.archive_fixture(plan,lambda d:d.update(schema_version='another-version',scope={'account_id':'other','workspace_id':'default'})),
+                  self.archive_fixture(plan,lambda d:d.update(schema_version='corrupt-version'),bad_digest=True),
+                  self.archive_fixture(plan,lambda d:d.update(schema_version='ambiguous-version'),duplicate_scope=True),
+                  self.archive_fixture(plan,lambda d:d.update(schema_version=None))]
+        for rid in archived:
+            path='/api/v3/runs/'+rid
+            for reply in (self.call(path), self.call(path+'/resume',data={'api_version':API_VERSION})):
+                self.assertEqual(reply[0],409);self.assertEqual(set(reply[2]),{'error'})
+        missing=self.call('/api/v3/runs/'+str(uuid4()));self.assertEqual((missing[0],missing[2]['code']),(404,'RUN_UNAVAILABLE'))
+        bad_request=self.call(detail+'/resume',data={'api_version':'unsupported-request'});self.assertEqual((bad_request[0],bad_request[2]['code']),(400,'API_VERSION'))
+        with patch.object(V3Store,'load_revision',side_effect=sqlite3.OperationalError('synthetic temporary outage')):
+            for reply in (self.call(detail),self.call(detail+'/resume',data={'api_version':API_VERSION})):
+                self.assertEqual(reply[0],503);self.assertNotIn('code',reply[2])
+
     def test_explicit_auth_flag_scope_and_origin_guards(self):
         self.assertEqual(self.call("/api/v3/capabilities", headers={"HTTP_AUTHORIZATION": ""})[0], 401)
         with patch.dict("os.environ", {}, clear=True):
@@ -80,6 +182,124 @@ class V3Routes(unittest.TestCase):
         self.assertEqual(self.call("/api/v3/plans", raw=b'{}', headers={"CONTENT_LENGTH": "10"})[0], 400)
         live = self.call("/api/v3/plans", data={"api_version": API_VERSION, "mode": "live", "manifest": fixture_manifest(2)})
         self.assertEqual((live[0], live[2]["code"]), (409, "LIVE_EXECUTION_DISABLED"))
+
+    def test_unaligned_narration_trim_is_a_draft_not_an_executable_plan(self):
+        # Planning-only input. Real measured speech across cuts is tested in the media suite.
+        manifest = fixture_manifest(7, minimum_frames=720)
+        # Narration is the *first* source but *second* placement: identify by ID, not array index.
+        quiet = manifest["audio"][0]
+        quiet["planned_duration_frames"] = 361
+        manifest["audio"].insert(0, {"id": "voice", "kind": "narration", "text": SCRIPT,
+            "planned_duration_frames": 361, "measured_duration_frames": None, "depends_on": []})
+        placements = manifest["timeline"]["audio"]
+        placements[0].update(duration_frames=360, source_in_frame=1)
+        placements.append({"id": "voice_placement", "audio_id": "voice", "start_frame": 360,
+                           "duration_frames": 360, "source_in_frame": 1})
+        # An in-bounds motion trim is not the unsupported speech edit.
+        manifest["shots"][0]["generation"]["duration_frames"] = 120
+        manifest["timeline"]["video"][0]["source_in_frame"] = 1
+        draft = parse_and_validate_manifest(json.dumps(manifest), capabilities=offline_profiles())
+        self.assertTrue(draft.valid, draft.issues)
+        with patch("socket.socket", side_effect=AssertionError("Planning must not dispatch a provider")):
+            status, _, body = self.call("/api/v3/plans", data={"api_version": API_VERSION,
+                                                            "mode": "offline", "manifest": manifest})
+        self.assertEqual((status, body.get("api_version"), body.get("code")), (422, API_VERSION, "INVALID_PLAN"), body)
+        self.assertEqual([(i["code"], i["path"], i["item_id"]) for i in body["details"]],
+            [("SPEECH_TRIM_UNVERIFIED", "$.timeline.audio[1].source_in_frame", "voice_placement")])
+        self.assertTrue(body["details"][0]["action"])
+        with self.root.tx(False) as cx:
+            for table in ("v3_api_plans", "v3_execution_revisions", "v3_runs", "v3_nodes", "v3_events",
+                          "v3_attempts", "v3_assets", "v3_spend_reservations", "budget_records", "admission_slots"):
+                self.assertEqual(cx.execute("SELECT count(*) FROM " + table).fetchone()[0], 0, table)
+
+        # The complete utterance now crosses two visual cuts. Keep the minimum,
+        # motion trim and explicit silence untouched; no paid or actual media call.
+        placements[1]["source_in_frame"] = 0
+        manifest["audio"][0]["planned_duration_frames"] = 360
+        self.assertEqual(sum(360 < item["start_frame"] < 720 for item in manifest["timeline"]["video"]), 2)
+        plan = self.plan(manifest=manifest)
+        self.assertEqual((plan["summary"]["narration_segments"], plan["summary"]["duration_frames"]), (1, 720))
+        self.assertEqual(plan["cost"]["provider_calls"], 0)
+        self.assertFalse(plan["provider_dispatch_authorized"])
+
+    def test_old_trim_preview_rejects_new_admission_but_replays_prior_request(self):
+        manifest = json.loads((Path(__file__).parent / "fixtures/v3_manifest/2_shots.json").read_text())
+        manifest["audio"][0]["planned_duration_frames"] += 1
+        manifest["timeline"]["audio"][0]["source_in_frame"] = 1
+        # Model an ordinary rolling update. The old compiler created a proposal
+        # and admitted one request under its original policy, with real authority.
+        with predecessor_modules(self) as (_, integration):
+            old = integration.api_for(self.studio, None, "default", self.root)
+            plan = old.preview({"api_version": API_VERSION, "mode": "offline", "manifest": manifest})
+            previous = old.admit({"api_version": API_VERSION, "plan_id": plan["plan_id"],
+                                  "request_id": "old-submission", "confirmed_offline": True})
+        before = self.root.db.read_bytes()
+        with patch("socket.socket", side_effect=AssertionError("Admission must not dispatch a provider")):
+            status, _, body = self.admit(plan, request_id="new-submission")
+            self.assertEqual((status, body.get("code")), (422, "INVALID_PLAN"), body)
+            self.assertEqual([(i["code"], i["path"], i["item_id"]) for i in body["details"]],
+                [("SPEECH_TRIM_UNVERIFIED", "$.timeline.audio[0].source_in_frame", "voice_placement")])
+            with patch("cutline.v3.api.time.time", return_value=plan["expires_at"] + 1):
+                replay = self.admit(plan, request_id="old-submission")
+                expired = self.admit(plan, request_id="expired-submission")
+            self.assertEqual((replay[0], replay[2]["id"], replay[2]["replayed"]), (201, previous["id"], True))
+            self.assertEqual((expired[0], expired[2]["code"]), (409, "PLAN_EXPIRED"))
+        self.assertEqual(self.root.db.read_bytes(), before)
+
+    def test_unordered_tracks_are_drafts_not_executable_previews(self):
+        manifest = fixture_manifest(4, minimum_frames=720, speech_metadata={"sample_count": 480000, "sample_rate": 48000})
+        original = json.dumps(manifest)
+        for tracks in (("video",), ("audio",), ("video", "audio")):
+            with self.subTest(tracks=tracks):
+                manifest = json.loads(original)
+                expected = []
+                for track in tracks:
+                    entries = manifest["timeline"][track]
+                    entries[-2], entries[-1] = entries[-1], entries[-2]
+                    expected.append((track.upper() + "_PLACEMENT_ORDER",
+                                     f"$.timeline.{track}[{len(entries)-1}].start_frame", entries[-1]["id"]))
+                shuffled = json.dumps(manifest)
+                draft = parse_and_validate_manifest(shuffled, capabilities=offline_profiles())
+                self.assertTrue(draft.valid, draft.issues)
+                self.assertEqual(draft.manifest["timeline"], manifest["timeline"])
+                with patch("socket.socket", side_effect=AssertionError("Preview must not dispatch")):
+                    status, _, body = self.call("/api/v3/plans", data={"api_version": API_VERSION,
+                                                "mode": "offline", "manifest": manifest})
+                self.assertEqual((status, body.get("code")), (422, "INVALID_PLAN"), body)
+                self.assertEqual([(i["code"], i["path"], i["item_id"]) for i in body["details"]], expected)
+                self.assertTrue(all(i["action"] for i in body["details"]))
+        with self.root.tx(False) as cx:
+            for table in ("v3_api_plans", "v3_execution_revisions", "v3_runs", "v3_nodes", "v3_attempts",
+                          "v3_events", "v3_assets", "v3_spend_reservations", "budget_records", "admission_slots"):
+                self.assertEqual(cx.execute("SELECT count(*) FROM " + table).fetchone()[0], 0, table)
+        # Same placements, exact floor, speaking across cuts: no padding, trimming or extra calls.
+        plan = self.plan(manifest=json.loads(original))
+        self.assertEqual(plan["summary"]["duration_frames"], 720)
+        self.assertEqual(plan["cost"]["provider_calls"], 0)
+        self.assertEqual(self.admit(plan)[0], 201)
+
+    def test_shuffled_historical_plan_preserves_replay_but_refuses_fresh_admission(self):
+        manifest = json.loads((Path(__file__).parent / "fixtures/v3_manifest/2_shots.json").read_text())
+        for track in ("video", "audio"):
+            manifest["timeline"][track].reverse()
+        with predecessor_modules(self) as (_, integration):
+            old = integration.api_for(self.studio, None, "default", self.root)
+            plan = old.preview({"api_version": API_VERSION, "mode": "offline", "manifest": manifest})
+            previous = old.admit({"api_version": API_VERSION, "plan_id": plan["plan_id"],
+                                  "request_id": "shuffled-previous", "confirmed_offline": True})
+        before = self.root.db.read_bytes()
+        with patch("socket.socket", side_effect=AssertionError("Admission must not dispatch")):
+            status, _, body = self.admit(plan, request_id="shuffled-new")
+            self.assertEqual((status, body.get("code")), (422, "INVALID_PLAN"), body)
+            self.assertEqual([(i["code"], i["path"], i["item_id"]) for i in body["details"]],
+                [("VIDEO_PLACEMENT_ORDER", "$.timeline.video[1].start_frame", "video_0"),
+                 ("AUDIO_PLACEMENT_ORDER", "$.timeline.audio[1].start_frame", "voice_placement")])
+            with patch("cutline.v3.api.time.time", return_value=plan["expires_at"] + 1):
+                replay = self.admit(plan, request_id="shuffled-previous")
+                expired = self.admit(plan, request_id="shuffled-expired")
+            self.assertEqual((replay[0], replay[2]["id"], replay[2]["replayed"]), (201, previous["id"], True))
+            self.assertEqual((expired[0], expired[2]["code"]), (409, "PLAN_EXPIRED"))
+        self.assertEqual(self.root.db.read_bytes(), before)
 
     def test_release_fence_prevents_preview_and_admission(self):
         plan = self.plan()
