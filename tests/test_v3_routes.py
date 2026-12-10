@@ -18,9 +18,12 @@ from cutline.db import Store
 from cutline.server import Studio
 from cutline.v3.api import API_VERSION
 from cutline.v3.audio import synthesize_offline
+from cutline.v3.manifest import parse_and_validate_manifest
+from cutline.v3.registry import offline_profiles
 from cutline.v3.integration import WorkspaceWorker, capacity_snapshot, worker_factory
 from cutline.worker_supervisor import Supervisor
 from tools.v3_render_fixture import SCRIPT, fixture_manifest
+from historical_v3_reader import predecessor_modules
 
 
 class V3Routes(unittest.TestCase):
@@ -179,6 +182,124 @@ class V3Routes(unittest.TestCase):
         self.assertEqual(self.call("/api/v3/plans", raw=b'{}', headers={"CONTENT_LENGTH": "10"})[0], 400)
         live = self.call("/api/v3/plans", data={"api_version": API_VERSION, "mode": "live", "manifest": fixture_manifest(2)})
         self.assertEqual((live[0], live[2]["code"]), (409, "LIVE_EXECUTION_DISABLED"))
+
+    def test_unaligned_narration_trim_is_a_draft_not_an_executable_plan(self):
+        # Planning-only input. Real measured speech across cuts is tested in the media suite.
+        manifest = fixture_manifest(7, minimum_frames=720)
+        # Narration is the *first* source but *second* placement: identify by ID, not array index.
+        quiet = manifest["audio"][0]
+        quiet["planned_duration_frames"] = 361
+        manifest["audio"].insert(0, {"id": "voice", "kind": "narration", "text": SCRIPT,
+            "planned_duration_frames": 361, "measured_duration_frames": None, "depends_on": []})
+        placements = manifest["timeline"]["audio"]
+        placements[0].update(duration_frames=360, source_in_frame=1)
+        placements.append({"id": "voice_placement", "audio_id": "voice", "start_frame": 360,
+                           "duration_frames": 360, "source_in_frame": 1})
+        # An in-bounds motion trim is not the unsupported speech edit.
+        manifest["shots"][0]["generation"]["duration_frames"] = 120
+        manifest["timeline"]["video"][0]["source_in_frame"] = 1
+        draft = parse_and_validate_manifest(json.dumps(manifest), capabilities=offline_profiles())
+        self.assertTrue(draft.valid, draft.issues)
+        with patch("socket.socket", side_effect=AssertionError("Planning must not dispatch a provider")):
+            status, _, body = self.call("/api/v3/plans", data={"api_version": API_VERSION,
+                                                            "mode": "offline", "manifest": manifest})
+        self.assertEqual((status, body.get("api_version"), body.get("code")), (422, API_VERSION, "INVALID_PLAN"), body)
+        self.assertEqual([(i["code"], i["path"], i["item_id"]) for i in body["details"]],
+            [("SPEECH_TRIM_UNVERIFIED", "$.timeline.audio[1].source_in_frame", "voice_placement")])
+        self.assertTrue(body["details"][0]["action"])
+        with self.root.tx(False) as cx:
+            for table in ("v3_api_plans", "v3_execution_revisions", "v3_runs", "v3_nodes", "v3_events",
+                          "v3_attempts", "v3_assets", "v3_spend_reservations", "budget_records", "admission_slots"):
+                self.assertEqual(cx.execute("SELECT count(*) FROM " + table).fetchone()[0], 0, table)
+
+        # The complete utterance now crosses two visual cuts. Keep the minimum,
+        # motion trim and explicit silence untouched; no paid or actual media call.
+        placements[1]["source_in_frame"] = 0
+        manifest["audio"][0]["planned_duration_frames"] = 360
+        self.assertEqual(sum(360 < item["start_frame"] < 720 for item in manifest["timeline"]["video"]), 2)
+        plan = self.plan(manifest=manifest)
+        self.assertEqual((plan["summary"]["narration_segments"], plan["summary"]["duration_frames"]), (1, 720))
+        self.assertEqual(plan["cost"]["provider_calls"], 0)
+        self.assertFalse(plan["provider_dispatch_authorized"])
+
+    def test_old_trim_preview_rejects_new_admission_but_replays_prior_request(self):
+        manifest = json.loads((Path(__file__).parent / "fixtures/v3_manifest/2_shots.json").read_text())
+        manifest["audio"][0]["planned_duration_frames"] += 1
+        manifest["timeline"]["audio"][0]["source_in_frame"] = 1
+        # Model an ordinary rolling update. The old compiler created a proposal
+        # and admitted one request under its original policy, with real authority.
+        with predecessor_modules(self) as (_, integration):
+            old = integration.api_for(self.studio, None, "default", self.root)
+            plan = old.preview({"api_version": API_VERSION, "mode": "offline", "manifest": manifest})
+            previous = old.admit({"api_version": API_VERSION, "plan_id": plan["plan_id"],
+                                  "request_id": "old-submission", "confirmed_offline": True})
+        before = self.root.db.read_bytes()
+        with patch("socket.socket", side_effect=AssertionError("Admission must not dispatch a provider")):
+            status, _, body = self.admit(plan, request_id="new-submission")
+            self.assertEqual((status, body.get("code")), (422, "INVALID_PLAN"), body)
+            self.assertEqual([(i["code"], i["path"], i["item_id"]) for i in body["details"]],
+                [("SPEECH_TRIM_UNVERIFIED", "$.timeline.audio[0].source_in_frame", "voice_placement")])
+            with patch("cutline.v3.api.time.time", return_value=plan["expires_at"] + 1):
+                replay = self.admit(plan, request_id="old-submission")
+                expired = self.admit(plan, request_id="expired-submission")
+            self.assertEqual((replay[0], replay[2]["id"], replay[2]["replayed"]), (201, previous["id"], True))
+            self.assertEqual((expired[0], expired[2]["code"]), (409, "PLAN_EXPIRED"))
+        self.assertEqual(self.root.db.read_bytes(), before)
+
+    def test_unordered_tracks_are_drafts_not_executable_previews(self):
+        manifest = fixture_manifest(4, minimum_frames=720, speech_metadata={"sample_count": 480000, "sample_rate": 48000})
+        original = json.dumps(manifest)
+        for tracks in (("video",), ("audio",), ("video", "audio")):
+            with self.subTest(tracks=tracks):
+                manifest = json.loads(original)
+                expected = []
+                for track in tracks:
+                    entries = manifest["timeline"][track]
+                    entries[-2], entries[-1] = entries[-1], entries[-2]
+                    expected.append((track.upper() + "_PLACEMENT_ORDER",
+                                     f"$.timeline.{track}[{len(entries)-1}].start_frame", entries[-1]["id"]))
+                shuffled = json.dumps(manifest)
+                draft = parse_and_validate_manifest(shuffled, capabilities=offline_profiles())
+                self.assertTrue(draft.valid, draft.issues)
+                self.assertEqual(draft.manifest["timeline"], manifest["timeline"])
+                with patch("socket.socket", side_effect=AssertionError("Preview must not dispatch")):
+                    status, _, body = self.call("/api/v3/plans", data={"api_version": API_VERSION,
+                                                "mode": "offline", "manifest": manifest})
+                self.assertEqual((status, body.get("code")), (422, "INVALID_PLAN"), body)
+                self.assertEqual([(i["code"], i["path"], i["item_id"]) for i in body["details"]], expected)
+                self.assertTrue(all(i["action"] for i in body["details"]))
+        with self.root.tx(False) as cx:
+            for table in ("v3_api_plans", "v3_execution_revisions", "v3_runs", "v3_nodes", "v3_attempts",
+                          "v3_events", "v3_assets", "v3_spend_reservations", "budget_records", "admission_slots"):
+                self.assertEqual(cx.execute("SELECT count(*) FROM " + table).fetchone()[0], 0, table)
+        # Same placements, exact floor, speaking across cuts: no padding, trimming or extra calls.
+        plan = self.plan(manifest=json.loads(original))
+        self.assertEqual(plan["summary"]["duration_frames"], 720)
+        self.assertEqual(plan["cost"]["provider_calls"], 0)
+        self.assertEqual(self.admit(plan)[0], 201)
+
+    def test_shuffled_historical_plan_preserves_replay_but_refuses_fresh_admission(self):
+        manifest = json.loads((Path(__file__).parent / "fixtures/v3_manifest/2_shots.json").read_text())
+        for track in ("video", "audio"):
+            manifest["timeline"][track].reverse()
+        with predecessor_modules(self) as (_, integration):
+            old = integration.api_for(self.studio, None, "default", self.root)
+            plan = old.preview({"api_version": API_VERSION, "mode": "offline", "manifest": manifest})
+            previous = old.admit({"api_version": API_VERSION, "plan_id": plan["plan_id"],
+                                  "request_id": "shuffled-previous", "confirmed_offline": True})
+        before = self.root.db.read_bytes()
+        with patch("socket.socket", side_effect=AssertionError("Admission must not dispatch")):
+            status, _, body = self.admit(plan, request_id="shuffled-new")
+            self.assertEqual((status, body.get("code")), (422, "INVALID_PLAN"), body)
+            self.assertEqual([(i["code"], i["path"], i["item_id"]) for i in body["details"]],
+                [("VIDEO_PLACEMENT_ORDER", "$.timeline.video[1].start_frame", "video_0"),
+                 ("AUDIO_PLACEMENT_ORDER", "$.timeline.audio[1].start_frame", "voice_placement")])
+            with patch("cutline.v3.api.time.time", return_value=plan["expires_at"] + 1):
+                replay = self.admit(plan, request_id="shuffled-previous")
+                expired = self.admit(plan, request_id="shuffled-expired")
+            self.assertEqual((replay[0], replay[2]["id"], replay[2]["replayed"]), (201, previous["id"], True))
+            self.assertEqual((expired[0], expired[2]["code"]), (409, "PLAN_EXPIRED"))
+        self.assertEqual(self.root.db.read_bytes(), before)
 
     def test_release_fence_prevents_preview_and_admission(self):
         plan = self.plan()
