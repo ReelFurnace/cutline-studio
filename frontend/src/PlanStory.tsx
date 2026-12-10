@@ -26,7 +26,7 @@ export function PlanStory({manifest}: {manifest: Manifest}) {
     </section>
     <section className="panel"><h2>Shot coverage</h2>
       <p>{manifest.video.length} planned shots · {formatFrameDuration(manifest.duration)} total. These are editorial timings; actual media still needs measurement.</p>
-      <ol>{manifest.video.map(placement => {
+      <ol className="inspector-track">{manifest.video.map(placement => {
         const shot = shots.get(placement.source)!;
         return <li key={placement.id} data-shot={shot.id} data-shot-placement={placement.id}>
           <h3>{shot.purpose}</h3>
@@ -38,7 +38,7 @@ export function PlanStory({manifest}: {manifest: Manifest}) {
         </li>;
       })}</ol>
     </section>
-    <section className="panel"><h2>Narration and intentional silence</h2><ol>{manifest.sound.map(placement => {
+    <section className="panel"><h2>Narration and intentional silence</h2><ol className="inspector-track">{manifest.sound.map(placement => {
       const source = audio.get(placement.source)!;
       const cuts = manifest.video.filter(item => item.start > placement.start && item.start < placement.start + placement.duration).length;
       return <li key={placement.id} data-audio={source.id} data-audio-placement={placement.id}>
