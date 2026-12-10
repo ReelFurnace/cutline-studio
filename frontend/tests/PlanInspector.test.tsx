@@ -95,7 +95,7 @@ it("ignores late reads after a scope-change result, clears the story, and focuse
   fireEvent.focus(window);
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("active account changed");
-  expect(document.activeElement).toBe(alert);
+  await waitFor(() => expect(document.activeElement).toBe(alert));
   await act(async () => { finish(value); });
   expect(screen.queryByRole("heading", {name: "Shot coverage"})).toBeNull();
   expect((screen.getByRole("button", {name: "Refresh saved evidence"}) as HTMLButtonElement).disabled).toBe(true);
