@@ -36,6 +36,7 @@ def predecessor_modules(case):
                 stack.enter_context(patch.dict(sys.modules, {canonical: module}))
             return module
 
+        old_costing = load("cutline.v3._predecessor_costing", PREDECESSOR / "costing.py", "cutline.v3.costing")
         old_execution = load("cutline.v3._predecessor_execution", PREDECESSOR / "execution.py", "cutline.v3.execution")
         # The original store imports this module from its parent package;
         # both its constructor and its history checks require the original scope type.
@@ -51,6 +52,8 @@ def predecessor_modules(case):
         load("cutline.v3._predecessor_worker", ROOT / "cutline/v3/worker.py", "cutline.v3.worker")
         api = load("cutline.v3._predecessor_api", PREDECESSOR / "api.py", "cutline.v3.api")
         integration = load("cutline.v3._predecessor_integration", PREDECESSOR / "integration.py")
+        case.assertIs(api.BudgetLedger, old_costing.BudgetLedger)
+        case.assertEqual(Path(sys.modules[api.BudgetLedger.__module__].__file__), PREDECESSOR / 'costing.py')
         case.assertIs(api.compile_execution, old_execution.compile_execution)
         case.assertIs(integration.TrustedScope, old_execution.TrustedScope)
         case.assertIs(old_history.TrustedScope, old_execution.TrustedScope)

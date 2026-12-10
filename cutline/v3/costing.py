@@ -6,13 +6,16 @@ permit. The ledger records the intent before the caller may contact a provider.
 Uncertain attempts retain their entire reservation across billing windows.
 """
 
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 import hashlib
 import json
 import re
+import sqlite3
 import time
 
 from cutline.db import Conflict
+from . import asset_history
 
 
 CATEGORIES = frozenset(("planning", "narration", "references", "video",
@@ -185,6 +188,18 @@ class Quote:
                 "is_reservation": False, "authorizes_dispatch": False}
 
 
+class GraphDispatchBlocked(Conflict):
+    code = "GRAPH_DISPATCH_BLOCKED"
+
+
+class DispatchSnapshotChanged(Conflict):
+    code = "PREPARED_DISPATCH_BUSY"
+
+
+class _StaleRead(Exception):
+    """No write occurred. Retrying this SQLite snapshot cannot repeat I/O."""
+
+
 class BudgetLedger:
     """Uses the same account lock and exposure view as existing paid dispatch.
 
@@ -253,20 +268,78 @@ class BudgetLedger:
             self._event(cx, attempt_id, "reserve", "service", "Exact request maximum reserved", None, {}, self._public(row))
             return self._public(row)
 
-    def mark_dispatching(self, attempt_id):
-        """One compare-and-set winner may dispatch; replay never grants permission."""
-        with self.store._budget_guard(), self.store.tx() as cx:
-            row = self._row(cx, attempt_id)
-            if row["state"] != "prepared":
-                return False
-            if int(time.time()) >= json.loads(row["quote_json"])["expires_at"]:
-                raise Conflict("The prepared quote expired before dispatch; reconcile its unsent reservation.")
-            self.store.check_account_budget(cx, 0)
+    @staticmethod
+    def _graph_run(cx, row):
+        if not asset_history.existing_graph(cx):
+            return None
+        return cx.execute("SELECT state,cancel_requested,revision_id FROM v3_runs WHERE id=?",
+                          (row["run_id"],)).fetchone()
+
+    def _check_graph_dispatch(self, cx, row, run):
+        scope = cx.execute(
+            "SELECT account_id,workspace_id FROM v3_workspace WHERE singleton=1").fetchone()
+        if (scope is None or "/".join(scope) != self.scope
+                or run["revision_id"] != row["revision_id"]
+                or run["state"] == "cancelled" or run["cancel_requested"]
+                or cx.execute("SELECT 1 FROM v3_events WHERE run_id=? "
+                              "AND kind='cancel_requested' LIMIT 1", (row["run_id"],)).fetchone()):
+            raise GraphDispatchBlocked("This execution cannot start another provider request. "
+                                       "The original spending reservation is retained.")
+
+    def _commit_intent(self, cx, row, *, upgrade=False):
+        if int(time.time()) >= json.loads(row["quote_json"])["expires_at"]:
+            raise Conflict("The prepared quote expired before dispatch; reconcile its unsent reservation.")
+        try:
             cx.execute("UPDATE v3_spend_reservations SET state='dispatching',updated=unixepoch() "
-                       "WHERE attempt_id=?", (attempt_id,))
-            self._event(cx, attempt_id, "dispatch", "service", "Intent committed before provider I/O", None,
-                        self._public(row), {**self._public(row), "state": "dispatching"})
-            return True
+                       "WHERE attempt_id=?", (row["attempt_id"],))
+        except sqlite3.OperationalError as error:
+            # Catch only the FIRST write. Never retry a commit, event or provider.
+            if upgrade and getattr(error, "sqlite_errorcode", None) in (
+                    sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_SNAPSHOT):
+                raise _StaleRead from None
+            raise
+        self.store.check_account_budget(cx, 0)  # Any refusal rolls the intent back.
+        self._event(cx, row["attempt_id"], "dispatch", "service", "Intent committed before provider I/O",
+                    None, self._public(row), {**self._public(row), "state": "dispatching"})
+        return True
+
+    def mark_dispatching(self, attempt_id):
+        """One committed winner may dispatch. Local resume never buys a new request."""
+        for _ in range(3):
+            try:
+                # A WAL reader does not own the writer lock. Scan immutable graph
+                # history outside the shared account lock; promote this same
+                # snapshot to a writer only after acquiring that lock. Exit order
+                # keeps the account lock until after the commit/rollback.
+                with ExitStack() as guards, self.store.tx(False) as cx:
+                    row = self._row(cx, attempt_id)
+                    if row["state"] != "prepared":
+                        return False
+                    run = self._graph_run(cx, row)
+                    if run is not None:
+                        if cx.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                            raise GraphDispatchBlocked("Graph spending requires a WAL workspace. "
+                                                       "The original reservation is retained.")
+                        self._check_graph_dispatch(cx, row, run)
+                        guards.enter_context(self.store._budget_guard())
+                        return self._commit_intent(cx, row, upgrade=True)
+                # Preserve standalone ledger semantics, including non-WAL stores.
+                # A graph installed after the first read needs its own fresh check.
+                with self.store._budget_guard(), self.store.tx() as cx:
+                    row = self._row(cx, attempt_id)
+                    if row["state"] != "prepared":
+                        return False
+                    if self._graph_run(cx, row) is None:
+                        return self._commit_intent(cx, row)
+            except _StaleRead:
+                continue
+        # Another caller may have won this very attempt on our final stale
+        # read. Never report global non-dispatch or return a second grant.
+        with self.store.tx(False) as cx:
+            if self._row(cx, attempt_id)["state"] != "prepared":
+                return False
+        raise DispatchSnapshotChanged("This call did not dispatch. Recheck the original prepared "
+                                      "attempt; do not buy a replacement.")
 
     def record_outcome(self, attempt_id, *, state, receipt_ref=None):
         if state not in ("accepted", "uncertain"):

@@ -1,6 +1,6 @@
 # Director journal predecessor compatibility fixture
 
-`api.py`, `execution.py`, `integration.py`, `store.py` and `timeline.py` are exact committed source bytes from
+`api.py`, `costing.py`, `execution.py`, `integration.py`, `store.py` and `timeline.py` are exact committed source bytes from
 `cf460ca6fecb66b89ab6065f825752e204fa2328`, the composed application immediately
 before the durable director journal. They are inert regression fixtures, not
 alternate application entrypoints or an executable deployment image.
