@@ -1,0 +1,93 @@
+--- a/deploy/node404/deploy-cutline
++++ b/deploy/node404/deploy-cutline
+@@ -874,7 +874,11 @@
+     # Only the fixed loopback endpoint (and optional protected private bridge
+     # addresses on that same port) can identify our probe. Do not accept a
+     # wildcard, dynamic port or network-mode inference. Pin the entire mapping.
+-    ports = json.loads(inspect(cid, field))
++    return _validated_managed_ports(inspect(cid, field))
++
++
++def _validated_managed_ports(projected_ports):
++    ports = json.loads(projected_ports)
+     require(type(ports) is dict and set(ports) == {"8078/tcp"} and type(ports["8078/tcp"]) is list
+             and 1 <= len(ports["8078/tcp"]) <= 8, "Unexpected managed HTTP port publication.")
+     pairs = []
+@@ -907,39 +911,46 @@
+ 
+ 
+ def prestart(cid, image, image_id, mounts, data):
+-    security = json.loads(output(DOCKER, "info", "--format", "{{json .SecurityOptions}}"))
++    return _validate_prestart(cid, image, image_id, mounts, data,
++                             security_json=output(DOCKER, "info", "--format", "{{json .SecurityOptions}}"),
++                             lookup=cid_named, inspect_field=inspect)
++
++
++def _validate_prestart(cid, image, image_id, mounts, data, *, security_json, lookup, inspect_field):
++    """Validation only; callers supply read-only daemon-bound projections, never a launch command."""
++    security = json.loads(security_json)
+     require(type(security) is list and all(type(option) is str for option in security)
+             and not any(any(word in option.lower() for word in ("rootless","userns")) for option in security),
+             "Rootless and user-namespace-remapped engines are not qualified.")
+-    require(cid and cid_named() == cid and inspect(cid, "{{.Image}}") == image_id
+-            and inspect(cid, "{{.Config.Image}}") == image and inspect(cid, "{{.State.Status}}") == "created"
+-            and inspect(cid, "{{.HostConfig.RestartPolicy.Name}}") == "no"
+-            and inspect(cid, "{{.Config.User}}") == "10001:10001" and inspect(cid, "{{.HostConfig.Privileged}}") == "false"
+-            and inspect(cid, "{{.HostConfig.ReadonlyRootfs}}") == "true"
+-            and inspect(cid, "{{.Config.WorkingDir}}") == "/app"
+-            and json.loads(inspect(cid, "{{json .HostConfig.Init}}")) is False
+-            and json.loads(inspect(cid, "{{json .HostConfig.CapAdd}}")) in (None, [])
+-            and json.loads(inspect(cid, "{{json .HostConfig.CapDrop}}")) == ["ALL"]
+-            and inspect(cid, "{{.HostConfig.NetworkMode}}") not in ("host","none") and
+-            not inspect(cid, "{{.HostConfig.NetworkMode}}").startswith("container:")
+-            and inspect(cid, "{{.HostConfig.PidMode}}") == "" and inspect(cid, "{{.HostConfig.UsernsMode}}") == ""
+-            and json.loads(inspect(cid, "{{json .HostConfig.SecurityOpt}}")) in
++    require(cid and lookup() == cid and inspect_field(cid, "{{.Image}}") == image_id
++            and inspect_field(cid, "{{.Config.Image}}") == image and inspect_field(cid, "{{.State.Status}}") == "created"
++            and inspect_field(cid, "{{.HostConfig.RestartPolicy.Name}}") == "no"
++            and inspect_field(cid, "{{.Config.User}}") == "10001:10001" and inspect_field(cid, "{{.HostConfig.Privileged}}") == "false"
++            and inspect_field(cid, "{{.HostConfig.ReadonlyRootfs}}") == "true"
++            and inspect_field(cid, "{{.Config.WorkingDir}}") == "/app"
++            and json.loads(inspect_field(cid, "{{json .HostConfig.Init}}")) is False
++            and json.loads(inspect_field(cid, "{{json .HostConfig.CapAdd}}")) in (None, [])
++            and json.loads(inspect_field(cid, "{{json .HostConfig.CapDrop}}")) == ["ALL"]
++            and inspect_field(cid, "{{.HostConfig.NetworkMode}}") not in ("host","none") and
++            not inspect_field(cid, "{{.HostConfig.NetworkMode}}").startswith("container:")
++            and inspect_field(cid, "{{.HostConfig.PidMode}}") == "" and inspect_field(cid, "{{.HostConfig.UsernsMode}}") == ""
++            and json.loads(inspect_field(cid, "{{json .HostConfig.SecurityOpt}}")) in
+                 (["no-new-privileges"], ["no-new-privileges:true"], ["no-new-privileges=true"])
+-            and json.loads(inspect(cid, "{{json .Config.Entrypoint}}")) in (None, [])
+-            and json.loads(inspect(cid, "{{json .Config.Cmd}}")) == M_CMD,
++            and json.loads(inspect_field(cid, "{{json .Config.Entrypoint}}")) in (None, [])
++            and json.loads(inspect_field(cid, "{{json .Config.Cmd}}")) == M_CMD,
+             "Created container is not the reviewed stopped native entry point.")
+-    env_keys = inspect(cid, _ENV_NAMES).splitlines()
++    env_keys = inspect_field(cid, _ENV_NAMES).splitlines()
+     require(len(env_keys) == len(set(env_keys)) and set(env_keys) <= _M_ENV and "PATH" in env_keys,
+             "Unexpected, duplicate or code-loading managed environment key.")
+-    path_value = inspect(cid, _ENV_PATH)
++    path_value = inspect_field(cid, _ENV_PATH)
+     require(path_value.startswith("PATH=") and set(path_value[5:].split(":")) <=
+             {"/usr/local/bin","/usr/local/sbin","/usr/bin","/usr/sbin","/bin","/sbin"},
+             "Untrusted executable search path.")
+-    actual = json.loads(inspect(cid, "{{json .Mounts}}"))
++    actual = json.loads(inspect_field(cid, "{{json .Mounts}}"))
+     expected = {target:("bind",str(src),False) for src,target in mounts}
+     expected["/data"] = ("volume",str(data),True)
+     # No extra host path, code overlay, Docker socket, or shadowed child mount.
+-    tmpfs = json.loads(inspect(cid, "{{json .HostConfig.Tmpfs}}")) or {}
++    tmpfs = json.loads(inspect_field(cid, "{{json .HostConfig.Tmpfs}}")) or {}
+     require(isinstance(tmpfs, dict) and set(tmpfs) <= {"/tmp"}, "Unexpected tmpfs overlay.")
+     observed = {m["Destination"]:(m["Type"],m["Source"],m["RW"]) for m in actual if m.get("Type") != "tmpfs"}
+     require(len(observed) == sum(m.get("Type") != "tmpfs" for m in actual) and expected == observed
+@@ -948,8 +959,8 @@
+                      "CUTLINE_ADMISSION_LOCK":GATE_TARGET, "CUTLINE_REQUIRE_EXISTING_DATA":"1"}.items():
+         # Never read the complete environment (it may contain credentials).
+         fmt = '{{range .Config.Env}}{{if eq . "' + key + '=' + val + '"}}yes{{end}}{{end}}'
+-        require(inspect(cid, fmt) == "yes", "Created container lacks a required managed setting.")
+-    return managed_ports(cid,"{{json .HostConfig.PortBindings}}")
++        require(inspect_field(cid, fmt) == "yes", "Created container lacks a required managed setting.")
++    return _validated_managed_ports(inspect_field(cid,"{{json .HostConfig.PortBindings}}"))
+ 
+ 
+ def managed_attempt(image, data, gate, outer, identity):
