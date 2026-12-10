@@ -147,6 +147,61 @@ class V3Routes(unittest.TestCase):
             self.assertEqual((expired[0], expired[2]["code"]), (409, "PLAN_EXPIRED"))
         self.assertEqual(self.root.db.read_bytes(), before)
 
+    def test_unordered_tracks_are_drafts_not_executable_previews(self):
+        manifest = fixture_manifest(4, minimum_frames=720, speech_metadata={"sample_count": 480000, "sample_rate": 48000})
+        original = json.dumps(manifest)
+        for tracks in (("video",), ("audio",), ("video", "audio")):
+            with self.subTest(tracks=tracks):
+                manifest = json.loads(original)
+                expected = []
+                for track in tracks:
+                    entries = manifest["timeline"][track]
+                    entries[-2], entries[-1] = entries[-1], entries[-2]
+                    expected.append((track.upper() + "_PLACEMENT_ORDER",
+                                     f"$.timeline.{track}[{len(entries)-1}].start_frame", entries[-1]["id"]))
+                shuffled = json.dumps(manifest)
+                draft = parse_and_validate_manifest(shuffled, capabilities=offline_profiles())
+                self.assertTrue(draft.valid, draft.issues)
+                self.assertEqual(draft.manifest["timeline"], manifest["timeline"])
+                with patch("socket.socket", side_effect=AssertionError("Preview must not dispatch")):
+                    status, _, body = self.call("/api/v3/plans", data={"api_version": API_VERSION,
+                                                "mode": "offline", "manifest": manifest})
+                self.assertEqual((status, body.get("code")), (422, "INVALID_PLAN"), body)
+                self.assertEqual([(i["code"], i["path"], i["item_id"]) for i in body["details"]], expected)
+                self.assertTrue(all(i["action"] for i in body["details"]))
+        with self.root.tx(False) as cx:
+            for table in ("v3_api_plans", "v3_execution_revisions", "v3_runs", "v3_nodes", "v3_attempts",
+                          "v3_events", "v3_assets", "v3_spend_reservations", "budget_records", "admission_slots"):
+                self.assertEqual(cx.execute("SELECT count(*) FROM " + table).fetchone()[0], 0, table)
+        # Same placements, exact floor, speaking across cuts: no padding, trimming or extra calls.
+        plan = self.plan(manifest=json.loads(original))
+        self.assertEqual(plan["summary"]["duration_frames"], 720)
+        self.assertEqual(plan["cost"]["provider_calls"], 0)
+        self.assertEqual(self.admit(plan)[0], 201)
+
+    def test_shuffled_historical_plan_preserves_replay_but_refuses_fresh_admission(self):
+        manifest = json.loads((Path(__file__).parent / "fixtures/v3_manifest/2_shots.json").read_text())
+        for track in ("video", "audio"):
+            manifest["timeline"][track].reverse()
+        with predecessor_modules(self) as (_, integration):
+            old = integration.api_for(self.studio, None, "default", self.root)
+            plan = old.preview({"api_version": API_VERSION, "mode": "offline", "manifest": manifest})
+            previous = old.admit({"api_version": API_VERSION, "plan_id": plan["plan_id"],
+                                  "request_id": "shuffled-previous", "confirmed_offline": True})
+        before = self.root.db.read_bytes()
+        with patch("socket.socket", side_effect=AssertionError("Admission must not dispatch")):
+            status, _, body = self.admit(plan, request_id="shuffled-new")
+            self.assertEqual((status, body.get("code")), (422, "INVALID_PLAN"), body)
+            self.assertEqual([(i["code"], i["path"], i["item_id"]) for i in body["details"]],
+                [("VIDEO_PLACEMENT_ORDER", "$.timeline.video[1].start_frame", "video_0"),
+                 ("AUDIO_PLACEMENT_ORDER", "$.timeline.audio[1].start_frame", "voice_placement")])
+            with patch("cutline.v3.api.time.time", return_value=plan["expires_at"] + 1):
+                replay = self.admit(plan, request_id="shuffled-previous")
+                expired = self.admit(plan, request_id="shuffled-expired")
+            self.assertEqual((replay[0], replay[2]["id"], replay[2]["replayed"]), (201, previous["id"], True))
+            self.assertEqual((expired[0], expired[2]["code"]), (409, "PLAN_EXPIRED"))
+        self.assertEqual(self.root.db.read_bytes(), before)
+
     def test_release_fence_prevents_preview_and_admission(self):
         plan = self.plan()
         lock_path = Path(self.temp.name) / "release.lock"
