@@ -1,0 +1,41 @@
+name: Isolated ARM64 runner preflight
+on:
+  push:
+    branches: [qa/startup-rollback-arm64-preflight]
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'ReelFurnace/cutline-studio' && github.event_name == 'push' && github.event.created == true && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 && github.actor == github.event.sender.login && github.event.sender.type == 'User' && github.ref == 'refs/heads/qa/startup-rollback-arm64-preflight'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      # Checkout receives the contents-read token; it is not persisted.
+      # Existing Verify may run separately on push; that is not preflight evidence.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify scope and daemon
+        shell: bash
+        env:
+          RUNNER_CATEGORY: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = 3faedb4f782362a716e41132276c8224f03857a8
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/arm64-runner-preflight.yml
+          test "$RUNNER_CATEGORY" = github-hosted
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = aarch64
+          systemd-detect-virt --vm
+          for tool in docker flock python3 stat; do command -v "$tool" >/dev/null; done
+          test -S /var/run/docker.sock
+          test "$(stat -Lc %u /var/run/docker.sock)" = 0
+          unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+          d=(docker --host unix:///var/run/docker.sock)
+          test "$("${d[@]}" version --format '{{.Server.Os}}/{{.Server.Arch}}')" = linux/arm64
+          # Fail closed on unknown security-option names. No daemon reconfiguration.
+          "${d[@]}" info --format '{{json .SecurityOptions}}' | python3 -c 'import json,sys; a=json.load(sys.stdin); assert type(a) is list and all(type(s) is str for s in a); names={s.split(",")[0] for s in a}; sys.exit(0 if "name=seccomp" in names and names <= {"name=seccomp","name=apparmor","name=cgroupns","name=selinux"} else 1)'
+          echo 'Hosted ARM64 runner and local daemon prerequisites passed; shared-volume control, container identity, startup and rollback NOT tested.'
