@@ -6,13 +6,14 @@ denies sockets, and the historical worker must never generate replacement media.
 import copy
 import importlib
 import inspect
+import json
 import sys
 import unittest
 from unittest.mock import patch
 
 from cutline.db import Conflict, Store
 from cutline.v3.director_journal import DirectorJournal, OfflineImportedResponses
-from cutline.v3.execution import TrustedScope, canonical
+from cutline.v3.execution import canonical, compile_execution
 from cutline.v3.media_probe import probe_video
 from cutline.v3.timing_revisions import TimingService
 from historical_v3_reader import predecessor_modules
@@ -28,7 +29,7 @@ class TimingHostReaderReview(unittest.TestCase):
         self.enterContext(patch("socket.socket", side_effect=AssertionError("No network in independent reader checks")))
 
     def test_historical_loader_restores_canonical_imports_after_success_or_exception(self):
-        names = ("store", "worker", "review_service", "api", "integration")
+        names = ("execution", "asset_history", "store", "worker", "review_service", "api", "integration")
         package = importlib.import_module("cutline.v3")
         originals = {name: importlib.import_module("cutline.v3." + name) for name in names}
         attributes = {name: getattr(package, name) for name in names}
@@ -38,7 +39,11 @@ class TimingHostReaderReview(unittest.TestCase):
             with self.subTest(interrupted=fail):
                 try:
                     with predecessor_modules(self) as (api, integration):
+                        old_exec = sys.modules["cutline.v3.execution"]
                         old_store = sys.modules["cutline.v3.store"]
+                        self.assertIs(old_store.ExecutionRevision, old_exec.ExecutionRevision)
+                        self.assertIsNot(api.compile_execution, originals["execution"].compile_execution)
+                        self.assertIs(old_store.asset_history, package.asset_history)
                         old_worker = sys.modules["cutline.v3.worker"]
                         old_review = sys.modules["cutline.v3.review_service"]
                         self.assertIs(api.V3Store, old_store.V3Store)
@@ -60,6 +65,28 @@ class TimingHostReaderReview(unittest.TestCase):
                 self.assertEqual({key: value for key, value in sys.modules.items()
                                   if key.startswith("cutline.v3._predecessor_")}, private)
 
+    def test_trimmed_graph_from_the_original_compiler_remains_readable(self):
+        case = runtime.RuntimeTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        draft = json.loads(runtime.draft())
+        draft["audio"][0]["planned_duration_frames"] += 1
+        draft["timeline"]["audio"][0]["source_in_frame"] = 1
+        raw = canonical(draft)
+        with predecessor_modules(self) as (api, _):
+            scope = api.TrustedScope(**case.scope.to_dict())
+            old = api.compile_execution(raw, capabilities=runtime.CAPABILITIES, scope=scope)
+            self.assertTrue(old.valid, old.issues)
+            rid = api.V3Store(case.legacy, scope).create(old.revision, request_id="historical-offset")
+            document = old.revision.to_dict()
+        current = compile_execution(raw, capabilities=runtime.CAPABILITIES, scope=case.scope)
+        self.assertEqual([i.code for i in current.issues], ["SPEECH_TRIM_UNVERIFIED"])
+        self.assertIsNone(current.revision)
+        before = case.legacy.db.read_bytes()
+        self.assertEqual(case.store.load_revision(rid).to_dict(), document)
+        self.assertEqual(case.store.get_run(rid)["state"], "queued")
+        self.assertEqual(case.legacy.db.read_bytes(), before)
+
     def test_historical_reader_cannot_open_another_authenticated_account_scope(self):
         case = runtime.RuntimeTests()
         case.setUp()
@@ -68,7 +95,7 @@ class TimingHostReaderReview(unittest.TestCase):
         before = case.legacy.db.read_bytes()
         with predecessor_modules(self) as (api, _):
             with self.assertRaises(Conflict):
-                api.V3API(case.legacy, TrustedScope("different-account", "default"), enabled=True)
+                api.V3API(case.legacy, api.TrustedScope("different-account", "default"), enabled=True)
         self.assertEqual(case.legacy.db.read_bytes(), before)
         # The modern reader remains usable after the bounded old import ends.
         TimingService(case.store)
@@ -116,7 +143,8 @@ class CombinedPlanningHistoryReview(unittest.TestCase):
             release.app.assert_idle(case.legacy.root, require_contract=True)
 
         with predecessor_modules(self) as (api_module, integration):
-            old_api = api_module.V3API(Store(case.legacy.root, require_existing=True), case.store.scope, enabled=True)
+            scope = api_module.TrustedScope(**case.store.scope.to_dict())
+            old_api = api_module.V3API(Store(case.legacy.root, require_existing=True), scope, enabled=True)
             for path in ("/api/v3/director/jobs/" + uncertain,
                          "/api/v3/timing-plans/" + case.plan["plan_id"]):
                 with self.subTest(path=path), self.assertRaises(api_module.APIError) as caught:

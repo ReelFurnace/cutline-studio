@@ -1,14 +1,19 @@
 # Director journal predecessor compatibility fixture
 
-`api.py`, `integration.py` and `store.py` are exact committed source bytes from
+`api.py`, `execution.py`, `integration.py` and `store.py` are exact committed source bytes from
 `cf460ca6fecb66b89ab6065f825752e204fa2328`, the composed application immediately
 before the durable director journal. They are inert regression fixtures, not
 alternate application entrypoints or an executable deployment image.
 
-`sha256.json` identifies those copies and the eighteen unchanged shared dependencies
+`sha256.json` identifies those copies and the remaining unchanged shared dependencies
 used by the compatibility tests. Tests fail if any dependency changes; do not
 refresh a hash to describe changed source as the old reader. Retain the original
 dependency or explicitly review a new compatibility boundary instead.
+
+The historical compiler admitted nonzero narration source offsets; the current
+offline compiler rejects them at preview, while the worker still checks old
+graphs at measured assembly. The preserved compiler uses its own trusted scope
+and revision types throughout the historical fixture, not current classes.
 
 The timing integration retains `store.py` at its original SHA-256
 `32b10e83669c3851ee89cb61a26b715c1bc23fe09020c7c06aa0e8b6f1fdd847`.
