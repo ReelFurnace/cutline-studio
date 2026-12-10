@@ -1,0 +1,45 @@
+name: Isolated ARM64 daemon helper discovery
+on:
+  push:
+    branches: [qa/managed-daemon-helper-arm64]
+    paths: ['.github/workflows/managed-daemon-helper-arm64.yml', 'qa/managed-daemon-helper/probe.py']
+permissions:
+  contents: read
+jobs:
+  positive:
+    if: github.repository == 'ReelFurnace/cutline-studio' && github.event_name == 'push' && github.event.created == true && github.event.deleted == false && github.event.forced == false && github.run_attempt == 1 && github.actor == github.event.sender.login && github.event.sender.type == 'User' && github.ref == 'refs/heads/qa/managed-daemon-helper-arm64'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify scope and daemon
+        shell: bash
+        env:
+          RUNNER_CATEGORY: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = 3faedb4f782362a716e41132276c8224f03857a8
+          diff -u <(printf '%s\n' .github/workflows/managed-daemon-helper-arm64.yml qa/managed-daemon-helper/probe.py) <(git diff --name-only HEAD^ HEAD)
+          echo '352af59c2a28082a5fd596c6f26f206a7546e2a4e130e57953e156773bd7b7be  qa/managed-daemon-helper/probe.py' | sha256sum --check --status
+          test "$RUNNER_CATEGORY" = github-hosted
+          test "$RUNNER_ARCH" = ARM64
+          test "$(uname -m)" = aarch64
+          systemd-detect-virt --vm
+          for tool in docker flock python3 stat; do command -v "$tool" >/dev/null; done
+          test -S /var/run/docker.sock
+          test "$(stat -Lc %u /var/run/docker.sock)" = 0
+          unset DOCKER_CONTEXT DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+          d=(docker --host unix:///var/run/docker.sock)
+          test "$("${d[@]}" version --format '{{.Server.Os}}/{{.Server.Arch}}')" = linux/arm64
+          # Fail closed on unknown security-option names. No daemon reconfiguration.
+          "${d[@]}" info --format '{{json .SecurityOptions}}' | python3 -c 'import json,sys; a=json.load(sys.stdin); assert type(a) is list and all(type(s) is str for s in a); names={s.split(",")[0] for s in a}; sys.exit(0 if "name=seccomp" in names and names <= {"name=seccomp","name=apparmor","name=cgroupns","name=selinux"} else 1)'
+      - name: Measure private helper lookup and classify the isolated daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 CI_FIXTURE_RUNNER=github-hosted-arm64 /usr/bin/python3 -I "$GITHUB_WORKSPACE/qa/managed-daemon-helper/probe.py"
