@@ -120,8 +120,12 @@ it("renders the actual saved history with pinned local links and no implicit sel
   render(<PlanInspector context={page} reads={createPlanReads(page, fetcher)}/>);
   await screen.findByRole("heading", {name: "Imported plans"});
   expect(screen.getAllByRole("link", {name: /Imported plan ·/})).toHaveLength(6);
-  for (const link of screen.getAllByRole("link", {name: /Imported plan ·/})) {
+  const jobs = history.body.jobs as Array<{created: number; request_id: string}>;
+  for (const [index, link] of screen.getAllByRole("link", {name: /Imported plan ·/}).entries()) {
     expect(link.getAttribute("href")).toContain("workspace_scope=default&review_scope=owner%2Fdefault");
+    expect(link.querySelector("time")?.dateTime).toBe(new Date(jobs[index]!.created * 1000).toISOString());
+    expect(link.textContent).toContain("UTC");
+    expect(link.querySelector("code")?.textContent).toBe(jobs[index]!.request_id);
   }
   expect(fetcher).toHaveBeenCalledOnce();
 });
