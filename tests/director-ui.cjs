@@ -146,6 +146,20 @@ async function main() {
     p.n("refresh").click(); await ready(p); assert.equal(postCount(p), 2);
     assert.equal(p.doc.activeElement, p.n("state-title"));
     assert.equal(p.n("sources-view").querySelectorAll("script").length, 0);
+  } else if (scenario === "compile_hold") {
+    const p = page(); await ready(p);
+    const timeline = fixture.candidate.manifest.timeline;
+    for (const track of [timeline.video, timeline.audio]) [track[0], track[1]] = [track[1], track[0]];
+    await imported(p, fixture);
+    const issues = p.n("issues").textContent;
+    for (const track of ["audio", "video"]) {
+      assert.ok(issues.includes(track.toUpperCase() + "_PLACEMENT_ORDER"), issues);
+      assert.ok(issues.includes("$.timeline." + track + "[1].start_frame"), issues);
+      assert.ok(issues.includes("Reorder the " + track + " placements"), issues);
+    }
+    p.n("local-confirm").checked = true; p.n("local-confirm").dispatch("change");
+    assert.equal(p.n("prepare").disabled, true); p.n("prepare").click();
+    assert.equal(postCount(p), 2);
   } else if (scenario === "duration_import") {
     const p = page(); await ready(p); fill(p, fixture);
     // The import must never invent bounds for a response or silently lower a floor.
