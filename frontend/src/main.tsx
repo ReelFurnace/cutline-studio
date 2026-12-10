@@ -4,6 +4,19 @@ import { PlanInspector } from "./PlanInspector";
 import { contextFromDocument } from "./contract";
 import { createPlanReads } from "./read-client";
 import "./inspector.css";
+import { CreateReceiptObserver } from "./CreateReceiptObserver";
+import { receiptScopeFromDocument } from "./create-receipt-context";
+
+const receiptRoot = document.getElementById("create-receipt-root");
+if (receiptRoot) {
+  try {
+    const scope = receiptScopeFromDocument(document);
+    createRoot(receiptRoot).render(<StrictMode><CreateReceiptObserver scope={scope}/></StrictMode>);
+  } catch {
+    receiptRoot.textContent = "The receipt view is unavailable. Keep the original saved request and recovery controls.";
+    receiptRoot.setAttribute("role", "alert");
+  }
+}
 
 const root = document.getElementById("plan-inspector-root");
 if (root) {
