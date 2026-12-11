@@ -52,13 +52,37 @@ def stop(p):
             p.wait(2)
 
 
+def fresh_quiet_end(stream, fence):
+    """Return aligned cursor only for 1.25 s of quiet PCM received after arming."""
+    end = stream.seek(0, 2)
+    if end % 2 or end-fence < 40000:  # mono signed 16-bit, 16 kHz
+        return None
+    stream.seek(end-40000)
+    tail = stream.read(40000)
+    if len(tail) == 40000 and max(map(abs, array("h", tail))) < 80:
+        return end
+
+
+def complete_tail(pcm, matched_samples, elapsed):
+    """Wall time alone cannot turn a stopped recorder into a finished capture."""
+    return (elapsed >= 1.25 and len(pcm)-matched_samples >= 16000 and len(pcm)>32000
+            and max(map(abs,pcm[-16000:]))<80 and sum(abs(v)>100 for v in pcm[:-16000])>=1600)
+
+
+def settings_windows(tmp, out, prepare, confirm, prepared, removed, env, sink):
+    # No POST during this unretained, attributed native-focus observation.
+    capture(tmp, "settings-confirm-focus", ["Remove key"], prepare, env, sink, gui=prepared, control=True)
+    # Independent recorder/log fence and one actual confirmation. Never retry a write.
+    return capture(out, "key-removal-live", ["Gemini key removed"], confirm, env, sink, gui=removed)
+
+
 def capture(out, label, required, trigger, env, sink, *, gui=None, control=False):
     """Collect one disjoint observation. Health clips never leave the session."""
     trace = Path(env["QA66_ORCA_LOG"])
     raw = out / (label + ".raw")
     flags = dict(orca_line_seen=False,orca_expected=False,pulse_input_seen=False,active_pulse_input=False,routed_speech_stream=False,
                  pcm_has_speech_energy=False,finished_quiet=False)
-    require_preroll = label in ("orca-polite-control", "key-removal-live", "library-unavailable-reason")
+    require_preroll = label in ("orca-polite-control", "settings-confirm-focus", "key-removal-live", "library-unavailable-reason")
     def inspect_inputs():
         inputs = json.loads(sp.check_output(["pactl","--format=json","list","sink-inputs"],env=env,timeout=3))
         flags["pulse_input_seen"] |= bool(inputs)
@@ -91,7 +115,7 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
             if not any(x in identity for x in ("speech-dispatcher","sd_espeak","speech dispatcher")):
                 raise RuntimeError("Unattributed active audio producer: "+label)
         return bool(active)
-    flags.update(max_concurrent_inputs=0,pretrigger_quiet_ms=0)
+    flags.update(max_concurrent_inputs=0,pretrigger_quiet_ms=0,trigger_called=False)
     def diagnostic():
         # These two predicates are hardcoded checks against synthetic UI only.
         print("QA66 "+json.dumps({"window":label,"purpose":"control" if control else "application",
@@ -105,23 +129,30 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                 if require_preroll:
                     # Let existing setup narration finish naturally before measuring the intended event.
                     # A cork-free speech stream may emit silence; measure actual PCM, not connection state.
+                    fence = raw.stat().st_size
+                    armed_at = time.monotonic()
                     def quiet_before_event():
                         if rec.poll() is not None:
                             raise RuntimeError("Recorder ended before keyboard event: "+label)
-                        inspect_inputs()  # Never counts as an attributed post-trigger producer.
+                        inspect_inputs()  # Does not qualify the post-trigger producer.
                         with raw.open("rb") as before:
-                            if before.seek(0,2) < 40000:
-                                return False
-                            before.seek(-40000,2)
-                            return max(map(abs,array("h",before.read(40000)))) < 80
-                    # Library link focus can queue longer setup narration; never initiate navigation over it.
-                    until(quiet_before_event,18 if label == "library-unavailable-reason" else 6)
+                            return fresh_quiet_end(before, fence)
+                    # Opening/cancelling two dialogs and Library navigation can queue
+                    # substantial setup speech. Only the harmless setup gets this budget.
+                    budget = 18 if label in ("settings-confirm-focus","library-unavailable-reason") else 6
+                    try:
+                        t0 = until(quiet_before_event, budget)
+                    finally:
+                        flags["pretrigger_wait_ms"] = round(1000*(time.monotonic()-armed_at))
+                        flags["pretrigger_new_pcm_bytes"] = min(2_000_000,max(0,raw.stat().st_size-fence))
                     flags["pretrigger_quiet_ms"] = 1250
-                t0 = raw.stat().st_size
+                else:
+                    t0 = raw.stat().st_size
                 start = trace.stat().st_size if required else 0
                 event_start = time.monotonic()
+                flags["trigger_called"] = True
                 trigger()
-                first_matching_at = None
+                first_match = None
                 # Navigation may announce the page and controls before the full denial and next step.
                 limit = time.monotonic() + {"library-unavailable-reason":32,"key-removal-live":28}.get(label,16)
                 while time.monotonic() < limit:
@@ -148,10 +179,9 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                     data = raw.read_bytes()[t0:]
                     pcm=array("h",data[:len(data)//2*2])
                     flags["pcm_has_speech_energy"] |= sum(abs(v)>100 for v in pcm[-24000:])>=1600
-                    if flags["routed_speech_stream"] and (not required or flags["orca_expected"]):
-                        first_matching_at = first_matching_at or time.monotonic()
-                    if (first_matching_at and time.monotonic()-first_matching_at >= 1.25 and len(pcm)>32000
-                            and max(map(abs,pcm[-16000:]))<80 and sum(abs(v)>100 for v in pcm[:-16000])>=1600):
+                    if first_match is None and flags["routed_speech_stream"] and (not required or flags["orca_expected"]):
+                        first_match = time.monotonic(), len(pcm)
+                    if first_match is not None and complete_tail(pcm,first_match[1],time.monotonic()-first_match[0]):
                         flags["finished_quiet"]=True
                         break
                     time.sleep(.1)
@@ -280,14 +310,25 @@ def run(out, env, sink):
             assert js("document.activeElement===document.getElementById('provider-key-remove')"
                       " && !document.activeElement.matches(':disabled,[hidden]') && document.activeElement.getClientRects().length>0")
             assert f.snapshot("accepted")==before and not posts, "Dismissal must not POST or change the synthetic run"
-        tab_to("#provider-key-remove"); key("Return"); tab_to("#provider-key-confirm")
+        def prepare_confirmation():
+            # Both deliberate dismissals already restored focus. Do not silently
+            # traverse unrelated controls or press Return if the fixture drifted.
+            if posts or f.snapshot("accepted")!=before or not js("document.hasFocus() && !document.getElementById('provider-key-dialog').open && document.activeElement.id==='provider-key-remove'"):
+                raise RuntimeError("Settings not pristine before arming")
+            key("Return")
+            until(lambda: js("document.getElementById('provider-key-dialog').open"))
+            tab_to("#provider-key-confirm")
+        def prepared():
+            return {"focus_expected":js("document.hasFocus() && document.getElementById('provider-key-dialog').open && document.activeElement.id==='provider-key-confirm'"),
+                    "status_empty":js("document.getElementById('provider-key-status').textContent.trim()===''")}
         def confirm_key_removal():
-            if not js("document.hasFocus() && document.getElementById('provider-key-dialog').open && document.activeElement.id==='provider-key-confirm' && document.getElementById('provider-key-status').textContent.trim()===''"):
+            if posts or f.snapshot("accepted")!=before or not all(prepared().values()):
                 raise RuntimeError("Settings confirmation or terminal state changed before keyboard activation")
             key("Return")
-        records=[capture(out,"key-removal-live",["Gemini key removed"],confirm_key_removal,env,sink,
-                gui=lambda:{"focus_expected":js("document.activeElement.id==='provider-key'"),
-                            "dom_expected":js("document.getElementById('provider-key-status').textContent.trim()==='Gemini key removed.'")})]
+        records=[settings_windows(tmp,out,prepare_confirmation,confirm_key_removal,prepared,lambda:{
+                "focus_expected":js("document.activeElement.id==='provider-key'"),
+                "dom_expected":js("document.getElementById('provider-key-status').textContent.trim()==='Gemini key removed.'")},
+                env,sink)]
         assert js("document.getElementById('key-status').textContent.trim()")== "Not configured"
         assert js("document.activeElement?.id==='provider-key'"), "Focus must reach surviving key input after removal"
         after=f.snapshot("accepted")
