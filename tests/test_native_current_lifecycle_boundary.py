@@ -25,7 +25,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 PINS = {
-    "cutline/server.py": "233f4748361c2d037bc0317d5bae48be334d686c0873622955d974404ac8100e",
+    "cutline/server.py": "bc8a446137c65f386fe401aaceff438d18733cbfaee87bd18d93f85c387450f3",
     "cutline/v3/api.py": "91ce345960eb4d836b0c19421fce3ac5a5de318a1dd837c2ac45aed364ed8b01",
     "deploy/node404/deploy-cutline": "8c9bc3b8f116ffa02d4ddb7d7066a32948790c549fd7355d4bdda58ccdafdd9d",
 }
@@ -211,6 +211,17 @@ class NativeCurrentLifecycleBoundaryTests(unittest.TestCase):
             studio.body.remove(matched[0])
             return ast.dump(tree, include_attributes=False)
         self.assertEqual(protected(prior), protected(ROOT / "cutline/server.py"))
+        # Unlike the older transport change, #72 changes no imports outside _dispatch.
+        before = ROOT / "tests/fixtures/native_predecessor_b7dcab67/cutline/server.py"
+        self.assertEqual(hashlib.sha256(before.read_bytes()).hexdigest(),
+                         "233f4748361c2d037bc0317d5bae48be334d686c0873622955d974404ac8100e")
+        def outside_dispatch(path):
+            tree = ast.parse(path.read_text())
+            studio, = [n for n in tree.body if isinstance(n,ast.ClassDef) and n.name == "Studio"]
+            handler, = [n for n in studio.body if isinstance(n,ast.FunctionDef) and n.name == "_dispatch"]
+            studio.body.remove(handler)
+            return ast.dump(tree,include_attributes=False)
+        self.assertEqual(outside_dispatch(before),outside_dispatch(ROOT / "cutline/server.py"))
 
     def test_exact_native_main_constructs_store_before_gate_and_ignores_gate_result(self):
         tree = ast.parse((ROOT / "cutline/server.py").read_text())

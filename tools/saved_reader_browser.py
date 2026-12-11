@@ -1,0 +1,134 @@
+"""Real browser + authenticated, read-only loopback Studio with synthetic saved runs.
+
+Setup writes synthetic records before inspection. No worker, provider, live
+account, caption render, or media playback is part of this reader check.
+"""
+import base64
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from unittest.mock import patch
+from urllib.request import build_opener, ProxyHandler, Request
+from wsgiref.simple_server import make_server
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+from cutline.db import Store
+from cutline.server import Studio, Quiet
+from test_v3_routes import V3Routes
+
+
+def seed(f):
+    plan = f.plan()
+    status, _, result = f.admit(plan)
+    assert status == 201, (status, result)
+    held = result["id"]
+    with f.root.tx() as cx:
+        cx.execute("UPDATE v3_runs SET state='hold',public_error='Saved input missing' WHERE id=?", (held,))
+        cx.execute("UPDATE v3_nodes SET state='failed',reason='Local audio unavailable' "
+                   "WHERE run_id=? AND node_id='silence:quiet'", (held,))
+    future = f.archive_fixture(plan, lambda d: d.update(schema_version="fixture.execution.future"))
+    legacy = f.root.create("Legacy saved browser fixture", "Kore", "fixture", 0)
+    with f.root.tx() as cx:
+        cx.execute("UPDATE runs SET state='hold',public_error='Original saved hold' WHERE id=?", (legacy,))
+    return held, future, legacy
+
+
+def run():
+    if os.geteuid() == 0 or {name for _,name in socket.if_nameindex()} != {"lo"}:
+        raise RuntimeError("Requires a non-root user inside a loopback-only network namespace.")
+    chrome, driver = shutil.which("google-chrome"), shutil.which("chromedriver")
+    if not chrome or not driver:
+        raise RuntimeError("Preinstalled Google Chrome and ChromeDriver are required; no download or skip.")
+    with ExitStack() as stack:
+        home = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.dict(os.environ, {"CUTLINE_V3_OFFLINE":"1","CUTLINE_V3_REVIEW_UI":"1",
+            "CUTLINE_ENABLE_LIVE":"0","HOME":str(home),"PATH":os.defpath,"LANG":"C.UTF-8"}, clear=True))
+        f = V3Routes()
+        f.root = Store(home / "data")
+        f.studio = Studio(f.root, "browser-fixture")
+        f.auth = "Basic " + base64.b64encode(b"owner:browser-fixture").decode()
+        assert f.studio.worker is None and f.studio.supervisor is None
+        writes = []
+        def app(e, start):
+            if e["REQUEST_METHOD"] not in {"GET", "HEAD"}:
+                writes.append(e["PATH_INFO"])
+                start("405 Method Not Allowed", [("Content-Length","0")])
+                return [b""]
+            return f.studio(e, start)
+        server = stack.enter_context(make_server("127.0.0.1", 0, app, handler_class=Quiet))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        stack.callback(server.shutdown)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        process = subprocess.Popen([driver, "--port="+str(port)])
+        stack.callback(lambda: (process.terminate(), process.wait(timeout=5)))
+        origin = "http://127.0.0.1:"+str(server.server_port)
+        opener = build_opener(ProxyHandler({}))
+        def command(path, data=None, method=None):
+            raw = None if data is None else json.dumps(data).encode()
+            req = Request("http://127.0.0.1:"+str(port)+path, data=raw, method=method,
+                          headers={"Content-Type":"application/json"})
+            with opener.open(req, timeout=15) as r:
+                return json.load(r)["value"]
+        for _ in range(50):
+            try:
+                if command("/status")["ready"]:
+                    break
+            except OSError:
+                time.sleep(.1)
+        session = command("/session", {"capabilities":{"alwaysMatch":{"browserName":"chrome",
+            "goog:chromeOptions":{"binary":chrome,"args":["--headless=new","--disable-background-networking",
+                "--disable-sync","--no-first-run","--user-data-dir="+str(home/"profile")]}}}})
+        print("Actual Google Chrome:", session["capabilities"]["browserVersion"], flush=True)
+        api = "/session/" + session["sessionId"]
+        stack.callback(lambda: command(api, method="DELETE"))
+        def cdp(cmd, **params):
+            return command(api+"/goog/cdp/execute", {"cmd":cmd,"params":params})
+        cdp("Network.enable")
+        cdp("Network.setExtraHTTPHeaders", headers={"Authorization":f.auth})
+        def js(source):
+            return command(api+"/execute/sync", {"script":source,"args":[]})
+        def page(path, width, expression):
+            cdp("Emulation.setDeviceMetricsOverride", width=width,height=844,deviceScaleFactor=1,mobile=True)
+            command(api+"/url", {"url":origin+path})
+            for _ in range(60):
+                if js("return Boolean("+expression+")"):
+                    break
+                time.sleep(.1)
+            else:
+                raise AssertionError((width,path,js("return document.body.innerText.slice(0,1200)")))
+            assert js("return innerWidth") == width
+            assert js("return document.documentElement.scrollWidth <= innerWidth"), (width,path,"overflow")
+        widths = (320,390)
+        for width in widths:
+            page("/reviews", width, "document.querySelector('#review-runs')?.innerText.includes('No saved videos')")
+        held, future, legacy = seed(f)
+        for width in widths:
+            page("/reviews/"+held,width,"document.querySelector('#review-run-hold')?.innerText.includes('Saved input missing')")
+            js("document.querySelector('.review-run-details summary').click()")
+            assert js("return document.querySelector('#review-scenes').innerText.includes('scene_0 · shot_1')")
+            assert js("return document.querySelector('#review-steps').innerText.includes('failed · Local audio unavailable')")
+            assert js("return document.querySelector('#review-audio').innerText.includes('quiet · quiet_placement')")
+            assert js("return document.querySelector('#review-start').disabled && !document.querySelector('#review-video').currentSrc")
+            assert js("return document.documentElement.scrollWidth <= innerWidth")
+            page("/reviews/"+future,width,"document.querySelector('#review-error')?.innerText.includes('compatible version')")
+            assert js("return document.querySelector('#review-start').disabled")
+            page("/runs/"+legacy,width,"document.querySelector('#run-detail')?.innerText.includes('Original saved hold')")
+        assert not writes, writes
+        print("PASS: 8 real Chrome visits at 320/390 CSS pixels; empty, partially populated/held, "
+              "unsupported revision, and legacy. No HTTP mutations or external interfaces.")
+
+
+if __name__ == "__main__":
+    run()

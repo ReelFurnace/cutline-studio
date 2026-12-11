@@ -5,7 +5,7 @@ const vm=require("node:vm");
 const {randomUUID}=require("node:crypto");
 const source=fs.readFileSync("web/studio.js","utf8");
 function node(tag="div") {
-  return {tag,children:[],attributes:{},handlers:{},textContent:"",hidden:false,
+  return {tag,textTracks:[],children:[],attributes:{},handlers:{},textContent:"",hidden:false,
     get childElementCount(){return this.children.length},
     setAttribute(k,v){this.attributes[k]=v},
     append(...children){this.children.push(...children)},
@@ -26,7 +26,7 @@ function walk(item) {return [item,...item.children.flatMap(walk)]}
   const sent=[];
   const context={document:{getElementById:id=>nodes[id],createElement:node},location:{pathname:"/runs/"+id},setInterval(){},
     fetch:async(path,options={})=>{
-      if(options.method==="POST") {sent.push([path,JSON.parse(options.body)]);return Response.json({ok:true})}
+      if(options.method==="POST") {sent.push([path,JSON.parse(options.body)]);return Response.json({ok:true,url:path})}
       return Response.json(path==="/api/runs"?metadata:view);
     }};
   vm.runInNewContext(source,context);
@@ -55,5 +55,55 @@ function walk(item) {return [item,...item.children.flatMap(walk)]}
   assert.equal(sent.length,1,"opening a quote must not authorize a purchase");
   await nodes["replace-confirm"].onclick();
   assert.deepEqual(sent[1],["/api/runs/"+id+"/replace",{ceiling:10,quote_id:quote.quote_id,confirmed:true,kind:"script_output"}]);
+  const action_version="cutline.saved-action.v1",quote_version="cutline.replacement-quote.v1";
+  const envelope={api_version:"cutline.api.legacy.v1",execution_schema:"cutline.execution.positional.v1",
+    execution_revision_id:id,action_version};
+  const resume={action_version,eligible:true,kind:"poll",label:"Resume original",revision:token};
+  const replaceDecision={action_version,eligible:true,revision:quote.quote_id,quote:{...quote,action_version,quote_version}};
+  const find=label=>walk(nodes["run-detail"]).find(n=>n.textContent===label);
+  const buttonCount=()=>walk(nodes["run-detail"]).filter(n=>n.tag==="button").length;
+  const held={...view,...envelope,actions:{resume,replace:replaceDecision}};
+  view=held;await context.refresh();await find("Resume original").onclick();
+  assert.deepEqual(sent.at(-1),["/api/runs/"+id+"/resume",{action_version,intent:"poll",revision:token}]);
+  find("Retry script…").onclick();await nodes["replace-confirm"].onclick();
+  assert.deepEqual(sent.at(-1),["/api/runs/"+id+"/replace",{action_version,quote_version,
+    name:"script",ceiling:10,quote_id:quote.quote_id,confirmed:true,kind:"script_output"}]);
+  const previousCount=sent.length;
+  find("Retry script…").onclick();
+  view={...held,actions:{resume,replace:{...replaceDecision,quote:{...replaceDecision.quote,quote_version:"future"}}}};
+  await context.refresh();assert.ok(!find("Retry script…"));await nodes["replace-confirm"].onclick();
+  assert.equal(sent.length,previousCount,"an open dialog must not submit a superseded quote");
+  for (const value of [undefined,null,2,"future",{}]) {
+    const q={...replaceDecision.quote},r={...resume};
+    if(value===undefined) {delete q.quote_version;delete r.action_version;}
+    else {q.quote_version=value;r.action_version=value;}
+    view={...held,actions:{resume:r,replace:{...replaceDecision,quote:q}}};
+    await context.refresh();assert.equal(buttonCount(),0);assert.equal(sent.length,previousCount);
+  }
+  for(const value of [null,"different"]) {
+    view={...held,actions:{resume,replace:{...replaceDecision,quote:{...replaceDecision.quote,action_version:value}}}};
+    await context.refresh();assert.ok(!find("Retry script…"));assert.ok(find("Resume original"));
+  }
+  for(const q of [{...replaceDecision.quote,name:null},{...replaceDecision.quote,name:" "},{...replaceDecision.quote,quote_id:token}]) {
+    view={...held,actions:{resume,replace:{...replaceDecision,quote:q}}};
+    await context.refresh();assert.ok(!find("Retry script…"));
+  }
+  view={...held,replacement:{...replaceDecision.quote,name:"another step"}};
+  await context.refresh();assert.ok(!find("Retry script…"));
+  view=held;await context.refresh();find("Retry script…").onclick();
+  view={...held,actions:{resume,replace:{...replaceDecision,quote:{...replaceDecision.quote,name:"another step"}}}};
+  await context.refresh();await nodes["replace-confirm"].onclick();assert.equal(sent.length,previousCount);
+  const oldDetail={id,topic:"Rendered run",state:"review",mode:"live",exposure:24,cap:550,steps:[],events:[]};
+  for(const extra of [{},envelope]) {
+    view={...oldDetail,...extra};await context.refresh();
+    await find("Approve Short").onclick();assert.deepEqual(sent.at(-1),["/api/runs/"+id+"/approve",extra.action_version?{action_version}:{}]);
+    await find("MP4 with captions").onclick();assert.deepEqual(sent.at(-1),["/api/runs/"+id+"/video-captioned",extra.action_version?{action_version}:{}]);
+  }
+  for(const extra of [{...envelope,action_version:null},{...envelope,api_version:"future"},
+                      {execution_schema:envelope.execution_schema}]) {
+    view={...oldDetail,...extra};await context.refresh();
+    assert.ok(!find("Approve Short"));assert.equal(find("MP4 with captions").disabled,true);
+    const before=sent.length;await find("MP4 with captions").onclick();assert.equal(sent.length,before);
+  }
   console.log("PASS: per-run recovery ignores current key readiness, preserves focus, announces holds and confirms an exact replacement quote.");
 })().catch(error=>{console.error(error);process.exitCode=1});

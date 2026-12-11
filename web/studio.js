@@ -5,7 +5,7 @@ const names = { queued:"Queued",running:"Generating",hold:"Needs attention",revi
   retryable:"Can retry",rejected:"Failed at provider" };
 let liveEnabled = false, defaultsRequested = false, pageWorkspace = null, pageScope = null, accountConnected = false;
 const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
-let previewCaptions = false, captionExport = null;
+let previewCaptions = false, captionExport = null, captionContractKey = "", latestSavedRun = null;
 let preview = null, locked = false, polling = false, submission = null, lastRunView = null;
 let latestRuns=[], lastCollectionView=new WeakMap();
 let libraryRuns=[], libraryBefore=null, libraryLoading=false;
@@ -262,6 +262,27 @@ $("new")?.addEventListener("submit",async event => {
     } catch (_) { recovery(maybeQueued); }
   } finally { createBusy(false); }
 });
+// Version metadata is optional only for a wholly unversioned historical run.
+function savedActionVersions(run, verb) {
+  const decisions=run.actions, decision=decisions?.[verb], quote=decisions?.replace?.quote;
+  const has=(o,k)=>o!=null && Object.prototype.hasOwnProperty.call(o,k);
+  const marked=has(run,"api_version") || has(run,"execution_schema") || has(run,"execution_revision_id") ||
+    [run,decisions?.resume,decisions?.replace,quote,run.replacement].some(o=>has(o,"action_version") || has(o,"quote_version"));
+  if (!marked) return {};
+  if (run.api_version!=="cutline.api.legacy.v1" || run.execution_schema!=="cutline.execution.positional.v1" ||
+      run.execution_revision_id!==run.id || run.action_version!=="cutline.saved-action.v1" || has(run,"quote_version")) return null;
+  if ((verb==="resume" || verb==="replace") && (decision?.action_version!==run.action_version || has(decision,"quote_version"))) return null;
+  if (verb==="replace") {
+    if (quote?.action_version!==decision.action_version || quote.quote_version!=="cutline.replacement-quote.v1") return null;
+    if (typeof quote.name!=="string" || !quote.name.trim() ||
+        typeof quote.quote_id!=="string" || !quote.quote_id || quote.quote_id!==decision.revision) return null;
+    if (run.replacement!=null && (run.replacement.action_version!==quote.action_version ||
+        run.replacement.quote_version!==quote.quote_version || run.replacement.quote_id!==quote.quote_id || run.replacement.name!==quote.name)) return null;
+    return {action_version:quote.action_version,quote_version:quote.quote_version};
+  }
+  return {action_version:run.action_version};
+}
+const savedActionHold="This saved action needs a compatible client. Refresh the run before continuing.";
 function action(label,id,verb,style="secondary",payload={}) {
   const b=el("button",label,style), key=id+verb;
   b.type="button";b.disabled=controls.has(key);
@@ -276,7 +297,7 @@ function action(label,id,verb,style="secondary",payload={}) {
 }
 const dialog=$("replacement");
 $("replace-cancel")?.addEventListener("click",()=>dialog.close());
-function offerReplacement(data,failed) {
+function offerReplacement(data,failed,versions) {
   const billing=failed.kind==="script_billing", script=failed.kind==="script_output";
   const button=el("button",billing?"Retry after fixing Gemini billing":script?"Retry script…":"Review paid replacement","secondary");
   button.type="button";
@@ -293,10 +314,16 @@ function offerReplacement(data,failed) {
         : "Up to "+quote+" to replace "+failed.name+". Earlier provider charges still count. All other saved outputs are kept.";
     $("replace-confirm").onclick=async()=>{
       if(controls.has(key)) return;
+      const latest=latestSavedRun?.actions?.replace;
+      if (!latest?.eligible || latestSavedRun.id!==data.id ||
+          JSON.stringify(latest.quote)!==JSON.stringify(failed) ||
+          JSON.stringify(savedActionVersions(latestSavedRun,"replace"))!==JSON.stringify(versions)) {
+        dialog.close();error("The saved quote has changed. Refresh and review the current quote.");return;
+      }
       controls.add(key);$("replace-confirm").disabled=true;
       error();
       try {
-        await req("/api/runs/"+data.id+"/replace",{ceiling:failed.ceiling,quote_id:failed.quote_id,confirmed:true,...(failed.kind?{kind:failed.kind}:{})});
+        await req("/api/runs/"+data.id+"/replace",{...versions,...(versions.action_version?{name:failed.name}:{}),ceiling:failed.ceiling,quote_id:failed.quote_id,confirmed:true,...(failed.kind?{kind:failed.kind}:{})});
         dialog.close();
         await refresh();
       } catch(err) {
@@ -411,7 +438,7 @@ function render(data) {
   // An unchanged response should not reset playback, focus, or open disclosures.
   const view=JSON.stringify(data);
   if (view===lastRunView) return;
-  lastRunView=view;
+  lastRunView=view; latestSavedRun=data;
   $("run-title").textContent=data.topic;
   const summary=el("div",null,"run-summary");
   summary.append(el("span",names[data.state],"badge"));
@@ -453,17 +480,22 @@ function render(data) {
       if (preview?.textTracks[0]) preview.textTracks[0].mode=previewCaptions?"showing":"hidden";
       toggle.setAttribute("aria-pressed",String(previewCaptions));
     };
+    const captionVersions=savedActionVersions(data,"video-captioned");
+    const captionKey=JSON.stringify([data.id,captionVersions]);
+    if (captionKey!==captionContractKey) {captionExport=null;captionContractKey=captionKey;}
     if (!captionExport) {
       const slot=el("div",null,"caption-export");
       const burn=el("button","MP4 with captions","secondary run-tool");
-      burn.type="button";
+      burn.type="button";burn.disabled=!captionVersions;
       const status=el("p",null,"small caption-export-status");
       status.setAttribute("role","status");
+      if (!captionVersions) status.textContent=savedActionHold;
       burn.onclick=async()=>{
+        if (!captionVersions || captionKey!==captionContractKey) return;
         burn.disabled=true;
         status.textContent="Preparing captioned MP4…";
         try {
-          const out=await req("/api/runs/"+data.id+"/video-captioned",{});
+          const out=await req("/api/runs/"+data.id+"/video-captioned",captionVersions);
           const url="/api/runs/"+data.id+"/video-captioned";
           if(out.url!==url) throw Error("Captioned export unavailable.");
           const link=el("a","Download captioned MP4","link-button secondary run-tool");
@@ -487,7 +519,10 @@ function render(data) {
     review.setAttribute("aria-label","Review");
     exports.setAttribute("aria-label","Export");
     const reviewTools=el("div",null,"review-action-list");
-    if(data.state==="review") reviewTools.append(action("Approve Short",data.id,"approve","run-tool"));
+    if(data.state==="review") {
+      const versions=savedActionVersions(data,"approve");
+      reviewTools.append(versions?action("Approve Short",data.id,"approve","run-tool",versions):el("p",savedActionHold,"small"));
+    }
     reviewTools.append(toggle);
     review.append(el("h2","Review","review-action-label"),reviewTools);
     const exportTools=el("div",null,"review-action-list");
@@ -501,9 +536,10 @@ function render(data) {
   }
   if(data.state==="hold"&&data.mode==="live") {
     const resume=data.actions?.resume, replacement=data.actions?.replace;
-    if(resume?.eligible) buttons.append(action(resume.label,data.id,"resume","secondary",{intent:resume.kind,revision:resume.revision}));
-    if(replacement?.eligible&&replacement.quote) buttons.append(offerReplacement(data,replacement.quote));
-    const messages=[resume?.message,replacement?.eligible?replacement.message:null].filter(Boolean);
+    const rv=savedActionVersions(data,"resume"), qv=savedActionVersions(data,"replace");
+    if(resume?.eligible && rv) buttons.append(action(resume.label,data.id,"resume","secondary",{...rv,intent:resume.kind,revision:resume.revision}));
+    if(replacement?.eligible&&replacement.quote&&qv) buttons.append(offerReplacement(data,replacement.quote,qv));
+    const messages=[(resume?.eligible&&!rv || replacement?.eligible&&!qv)?savedActionHold:null,resume?.message,replacement?.eligible?replacement.message:null].filter(Boolean);
     const status=el("p",messages.join(" ")||"Recovery eligibility could not be checked. Refresh this saved run before continuing.","small");
     status.setAttribute("role","status");
     status.setAttribute("aria-live","polite");

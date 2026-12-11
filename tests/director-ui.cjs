@@ -93,7 +93,12 @@ function page(shared = new Map(), options = {}) {
     if (hold) await new Promise(resolve => state.releases.push(resolve));
     if (state.loseNextWrite && message.method === "POST" && (!state.losePath || path === state.losePath)) { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
-      headers: {get: key => response.headers[key] || null}, json: async () => JSON.parse(response.body)};
+      headers: {get: key => response.headers[key] || null}, json: async () => {
+        const value = JSON.parse(response.body);
+        if (scenario === "future_envelope") value.api_version = "cutline.api.future";
+        else if (scenario === "absent_envelope") delete value.api_version;
+        return value;
+      }};
   };
   const context = {document: state.doc, window: state.window, fetch: request, sessionStorage: storage, crypto: webcrypto,
     AbortController, TextEncoder, URL, setTimeout, clearTimeout, console, history: {replaceState(_state, _unused, path) { state.path = path; }}};
@@ -125,7 +130,10 @@ async function prepared(p) {
 }
 async function main() {
   const fixture = JSON.parse((await rpc({control: "fixture"})).body);
-  if (scenario === "import_review") {
+  if (["future_envelope", "absent_envelope"].includes(scenario)) {
+    const p = page(); await until(() => p.n("error").textContent.includes("Unsupported saved response version"), "incompatible version refused");
+    assert.equal(p.n("import-fields").disabled, true); assert.equal(postCount(p), 0);
+  } else if (scenario === "import_review") {
     const p = page(); await ready(p);
     assert.equal(postCount(p), 0);
     fill(p, fixture); p.n("factual").value = "";

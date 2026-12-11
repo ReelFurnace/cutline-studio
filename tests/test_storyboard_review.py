@@ -30,7 +30,9 @@ class StoryboardReviewTests(unittest.TestCase):
             with store.tx() as cx:
                 cx.execute("UPDATE runs SET state='review',manifest=? WHERE id=?",(json.dumps(beats),rid))
             studio=Studio(store,"storyboard-fixture-only")
-            with make_server("127.0.0.1",0,studio,handler_class=Quiet) as server:
+            # Isolate transcoding only; real authenticated routes validate the
+            # action/version and the real store commits the approval.
+            with patch("cutline.server.captioned_export") as export, make_server("127.0.0.1",0,studio,handler_class=Quiet) as server:
                 worker=Thread(target=server.serve_forever,daemon=True)
                 worker.start()
                 try:
@@ -38,6 +40,7 @@ class StoryboardReviewTests(unittest.TestCase):
                                     f"http://127.0.0.1:{server.server_port}",rid,
                                     base64.b64encode(b"owner:storyboard-fixture-only").decode()],
                                    check=True,timeout=15)
+                    export.assert_called_once_with(Path(root)/rid)
                 finally:
                     server.shutdown()
                     worker.join()

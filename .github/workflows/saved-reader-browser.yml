@@ -1,0 +1,38 @@
+name: Saved reader browser
+on:
+  pull_request:
+    branches: [development]
+    paths:
+      - 'web/**'
+      - 'cutline/**'
+      - 'tests/test_v3_routes.py'
+      - 'tools/saved_reader_browser.py'
+      - '.github/workflows/saved-reader-browser.yml'
+permissions:
+  contents: read
+jobs:
+  saved-reader-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check native Chrome and exercise offline saved readers
+        shell: bash
+        run: |
+          set -eu
+          git rev-parse HEAD
+          google-chrome --version
+          chromedriver --version
+          fixture_home="$(mktemp -d)"
+          trap 'rm -rf "$fixture_home"' EXIT
+          # Only loopback exists here. Drop root before executing any project or
+          # browser code. Neither the fixture nor Chrome inherits CI credentials.
+          sudo unshare --net /bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups /usr/bin/env -i \
+              HOME="$3" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+              /usr/bin/timeout 120 /usr/bin/python3 tools/saved_reader_browser.py
+          ' _ "$(id -u)" "$(id -g)" "$fixture_home"

@@ -13,7 +13,7 @@
     "cutline/actions.py": {
       "git_blob": "06e5810889c45fd60b42118eaadb66b879c4216b",
       "sha256": "35845c11b97f00746f56fe84e8e33fe1401241dc64ae2a7d4905e21268018586",
-      "source": "cutline/actions.py"
+      "source": "tests/fixtures/native_predecessor_b7dcab67/cutline/actions.py"
     },
     "cutline/admission.py": {
       "git_blob": "3a1f40c8b346b009b22f26b219d7fa5a5c2a46fa",
@@ -43,7 +43,7 @@
     "cutline/engine.py": {
       "git_blob": "f3c598c1506e45370a509f876788f79791975880",
       "sha256": "1990eab691786cd5693acdddf69c8e5a9d6820c4633f89181055993e852ea0d1",
-      "source": "cutline/engine.py"
+      "source": "tests/fixtures/native_predecessor_b7dcab67/cutline/engine.py"
     },
     "cutline/frontend_assets.py": {
       "git_blob": "ba99361a632e43bd13069b084a31d5e83c49a5af",

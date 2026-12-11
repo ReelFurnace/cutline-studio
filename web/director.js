@@ -109,7 +109,7 @@
     if ([401, 403].includes(response.status)) { stopForScope(); throw new Error("This page's account or workspace is no longer active."); }
     let value;
     try { value = await response.json(); } catch (_) { throw new Error("The response could not be checked. Retain and retry the exact unfinished save."); }
-    if (value.code === "WORKSPACE_CHANGED") { stopForScope(); throw new Error("This page's account or workspace is no longer active."); }
+    if (value?.code === "WORKSPACE_CHANGED") { stopForScope(); throw new Error("This page's account or workspace is no longer active."); }
     if (!response.ok) {
       const e = new Error(value.error || "Saved data is unavailable. The original inputs remain retained.");
       e.code = value.code; e.status = response.status; e.details = value.details; throw e;
@@ -117,6 +117,7 @@
     if (response.headers.get("X-Cutline-Workspace") !== scope || response.headers.get("X-Cutline-Review-Scope") !== identity) {
       stopForScope(); throw new Error("The response does not match this page's account and workspace.");
     }
+    if (value?.api_version !== version) throw new Error("Unsupported saved response version. Use a compatible app version before continuing.");
     return value;
   }
   function facts(target, rows) { target.replaceChildren(); for (const [key, value] of rows) target.append(el("dt", key), el("dd", value)); }

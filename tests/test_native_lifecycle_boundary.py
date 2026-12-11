@@ -15,7 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / "tests/fixtures/native_predecessor_08938497"
-MANIFEST_SHA256 = "07f197e9e3b825eb9e1cce0eab5ec31e0aa075b49c29e875681facc4115826bd"
+MANIFEST_SHA256 = "db4cf72e9fa51a025cc063722d23cd0aa8ffaef93a18984f49ef922c1bde9bb6"
 
 
 def _relative(value):

@@ -192,12 +192,15 @@ class V3Store:
 
     def load_revision(self, run_id) -> ExecutionRevision:
         with self.tx(False) as cx:
-            row = cx.execute("SELECT e.id,e.document,e.digest,r.request_digest FROM v3_execution_revisions e JOIN v3_runs r "
-                             "ON r.revision_id=e.id WHERE r.id=?", (run_id,)).fetchone()
+            return self._read_revision(cx, run_id)
+
+    def _read_revision(self, cx, run_id):
+        row = cx.execute("SELECT e.id,e.document,e.digest,r.request_digest FROM v3_execution_revisions e JOIN v3_runs r "
+                         "ON r.revision_id=e.id WHERE r.id=?", (run_id,)).fetchone()
         if row is None:
             raise Conflict("The execution run is unavailable in this workspace.")
         try:
-            document = json.loads(row["document"])
+            document = json.loads(row["document"], object_pairs_hook=_unique_archive_keys)
             if isinstance(document, dict):
                 versions = (document.get("schema_version"), document.get("compiler_version"))
                 if (all(isinstance(v, str) and v.strip() for v in versions)
@@ -207,7 +210,6 @@ class V3Store:
                     # Keep the supported reader's semantics unchanged. A key
                     # hidden by JSON's last-value-wins behavior is not proof
                     # of a trustworthy future-version envelope, at any depth.
-                    json.loads(row["document"], object_pairs_hook=_unique_archive_keys)
                     metadata = {"revision_id", "digest", "provider_dispatch_authorized", "production_qualified"}
                     if (document.get("scope") == self.scope.to_dict()
                             and document.get("provider_dispatch_authorized") is False
@@ -218,7 +220,8 @@ class V3Store:
                         raise UnsupportedSavedRevision("A compatible reader is required for this saved execution revision.")
                     raise ValueError()
             revision = ExecutionRevision.from_dict(document)
-            if revision.digest != row["digest"] or revision.scope != self.scope:
+            if (revision.digest != row["digest"] or row["request_digest"] != revision.digest
+                    or row["id"] != revision.revision_id or revision.scope != self.scope):
                 raise ValueError()
             return revision
         except (ValueError, TypeError, KeyError, RecursionError):
@@ -275,13 +278,39 @@ class V3Store:
             return {names[row["node_id"]]: row["asset_revision_id"] for row in cx.execute(
                 "SELECT node_id,asset_revision_id FROM v3_nodes WHERE run_id=? AND state='done'", (run_id,))}
 
+    def _verified_graph_rows(self,cx,rid):
+        """The reader, durable revision and materialized queue must agree before mutation."""
+        revision = self._read_revision(cx,rid)
+        rows = cx.execute("SELECT * FROM v3_nodes WHERE run_id=? ORDER BY ordinal",(rid,)).fetchall()
+        expected = {node.node_id:node for node in revision.nodes}
+        try:
+            if len(rows) != len(expected):
+                raise ValueError()
+            for row in rows:
+                spec = expected[row["node_id"]]
+                if (row["kind"] != spec.kind or row["request_digest"] != digest_json(spec.to_dict())
+                        or json.loads(row["dependencies"]) != list(spec.dependencies)):
+                    raise ValueError()
+        except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+            raise Conflict("The materialized queue does not match its saved execution graph.") from None
+        return rows
+
     def recover_interrupted(self):
         """Only call while holding the worker's exclusive workspace file lock."""
         with self.tx() as cx:
             rows = cx.execute("SELECT n.run_id,n.node_id,n.state,r.cancel_requested FROM v3_nodes n "
                               "JOIN v3_runs r ON r.id=n.run_id WHERE n.state IN ('running','dispatching')").fetchall()
+            compatible = set()
+            for rid in {row["run_id"] for row in rows}:
+                try:
+                    self._verified_graph_rows(cx, rid)
+                except Conflict:
+                    continue  # Never reset attempts on an opaque or unverified graph.
+                compatible.add(rid)
             for row in rows:
                 rid, nid = row["run_id"], row["node_id"]
+                if rid not in compatible:
+                    continue
                 if row["state"] == "dispatching":
                     message = "A submission may have been accepted; reconciliation is required before any new attempt."
                     cx.execute("UPDATE v3_nodes SET state='uncertain',reason=? WHERE run_id=? AND node_id=?", (message, rid, nid))
@@ -295,27 +324,19 @@ class V3Store:
                     if not row["cancel_requested"]:
                         cx.execute("UPDATE v3_runs SET state='queued',updated=unixepoch() WHERE id=?", (rid,))
                     self._event(cx, rid, "local_recovery", "Interrupted local work is eligible to resume from verified assets.", nid)
-            for row in rows:
-                self._finish(cx, row["run_id"])
+            for rid in compatible:
+                self._finish(cx, rid)
 
     def claim_next(self, run_id=None, *, accepted_kinds=()) -> Claim | None:
         with self.tx() as cx:
             runs = cx.execute("SELECT * FROM v3_runs" + (" WHERE id=?" if run_id else "") + " ORDER BY created,rowid",
                               (run_id,) if run_id else ()).fetchall()
             for run in runs:
-                rows = cx.execute("SELECT * FROM v3_nodes WHERE run_id=? ORDER BY ordinal", (run["id"],)).fetchall()
                 try:
-                    saved = cx.execute("SELECT document FROM v3_execution_revisions WHERE id=?", (run["revision_id"],)).fetchone()
-                    revision = ExecutionRevision.from_dict(json.loads(saved[0]))
-                    expected = {n.node_id: n for n in revision.nodes}
-                    if revision.scope != self.scope or len(rows) != len(expected):
-                        raise ValueError()
-                    for row in rows:
-                        spec = expected[row["node_id"]]
-                        if (row["kind"] != spec.kind or row["request_digest"] != digest_json(spec.to_dict())
-                                or json.loads(row["dependencies"]) != list(spec.dependencies)):
-                            raise ValueError()
-                except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+                    rows = self._verified_graph_rows(cx,run["id"])
+                except UnsupportedSavedRevision:
+                    continue  # Preserve future records; the versioned API reports the explicit safe hold.
+                except (Conflict, ValueError, TypeError, KeyError, IndexError, RecursionError):
                     message = "EXECUTION_RECORD_INVALID: This saved execution needs a compatible, intact revision before resuming."
                     cx.execute("UPDATE v3_runs SET state='hold',public_error=? WHERE id=?", (message, run["id"]))
                     continue
