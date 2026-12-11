@@ -201,15 +201,34 @@ def inner(work,oldnet,oldmnt,oldpid,iid,vid):
         need(len({iid,vid,prior})==3,'bad imported subjects')
         for image in (iid,vid,prior):need(out(*cli,'image','inspect','--format','{{.Id}}',image)==image,'image load mismatch')
         verify_network()
-        pins={'outer':dict(net=nsnum(oldnet),mnt=nsnum(oldmnt),pid=nsnum(oldpid)),
+        import runpy
+        provenance=runpy.run_path(str(Path(__file__).with_name('oci_identity.py')))
+        manifest=provenance['image_manifest'](p/'images.tar',iid)
+        print('ARM64 fixture source=205d1da1a7579055b663efa4ce4662855f04a4a4 tree=682c8ed02046d20fe55709e1fdcb1bd9d668746b manifest='+manifest+' config='+iid,flush=True)
+        pins={'manifest':manifest,'outer':dict(net=nsnum(oldnet),mnt=nsnum(oldmnt),pid=nsnum(oldpid)),
               'private':{name:nsnum(ns(name)) for name in ('net','mnt','pid')},
               'daemon':daemon.pid,'start':Path(f'/proc/{daemon.pid}/stat').read_text().rsplit(')',1)[1].split()[19],
               'socket':[Path(ctl).stat().st_dev,Path(ctl).stat().st_ino],
               'receipt':str(p/'predecessor.json')}
         fd=os.open('/run/cutline-fixture-facts.json',os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_WRONLY,0o400)
         with os.fdopen(fd,'w') as f:json.dump(pins,f);f.flush();os.fsync(f.fileno())
-        result=subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('controller.py')),iid,vid],timeout=240)
-        need(result.returncode==0,'fixture rehearsal refused')
+        # This fixed one-shot exercise preauthorizes one controlled re-entry only.
+        # The issuer attests the death itself and spends its one grant BEFORE replying.
+        control,issue=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+        with control,issue:
+            issuer=subprocess.Popen([sys.executable,'-I',str(Path(__file__).with_name('reentry_authority.py')),
+                                    str(issue.fileno()),iid],pass_fds=(issue.fileno(),))
+            try:
+                issue.close()
+                result=subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('controller.py')),iid,vid,
+                                      str(control.fileno())],pass_fds=(control.fileno(),),timeout=350)
+                control.close()
+                need(result.returncode==0 and issuer.wait(10)==0,'controlled re-entry refused')
+            finally:
+                if issuer.poll() is None:
+                    issuer.terminate()
+                    try:issuer.wait(5)
+                    except subprocess.TimeoutExpired:issuer.kill();issuer.wait(5)
         verify_network()
     finally:
         if daemon.poll() is None:
@@ -218,6 +237,6 @@ def inner(work,oldnet,oldmnt,oldpid,iid,vid):
             except subprocess.TimeoutExpired:daemon.kill();daemon.wait(10)
         # Exiting PID namespace kills remaining private descendants even after a failed cleanup.
 if __name__=='__main__':
-    if len(sys.argv)==3:run(*sys.argv[1:])
+    if len(sys.argv)==4 and sys.argv[1]=='--authorize-one-fixture-reentry':run(*sys.argv[2:])
     elif len(sys.argv)==8 and sys.argv[1]=='inner':inner(*sys.argv[2:])
     else:raise SystemExit('unexpected invocation')
