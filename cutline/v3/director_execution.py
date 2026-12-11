@@ -13,6 +13,8 @@ import uuid
 
 from .director_journal import DirectorJournal, JournalError
 from .execution import ExecutionRevision, canonical, digest_json
+from .plan_assessment import ENVELOPE, assess_offline_revision, policy_pin
+from .registry import REGISTRY_VERSION
 from .store import V3Store
 from .timing_revisions import TimingService
 
@@ -28,9 +30,9 @@ _RUN = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\Z")
 
 
 class LineageError(Exception):
-    def __init__(self, status, code, message):
+    def __init__(self, status, code, message, *, details=None):
         super().__init__(message)
-        self.status, self.code, self.message = status, code, message
+        self.status, self.code, self.message, self.details = status, code, message, details
 
 
 _TABLES = {
@@ -243,6 +245,26 @@ class DirectorExecution:
                 "execution": revision.to_dict(), "source_reviewed": False,
                 "provider_requests": 0, "provider_dispatch_authorized": False, "production_qualified": False}
 
+    def _assessed(self, binding):
+        revision = ExecutionRevision.from_dict(binding["execution"])
+        decision = assess_offline_revision(revision, ENVELOPE)
+        if decision is None:
+            raise LineageError(409, "LINEAGE_POLICY_CHANGED", "Prepare a decision from a draft under the current offline policy.")
+        if decision["issues"]:
+            raise LineageError(422, "INVALID_PLAN", "The draft exceeds the local execution envelope.",
+                               details=decision["issues"])
+        return policy_pin(REGISTRY_VERSION, ENVELOPE)
+
+    def _matches_current(self, job_id, saved, *, check_envelope=False):
+        current = self._current(job_id)
+        if check_envelope:
+            current_pin = self._assessed(current)
+            if "assessment_pin" in saved and saved["assessment_pin"] != current_pin:
+                raise LineageError(409, "LINEAGE_POLICY_CHANGED", "Prepare another preview under the current offline policy.")
+        if "assessment_pin" in saved:
+            current["assessment_pin"] = saved["assessment_pin"]
+        return canonical(current) == canonical(saved)
+
     def _plan(self, cx, plan_id):
         if not isinstance(plan_id, str) or not _PLAN.fullmatch(plan_id):
             raise LineageError(404, "LINEAGE_PLAN_UNAVAILABLE", "This local-preview decision is unavailable in the workspace.")
@@ -317,10 +339,16 @@ class DirectorExecution:
             if not findings:
                 findings.append({"code": "OFFLINE_PREVIEW_UNAVAILABLE", "path": "", "message":
                     "This draft cannot be prepared by the offline renderer.", "action": "Keep the original draft for review."})
+        if view["state"] == "valid_draft" and binding and binding["valid_offline_structure"]:
+            try:
+                self._assessed({"execution": binding["revision"]})
+            except LineageError as error:
+                findings = error.details or [{"code": error.code, "path": "$", "message": error.message,
+                                             "action": "Prepare a new draft using the current offline policy."}]
         return {"job_id": job_id, "scope": self.scope, "state": view["state"], "preview_findings": findings,
                 "source_context_revision_id": view["source_context_revision_id"],
                 "source_context_sha256": view["source_context_sha256"], "review": self._projection(view),
-                "can_prepare": view["state"] == "valid_draft" and bool(binding and binding["valid_offline_structure"]),
+                "can_prepare": view["state"] == "valid_draft" and not findings and bool(binding and binding["valid_offline_structure"]),
                 "plans": plans, "source_reviewed": False, "provider_dispatch_authorized": False,
                 "production_qualified": False}
 
@@ -333,6 +361,7 @@ class DirectorExecution:
                 _fail("LINEAGE_REQUEST_CONFLICT", "That request identifier already belongs to another reviewed plan.")
             return self.plan(prior["id"], replayed=True)
         binding = self._current(job_id)
+        binding["assessment_pin"] = self._assessed(binding)
         document = {"binding": binding, "request": request}
         encoded = canonical(document)
         if len(encoded.encode()) > MAX_DOCUMENT_BYTES:
@@ -361,7 +390,7 @@ class DirectorExecution:
             admitted = self._admitted(cx, plan_id)
         hold = None
         try:
-            if canonical(self._current(row["job_id"])) != canonical(document["binding"]):
+            if not self._matches_current(row["job_id"], document["binding"], check_envelope=True):
                 _fail("LINEAGE_SOURCE_CHANGED", "The saved decision no longer matches its original director evidence.")
             if self._now() >= row["expires"] and admitted is None:
                 _fail("LINEAGE_PLAN_EXPIRED", "Review the current plan and prepare another explicit local-preview decision.")
@@ -385,7 +414,7 @@ class DirectorExecution:
             return self._admission_result(plan_id, previous, replayed=True)
         if self.store.lookup_request(data["request_id"]):
             _fail("LINEAGE_REQUEST_CONFLICT", "This run identifier was already used outside this plan's admission. It cannot acquire a different source history.")
-        if canonical(self._current(row["job_id"])) != canonical(document["binding"]):
+        if not self._matches_current(row["job_id"], document["binding"], check_envelope=True):
             _fail("LINEAGE_SOURCE_CHANGED", "The saved plan no longer matches its current director evidence.")
         if self._now() >= row["expires"]:
             _fail("LINEAGE_PLAN_EXPIRED", "Review the current plan and prepare another explicit local-preview decision.")
@@ -501,7 +530,7 @@ class DirectorExecution:
             _fail("LINEAGE_DEPTH_HOLD", "The supported measured-edit lineage limit was reached. Preserve its history.")
         if self.store.lookup_request(data["request_id"]):
             _fail("LINEAGE_REQUEST_CONFLICT", "This request identifier already belongs to a different run; no source history was attached.")
-        if canonical(self._current(root["job_id"])) != canonical(original["binding"]):
+        if not self._matches_current(root["job_id"], original["binding"]):
             _fail("LINEAGE_SOURCE_CHANGED", "The original director evidence is no longer current for this measured edit.")
         value = {"schema_version": SCHEMA, "scope": self.scope, "request_id": data["request_id"],
                  "timing_plan_id": timing_plan_id, "timing_plan_sha256": timing["document_sha256"],
