@@ -55,6 +55,20 @@ def request_size_error():
                          "Use a complete bounded JSON document without adding bulk media.")
 
 
+def read_wsgi_json(environ):
+    """Validate the declared V3 size before touching the request stream."""
+    try:
+        size = int(environ.get("CONTENT_LENGTH") or 0)
+    except (TypeError, ValueError, OverflowError):
+        raise request_size_error() from None
+    if not 1 <= size <= MAX_BODY:
+        raise request_size_error()
+    raw = environ["wsgi.input"].read(size)
+    if not isinstance(raw, bytes) or len(raw) != size:
+        raise request_size_error()
+    return read_json(raw)
+
+
 def read_json(raw):
     if not isinstance(raw, bytes) or not 1 <= len(raw) <= MAX_BODY:
         raise request_size_error()

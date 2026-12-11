@@ -330,13 +330,11 @@ class V3Routes(unittest.TestCase):
               patch("socket.socket", side_effect=AssertionError("no network"))):
             for raw, code in ((b'{"n":NaN}', "INVALID_JSON"), (b'{"n":Infinity}', "INVALID_JSON"),
                               (b'{"n":-Infinity}', "INVALID_JSON"), (b'{"n":1,"n":2}', "INVALID_JSON"),
-                              (b' ' * 262145, None)):
+                              (b' ' * 262145, "REQUEST_SIZE")):
                 status, _, error = self.call("/api/v3/plans", method="POST", raw=raw)
-                self.assertIn(status, (400, 413), error)
-                if code is not None:
-                    self.assertEqual(error.get("code"), code)
-                    self.assertEqual((error["details"][0]["code"],error["details"][0]["path"]), (code,"$"))
-                    self.assertTrue(error["details"][0]["action"])
+                self.assertEqual((status, error.get("code")), (400, code), error)
+                self.assertEqual((error["details"][0]["code"],error["details"][0]["path"]), (code,"$"))
+                self.assertTrue(error["details"][0]["action"])
                 self.assertEqual(self.root.db.read_bytes(), old)
             for code, mutate in cases:
                 with self.subTest(code=code):
@@ -358,6 +356,32 @@ class V3Routes(unittest.TestCase):
                 self.assertIsNone(assessment["all_in_cost_cents"])
                 self.assertFalse(assessment["provider_dispatch_authorized"])
                 self.assertEqual(self.admit(plan)[0], 201)
+
+    def test_v3_http_size_refuses_before_consuming_body_and_keeps_legacy_shape(self):
+        class Unread:
+            def read(self, *args):
+                raise AssertionError("invalid declared length must never consume the body")
+        self.plan()
+        before = self.root.db.read_bytes()
+        with (patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("no dispatch")),
+              patch("cutline.v3.costing.BudgetLedger.reserve", side_effect=AssertionError("no reserve")),
+              patch.object(self.studio.tenants.admission, "slot", side_effect=AssertionError("no capacity"))):
+            for claimed in ("262145","0","-1","not-a-length"):
+                headers = {"CONTENT_LENGTH": claimed, "wsgi.input": Unread()}
+                status, _, error = self.call("/api/v3/plans", method="POST", headers=headers)
+                self.assertEqual((status,error["code"],error["details"][0]["path"]),(400,"REQUEST_SIZE","$"))
+                self.assertTrue(error["details"][0]["action"])
+                if claimed == "not-a-length":
+                    self.assertNotIn(claimed, error["error"])
+            status, _, error = self.call("/api/v3/plans",method="POST",raw=b"{}",headers={"CONTENT_LENGTH":"3"})
+            self.assertEqual((status,error["code"]),(400,"REQUEST_SIZE"))
+            status, _, error = self.call("/api/runs",method="POST",
+                                         headers={"CONTENT_LENGTH":"5001","wsgi.input":Unread()})
+            self.assertEqual((status,error),(400,{"error":"Invalid request size."}))
+            status, _, error = self.call("/api/v3/plans",method="POST",
+                headers={"CONTENT_LENGTH":"262145","wsgi.input":Unread(),"HTTP_X_CUTLINE_INTENT":""})
+            self.assertEqual(status,403)
+        self.assertEqual(before,self.root.db.read_bytes())
 
     def test_bound_source_work_uses_scoped_probed_geometry_cadence_and_per_node_charge(self):
         from cutline.v3.plan_assessment import ENVELOPE

@@ -29,7 +29,7 @@ from .google_accounts import GoogleAccounts, OAuthError, LOGIN, YOUTUBE, YOUTUBE
 from .public_accounts import Tenants
 from .admission import AdmissionError, AuthorityUnavailable
 from .v3 import integration as v3_integration
-from .v3.api import APIError, Artifact, MAX_BODY as V3_MAX_BODY, read_json as read_v3_json
+from .v3.api import APIError, Artifact, read_wsgi_json as read_v3_request
 from . import actions
 from .worker_supervisor import Supervisor
 from .frontend_assets import InspectorBuild, BuildUnavailable, PREFIX as INSPECTOR_ASSETS, known_path_shape
@@ -517,13 +517,16 @@ class Studio:
             if e.get("HTTP_X_CUTLINE_INTENT")!="studio" or e.get("CONTENT_TYPE","").split(";")[0]!="application/json":
                 return respond("403 Forbidden",{"error":"Use the studio's controls to submit a request."})
             try:
-                size = int(e.get("CONTENT_LENGTH") or 0)
-                if not 1<=size<=(V3_MAX_BODY if is_v3 else 5000):
-                    raise ValueError("Invalid request size.")
-                raw = e["wsgi.input"].read(size)
-                if len(raw) != size:
-                    raise ValueError("The request body is incomplete.")
-                data = read_v3_json(raw) if is_v3 else json.loads(raw)
+                if is_v3:
+                    data = read_v3_request(e)
+                else:
+                    size = int(e.get("CONTENT_LENGTH") or 0)
+                    if not 1<=size<=5000:
+                        raise ValueError("Invalid request size.")
+                    raw = e["wsgi.input"].read(size)
+                    if len(raw) != size:
+                        raise ValueError("The request body is incomplete.")
+                    data = json.loads(raw)
                 if type(data) is not dict:
                     raise ValueError("Invalid request.")
                 auth_paths=("/auth/youtube/start","/api/youtube/disconnect","/api/youtube/check","/api/auth/sign-out","/api/auth/sign-out-others")

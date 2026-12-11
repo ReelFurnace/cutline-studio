@@ -80,12 +80,42 @@ or provider request is produced in either case.
   evidence neither activates [#77](https://github.com/ReelFurnace/cutline-studio/issues/77)
   nor clears the provider-account, native, staging or release gates.
 
-## Raw transport evidence boundary
+## Transport guard and separate native-source gate
 
-Malformed/duplicate/non-finite JSON reaches the V3 reader and receives
-`INVALID_JSON` with a root location and safe corrective action. The unmodified
-pinned WSGI server rejects too-large HTTP bodies **before** the reader. It
-returns a safe generic 400 and does not consume the body or queue work, but
-does **not** yet carry the V3 rule/location/action. Keep that stage-7 edge
-open until the separate server change is reviewed and its relative native
-qualification is proven; do not reinterpret old native evidence.
+The V3 WSGI reader rejects missing/invalid/oversized lengths before consuming
+the request stream. A readable but incomplete body receives the same stable
+`REQUEST_SIZE` error with root location and corrective action. Duplicate and
+non-finite JSON receive `INVALID_JSON` with the same structured shape. The
+legacy endpoint retains its original response. The authentication and intent
+guards remain ahead of body parsing. The [actual WSGI regression](../../tests/test_v3_routes.py)
+uses an unreadable sentinel for oversized bodies and checks zero queue,
+reservation and adapter calls on refusal.
+
+### Independent native-source evidence is versioned
+
+The [five predecessor test IDs](../../tests/test_native_lifecycle_boundary.py)
+still run the **unmodified historical test** against its isolated original
+published runtime (`08938497`). The [immutable predecessor manifest](../../tests/fixtures/native_predecessor_08938497/manifest.json)
+contains all its app/helper/test hashes. For this revision, the development
+server and request reader changed; do not assign the old hash to the new code.
+
+| Native observation | Server SHA-256 | Helper / request reader |
+| --- | --- | --- |
+| Historical ordinary development, negative | `e70e000b0d4a3ab3c7d07454f0bd6519cd207250901116de202649677c62e7a0` | helper `8c9bc3b8f116ffa02d4ddb7d7066a32948790c549fd7355d4bdda58ccdafdd9d`; full historic application files are pinned in the manifest |
+| Current ordinary development, negative | `233f4748361c2d037bc0317d5bae48be334d686c0873622955d974404ac8100e` | same helper; request reader `91ce345960eb4d836b0c19421fce3ac5a5de318a1dd837c2ac45aed364ed8b01` |
+
+The [current witnesses](../../tests/test_native_current_lifecycle_boundary.py)
+repeat all five startup/restore/lock observations on the actual candidate and
+also compare all syntax outside the request dispatcher and reader import.
+The ordinary development binary still demonstrates the known startup gap; a
+passing negative witness does **not** install managed behavior or qualify any
+container. The [managed staging gate](https://github.com/ReelFurnace/cutline-studio/issues/76)
+and [native rollback/crash-recovery gate](https://github.com/ReelFurnace/cutline-studio/issues/146)
+remain independent: compose the final managed application and helper from
+their own lineage and exercise that exact tree on ARM64. The privileged
+managed fixture and its recorded hashes were not changed by this work.
+
+Both sets are normal unittest discovery IDs for existing development CI; no
+network, Git checkout or external native job is needed to run these
+specific offline tests. Independent review and exact hosted verification
+still determine acceptance of the transport change.
