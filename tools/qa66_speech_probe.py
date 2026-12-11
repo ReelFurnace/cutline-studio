@@ -1,7 +1,7 @@
 """Opt-in #66 Orca evidence collector. Exit 0 = capture available, not listening acceptance."""
 import argparse
 from array import array
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -15,6 +15,8 @@ import tempfile
 import secrets
 import signal
 import time
+from threading import Event, Thread
+from wsgiref.simple_server import make_server, WSGIRequestHandler
 from urllib.request import build_opener, ProxyHandler, Request
 import wave
 
@@ -40,6 +42,109 @@ def spoken(log):
     # Only the actual Orca 46 speech-output channel; accessible names / event traces do not count.
     return words(" ".join(line.split("SPEECH OUTPUT:", 1)[1].split(" ACSS", 1)[0]
                           for line in log.splitlines() if "SPEECH OUTPUT:" in line))
+
+
+
+# Only this read-only, separate loopback origin can be tried twice; never the app.
+CHALLENGES = (("a","Audio readiness sample","Polite channel calibration complete"),
+              ("b","Second readiness sample","Independent channel check finished"))
+
+
+class PoliteCalibrationMiss(RuntimeError):
+    """A healthy, completely observed synthetic challenge, but no target utterance."""
+
+
+@contextmanager
+def sterile_control(tag, focus, phrase):
+    if (tag,focus,phrase) not in CHALLENGES:
+        raise ValueError("Unknown readiness fixture")
+    armed, release, cancelled = Event(), Event(), Event()
+    page = (f"<!doctype html><html lang=en><title>Reader health</title><button id=sample>{focus}</button>"
+            "<p id=heard role=status aria-live=polite aria-atomic=true></p><script nonce=qa66>"
+            "sample.addEventListener('click',async function activate(e){if(!e.isTrusted)return;"
+            "sample.removeEventListener('click',activate);"
+            "const r=await fetch('response',{cache:'no-store'});if(r.ok)heard.textContent=await r.text()"
+            "})</script></html>").encode()
+    def serve(req,start):
+        path=req["PATH_INFO"]
+        status,kind,body="404 Not Found","text/plain",b""
+        if req["REQUEST_METHOD"]=="GET" and not req["QUERY_STRING"] and not req.get("HTTP_AUTHORIZATION"):
+            if path=="/"+tag+"/":
+                status,kind,body="200 OK","text/html; charset=utf-8",page
+            elif path=="/"+tag+"/response" and not armed.is_set():
+                armed.set()
+                # No response can reach the old or new app: separate origin, no
+                # credentials, one GET per challenge, no application endpoints.
+                if release.wait(12) and not cancelled.is_set():
+                    status,body="200 OK",phrase.encode()
+        start(status,[("Content-Type",kind),("Content-Length",str(len(body))),("Cache-Control","no-store"),
+                      ("Content-Security-Policy","default-src 'none'; connect-src 'self'; script-src 'nonce-qa66'")])
+        return [body]
+    class Quiet(WSGIRequestHandler):
+        timeout=3  # A speculative browser connection cannot stall cleanup indefinitely.
+        def log_message(self,*args): pass
+    with make_server("127.0.0.1",0,serve,handler_class=Quiet) as httpd:
+        thread=Thread(target=httpd.serve_forever,kwargs={"poll_interval":.1},daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{httpd.server_port}/{tag}/",armed,release
+        finally:
+            cancelled.set();release.set();httpd.shutdown();thread.join(2)
+
+
+def readiness_challenges(attempt):
+    for tag,focus,phrase in CHALLENGES:
+        try:
+            attempt(tag,focus,phrase)
+            return
+        except PoliteCalibrationMiss:
+            if tag!="a":
+                raise
+
+
+def contains_phrase(utterances, phrase):
+    return (" "+words(phrase)+" ") in (" "+utterances+" ")
+
+
+class PoliteTrace:
+    """One private file identity, append-only evidence, from arming through drain."""
+    def __init__(self,path,stream):
+        self.path,self.stream=path,stream
+        st=os.fstat(stream.fileno())
+        self.identity=(st.st_dev,st.st_ino)
+        self.start=self.high=st.st_size
+        self.count=0
+        self.digest=hashlib.sha256(b"").digest()
+        self.boundary=True
+        if self.start:
+            stream.seek(self.start-1)
+            self.boundary=stream.read(1)==b"\n"
+
+    def checked_end(self):
+        try:
+            st=self.path.stat()
+        except FileNotFoundError:
+            raise RuntimeError("Uncovered Orca trace window: missing") from None
+        if (st.st_dev,st.st_ino)!=self.identity:
+            raise RuntimeError("Uncovered Orca trace window: replaced")
+        if st.st_size<self.high:
+            raise RuntimeError("Uncovered Orca trace window: truncated")
+        if st.st_size-self.start>2_000_000:
+            raise RuntimeError("Uncovered Orca trace window: overflow")
+        self.high=st.st_size
+        return self.high
+
+    def read(self):
+        n=self.checked_end()-self.start
+        self.stream.seek(self.start)
+        data=self.stream.read(n)
+        self.checked_end()  # Recheck identity and high-water after the bounded read.
+        if len(data)!=n or hashlib.sha256(memoryview(data)[:self.count]).digest()!=self.digest:
+            raise RuntimeError("Uncovered Orca trace window: rewritten")
+        self.count,self.digest=n,hashlib.sha256(data).digest()
+        clean=data if self.boundary else data.partition(b"\n")[2]
+        whole,_,partial=clean.rpartition(b"\n")
+        return whole.decode(errors="replace"),n,len(partial)
 
 
 def stop(p):
@@ -85,7 +190,10 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
     setup = label == "settings-confirm-focus"
     if setup and (not control or required or gui is None):
         raise ValueError("Setup cannot produce a speech verdict or a clip")
-    require_preroll = label in ("orca-polite-control", "key-removal-live", "library-unavailable-reason")
+    polite = next(((tag,focus,phrase) for tag,focus,phrase in CHALLENGES if label=="orca-polite-control-"+tag),None)
+    if polite and (not control or required!=[polite[2]] or gui is None):
+        raise ValueError("Invalid synthetic polite challenge")
+    require_preroll = polite or label in ("key-removal-live", "library-unavailable-reason")
     def inspect_inputs():
         inputs = json.loads(sp.check_output(["pactl","--format=json","list","sink-inputs"],env=env,timeout=3))
         flags["pulse_input_seen"] |= bool(inputs)
@@ -124,18 +232,19 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
         print("QA66 "+json.dumps({"window":label,"purpose":"setup" if setup else ("control" if control else "application"),
               **flags,**(gui() if gui else {})},sort_keys=True),flush=True)
     try:
-        with raw.open("xb") as dest:
+        with raw.open("xb") as dest, ExitStack() as observed:
             rec = sp.Popen(["parec", "--raw", "--rate=16000", "--channels=1", "--format=s16le",
                             "--device=qa66.monitor"], stdout=dest, env=env)
             try:
                 until(lambda: raw.stat().st_size >= 3200, 3)
-                def wait_quiet(prefix, budget):
+                def wait_quiet(prefix, budget, trace_sample=None):
                     # Never credit PCM already queued before the caller's fence.
                     fence = raw.stat().st_size
                     armed_at = time.monotonic()
                     def fresh_quiet():
                         if rec.poll() is not None:
                             raise RuntimeError("Recorder ended in quiet gate: "+label)
+                        if trace_sample is not None: trace_sample()
                         inspect_inputs()  # Not post-trigger attribution.
                         with raw.open("rb") as before:
                             return fresh_quiet_end(before, fence)
@@ -165,7 +274,9 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                     t0 = wait_quiet("pretrigger",18 if label == "library-unavailable-reason" else 6)
                 else:
                     t0 = raw.stat().st_size
-                start = trace.stat().st_size if required else 0
+                start = trace.stat().st_size if required and not polite else 0
+                if polite:
+                    window=PoliteTrace(trace,observed.enter_context(trace.open("rb",buffering=0)))
                 event_start = time.monotonic()
                 flags["trigger_called"] = True
                 trigger()
@@ -177,22 +288,31 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                         raise RuntimeError("Recorder ended early: "+label)
                     flags["routed_speech_stream"] |= inspect_inputs()
                     if required:
-                        with trace.open("rb") as f:
-                            f.seek(start)
-                            utterances=spoken(f.read(2_000_000).decode(errors="replace"))
+                        if polite:
+                            lines,n,partial=window.read()
+                            flags.update(posttrigger_trace_bytes=n,partial_trace_bytes=partial,
+                                         speech_line_count=min(9999,lines.count("SPEECH OUTPUT:")))
+                            for name,needle in (("live_event_handled","WEB: Event to be handled as live region"),
+                                                ("live_event_ignored","WEB: Ignoring because live region event not to be handled"),
+                                                ("live_queue_pumped","LIVE REGIONS: messages in queue:")):
+                                if needle in lines: flags[name]=True
+                            utterances=spoken(lines)
+                        else:
+                            with trace.open("rb") as f:
+                                f.seek(start)
+                                utterances=spoken(f.read(2_000_000).decode(errors="replace"))
                         # Only fixed, public labels; no free-form content retained.
                         labels = {
-                            "orca-polite-control":(("control_focus_echo","Audio readiness sample"),
-                                                  ("control_polite","Polite channel calibration complete")),
                             "key-removal-live":(("settings_progress","Updating Gemini key"),
                                                 ("settings_field","New Gemini API key"),
                                                 ("settings_terminal","Gemini key removed")),
                         }
-                        for name,token in labels.get(label,()):
-                            if words(token) in utterances:
+                        for name,token in ((("control_focus_echo",polite[1]),("control_polite",polite[2])) if polite else labels.get(label,())):
+                            if contains_phrase(utterances,token):
                                 flags.setdefault(name+"_first_observed_ms",round(1000*(time.monotonic()-event_start)))
                         flags["orca_line_seen"] |= bool(utterances)
-                        flags["orca_expected"] |= all(words(p) in utterances for p in required)
+                        flags["orca_expected"] |= (contains_phrase(utterances,polite[2]) if polite else
+                                                   all(words(p) in utterances for p in required))
                     data = raw.read_bytes()[t0:]
                     pcm=array("h",data[:len(data)//2*2])
                     flags["pcm_has_speech_energy"] |= sum(abs(v)>100 for v in pcm[-24000:])>=1600
@@ -203,6 +323,19 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                         break
                     time.sleep(.1)
                 else:
+                    if (polite and not flags["orca_expected"] and flags["orca_line_seen"]
+                            and flags["routed_speech_stream"] and flags["pcm_has_speech_energy"]
+                            and all(gui().values())):
+                        # Check a separate advancing quiet tail and complete trace,
+                        # not finished_quiet (which is only set on positive speech).
+                        wait_quiet("miss_drain",6,window.read)
+                        final,n,partial=window.read()
+                        flags.update(posttrigger_trace_bytes=n,partial_trace_bytes=partial,
+                                     speech_line_count=min(9999,final.count("SPEECH OUTPUT:")))
+                        final_words=spoken(final)
+                        if partial==0 and final_words and not contains_phrase(final_words,polite[2]) and all(gui().values()):
+                            flags["qualified_calibration_miss"]=True
+                            raise PoliteCalibrationMiss("Exact synthetic polite utterance absent: "+label)
                     raise RuntimeError("Incomplete isolated speech window: "+label)
             finally:
                 stop(rec)
@@ -243,15 +376,6 @@ def run(out, env, sink):
                     if posts!=[("POST","/api/providers/key")]:
                         start("405 Method Not Allowed",[("Content-Length","0")])
                         return [b""]
-                if environ["PATH_INFO"]=="/qa66-readiness-control" and environ["REQUEST_METHOD"]=="GET":
-                    body=(b"<!doctype html><html lang='en'><title>Reader health</title>"
-                          b"<button id='sample'>Audio readiness sample</button><p role='status' aria-live='polite' "
-                          b"aria-atomic='true' id='heard'></p><script nonce='qa66'>"
-                          b"document.getElementById('sample').onclick=()=>{document.getElementById('heard').textContent="
-                          b"'Polite channel calibration complete';}</script></html>")
-                    start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(body))),
-                          ("Cache-Control","no-store"),("Content-Security-Policy","default-src 'none'; script-src 'nonce-qa66'")])
-                    return [body]
                 return original_studio(environ,start)
         f.studio=AuditedFixture()
         before = f.snapshot("accepted")
@@ -299,22 +423,29 @@ def run(out, env, sink):
                 key("Tab")
             raise RuntimeError("Keyboard cannot reach required control: "+selector)
         wd(api+"/goog/cdp/execute",{"cmd":"Network.enable","params":{}})
+        def calibrate(tag,focus,phrase):
+            with sterile_control(tag,focus,phrase) as (url,armed,release):
+                wd(api+"/url",{"url":url})
+                until(lambda: js("!!document.getElementById('sample')"))
+                def focused():
+                    return js("location.href==="+json.dumps(url)+" && document.hasFocus() && document.activeElement.id==='sample'")
+                def empty():
+                    return js("document.getElementById('heard').textContent===''")
+                capture(tmp,"orca-focus-control-"+tag,[focus],lambda:tab_to("#sample"),env,sink,
+                        gui=lambda:{"focus_expected":focused()},control=True)
+                if not focused() or not empty() or armed.is_set() or posts:
+                    raise RuntimeError("Synthetic fixture not pristine before activation")
+                key("Return")  # Actual keyboard click arms one pending, sterile GET.
+                until(armed.is_set,3)
+                def deliver():
+                    if not focused() or not empty() or not armed.is_set() or release.is_set() or posts:
+                        raise RuntimeError("Synthetic polite control was not safely armed")
+                    release.set()  # Only the fixture HTTP response, after the fresh PCM/trace fences.
+                capture(tmp,"orca-polite-control-"+tag,[phrase],deliver,env,sink,control=True,
+                        gui=lambda:{"focus_expected":focused(),"dom_expected":js("document.getElementById('heard').textContent==="+json.dumps(phrase))})
+        readiness_challenges(calibrate)
+        # No app navigation or credential/header before successful readiness.
         wd(api+"/goog/cdp/execute",{"cmd":"Network.setExtraHTTPHeaders","params":{"headers":{"Authorization":f.studio.credential}}})
-        # Actual Orca + browser control page, isolated from both app recordings.
-        wd(api+"/url",{"url":f.url+"/qa66-readiness-control"})
-        until(lambda: js("!!document.getElementById('sample')"))
-        key("Control_L");time.sleep(.5)
-        capture(tmp,"orca-focus-control",["Audio readiness sample"],lambda:tab_to("#sample"),env,sink,
-                gui=lambda:{"focus_expected":js("document.activeElement.id==='sample'")},control=True)
-        # Focus-control already required completed speech, so don't interrupt Orca again.
-        # Recheck the same focused control and still-empty live node immediately before the one real key event.
-        def activate_control():
-            if not js("document.hasFocus() && document.activeElement.id==='sample' && document.getElementById('heard').textContent===''"):
-                raise RuntimeError("Polite control not ready before keyboard activation")
-            key("Return")
-        capture(tmp,"orca-polite-control",["Polite channel calibration complete"],activate_control,env,sink,
-                gui=lambda:{"focus_expected":js("document.activeElement.id==='sample'"),
-                            "dom_expected":js("document.getElementById('heard').textContent==='Polite channel calibration complete'")},control=True)
         wd(api+"/url",{"url":f.url+"/settings"})
         until(lambda: js("document.querySelector('#provider-key-remove')?.hidden===false"))
         for close_key in ("Return","Escape"):

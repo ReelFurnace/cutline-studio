@@ -1,5 +1,8 @@
 """Deterministic collector criteria, not native speech evidence."""
 from array import array
+from concurrent.futures import ThreadPoolExecutor
+from urllib.error import HTTPError
+from urllib.request import build_opener, ProxyHandler, Request
 from io import BytesIO, StringIO
 from contextlib import ExitStack, redirect_stdout
 import json
@@ -68,12 +71,13 @@ class SpeechWindowTests(unittest.TestCase):
 class CaptureBoundaryTests(unittest.TestCase):
     """Exercise the real collector loops with a deterministic clock, sink and fresh PCM."""
     def observe(self, *, setup=True, stream="quiet", valid_gui=True, inputs=1,
-                required=("Gemini key removed",), after_words="", upstream="sd_espeak-ng"):
+                required=("Gemini key removed",), after_words="", upstream="sd_espeak-ng",
+                challenge=None, pre_words="Gemini key removed", late_words="", partial=False, dead=False, damage=None):
         with TemporaryDirectory() as d, ExitStack() as st:
             root=Path(d)
             trace=root/"orca.log"
             trace.write_text("")  # existing log; words before the trigger must not count.
-            now=[0.0]; event=[False]; polls=[0]; clicks=[]
+            now=[0.0]; event=[False]; polls=[0]; clicks=[]; fence=[None]; remembered=[None]
             def emit(phrase):
                 with trace.open("a") as f: f.write("SPEECH OUTPUT: "+phrase+" ACSS structural\n")
             class Recorder:
@@ -84,10 +88,29 @@ class CaptureBoundaryTests(unittest.TestCase):
                 def poll(self):
                     if self.dead: return 0
                     if not event[0]:
-                        emit("Gemini key removed")
+                        emit(pre_words)
                     else:
                         polls[0]+=1
-                        if polls[0]==1 and after_words: emit(after_words)
+                        if polls[0]==1 and after_words:
+                            emit(after_words)
+                            if partial:
+                                with trace.open("a") as pending: pending.write("pending line")
+                        # Damage after a complete unrelated Orca line was already observed.
+                        late=damage in ("drain-shrink","drain-regrow")
+                        if damage and polls[0]==(165 if late else 5):
+                            if damage=="replace":
+                                replacement=trace.with_suffix(".next")
+                                replacement.write_bytes(trace.read_bytes())
+                                replacement.replace(trace)
+                            elif damage=="rewrite":
+                                with trace.open("r+b") as f:
+                                    f.seek(fence[0]); f.write(b"X")
+                            else:
+                                remembered[0]=trace.read_bytes()
+                                with trace.open("r+b") as f: f.truncate(fence[0]+(7 if damage=="above-fence" else 0))
+                        if polls[0]==166 and damage=="drain-regrow": trace.write_bytes(remembered[0])
+                        if polls[0]==165 and late_words: emit(late_words)
+                        if dead and polls[0]==4: return 1
                     if not event[0] or stream!="stalled":
                         loud=event[0] and (stream=="noise" or (stream=="speech" and polls[0]<=15))
                         self.out.write((array("h",[700 if loud else 0])*1600).tobytes()); self.out.flush()
@@ -101,13 +124,16 @@ class CaptureBoundaryTests(unittest.TestCase):
             st.enter_context(patch.object(probe.sp,"check_output",sinks))
             st.enter_context(patch.object(probe.time,"monotonic",lambda:now[0]))
             st.enter_context(patch.object(probe.time,"sleep",lambda dt:now.__setitem__(0,now[0]+dt)))
-            def fire(): clicks.append("prepare" if setup else "confirm");event[0]=True
+            def fire(): clicks.append("prepare" if setup else "confirm");event[0]=True;fence[0]=trace.stat().st_size
             label="settings-confirm-focus" if setup else "key-removal-live"
+            if challenge:
+                label="orca-polite-control-"+challenge[0]
+                required=[challenge[2]]
             text=st.enter_context(redirect_stdout(StringIO()))
             result=None; err=None
             try: result=probe.capture(root,label,[] if setup else list(required),fire,
                                       {"QA66_ORCA_LOG":str(trace)},1,
-                                      gui=lambda:{"focus_expected":valid_gui,"status_expected":True},control=setup)
+                                      gui=lambda:{"focus_expected":valid_gui,"status_expected":True},control=setup or bool(challenge))
             except RuntimeError as ex: err=str(ex)
             flags=json.loads(text.getvalue().strip().split("QA66 ",1)[1])
             return result,err,flags,clicks,{p.suffix for p in root.iterdir()}
@@ -150,6 +176,96 @@ class CaptureBoundaryTests(unittest.TestCase):
                     self.assertIn(".wav",files); self.assertEqual(result["scenario"],"key-removal-live")
                 else:
                     self.assertIsNotNone(err);self.assertFalse(flags["finished_quiet"]);self.assertNotIn(".wav",files)
+
+
+    def test_sterile_challenge_requires_its_own_exact_posttrigger_utterance(self):
+        a,b=probe.CHALLENGES
+        for challenge,actual,passed in ((a,a[2],True),(b,b[2],True),(a,a[2]+"ly",False),(b,a[2],False)):
+            with self.subTest(challenge=challenge[0],actual=actual):
+                result,err,flags,actions,files=self.observe(setup=False,challenge=challenge,stream="speech",
+                                                           pre_words=challenge[2],after_words=actual)
+                self.assertEqual(files,{".log"});self.assertIsNone(result)
+                self.assertIsNone(err) if passed else self.assertIsNotNone(err)
+                self.assertTrue(flags["speech_line_count"]);self.assertGreater(flags["posttrigger_trace_bytes"],0)
+                self.assertEqual(flags["orca_expected"],passed)
+                self.assertEqual(flags["finished_quiet"],passed)
+                if not passed:
+                    self.assertTrue(flags["qualified_calibration_miss"])
+                    self.assertGreaterEqual(flags["miss_drain_new_pcm_bytes"],40000)
+
+    def test_safety_faults_are_not_rearmable_misses(self):
+        a=probe.CHALLENGES[0]
+        for kw in ({"inputs":2},{"upstream":"foreign"},{"valid_gui":False},{"stream":"stalled"},
+                   {"stream":"noise"},{"stream":"quiet"},{"after_words":""},{"partial":True},
+                   {"late_words":a[2]},{"dead":True}):
+            opts=dict(setup=False,challenge=a,stream="speech",after_words="other");opts.update(kw)
+            with self.subTest(kw=kw):
+                _,err,flags,_,files=self.observe(**opts)
+                self.assertIsNotNone(err);self.assertNotIn("qualified_calibration_miss",flags)
+                self.assertNotIn(".wav",files)
+
+    def test_only_qualified_miss_may_arm_one_distinct_fresh_control(self):
+        a,b=probe.CHALLENGES
+        for one,two,expected,calls in ((None,None,None,[a]),(RuntimeError("focus"),None,RuntimeError,[a]),
+                (probe.PoliteCalibrationMiss(),None,None,[a,b]),
+                (probe.PoliteCalibrationMiss(),probe.PoliteCalibrationMiss(),probe.PoliteCalibrationMiss,[a,b])):
+            seen=[]
+            def attempt(*args):
+                seen.append(args)
+                err=one if args==a else two
+                if err is not None: raise err
+            if expected:
+                with self.assertRaises(expected):probe.readiness_challenges(attempt)
+            else:probe.readiness_challenges(attempt)
+            self.assertEqual(seen,calls)
+        self.assertNotEqual(a[2],b[2])
+
+    def test_readiness_origin_has_only_one_gated_response_and_no_app_or_credentials(self):
+        http=build_opener(ProxyHandler({}))
+        def get(req):
+            with http.open(req,timeout=3) as response:return response.read()
+        for tag,focus,phrase in probe.CHALLENGES:
+            with probe.sterile_control(tag,focus,phrase) as (url,armed,release):
+                page=get(url)
+                self.assertIn(focus.encode(),page);self.assertNotIn(phrase.encode(),page)
+                for req in (Request(url+"response",method="POST"),Request(url+"response?bad"),
+                            Request(url,headers={"Authorization":"fixture"}),Request(url+"api/providers/key")):
+                    with self.assertRaises(HTTPError) as err: get(req)
+                    self.assertEqual(err.exception.code,404)
+                self.assertFalse(armed.is_set())
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending=pool.submit(get,url+"response")
+                    try:
+                        self.assertTrue(armed.wait(2));self.assertFalse(pending.done())
+                    finally:release.set()
+                    self.assertEqual(pending.result(timeout=3),phrase.encode())
+                with self.assertRaises(HTTPError) as err:get(url+"response")
+                self.assertEqual(err.exception.code,404)
+
+    def test_same_file_append_history_required_through_last_probe_and_drain(self):
+        for damage in ("at-fence","above-fence","drain-shrink","drain-regrow","replace","rewrite"):
+            with self.subTest(damage=damage):
+                _,err,flags,actions,files=self.observe(setup=False,challenge=probe.CHALLENGES[0],
+                                                      stream="speech",after_words="other voice",damage=damage)
+                self.assertIn("Uncovered Orca trace",err)
+                self.assertTrue(flags["orca_line_seen"])
+                self.assertNotIn("qualified_calibration_miss",flags)
+                self.assertEqual(actions,["confirm"]);self.assertEqual(files,{".log"})
+
+    def test_private_trace_never_truncates_or_credits_partial_events(self):
+        with TemporaryDirectory() as d:
+            trace=Path(d)/"trace"
+            trace.write_bytes(b"old SPEECH OUTPUT: before")
+            with trace.open("rb",buffering=0) as f:
+                window=probe.PoliteTrace(trace,f)
+                with trace.open("ab") as writer:writer.write(b" danger\nSPEECH OUTPUT: eligible\nincomplete")
+                text,n,partial=window.read()
+                self.assertEqual(probe.spoken(text),"eligible")
+                self.assertNotIn("danger",text);self.assertEqual(partial,len("incomplete"))
+                with trace.open("ab") as writer:writer.write(b"x"*2_000_001)
+                with self.assertRaisesRegex(RuntimeError,"overflow"):window.read()
+                trace.write_bytes(b"")
+                with self.assertRaisesRegex(RuntimeError,"truncated"):window.read()
 
 
 if __name__ == "__main__":
