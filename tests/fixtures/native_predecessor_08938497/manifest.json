@@ -1,0 +1,268 @@
+{
+  "records": {
+    "cutline/__init__.py": {
+      "git_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "cutline/__init__.py"
+    },
+    "cutline/account_budget.py": {
+      "git_blob": "7fd1e5a19ceba34057ca260d970ca3833c102cff",
+      "sha256": "cb4051a0503b3a433abb0084a7c2854869e160a540cf557731514d694ae29780",
+      "source": "cutline/account_budget.py"
+    },
+    "cutline/actions.py": {
+      "git_blob": "06e5810889c45fd60b42118eaadb66b879c4216b",
+      "sha256": "35845c11b97f00746f56fe84e8e33fe1401241dc64ae2a7d4905e21268018586",
+      "source": "cutline/actions.py"
+    },
+    "cutline/admission.py": {
+      "git_blob": "3a1f40c8b346b009b22f26b219d7fa5a5c2a46fa",
+      "sha256": "22194dd85068aad90813359c648db5678164dc8cd344e37fba35547d13620d73",
+      "source": "cutline/admission.py"
+    },
+    "cutline/artifact_recovery.py": {
+      "git_blob": "de680dbbb62fe76233464fb816708a465c1841e9",
+      "sha256": "f46536b065ed911c737666a4279101cf105218231dbb7abcc2adfd6b73eefe15",
+      "source": "cutline/artifact_recovery.py"
+    },
+    "cutline/budget_contract.py": {
+      "git_blob": "14fce5e7042709ae034e607e3c5f9f1203659a15",
+      "sha256": "db2d6e61429261ad3b08126d9fe2c3d340752eb9a5761841d755137b1b38bb20",
+      "source": "cutline/budget_contract.py"
+    },
+    "cutline/continuity.py": {
+      "git_blob": "31df1c49cadcc1c6295e8887c415f5dc9b4bdb3e",
+      "sha256": "75ecc0c9bff34785a40dbf4c87acf89bc63c471b2fc6f9c3da073b37e6c06716",
+      "source": "cutline/continuity.py"
+    },
+    "cutline/db.py": {
+      "git_blob": "846fc03d212ec6ec7acfb968e386efb23d7660aa",
+      "sha256": "d25955211671b614c63f65a7815daa73ecca10725142013d6b999e6147165db7",
+      "source": "cutline/db.py"
+    },
+    "cutline/engine.py": {
+      "git_blob": "f3c598c1506e45370a509f876788f79791975880",
+      "sha256": "1990eab691786cd5693acdddf69c8e5a9d6820c4633f89181055993e852ea0d1",
+      "source": "cutline/engine.py"
+    },
+    "cutline/frontend_assets.py": {
+      "git_blob": "ba99361a632e43bd13069b084a31d5e83c49a5af",
+      "sha256": "51ffcfb21304ae378dd7718db029f1c7604d70acb44fe3f97785508a250ce59b",
+      "source": "cutline/frontend_assets.py"
+    },
+    "cutline/frontend_preflight.py": {
+      "git_blob": "b8bfaa97a6c716eacc21a85bc8e9f60e048f7b21",
+      "sha256": "ce9ae5a4f94da797cbb8092b6ad22bdd2b5c3c8abe8bf66b9db48f53b0cbf439",
+      "source": "cutline/frontend_preflight.py"
+    },
+    "cutline/google_accounts.py": {
+      "git_blob": "9db2f15288a7a34b4034e5dbc2b7077868df1e1c",
+      "sha256": "9821d2a0da59d495d682ae800bb7d228f22a7a4ab29cccabda12c4fa1b4243fc",
+      "source": "cutline/google_accounts.py"
+    },
+    "cutline/legacy_polling.py": {
+      "git_blob": "7fd4e4edb864d49bc86318e07327fd2fce22b265",
+      "sha256": "0bacbf9a954bef3ea9c64be5e04b670efd9113c450489d2043018cd868ab8905",
+      "source": "cutline/legacy_polling.py"
+    },
+    "cutline/media.py": {
+      "git_blob": "943de5a5857ac97f07a9e658f6068d9dfcf1a573",
+      "sha256": "e3853a173ea5a82d7faa5456d784b85b186538182733ca8118c65c5971cb568b",
+      "source": "cutline/media.py"
+    },
+    "cutline/prompt_contract.py": {
+      "git_blob": "9b9b586405b7e381ed0c2549238b319d66ed34fd",
+      "sha256": "4489112e84b60742c634adb32b5d847d534dce285b0c2aa6f26c6354a49fb840",
+      "source": "cutline/prompt_contract.py"
+    },
+    "cutline/provider_settings.py": {
+      "git_blob": "72e164bd616f7fc4f16613474bc695318e31d0a5",
+      "sha256": "c61cbb7ce79e800ebbdf4c232e65371bb971e7bbbb584ccdb0e44368df2f3e7e",
+      "source": "cutline/provider_settings.py"
+    },
+    "cutline/providers.py": {
+      "git_blob": "0f26935ce70dc0d47f2fde89fd6ac0e2fef59b65",
+      "sha256": "1cb07d1ad8ed6be45dfa5281cbb6ff245af443740a992dd82164bdf583b828d0",
+      "source": "cutline/providers.py"
+    },
+    "cutline/public_accounts.py": {
+      "git_blob": "73fa7576d15e17ae686280e8a1d16313ae4a898a",
+      "sha256": "27ba44716d401e05b2f161319722c706235a1bffb56faedb0d67d7347cc2afa0",
+      "source": "cutline/public_accounts.py"
+    },
+    "cutline/publishing.py": {
+      "git_blob": "af45dd077e9937dee60a1e7828208a22736f02a7",
+      "sha256": "ad362e905455134e4577bfcb7bbb8eca623ac63cce459d54505c766d4878faab",
+      "source": "cutline/publishing.py"
+    },
+    "cutline/schema.sql": {
+      "git_blob": "108a59112b590bd9d358503a5b4505d5ffe8b5f0",
+      "sha256": "468b1ab39d4bfa8ccc38fa261e4eab89c96a2629350c40a3e0421693ec59fcaf",
+      "source": "cutline/schema.sql"
+    },
+    "cutline/server.py": {
+      "git_blob": "4350da979b08a25b175db159d59ff23531a26082",
+      "sha256": "e70e000b0d4a3ab3c7d07454f0bd6519cd207250901116de202649677c62e7a0",
+      "source": "tests/fixtures/native_predecessor_08938497/cutline/server.py"
+    },
+    "cutline/suggestions.py": {
+      "git_blob": "cebe964ef8c6eefde37f99f2110998463e271ae5",
+      "sha256": "99c9cd36be0160b7635fb46dc51f1b6f1ef6ab119a458a9b1c92e308e4d229f0",
+      "source": "tests/fixtures/native_predecessor_08938497/cutline/suggestions.py"
+    },
+    "cutline/v3/__init__.py": {
+      "git_blob": "eebeb4556e8f2475484c494ef0473912f9831cf2",
+      "sha256": "0ae4b916f4a13f47877542f06383570d276964e793bfdbae4735420c48ec216d",
+      "source": "cutline/v3/__init__.py"
+    },
+    "cutline/v3/api.py": {
+      "git_blob": "17dda2cc10df13c2801c625f41780ecb0ba2c9e2",
+      "sha256": "b173c7df8fc107cca3fe486bbf6e2526214feca451ff04bb6429f56c7677a1d8",
+      "source": "tests/fixtures/native_predecessor_08938497/cutline/v3/api.py"
+    },
+    "cutline/v3/asset_history.py": {
+      "git_blob": "e05596aea58f886b5c41abd4899618aa018c4a56",
+      "sha256": "1c3c162cba9dd920761037f0375b8ddfd08168b2087f6752e5d5ec19f6578fc0",
+      "source": "cutline/v3/asset_history.py"
+    },
+    "cutline/v3/assets.py": {
+      "git_blob": "51c05f06c7af62a48cf7fde7c98e6791e2ff7650",
+      "sha256": "3d9162101bb4d68e1985b018fdb0c86b256096b306407b6255c44740c1948c42",
+      "source": "cutline/v3/assets.py"
+    },
+    "cutline/v3/audio.py": {
+      "git_blob": "136712f424ee30e90626171d33ee410b1e95ace8",
+      "sha256": "c2f2c07420914fedf0ff552efc401be930a1720c76129697f1acb941a954a614",
+      "source": "cutline/v3/audio.py"
+    },
+    "cutline/v3/calibration.py": {
+      "git_blob": "a53a3f29ca74d1d43cbd2853bced5cf9154478e9",
+      "sha256": "274005ce5ae02303690da0e6c1ae5c29ec3e8358778a902a1a48396b78d2b962",
+      "source": "cutline/v3/calibration.py"
+    },
+    "cutline/v3/continuity.py": {
+      "git_blob": "56da1d6749d23b9e9fee336e0a5676a281cd7a0f",
+      "sha256": "676ee400739eed9bff6bb22f4abfc8e689ba9558108e17d2f341e5e27008a526",
+      "source": "cutline/v3/continuity.py"
+    },
+    "cutline/v3/costing.py": {
+      "git_blob": "28dde72aef0b4a8d99cc2ad5d7af6bb6667e6f8e",
+      "sha256": "0dfccab052149a15137770e21e438aa786e41aca653d9dd13d5e63ac4603ea9d",
+      "source": "tests/fixtures/director_predecessor_cf460ca/costing.py"
+    },
+    "cutline/v3/director.py": {
+      "git_blob": "c0971c49f45e77f568df4b5ffeb97f061d9cb0e2",
+      "sha256": "810f97722326a7db4a354e26354f3b33c9f4cf7feb4211a602d9341a33ff882e",
+      "source": "tests/fixtures/native_predecessor_08938497/cutline/v3/director.py"
+    },
+    "cutline/v3/director_execution.py": {
+      "git_blob": "e0e431d2e66b5952a318b7b540c83db9b19d5ece",
+      "sha256": "0fb4ce7574c61d4b9ba06e28fa2687b57796d30a75fbd46965d06cfd34959ed9",
+      "source": "tests/fixtures/native_predecessor_08938497/cutline/v3/director_execution.py"
+    },
+    "cutline/v3/director_journal.py": {
+      "git_blob": "951787b564d143e2376279d0acb1b0179c373499",
+      "sha256": "b0c45c42b1e9512a9eef11db99110450526ede35000b7bc409d2c87fe7982cfe",
+      "source": "cutline/v3/director_journal.py"
+    },
+    "cutline/v3/execution.py": {
+      "git_blob": "ef4e4f69fc8ba59fe67af1cf2b585ab123d8bc10",
+      "sha256": "9c43bba216b3a18e24394591e74343bf2959f0427e205d577a2311970f8dc64e",
+      "source": "tests/fixtures/director_predecessor_cf460ca/execution.py"
+    },
+    "cutline/v3/integration.py": {
+      "git_blob": "fa57e2cce9ad72ead7d6cabcd9da62ef22d18852",
+      "sha256": "da597679f3db3b791561422c871ab8c8092835f8c84c615cf48edc134b23fb0b",
+      "source": "cutline/v3/integration.py"
+    },
+    "cutline/v3/manifest.py": {
+      "git_blob": "7146c1dcc2e76fe0b76a7f1dd9fa4c76e98010fa",
+      "sha256": "da4e7b653f81ad6bade9ca9cbb5b5f4cc343828fecbb80d38f48a7a746c98704",
+      "source": "cutline/v3/manifest.py"
+    },
+    "cutline/v3/media_probe.py": {
+      "git_blob": "7ad831f7316f394fd3c616d22f3b8735ca24a250",
+      "sha256": "112abdbbd13d8a59aa068c09634e3d2ff78a85bf7803059189ff2852619073fb",
+      "source": "cutline/v3/media_probe.py"
+    },
+    "cutline/v3/preflight.py": {
+      "git_blob": "3efabe7df22d1a8ba3c022b74acef0a0deff7540",
+      "sha256": "6cc9364de8a82ee0eb05c158992250c0826b8dc9dad2b5dc07f0dbd12c063afa",
+      "source": "cutline/v3/preflight.py"
+    },
+    "cutline/v3/provider_adapters.py": {
+      "git_blob": "a81c4de3149e460bb182e2322a82320dc6e5cd6e",
+      "sha256": "e7095361e5554f862be187c284ccc671900d00243a54e4671afb08459878b246",
+      "source": "cutline/v3/provider_adapters.py"
+    },
+    "cutline/v3/provider_http.py": {
+      "git_blob": "a999cc1807a09c39133288262935c9ed53d2263a",
+      "sha256": "149b4575e600f2f2016ed03ce000eb9854aeac6f699547bf8370c25425aa01ff",
+      "source": "cutline/v3/provider_http.py"
+    },
+    "cutline/v3/quality_report.py": {
+      "git_blob": "a35feeb996acd74c2b39293af15226a86d167cd9",
+      "sha256": "b68c67ae84d7c30af5e472309b1d6910566f1556b8aabebf8466e50aa35fa395",
+      "source": "cutline/v3/quality_report.py"
+    },
+    "cutline/v3/registry.py": {
+      "git_blob": "0638f8c0e5d07f37b6a669e1aacc014ea608d275",
+      "sha256": "0124b6f93c090579208d8b0bcc4e37a94d236e24cc559958f6e0e1c943f2a762",
+      "source": "cutline/v3/registry.py"
+    },
+    "cutline/v3/render.py": {
+      "git_blob": "2920be08f3721da70419360663f2182208235bcc",
+      "sha256": "d9265eb3db2f5b2ab49170cabb3f00eae87c95e2b77003198d64f835d4fec4c4",
+      "source": "cutline/v3/render.py"
+    },
+    "cutline/v3/review_service.py": {
+      "git_blob": "56df35c3bd42637747d5e3a8f695dd1c6bc90608",
+      "sha256": "d829f99b093a58892c9d518b1ef8183a3242a0fd5d6d70998a25d5343d51011d",
+      "source": "cutline/v3/review_service.py"
+    },
+    "cutline/v3/store.py": {
+      "git_blob": "55a1181ed4ab36e2acb39b6bc0820931f0c60729",
+      "sha256": "f929a3a01da7cb64a51ab8022b934938b4da34dc151e117c0ad1e58089b480f6",
+      "source": "tests/fixtures/native_predecessor_08938497/cutline/v3/store.py"
+    },
+    "cutline/v3/timeline.py": {
+      "git_blob": "d3343d099f00126c0503304758151a5e10a42809",
+      "sha256": "907ce42a6638e1f3b00ddf52ed3f0b1c9b00cbba750f94498399cb645b1dd344",
+      "source": "tests/fixtures/director_predecessor_cf460ca/timeline.py"
+    },
+    "cutline/v3/timing_revisions.py": {
+      "git_blob": "a7a93b8538a8a632f848ea709f5fc3880a5ee8bd",
+      "sha256": "f03e5539a4a47578510e9304bc6149974bf74d91b41943a370ce3666051963cf",
+      "source": "tests/fixtures/native_predecessor_08938497/cutline/v3/timing_revisions.py"
+    },
+    "cutline/v3/worker.py": {
+      "git_blob": "d4263ff5605b99928569aefb6d376ae2b868d451",
+      "sha256": "24193c049f09fbf15678d68fb3e8d905f123c035bb0363a644b752d3b263eeca",
+      "source": "cutline/v3/worker.py"
+    },
+    "cutline/worker_supervisor.py": {
+      "git_blob": "860a5e5717b5c35b5c0912c191f69e13af430363",
+      "sha256": "2e5efb562261f471dd6dfbdc3ff9f60cb8d8442cc4189f4232704100348a18dd",
+      "source": "cutline/worker_supervisor.py"
+    },
+    "cutline/workspaces.py": {
+      "git_blob": "5c3aff0af219ae4783d92419b12ba1a6b5d5ecbc",
+      "sha256": "a4a877c2b127e3c8155ffcf1adbacc214cb1b6b9723a5adea631342d10529e91",
+      "source": "cutline/workspaces.py"
+    },
+    "deploy/node404/deploy-cutline": {
+      "git_blob": "953c0e7da3e4137a2c95d26a5ee53d5da20983aa",
+      "sha256": "8c9bc3b8f116ffa02d4ddb7d7066a32948790c549fd7355d4bdda58ccdafdd9d",
+      "source": "deploy/node404/deploy-cutline"
+    },
+    "tests/test_native_lifecycle_boundary.py": {
+      "git_blob": "c8b06f7834a90379d93ffb6db74f6bed33244efa",
+      "sha256": "d79f2ed582dcaf96dde8ac861f0bf2050501de51a5b6c849a3d466287147667f",
+      "source": "tests/fixtures/native_predecessor_08938497/tests/test_native_lifecycle_boundary.py"
+    }
+  },
+  "runtime_base": "da5daf2e9cab59117173eeb7daf9e979367faca8",
+  "schema": "cutline.native-predecessor.v1",
+  "source_commit": "08938497bc7b65f16fb3dd2d6ff9772edd3669b0",
+  "source_tree": "5bca78046817f56c382c52f7587d3f92dba968d5"
+}
