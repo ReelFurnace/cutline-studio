@@ -103,7 +103,7 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
             try:
                 until(lambda: raw.stat().st_size >= 3200, 3)
                 if require_preroll:
-                    # Ctrl stops setup narration, but its effect is asynchronous. Observe rather than assume.
+                    # Let existing setup narration finish naturally before measuring the intended event.
                     # A cork-free speech stream may emit silence; measure actual PCM, not connection state.
                     def quiet_before_event():
                         if rec.poll() is not None:
@@ -132,12 +132,17 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                         with trace.open("rb") as f:
                             f.seek(start)
                             utterances=spoken(f.read(2_000_000).decode(errors="replace"))
-                        if label == "orca-polite-control":
-                            # Public synthetic labels only. No actual Orca text is retained.
-                            for name, token in (("control_focus_echo","Audio readiness sample"),
-                                                ("control_polite","Polite channel calibration complete")):
-                                if words(token) in utterances:
-                                    flags.setdefault(name+"_first_observed_ms",round(1000*(time.monotonic()-event_start)))
+                        # Only fixed, public labels; no free-form content retained.
+                        labels = {
+                            "orca-polite-control":(("control_focus_echo","Audio readiness sample"),
+                                                  ("control_polite","Polite channel calibration complete")),
+                            "key-removal-live":(("settings_progress","Updating Gemini key"),
+                                                ("settings_field","New Gemini API key"),
+                                                ("settings_terminal","Gemini key removed")),
+                        }
+                        for name,token in labels.get(label,()):
+                            if words(token) in utterances:
+                                flags.setdefault(name+"_first_observed_ms",round(1000*(time.monotonic()-event_start)))
                         flags["orca_line_seen"] |= bool(utterances)
                         flags["orca_expected"] |= all(words(p) in utterances for p in required)
                     data = raw.read_bytes()[t0:]
@@ -276,9 +281,11 @@ def run(out, env, sink):
                       " && !document.activeElement.matches(':disabled,[hidden]') && document.activeElement.getClientRects().length>0")
             assert f.snapshot("accepted")==before and not posts, "Dismissal must not POST or change the synthetic run"
         tab_to("#provider-key-remove"); key("Return"); tab_to("#provider-key-confirm")
-        # Stop any audible focus echo before measuring the *automatic* live-region update.
-        key("Control_L"); time.sleep(.5)
-        records=[capture(out,"key-removal-live",["Gemini key removed"],lambda:key("Return"),env,sink,
+        def confirm_key_removal():
+            if not js("document.hasFocus() && document.getElementById('provider-key-dialog').open && document.activeElement.id==='provider-key-confirm' && document.getElementById('provider-key-status').textContent.trim()===''"):
+                raise RuntimeError("Settings confirmation or terminal state changed before keyboard activation")
+            key("Return")
+        records=[capture(out,"key-removal-live",["Gemini key removed"],confirm_key_removal,env,sink,
                 gui=lambda:{"focus_expected":js("document.activeElement.id==='provider-key'"),
                             "dom_expected":js("document.getElementById('provider-key-status').textContent.trim()==='Gemini key removed.'")})]
         assert js("document.getElementById('key-status').textContent.trim()")== "Not configured"
@@ -289,10 +296,14 @@ def run(out, env, sink):
         wd(api+"/url",{"url":f.url+"/library"})
         selector='a[href="/runs/'+f.runs["missing_pin"]+'#saved-run-recovery"]'
         until(lambda: js("!!document.querySelector("+json.dumps(selector)+")"))
-        tab_to(selector); key("Control_L");time.sleep(.5)
+        tab_to(selector)
+        def open_saved_run():
+            if not js("document.hasFocus() && location.pathname==='/library' && document.activeElement.matches("+json.dumps(selector)+")"):
+                raise RuntimeError("Library focus changed before keyboard activation")
+            key("Return")
         records.append(capture(out,"library-unavailable-reason",
              ["original Gemini credential for this run is unavailable","restore that saved key version"],
-             lambda:key("Return"),env,sink,gui=lambda:{
+             open_saved_run,env,sink,gui=lambda:{
                  "focus_expected":js("document.activeElement.id==='saved-run-recovery'"),
                  "navigation_expected":js("location.pathname+location.hash")=="/runs/"+f.runs["missing_pin"]+"#saved-run-recovery",
                  "dom_expected":"restore that saved key version" in words(js("document.getElementById('run-recovery-status')?.textContent||''"))}))
