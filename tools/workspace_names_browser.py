@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 from unittest.mock import patch
+from urllib.error import HTTPError
 from wsgiref.simple_server import make_server
 
 from cutline.db import Store
@@ -62,7 +63,28 @@ def check_workspace_names(command, api, cdp, js, home):
         return api+"/element/"+value["element-6066-11e4-a52e-4f735466cecf"]
 
     def click(id_):
-        command(elem(id_)+"/click", {})
+        # WebDriver's default upward scroll can put a field behind the fixed
+        # mobile masthead. Scroll like a user first; never force a DOM click.
+        target = "document.getElementById("+json.dumps(id_)+")"
+        js("let e="+target+";e?.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})")
+        wait(id_+" center not pointer-reachable", lambda: js(
+            "let e="+target+"; if (!e || e.matches(':disabled')) return false;"
+            "let r=e.getBoundingClientRect(); if (!r.width || !r.height) return false;"
+            "let x=(Math.max(0,r.left)+Math.min(innerWidth,r.right))/2,"
+            "y=(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2;"
+            "return e.contains(document.elementFromPoint(x,y))"))
+        try:
+            command(elem(id_)+"/click", {})
+        except HTTPError as exc:
+            # The raw driver message can include markup, field values and URLs.
+            try:
+                kind = json.loads(exc.read(8192))["value"]["error"]
+            except (ValueError, TypeError, KeyError):
+                kind = None
+            safe = {"element click intercepted", "element not interactable",
+                    "no such element", "stale element reference"}
+            raise AssertionError((id_, "native click", exc.code,
+                                  kind if isinstance(kind,str) and kind in safe else "webdriver error")) from None
 
     def type_text(id_, value):
         # Native text insertion, not DOM .value assignment: maxLength must bite
