@@ -70,8 +70,8 @@ def complete_tail(pcm, matched_samples, elapsed):
 
 
 def settings_windows(tmp, out, prepare, confirm, prepared, removed, env, sink):
-    # No POST during this unretained, attributed native-focus observation.
-    capture(tmp, "settings-confirm-focus", ["Remove key"], prepare, env, sink, gui=prepared, control=True)
+    # Navigation is setup, not an accessibility assertion about a button name.
+    capture(tmp, "settings-confirm-focus", [], prepare, env, sink, gui=prepared, control=True)
     # Independent recorder/log fence and one actual confirmation. Never retry a write.
     return capture(out, "key-removal-live", ["Gemini key removed"], confirm, env, sink, gui=removed)
 
@@ -82,7 +82,10 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
     raw = out / (label + ".raw")
     flags = dict(orca_line_seen=False,orca_expected=False,pulse_input_seen=False,active_pulse_input=False,routed_speech_stream=False,
                  pcm_has_speech_energy=False,finished_quiet=False)
-    require_preroll = label in ("orca-polite-control", "settings-confirm-focus", "key-removal-live", "library-unavailable-reason")
+    setup = label == "settings-confirm-focus"
+    if setup and (not control or required or gui is None):
+        raise ValueError("Setup cannot produce a speech verdict or a clip")
+    require_preroll = label in ("orca-polite-control", "key-removal-live", "library-unavailable-reason")
     def inspect_inputs():
         inputs = json.loads(sp.check_output(["pactl","--format=json","list","sink-inputs"],env=env,timeout=3))
         flags["pulse_input_seen"] |= bool(inputs)
@@ -118,7 +121,7 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
     flags.update(max_concurrent_inputs=0,pretrigger_quiet_ms=0,trigger_called=False)
     def diagnostic():
         # These two predicates are hardcoded checks against synthetic UI only.
-        print("QA66 "+json.dumps({"window":label,"purpose":"control" if control else "application",
+        print("QA66 "+json.dumps({"window":label,"purpose":"setup" if setup else ("control" if control else "application"),
               **flags,**(gui() if gui else {})},sort_keys=True),flush=True)
     try:
         with raw.open("xb") as dest:
@@ -126,26 +129,40 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                             "--device=qa66.monitor"], stdout=dest, env=env)
             try:
                 until(lambda: raw.stat().st_size >= 3200, 3)
-                if require_preroll:
-                    # Let existing setup narration finish naturally before measuring the intended event.
-                    # A cork-free speech stream may emit silence; measure actual PCM, not connection state.
+                def wait_quiet(prefix, budget):
+                    # Never credit PCM already queued before the caller's fence.
                     fence = raw.stat().st_size
                     armed_at = time.monotonic()
-                    def quiet_before_event():
+                    def fresh_quiet():
                         if rec.poll() is not None:
-                            raise RuntimeError("Recorder ended before keyboard event: "+label)
-                        inspect_inputs()  # Does not qualify the post-trigger producer.
+                            raise RuntimeError("Recorder ended in quiet gate: "+label)
+                        inspect_inputs()  # Not post-trigger attribution.
                         with raw.open("rb") as before:
                             return fresh_quiet_end(before, fence)
-                    # Opening/cancelling two dialogs and Library navigation can queue
-                    # substantial setup speech. Only the harmless setup gets this budget.
-                    budget = 18 if label in ("settings-confirm-focus","library-unavailable-reason") else 6
                     try:
-                        t0 = until(quiet_before_event, budget)
+                        offset = until(fresh_quiet, budget)
                     finally:
-                        flags["pretrigger_wait_ms"] = round(1000*(time.monotonic()-armed_at))
-                        flags["pretrigger_new_pcm_bytes"] = min(2_000_000,max(0,raw.stat().st_size-fence))
-                    flags["pretrigger_quiet_ms"] = 1250
+                        flags[prefix+"_wait_ms"] = round(1000*(time.monotonic()-armed_at))
+                        flags[prefix+"_new_pcm_bytes"] = min(2_000_000,max(0,raw.stat().st_size-fence))
+                    flags[prefix+"_quiet_ms"] = 1250
+                    return offset
+                if setup:
+                    # Previously allowed 18 s before navigation + 16 s after it.
+                    # Use one bounded 30 s budget for the real navigation AND its
+                    # natural audio drain. Orca may speak different text or none.
+                    deadline = time.monotonic()+30
+                    inspect_inputs()
+                    flags["trigger_called"] = True
+                    trigger()
+                    if not all(gui().values()):
+                        raise RuntimeError("Confirmation navigation did not prepare the real dialog")
+                    flags["setup_navigation_ready"] = True
+                    wait_quiet("post_navigation", deadline-time.monotonic())
+                    if not all(gui().values()):
+                        raise RuntimeError("Confirmation focus changed while setup speech settled")
+                    return None  # Never mix these samples or Orca lines into an app capture.
+                if require_preroll:
+                    t0 = wait_quiet("pretrigger",18 if label == "library-unavailable-reason" else 6)
                 else:
                     t0 = raw.stat().st_size
                 start = trace.stat().st_size if required else 0

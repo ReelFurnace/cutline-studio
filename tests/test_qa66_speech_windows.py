@@ -1,6 +1,10 @@
 """Deterministic collector criteria, not native speech evidence."""
 from array import array
-from io import BytesIO
+from io import BytesIO, StringIO
+from contextlib import ExitStack, redirect_stdout
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -56,9 +60,96 @@ class SpeechWindowTests(unittest.TestCase):
         with patch.object(probe,"capture",capture), self.assertRaisesRegex(RuntimeError,"no terminal speech"):
             probe.settings_windows("private","clips",lambda:events.append("prepare"),lambda:events.append("confirm"),
                                    lambda:{"focus_expected":True},lambda:{"dom_expected":True},{},0)
-        self.assertEqual(events,[("private","settings-confirm-focus",["Remove key"],True,{"focus_expected":True}),
+        self.assertEqual(events,[("private","settings-confirm-focus",[],True,{"focus_expected":True}),
                                  "prepare",("clips","key-removal-live",["Gemini key removed"],False,{"dom_expected":True}),
                                  "confirm"])
+
+
+class CaptureBoundaryTests(unittest.TestCase):
+    """Exercise the real collector loops with a deterministic clock, sink and fresh PCM."""
+    def observe(self, *, setup=True, stream="quiet", valid_gui=True, inputs=1,
+                required=("Gemini key removed",), after_words="", upstream="sd_espeak-ng"):
+        with TemporaryDirectory() as d, ExitStack() as st:
+            root=Path(d)
+            trace=root/"orca.log"
+            trace.write_text("")  # existing log; words before the trigger must not count.
+            now=[0.0]; event=[False]; polls=[0]; clicks=[]
+            def emit(phrase):
+                with trace.open("a") as f: f.write("SPEECH OUTPUT: "+phrase+" ACSS structural\n")
+            class Recorder:
+                dead=False
+                def __init__(self, *args, stdout, **kwargs):
+                    self.out=stdout
+                    stdout.write(bytes(8000)); stdout.flush()
+                def poll(self):
+                    if self.dead: return 0
+                    if not event[0]:
+                        emit("Gemini key removed")
+                    else:
+                        polls[0]+=1
+                        if polls[0]==1 and after_words: emit(after_words)
+                    if not event[0] or stream!="stalled":
+                        loud=event[0] and (stream=="noise" or (stream=="speech" and polls[0]<=15))
+                        self.out.write((array("h",[700 if loud else 0])*1600).tobytes()); self.out.flush()
+                    return None
+                def terminate(self): self.dead=True
+                def wait(self, *args, **kwargs): return 0
+            st.enter_context(patch.object(probe.sp,"Popen",Recorder))
+            def sinks(*args,**kwargs):
+                return json.dumps([{"corked":False,"sink":1,"properties":{"application.process.binary":upstream if event[0] else "sd_espeak-ng"}}]
+                                  * (inputs if event[0] else 1))
+            st.enter_context(patch.object(probe.sp,"check_output",sinks))
+            st.enter_context(patch.object(probe.time,"monotonic",lambda:now[0]))
+            st.enter_context(patch.object(probe.time,"sleep",lambda dt:now.__setitem__(0,now[0]+dt)))
+            def fire(): clicks.append("prepare" if setup else "confirm");event[0]=True
+            label="settings-confirm-focus" if setup else "key-removal-live"
+            text=st.enter_context(redirect_stdout(StringIO()))
+            result=None; err=None
+            try: result=probe.capture(root,label,[] if setup else list(required),fire,
+                                      {"QA66_ORCA_LOG":str(trace)},1,
+                                      gui=lambda:{"focus_expected":valid_gui,"status_expected":True},control=setup)
+            except RuntimeError as ex: err=str(ex)
+            flags=json.loads(text.getvalue().strip().split("QA66 ",1)[1])
+            return result,err,flags,clicks,{p.suffix for p in root.iterdir()}
+
+    def test_preparation_may_be_silent_or_use_different_words(self):
+        for mode,words in (("quiet",""),("speech","Unrelated setup wording")):
+            with self.subTest(mode=mode):
+                result,err,flags,actions,files=self.observe(stream=mode,after_words=words)
+                self.assertIsNone(err); self.assertIsNone(result); self.assertEqual(actions,["prepare"])
+                self.assertEqual(files,{".log"}); self.assertEqual(flags["purpose"],"setup")
+                self.assertTrue(flags["setup_navigation_ready"])
+                self.assertEqual(flags["post_navigation_quiet_ms"],1250)
+                self.assertGreaterEqual(flags["post_navigation_new_pcm_bytes"],40000)
+
+    def test_setup_rejects_stalled_noise_bad_producers_and_lost_focus(self):
+        for kwargs in ({"stream":"stalled"},{"stream":"noise"},{"inputs":2},
+                       {"upstream":"other-process"},{"valid_gui":False}):
+            with self.subTest(kwargs=kwargs):
+                result,err,flags,actions,files=self.observe(**kwargs)
+                self.assertIsNotNone(err);self.assertIsNone(result)
+                self.assertEqual(actions,["prepare"]); self.assertEqual(files,{".log"})
+                self.assertNotIn("post_navigation_quiet_ms",flags)
+                if kwargs.get("stream")=="stalled":
+                    self.assertEqual(flags["post_navigation_new_pcm_bytes"],0)
+                    self.assertLessEqual(flags["post_navigation_wait_ms"],30200)
+
+    def test_pretrigger_words_cannot_qualify_real_terminal_capture(self):
+        _,err,flags,actions,files=self.observe(setup=False,stream="speech",after_words="new input field")
+        self.assertIsNotNone(err); self.assertEqual(actions,["confirm"]); self.assertEqual(files,{".log"})
+        self.assertTrue(flags["routed_speech_stream"] and flags["pcm_has_speech_energy"])
+        self.assertTrue(flags["orca_line_seen"]); self.assertFalse(flags["orca_expected"])
+
+    def test_terminal_needs_real_speech_energy_and_completed_quiet_end(self):
+        for mode in ("stalled","quiet","noise","speech"):
+            with self.subTest(mode=mode):
+                result,err,flags,actions,files=self.observe(setup=False,stream=mode,after_words="Gemini key removed")
+                self.assertEqual(actions,["confirm"]); self.assertTrue(flags["orca_expected"])
+                if mode=="speech":
+                    self.assertIsNone(err); self.assertTrue(flags["finished_quiet"])
+                    self.assertIn(".wav",files); self.assertEqual(result["scenario"],"key-removal-live")
+                else:
+                    self.assertIsNotNone(err);self.assertFalse(flags["finished_quiet"]);self.assertNotIn(".wav",files)
 
 
 if __name__ == "__main__":
