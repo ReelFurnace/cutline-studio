@@ -1,0 +1,53 @@
+name: "Scratch #201: paired native speech diagnostic"
+on:
+  push:
+    branches: [qa/201-orca-pair-20261211]
+permissions:
+  contents: read
+jobs:
+  pair:
+    if: github.repository == 'ReelFurnace/cutline-studio' && github.ref == 'refs/heads/qa/201-orca-pair-20261211'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check immutable pair and scratch scope
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote https://github.com/ReelFurnace/cutline-studio.git refs/pull/201/head | cut -f1)" = 6ba01f8df7ccf46b7b9ce14766438f0e9b1b9320
+          /usr/bin/python3 -I tools/qa201_orca_pair.py pins
+      - name: Prepare one signed package set for both fresh desktops
+        id: prep
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          google-chrome --version
+          chromedriver --version
+          test -f /etc/apt/sources.list.d/ubuntu.sources
+          sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${sources[@]}" update -qq
+          packages=(orca speech-dispatcher speech-dispatcher-espeak-ng espeak-ng pulseaudio pulseaudio-utils
+                    xvfb xauth x11-utils xdotool dbus-x11 at-spi2-core openbox python3-cryptography)
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get "${sources[@]}" install -y --no-install-recommends "${packages[@]}"
+          dpkg-query -W "${packages[@]}"
+      - name: A · previously passing exact PR head
+        id: a
+        run: /usr/bin/python3 -I tools/qa201_orca_pair.py A
+      - name: B · candidate on the same runner, fresh isolated desktop
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        id: b
+        run: /usr/bin/python3 -I tools/qa201_orca_pair.py B
+      - name: Report actual outcomes (diagnostic only)
+        if: ${{ !cancelled() && steps.prep.outcome == 'success' }}
+        env:
+          A: ${{ steps.a.outcome }}
+          B: ${{ steps.b.outcome }}
+        run: |
+          printf 'A=%s B=%s. This pair does not replace PR CI or listener acceptance.\n' "$A" "$B"
+          test "$A" = success && test "$B" = success
