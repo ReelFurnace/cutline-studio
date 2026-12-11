@@ -106,6 +106,42 @@ class DirectorExecutionTests(BridgeFixture, unittest.TestCase):
         fixtures.DirectorJournalTests.setUp(self)
         self.setup_bridge()
 
+    def test_routed_aggregate_policy_prevents_new_director_decisions_but_replays(self):
+        from dataclasses import replace
+        from cutline.v3.plan_assessment import ENVELOPE
+        job = self.ready()
+        prepare = f"/api/v3/director/jobs/{job}/execution-plans"
+        first = self.post(prepare, self.confirmation("first-decision"))
+        pending = self.post(prepare, self.confirmation("second-decision"))
+        def path(plan):
+            return "/api/v3/director/execution-plans/" + plan["plan_id"] + "/admit"
+        original = self.post(path(first), self.confirmation("already-admitted"))
+        previous = self.lineage_counts()
+        before = self.legacy.db.read_bytes()
+        with (patch("cutline.v3.director_execution.ENVELOPE", replace(ENVELOPE, source_pixel_frames=1)),
+              patch.object(self.studio.tenants.admission, "slot", side_effect=AssertionError("no capacity")),
+              patch("cutline.v3.costing.BudgetLedger.reserve", side_effect=AssertionError("no reserve")),
+              patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("no dispatch")),
+              patch("socket.socket", side_effect=AssertionError("no network"))):
+            for route in (prepare, path(pending)):
+                result = self.call(route, method="POST", body={"api_version":API_VERSION, **self.confirmation("not-admitted")})
+                self.assertEqual(result["status"], 422, result)
+                body = json.loads(result["body"])
+                self.assertEqual((body["code"], body["details"][0]["code"]), ("INVALID_PLAN","PLAN_SOURCE_WORK_LIMIT"))
+                self.assertTrue(body["details"][0]["action"])
+            review = self.bridge.review(job)
+            self.assertFalse(review["can_prepare"])
+            self.assertEqual(review["preview_findings"][0]["code"], "PLAN_SOURCE_WORK_LIMIT")
+            result = self.post(path(first), self.confirmation("already-admitted"))
+            self.assertEqual((result["id"], result["replayed"]), (original["id"], True))
+        # A relaxed but changed policy still requires a new decision, not an
+        # implicit reinterpretation of a saved review.
+        with patch("cutline.v3.director_execution.ENVELOPE", replace(ENVELOPE, narration_utf8_bytes=100000)):
+            result = self.call(path(pending), method="POST", body={"api_version":API_VERSION, **self.confirmation("no-rebind")})
+            self.assertEqual((result["status"], json.loads(result["body"])["code"]), (409, "LINEAGE_POLICY_CHANGED"))
+        self.assertEqual(self.lineage_counts(), previous)
+        self.assertEqual(self.legacy.db.read_bytes(), before)
+
     def test_exact_saved_context_claims_compiler_and_execution_select_the_run(self):
         job_id = self.ready()
         review = self.bridge.review(job_id)
@@ -453,6 +489,33 @@ class DirectorLineageMediaTests(BridgeFixture, unittest.TestCase):
 
     def timing_plan(self):
         return self.post(f"/api/v3/runs/{self.parent}/timing-plans", self.timing_request())
+
+    def test_generic_and_director_fresh_measured_edits_refuse_before_probe_or_queue(self):
+        from dataclasses import replace
+        from cutline.v3.plan_assessment import ENVELOPE
+        preparation = f"/api/v3/runs/{self.parent}/timing-plans"
+        original = self.timing_plan()
+        pending = self.post(preparation, self.timing_request("second-measured-decision"))
+        def route(plan, director=False):
+            return "/api/v3/" + ("director/" if director else "") + f"timing-plans/{plan['plan_id']}/admit"
+        receipt = self.post(route(original, True), self.confirmation("kept-measured"))
+        before = self.legacy.db.read_bytes()
+        with (patch("cutline.v3.timing_revisions.ENVELOPE", replace(ENVELOPE, source_pixel_frames=1)),
+              patch("cutline.v3.media_probe.ToolRunner.run", side_effect=AssertionError("no re-decode on refusal")),
+              patch.object(self.studio.tenants.admission,"slot", side_effect=AssertionError("no queue")),
+              patch("cutline.v3.costing.BudgetLedger.reserve", side_effect=AssertionError("no reserve")),
+              patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("no dispatch"))):
+            for path, request in ((preparation,self.timing_request("new-oversize")),
+                                  (route(pending),self.confirmation("generic-oversize")),
+                                  (route(pending,True),self.confirmation("director-oversize"))):
+                result = self.call(path,method="POST",body={"api_version":API_VERSION,**request})
+                error = json.loads(result["body"])
+                self.assertEqual((result["status"],error["code"]),(422,"TIMING_PLAN_INVALID"),error)
+                self.assertEqual(error["details"][0]["code"],"PLAN_SOURCE_WORK_LIMIT")
+            for path in (route(original),route(original,True)):
+                replay = self.post(path,self.confirmation("kept-measured"))
+                self.assertEqual((replay["id"],replay["replayed"]),(receipt["id"],True))
+        self.assertEqual(before,self.legacy.db.read_bytes())
 
     def test_routed_measured_child_keeps_original_sources_and_actual_decodable_export(self):
         original = self.bridge.lineage(self.parent)

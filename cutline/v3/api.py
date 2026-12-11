@@ -14,12 +14,14 @@ import uuid
 from ..db import Conflict
 from ..admission import ConfirmedNonAdmission
 from .assets import AssetStore
+from .bound_timing import bound_timing_issues
 from .costing import BudgetLedger
 from .director_journal import DirectorJournal, JournalError
 from .director_execution import DirectorExecution, LineageError
 from .execution import ExecutionRevision, TrustedScope, canonical, compile_execution, offline_placement_issues
 from .manifest import parse_and_validate_manifest
-from .registry import REGISTRY_VERSION, offline_profiles, public_registry
+from .plan_assessment import ENVELOPE, assess, assess_offline_revision, policy_pin
+from .registry import REGISTRY_VERSION, documented_profiles, offline_profiles, public_registry
 from .review_service import ReviewError, ReviewService
 from .timing_revisions import TimingError, TimingService
 from .store import UnsupportedSavedRevision, V3Store
@@ -43,9 +45,19 @@ class APIError(Exception):
         return value
 
 
+def request_error(code, message, action):
+    return APIError(400, code, message, details=[{"code": code, "path": "$", "item_id": None,
+                                                 "message": message, "action": action}])
+
+
+def request_size_error():
+    return request_error("REQUEST_SIZE", "A nonempty V3 request of at most 262144 bytes is required.",
+                         "Use a complete bounded JSON document without adding bulk media.")
+
+
 def read_json(raw):
     if not isinstance(raw, bytes) or not 1 <= len(raw) <= MAX_BODY:
-        raise APIError(400, "REQUEST_SIZE", "Use a nonempty V3 request within the size limit.")
+        raise request_size_error()
     def pairs(items):
         value = {}
         for key, item in items:
@@ -76,7 +88,8 @@ def read_json(raw):
         check(value)
         return value
     except (ValueError, UnicodeError, RecursionError, OverflowError):
-        raise APIError(400, "INVALID_JSON", "Use a bounded JSON object with unique keys and valid text.") from None
+        raise request_error("INVALID_JSON", "The request is not valid bounded JSON.",
+                            "Send one UTF-8 object with unique keys, finite numbers and valid text.") from None
 
 
 def fields(data, required, optional=()):
@@ -114,27 +127,70 @@ class V3API:
                 cx.execute(f"CREATE TRIGGER IF NOT EXISTS v3_api_plans_no_{action.lower()} BEFORE {action} "
                            "ON v3_api_plans BEGIN SELECT RAISE(ABORT,'Plan proposals are immutable'); END")
 
+    def _verify_bound_media(self, revision, *, verify_bytes):
+        sources = {}
+        for node in revision.nodes:
+            source_id = node.request.get("source_revision_id")
+            if source_id:
+                source = self.assets.get(source_id)
+                if source.kind != node.artifact_kind:
+                    raise APIError(409, "ASSET_KIND", "A selected asset has the wrong media type.")
+                if verify_bytes:
+                    self.assets.path(source, verify=True)
+                sources[node.asset_id] = source
+        if sources:
+            issues = bound_timing_issues(revision.manifest, sources)
+            if issues:
+                raise APIError(422, "INVALID_PLAN", "Saved media cannot fit the planned edit.",
+                               details=[issue.to_dict() for issue in issues])
+
+        return sources
+
+    @staticmethod
+    def _assess_offline(validation, revision, sources):
+        # This boundary is only reachable after compilation against trusted
+        # offline_profiles and a verified synthetic execution revision.
+        outcome = assess_offline_revision(revision, ENVELOPE, validation=validation, bound_sources=sources)
+        if outcome is None:
+            raise APIError(409, "PLAN_POLICY_CHANGED", "Prepare a new preview using the current local rules.")
+        if outcome["issues"]:
+            raise APIError(422, "INVALID_PLAN", "This plan exceeds the local execution envelope.",
+                           details=outcome["issues"])
+        return outcome
+
     def preview(self, data):
-        fields(data, {"api_version", "mode", "manifest"}, {"asset_bindings"})
+        # A comparison ceiling can enrich only the existing, categorically refused
+        # live request. It cannot authorize a purchase or alter offline admission.
+        optional = {"asset_bindings"}
+        if isinstance(data, dict) and data.get("mode") == "live":
+            optional.add("planning_ceiling_cents")
+        fields(data, {"api_version", "mode", "manifest"}, optional)
         if data["mode"] != "offline":
+            details = None
+            if data["mode"] == "live" and type(data["manifest"]) is dict:
+                ceiling = data.get("planning_ceiling_cents")
+                if "planning_ceiling_cents" in data and (type(ceiling) is not int or not 0 <= ceiling <= 1_000_000):
+                    raise APIError(400, "COMPARISON_CEILING", "Use a nonnegative comparison ceiling of at most 1000000 cents.")
+                checked = parse_and_validate_manifest(canonical(data["manifest"]), capabilities=documented_profiles())
+                if checked.valid:
+                    details = {"assessment": assess(checked, offline=False, envelope=ENVELOPE,
+                                                    planning_ceiling_cents=ceiling)}
             raise APIError(409, "LIVE_EXECUTION_DISABLED",
-                           "Live V3 generation needs verified account access, a complete quote and release approval.")
+                           "Live V3 generation needs verified account access, a complete quote and release approval.",
+                           details=details)
         if type(data["manifest"]) is not dict:
             raise APIError(400, "INVALID_MANIFEST", "A versioned draft manifest is required.")
         payload = canonical(data["manifest"])
-        result = compile_execution(payload, capabilities=offline_profiles(), scope=self.scope,
+        profiles = offline_profiles()
+        result = compile_execution(payload, capabilities=profiles, scope=self.scope,
                                    mode="offline", asset_bindings=data.get("asset_bindings"))
         if not result.valid:
             raise APIError(422, "INVALID_PLAN", "The plan needs correction before local execution.",
                            details=[x.to_dict() for x in result.issues])
         revision = result.revision
-        for node in revision.nodes:
-            bound = node.request.get("source_revision_id")
-            if bound:
-                asset = self.assets.get(bound)
-                if asset.kind != node.artifact_kind:
-                    raise APIError(409, "ASSET_KIND", "A selected asset has the wrong media type.")
-                self.assets.path(asset, verify=True)
+        validation = parse_and_validate_manifest(payload, capabilities=profiles)
+        sources = self._verify_bound_media(revision, verify_bytes=True)
+        assessment = self._assess_offline(validation, revision, sources)
         now, plan_id = int(time.time()), "plan_"+uuid.uuid4().hex
         with self.store.tx() as cx:
             # Bound retained proposals without deleting historical admission evidence.
@@ -144,17 +200,17 @@ class V3API:
             if cx.execute("SELECT count(*) FROM v3_api_plans WHERE scope=?", (self.scope_key,)).fetchone()[0] >= 256:
                 raise APIError(429, "SAVED_PLAN_LIMIT", "This development workspace reached its saved preview limit.")
             cx.execute("INSERT INTO v3_api_plans VALUES (?,?,?,?,?,?,?)",
-                       (plan_id, self.scope_key, REGISTRY_VERSION, revision.digest,
+                       (plan_id, self.scope_key, policy_pin(REGISTRY_VERSION, ENVELOPE), revision.digest,
                         canonical(revision.to_dict()), now, now+900))
         manifest = revision.manifest
-        validation = parse_and_validate_manifest(payload, capabilities=offline_profiles())
         return {"api_version": API_VERSION, "plan_id": plan_id, "revision_id": revision.revision_id,
                 "digest": revision.digest, "expires_at": now+900, "mode": "offline",
                 "summary": {"scenes": len(manifest["scenes"]), "shots": len(manifest["shots"]),
                             "duration_frames": manifest["timeline"]["duration_frames"], "fps": 30,
                             "narration_segments": sum(x["kind"] == "narration" for x in manifest["audio"])},
                 "nodes": [{"id": n.node_id, "kind": n.kind, "depends_on": list(n.dependencies)} for n in revision.nodes],
-                "video_output_estimate": validation.quote.to_dict(),
+                "assessment": assessment,
+                "video_output_estimate": assessment["video_output_estimate"],
                 "cost": {"provider_calls": 0, "provider_charge_cents": 0,
                          "local_resource_cost": "not_metered", "is_paid_quote": False},
                 "holds": ["SYNTHETIC_MEDIA_ONLY", "CREATIVE_QUALITY_UNVERIFIED"],
@@ -199,13 +255,20 @@ class V3API:
         # values (including billing increments), not just their version labels.
         # Re-check both before allocating a fresh slot, never on historical replay.
         matches_policy = False
-        if plan["registry_revision"] == REGISTRY_VERSION:
+        # Earlier proposals pinned only the registry: apply every current check
+        # before permitting new work, without rewriting historic evidence.
+        if plan["registry_revision"] in (REGISTRY_VERSION, policy_pin(REGISTRY_VERSION, ENVELOPE)):
             current = parse_and_validate_manifest(revision.manifest_json, capabilities=offline_profiles())
             matches_policy = current.valid and current.digest == revision.draft_digest
         if not matches_policy:
             raise APIError(409, "PLAN_POLICY_CHANGED",
                            "This saved plan no longer matches the current local planning rules. "
                            "Create a new offline preview before starting a new run.")
+        # Older previews did not check measured source windows. The store still
+        # verifies scope, hash and size when creating the run; the renderer
+        # independently probes the actual bytes. Do not decode media in WSGI.
+        sources = self._verify_bound_media(revision, verify_bytes=False)
+        self._assess_offline(current, revision, sources)
         if self.admission is None:
             raise APIError(503, "ADMISSION_UNAVAILABLE", "The shared queue authority is unavailable; no run was queued.")
         with self.admission(data["request_id"], revision.digest, new_run=True) as ticket:
@@ -287,7 +350,7 @@ class V3API:
         except ConfirmedNonAdmission as error:
             raise APIError(409, "ADMISSION_NOT_COMMITTED", str(error), details=[error.outcome]) from None
         except (LineageError, JournalError, TimingError) as error:
-            raise APIError(error.status, error.code, error.message) from None
+            raise APIError(error.status, error.code, error.message, details=getattr(error, "details", None)) from None
 
     def get(self, path):
         director_review = re.fullmatch(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})/review", path)

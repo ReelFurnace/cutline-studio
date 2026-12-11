@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
+import wave
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -21,7 +22,8 @@ from cutline.v3.api import API_VERSION
 from cutline.v3.audio import synthesize_offline
 from cutline.v3.manifest import parse_and_validate_manifest
 from cutline.v3.registry import offline_profiles
-from cutline.v3.integration import WorkspaceWorker, capacity_snapshot, worker_factory
+from cutline.v3.media_probe import ToolRunner, probe_audio, probe_video
+from cutline.v3.integration import api_for, WorkspaceWorker, capacity_snapshot, worker_factory
 from cutline.worker_supervisor import Supervisor
 from tools.v3_render_fixture import SCRIPT, fixture_manifest
 from historical_v3_reader import predecessor_modules
@@ -302,6 +304,223 @@ class V3Routes(unittest.TestCase):
             self.assertEqual((expired[0], expired[2]["code"]), (409, "PLAN_EXPIRED"))
         self.assertEqual(self.root.db.read_bytes(), before)
 
+    def test_assessment_routes_cover_invalid_stages_without_creating_work(self):
+        self.plan()  # Initialize infrastructure; compare every retained table and row thereafter.
+        old = self.root.db.read_bytes()
+        def post(manifest):
+            return self.call("/api/v3/plans", data={"api_version": API_VERSION, "mode": "offline", "manifest": manifest})
+        def cycle(m):
+            m["shots"][0]["depends_on"] = ["shot_1"]
+            m["shots"][1]["depends_on"] = ["shot_0"]
+        cases = [
+            ("UNEXPECTED_FIELD", lambda m: m.update(extra=1)),
+            ("DUPLICATE_ID", lambda m: m["audio"][0].update(id="shot_0")),
+            ("DANGLING_REFERENCE", lambda m: m["shots"][0].update(scene_id="unavailable")),
+            ("DEPENDENCY_CYCLE", cycle),
+            ("UNDECLARED_REPETITION", lambda m: m["shots"][1].update(prompt=m["shots"][0]["prompt"])),
+            ("TIMELINE_GAP", lambda m: m["timeline"]["video"][1].update(start_frame=271)),
+            ("TIMELINE_OVERLAP", lambda m: m["timeline"]["video"][1].update(start_frame=269)),
+            ("VALUE_OUT_OF_RANGE", lambda m: m["timeline"]["video"][0].update(start_frame=-1)),
+            ("UNKNOWN_CAPABILITY", lambda m: m["shots"][0]["generation"].update(capability_id="unknown")),
+            ("UNSUPPORTED_MODE", lambda m: m["shots"][0]["generation"].update(mode="reference_to_video")),
+        ]
+        with (patch.object(self.studio.tenants.admission, "slot", side_effect=AssertionError("no capacity")),
+              patch("cutline.v3.costing.BudgetLedger.reserve", side_effect=AssertionError("no paid reservation")),
+              patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("no dispatch")),
+              patch("socket.socket", side_effect=AssertionError("no network"))):
+            for raw, code in ((b'{"n":NaN}', "INVALID_JSON"), (b'{"n":Infinity}', "INVALID_JSON"),
+                              (b'{"n":-Infinity}', "INVALID_JSON"), (b'{"n":1,"n":2}', "INVALID_JSON"),
+                              (b' ' * 262145, None)):
+                status, _, error = self.call("/api/v3/plans", method="POST", raw=raw)
+                self.assertIn(status, (400, 413), error)
+                if code is not None:
+                    self.assertEqual(error.get("code"), code)
+                    self.assertEqual((error["details"][0]["code"],error["details"][0]["path"]), (code,"$"))
+                    self.assertTrue(error["details"][0]["action"])
+                self.assertEqual(self.root.db.read_bytes(), old)
+            for code, mutate in cases:
+                with self.subTest(code=code):
+                    m = fixture_manifest(2)
+                    mutate(m)
+                    status, _, error = post(m)
+                    self.assertEqual((status, error["code"]), (422, "INVALID_PLAN"), error)
+                    findings = [x for x in error["details"] if x["code"] == code]
+                    self.assertTrue(findings, error)
+                    self.assertTrue(all(x["path"] and x["action"] for x in findings))
+                    self.assertEqual(self.root.db.read_bytes(), old)
+        for count in (2, 4, 7):
+            with self.subTest(shots=count):
+                plan = self.plan(count=count)
+                assessment = plan["assessment"]
+                self.assertEqual(assessment["schema_version"], "cutline.plan-assessment.v2")
+                self.assertEqual(assessment["provider_exposure_cents"], 0)
+                self.assertEqual(assessment["planned_work"]["source_frames"], 720)
+                self.assertIsNone(assessment["all_in_cost_cents"])
+                self.assertFalse(assessment["provider_dispatch_authorized"])
+                self.assertEqual(self.admit(plan)[0], 201)
+
+    def test_bound_source_work_uses_scoped_probed_geometry_cadence_and_per_node_charge(self):
+        from cutline.v3.plan_assessment import ENVELOPE
+        directory = Path(self.temp.name)
+        media = directory / "independent-1080p60.mp4"
+        ToolRunner().run("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=60",
+            "-frames:v", "180", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+            "-pix_fmt", "yuv420p", str(media)], cwd=directory)
+        metadata = probe_video(media)
+        self.assertEqual((metadata["width"], metadata["height"], metadata["frame_count"]), (1920, 1080, 180))
+        store = api_for(self.studio,None,"default",self.root).assets
+        def source(facts):
+            return store.ingest(media, asset_id="input", kind="video", metadata=facts, provenance="synthetic_offline")
+        original = source(metadata)
+        for malformed in ({"width":True},{"frame_count":None}):
+            with self.assertRaises(ValueError):
+                source(dict(metadata, **malformed))  # The ingest boundary already rejects these.
+        invalid = [source(dict(metadata, **changes)) for changes in
+                   ({"width":8193},{"frame_count":181},{"fps_num":30},{"decode_complete":False})]
+        invalid.append(source({key:value for key,value in metadata.items() if key != "codec"}))
+        manifest = fixture_manifest(7)
+        measured = 720*1280*720 + 2*(1920*1080*180 - 720*1280*90)
+        def body(asset):
+            return {"api_version":API_VERSION,"mode":"offline","manifest":manifest,
+                    "asset_bindings":{"shot_0":asset.revision_id, "shot_1":asset.revision_id}}
+        with predecessor_modules(self) as (_, integration):
+            previous = integration.api_for(self.studio,None,"default",self.root)
+            historical = previous.preview(body(original))
+        with patch("cutline.v3.media_probe.ToolRunner.run", side_effect=AssertionError("no re-probe in HTTP")):
+            with patch("cutline.v3.api.ENVELOPE", replace(ENVELOPE, source_pixel_frames=measured)):
+                status,_,p = self.call("/api/v3/plans",data=body(original))
+                self.assertEqual(status,200,p)
+                self.assertEqual(p["assessment"]["planned_work"]["source_pixel_frames"],measured)
+                self.assertEqual(p["assessment"]["planned_work"]["declared_source_pixel_frames"],720*1280*720)
+            before = self.root.db.read_bytes()
+            with (patch.object(self.studio.tenants.admission,"slot", side_effect=AssertionError("no slot")),
+                  patch("cutline.v3.costing.BudgetLedger.reserve", side_effect=AssertionError("no reserve")),
+                  patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("no dispatch"))):
+                with patch("cutline.v3.api.ENVELOPE",replace(ENVELOPE,source_pixel_frames=measured-1)):
+                    for status,_,error in (self.call("/api/v3/plans",data=body(original)),self.admit(historical)):
+                        self.assertEqual((status,error["details"][0]["code"]),(422,"PLAN_SOURCE_WORK_LIMIT"),error)
+                for malformed in invalid:
+                    status,_,error = self.call("/api/v3/plans",data=body(malformed))
+                    self.assertEqual(status,422,error)
+                    self.assertEqual([(x["code"],x["item_id"]) for x in error["details"]],
+                                     [("SOURCE_WORK_UNVERIFIED","shot_0"),("SOURCE_WORK_UNVERIFIED","shot_1")])
+                self.assertEqual(before,self.root.db.read_bytes())
+
+    def test_changed_physical_sanity_limit_requires_new_preview_even_when_both_values_fit(self):
+        from cutline.v3.media_probe import DEFAULT_LIMITS
+        proposed = self.plan()
+        original = self.admit(proposed, request_id="prior-physical-bound")[2]["id"]
+        self.assertEqual(proposed["assessment"]["measured_video_input_limits"]["fps"],120)
+        before = self.root.db.read_bytes()
+        with (patch("cutline.v3.plan_assessment.DEFAULT_LIMITS", replace(DEFAULT_LIMITS, max_fps=119)),
+              patch.object(self.studio.tenants.admission, "slot", side_effect=AssertionError("no capacity"))):
+            status,_,body = self.admit(proposed,request_id="different-physical-bound")
+            self.assertEqual((status,body["code"]),(409,"PLAN_POLICY_CHANGED"))
+            status,_,body = self.admit(proposed,request_id="prior-physical-bound")
+            self.assertEqual((status,body["replayed"],body["id"]),(201,True,original))
+        self.assertEqual(self.root.db.read_bytes(),before)
+
+    def test_trimmed_source_work_default_limit_and_genuine_predecessor_replay(self):
+        import copy
+        def trimmed(count):
+            m = fixture_manifest(2)
+            event, shot, placement = m["events"][0], m["shots"][0], m["timeline"]["video"][0]
+            m["events"], m["shots"], m["timeline"]["video"] = [], [], []
+            for i in range(count):
+                e = dict(event, id=f"event_{i}", description=f"Distinct action number {i}.")
+                s = dict(copy.deepcopy(shot), id=f"shot_{i}", event_ids=[e["id"]],
+                         prompt=f"Distinct camera setup number {i}.", purpose=f"Introduce action {i}.")
+                s["generation"]["duration_frames"] = 450
+                start, end = i * 720 // count, (i+1) * 720 // count
+                m["events"].append(e); m["shots"].append(s)
+                m["timeline"]["video"].append(dict(placement, id=f"video_{i}", shot_id=s["id"],
+                                                   start_frame=start, duration_frames=end-start))
+            m["scenes"][0]["event_ids"] = [e["id"] for e in m["events"]]
+            return m
+        exact = self.plan(manifest=trimmed(16))
+        self.assertEqual(exact["assessment"]["planned_work"]["source_pixel_frames"], 6_635_520_000)
+        self.assertEqual(exact["summary"]["duration_frames"], 720)
+        oversized = trimmed(17)  # Same 24-second edit, different source work.
+        data = {"api_version": API_VERSION, "mode": "offline", "manifest": oversized}
+        with predecessor_modules(self) as (_, integration):
+            old = integration.api_for(self.studio, None, "default", self.root)
+            historic = old.preview(data)
+            receipt = old.admit({"api_version": API_VERSION, "plan_id": historic["plan_id"],
+                                 "request_id": "original-trimmed", "confirmed_offline": True})
+        before = self.root.db.read_bytes()
+        with (patch.object(self.studio.tenants.admission, "slot", side_effect=AssertionError("no capacity")),
+              patch("cutline.v3.costing.BudgetLedger.reserve", side_effect=AssertionError("no paid reservation")),
+              patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("no dispatch")),
+              patch("socket.socket", side_effect=AssertionError("no network"))):
+            for status, _, error in (self.call("/api/v3/plans", data=data), self.admit(historic)):
+                self.assertEqual((status, error["code"]), (422, "INVALID_PLAN"), error)
+                self.assertEqual(error["details"][0]["code"], "PLAN_SOURCE_WORK_LIMIT")
+            replay = self.admit(historic, request_id="original-trimmed")
+            self.assertEqual((replay[2]["id"], replay[2]["replayed"]), (receipt["id"], True))
+        self.assertEqual(self.root.db.read_bytes(), before)
+
+    def test_resource_boundaries_pin_and_narration_adapter_contract(self):
+        from cutline.v3.plan_assessment import ENVELOPE
+        m = fixture_manifest(2, speech_metadata={"sample_count": 16000, "sample_rate": 16000})
+        m["audio"][0]["text"] = "é" * 2048   # Exactly 4096 UTF-8 bytes for an unbound source.
+        p = self.plan(manifest=m)
+        self.assertEqual(p["assessment"]["planned_work"]["narration_utf8_bytes"], 4096)
+        first = self.admit(p, request_id="original-narration")
+        self.assertEqual(first[0], 201)
+        before = self.root.db.read_bytes()
+        with (patch.object(self.studio.tenants.admission, "slot", side_effect=AssertionError("no capacity")),
+              patch("cutline.v3.costing.BudgetLedger.reserve", side_effect=AssertionError("no paid reservation")),
+              patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("no dispatch")),
+              patch("socket.socket", side_effect=AssertionError("no network"))):
+            for text, code in (("é" * 2048 + "a", "SPEECH_TEXT"), ("One. " * 33, "UTTERANCE_LIMIT")):
+                m["audio"][0]["text"] = text
+                status, _, error = self.call("/api/v3/plans", data={"api_version": API_VERSION, "mode":"offline", "manifest":m})
+                self.assertEqual((status, error["details"][0]["code"], error["details"][0]["item_id"]), (422, code, "voice"), error)
+            with patch("cutline.v3.api.ENVELOPE", replace(ENVELOPE, narration_utf8_bytes=4095)):
+                fresh = self.admit(p)
+                self.assertEqual((fresh[0], fresh[2]["code"]), (409, "PLAN_POLICY_CHANGED"))
+                m["audio"][0]["text"] = "é" * 2048
+                status, _, error = self.call("/api/v3/plans", data={"api_version": API_VERSION, "mode":"offline", "manifest":m})
+                self.assertEqual((status, error["details"][0]["code"]), (422, "PLAN_NARRATION_BYTES_LIMIT"), error)
+                replay = self.admit(p, request_id="original-narration")
+                self.assertEqual((replay[2]["replayed"], replay[2]["id"]), (True, first[2]["id"]))
+        self.assertEqual(before, self.root.db.read_bytes())
+
+    def test_existing_live_refusal_reports_output_component_not_a_quote(self):
+        self.plan()
+        manifest = fixture_manifest(2)
+        for shot in manifest["shots"]:
+            shot["generation"]["capability_id"] = "google-omni-720p"
+        data = {"api_version":API_VERSION, "mode":"live", "manifest":manifest}
+        before = self.root.db.read_bytes()
+        with (patch.object(self.studio.tenants.admission, "slot", side_effect=AssertionError("no capacity")),
+              patch("cutline.v3.costing.BudgetLedger.reserve", side_effect=AssertionError("no reservation")),
+              patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("no dispatch")),
+              patch("socket.socket", side_effect=AssertionError("no network"))):
+            for cents, blocked in ((0, True), (166, True), (167, False), (1000000, False), (None, False)):
+                body = dict(data, planning_ceiling_cents=cents) if cents is not None else data
+                status, _, error = self.call("/api/v3/plans", data=body)
+                self.assertEqual((status, error["code"]), (409, "LIVE_EXECUTION_DISABLED"), error)
+                outcome = error["details"]["assessment"]
+                self.assertEqual(bool(outcome["issues"]), blocked)
+                if blocked:
+                    self.assertEqual(outcome["issues"][0]["code"], "VIDEO_COMPONENT_OVER_CEILING")
+                self.assertEqual(outcome["video_output_estimate"]["video_usd"], "1.668096")
+                self.assertIn("COMPLETE_QUOTE_REQUIRED", outcome["holds"])
+                self.assertIn("video_inputs", outcome["video_output_estimate"]["missing_components"])
+                self.assertIsNone(outcome["provider_exposure_cents"])
+                self.assertIsNone(outcome["all_in_cost_cents"])
+                self.assertFalse(outcome["provider_dispatch_authorized"])
+                self.assertNotIn("plan_id", error)
+            for invalid in (True, -1, 1.5, 1000001, None):
+                status, _, error = self.call("/api/v3/plans", data=dict(data, planning_ceiling_cents=invalid))
+                self.assertEqual((status, error["code"]), (400, "COMPARISON_CEILING"))
+            status, _, unknown = self.call("/api/v3/plans", data=dict(data, mode="buy"))
+            self.assertEqual((status, unknown["code"]), (409, "LIVE_EXECUTION_DISABLED"))
+            status, _, unknown = self.call("/api/v3/plans", data=dict(data, mode="offline", planning_ceiling_cents=100))
+            self.assertEqual((status, unknown["code"]), (400, "REQUEST_FIELDS"))
+        self.assertEqual(self.root.db.read_bytes(), before)
+
     def test_saved_preview_registry_change_blocks_only_new_work(self):
         # Both proposals are genuine immutable rows with the original registry.
         saved = self.plan()
@@ -348,6 +567,78 @@ class V3Routes(unittest.TestCase):
             refreshed = self.plan()
             self.assertNotEqual(refreshed["digest"], plan["digest"])
             self.assertEqual(self.admit(refreshed)[0], 201)
+
+    def test_saved_short_video_is_refused_in_preview_and_fresh_admission_but_replays(self):
+        manifest = fixture_manifest(7)
+        first = manifest["timeline"]["video"][0]
+        self.assertEqual(first["duration_frames"], 90)
+        # A real 24fps clip contains 3s, exactly the first 90 edit frames.
+        directory = Path(self.temp.name)
+        path = directory / "source.mp4"
+        ToolRunner().run("ffmpeg", ["-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=64x64:rate=24", "-frames:v", "72", "-an",
+            "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", str(path)], cwd=directory)
+        source = api_for(self.studio, None, "default", self.root).assets.ingest(path,
+            asset_id="source", kind="video", metadata=probe_video(path), provenance="synthetic_offline")
+        def data():
+            return {"api_version": API_VERSION, "mode": "offline", "manifest": manifest,
+                    "asset_bindings": {"shot_0": source.revision_id}}
+        self.assertEqual(self.call("/api/v3/plans", data=data())[0], 200)
+        # A 1-frame offset still fits the requested generator envelope, not
+        # this bound source. Predecessor legitimately saved and admitted it.
+        manifest["shots"][0]["generation"]["duration_frames"] += 30
+        first["source_in_frame"] = 1
+        with predecessor_modules(self) as (_, integration):
+            old = integration.api_for(self.studio, None, "default", self.root)
+            saved = old.preview(data())
+            original = old.admit({"api_version": API_VERSION, "plan_id": saved["plan_id"],
+                                  "request_id": "original-trim", "confirmed_offline": True})
+        with self.root.tx(False) as cx:
+            before = list(cx.iterdump())
+        with (patch.object(self.studio.tenants.admission, "slot", side_effect=AssertionError("no slot")),
+              patch("socket.socket", side_effect=AssertionError("offline only"))):
+            rejected = (self.call("/api/v3/plans", data=data()), self.admit(saved, request_id="fresh-trim"))
+            for status, _, body in rejected:
+                self.assertEqual((status, body["code"]), (422, "INVALID_PLAN"), body)
+                issue, = body["details"]
+                self.assertEqual((issue["code"], issue["path"], issue["item_id"]),
+                                 ("VIDEO_SHORT", "$.timeline.video[0].duration_frames", first["id"]))
+                self.assertTrue(issue["action"])
+            replay = self.admit(saved, request_id="original-trim")
+            self.assertEqual((replay[0], replay[2]["replayed"], replay[2]["id"]),
+                             (201, True, original["id"]))
+        with self.root.tx(False) as cx:
+            self.assertEqual(list(cx.iterdump()), before)
+
+    def test_bound_speech_uses_recorded_samples_and_frame_rounding_not_planned_length(self):
+        rate, requested = 48000, 144000
+        manifest = fixture_manifest(7, speech_metadata={"sample_rate": rate, "sample_count": requested})
+        assets = api_for(self.studio, None, "default", self.root).assets
+        with patch("socket.socket", side_effect=AssertionError("offline only")):
+            for delta, valid in ((-1601, False), (-1600, True), (0, True), (1, False)):
+                with self.subTest(delta=delta):
+                    path = Path(self.temp.name) / f"speech-{delta}.wav"
+                    with wave.open(str(path), "wb") as wav:
+                        wav.setparams((1, 2, rate, 0, "NONE", "PCM"))
+                        wav.writeframes(b"\xc0\x03" * (requested + delta))
+                    source = assets.ingest(path, asset_id="retained_voice", kind="audio",
+                                          metadata=probe_audio(path), provenance="synthetic_offline")
+                    payload = {"api_version": API_VERSION, "mode": "offline", "manifest": manifest,
+                               "asset_bindings": {"voice": source.revision_id}}
+                    with self.root.tx(False) as cx:
+                        before = list(cx.iterdump())
+                    status, _, body = self.call("/api/v3/plans", data=payload)
+                    if valid:
+                        self.assertEqual(status, 200, body)
+                        self.assertEqual(self.admit(body)[0], 201)
+                    else:
+                        self.assertEqual((status, body["code"]), (422, "INVALID_PLAN"), body)
+                        issue, = body["details"]
+                        self.assertEqual((issue["code"], issue["path"], issue["item_id"]),
+                                         ("SPEECH_TIMING_HOLD", "$.timeline.audio[0].duration_frames",
+                                          manifest["timeline"]["audio"][0]["id"]))
+                        with self.root.tx(False) as cx:
+                            self.assertEqual(list(cx.iterdump()), before)
 
     def test_release_fence_prevents_preview_and_admission(self):
         plan = self.plan()
