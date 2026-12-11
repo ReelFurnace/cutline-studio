@@ -24,6 +24,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from cutline.db import Store
 from cutline.server import Studio, Quiet
 from test_v3_routes import V3Routes
+from workspace_names_browser import check_workspace_names, prepare_local_cert
 
 
 def seed(f):
@@ -71,6 +72,7 @@ def run():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
+        prepare_local_cert(home)
         process = subprocess.Popen([driver, "--port="+str(port)])
         stack.callback(lambda: (process.terminate(), process.wait(timeout=5)))
         origin = "http://127.0.0.1:"+str(server.server_port)
@@ -128,6 +130,7 @@ def run():
         assert not writes, writes
         print("PASS: 8 real Chrome visits at 320/390 CSS pixels; empty, partially populated/held, "
               "unsupported revision, and legacy. No HTTP mutations or external interfaces.")
+        check_workspace_names(command, api, cdp, js, home)
 
 
 if __name__ == "__main__":
