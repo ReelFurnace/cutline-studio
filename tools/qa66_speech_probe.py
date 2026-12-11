@@ -123,7 +123,7 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                 trigger()
                 first_matching_at = None
                 # Navigation may announce the page and controls before the full denial and next step.
-                limit = time.monotonic() + (32 if label == "library-unavailable-reason" else 16)
+                limit = time.monotonic() + {"library-unavailable-reason":32,"key-removal-live":28}.get(label,16)
                 while time.monotonic() < limit:
                     if rec.poll() is not None:
                         raise RuntimeError("Recorder ended early: "+label)
@@ -159,7 +159,7 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
         if control:
             return None
         data = raw.read_bytes()[t0:]
-        if len(data) > (1_412_000 if label == "library-unavailable-reason" else 900_000):
+        if len(data) > {"library-unavailable-reason":1_412_000,"key-removal-live":1_284_000}.get(label,900_000):
             raise RuntimeError("Oversized recording: "+label)
         wav = out/(label+".wav")
         with wave.open(str(wav),"wb") as f:

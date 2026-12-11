@@ -96,7 +96,7 @@ jobs:
           assert [s["scenario"] for s in report["samples"]] == list(names)
           for name, sample in zip(names, report["samples"]):
               path = src / (name + ".wav")
-              data = checked(path, 1412044 if name == "library-unavailable-reason" else 900044)
+              data = checked(path, {"library-unavailable-reason":1412044,"key-removal-live":1284044}[name])
               assert sample["assessment"] == "CAPTURED_REQUIRES_INDEPENDENT_LISTENING"
               assert sample["clip"] == path.name and sample["sha256"] == hashlib.sha256(data).hexdigest()
               with wave.open(str(path), "rb") as audio:
