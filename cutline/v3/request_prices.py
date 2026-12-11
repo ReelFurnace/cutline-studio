@@ -81,17 +81,71 @@ def purchased_seconds(node):
     return frames // 30  # generation duration, never the edited placement
 
 
+def _exposure(cx, scope, run_id):
+    settled, unresolved, authorized = cx.execute(
+        "SELECT coalesce(sum(CASE WHEN disposition='exposure' THEN ceiling ELSE 0 END),0),"
+        "coalesce(sum(CASE WHEN disposition='reserved' THEN ceiling ELSE 0 END),0),"
+        "coalesce(sum(authorized_cents),0) FROM v3_spend_reservations WHERE scope=? AND run_id=?",
+        (scope, run_id)).fetchone()
+    return {"settled_cents": settled, "unresolved_cents": unresolved,
+            "historical_authorizations_cents": authorized}
+
+
+def bound_edit_projection(service, plan_id):
+    """A verified all-source edit has no *additional* purchases.
+
+    Read the real TimingService record: never authorize an edit from a submitted
+    source list or assume all past charges were free. Re-probe original sources
+    and recompile first, then recheck parent and inventories in the ledger read.
+    """
+    from .timing_revisions import TimingError
+
+    value = service.get(plan_id)
+    if not value["current_binding"]:
+        raise TimingError(409, "COST_BINDING_HELD",
+                          "The saved timing sources are not current. Restore them before checking cost.")
+    parent = value["parent"]
+    rid = parent["run_id"]
+    scope = f"{service.scope.account_id}/{service.scope.workspace_id}"
+    with service._tx() as cx:
+        row, doc = service._record(cx, plan_id)
+        revision, assets = service._parent(cx, rid, parent["execution_digest"])
+        service.store._verified_graph_rows(cx, rid)
+        purchases = [n for n in doc["execution"]["nodes"] if n["kind"] in ("audio", "video")]
+        if (row["document_sha256"] != value["proposal_digest"]
+                or revision.revision_id != parent["execution_revision_id"]
+                or service._inventory(assets) != doc["sources"]
+                or not purchases or {n["asset_id"] for n in purchases} != set(assets)
+                or any(n["request"].get("source_revision_id") != assets[n["asset_id"]].revision_id
+                       for n in purchases)):
+            raise TimingError(409, "COST_BINDING_HELD", "The original source binding changed. Recheck this edit.")
+        history = _exposure(cx, scope, rid)
+        held = service.store._plan_barrier(cx, rid) is not None
+        # The first media probe can be separated from this ledger snapshot
+        # by a restore or file replacement. Re-bind the original bytes, not
+        # just their unchanged database hashes, before quoting zero additions.
+        try:
+            for asset in {a.revision_id: a for a in assets.values()}.values():
+                service.assets.path(asset, verify=True)
+        except (Conflict, OSError):
+            raise TimingError(409, "COST_BINDING_HELD", "An original source changed. Restore it before checking cost.") from None
+    return {"schema_version": "cutline.bound-edit-cost.v1", "mode": "offline",
+            "plan_id": plan_id, "proposal_digest": value["proposal_digest"],
+            "parent_run_id": rid, "parent_revision_id": revision.revision_id,
+            "reused_sources": len(purchases), "parent_exposure": history,
+            "exposure_scope": "selected_parent_run_only",
+            "parent_requote_required": held, "new_provider_requests": 0,
+            "incremental_provider_cents": 0, "local_resource_cost": "not_metered",
+            "is_paid_quote": False, "provider_dispatch_authorized": False}
+
+
 def documented_projection(graph, run_id):
     """Authenticated display data only. No reservations, secrets, prompts or receipts."""
     scope = f"{graph.scope.account_id}/{graph.scope.workspace_id}"
     with graph.tx(False) as cx:
         revision = graph._read_revision(cx, run_id)
         graph._verified_graph_rows(cx, run_id)
-        settled, unresolved, authorized = cx.execute(
-            "SELECT coalesce(sum(CASE WHEN disposition='exposure' THEN ceiling ELSE 0 END),0),"
-            "coalesce(sum(CASE WHEN disposition='reserved' THEN ceiling ELSE 0 END),0),"
-            "coalesce(sum(authorized_cents),0) FROM v3_spend_reservations WHERE scope=? AND run_id=?",
-            (scope, run_id)).fetchone()
+        history = _exposure(cx, scope, run_id)
         held = graph._plan_barrier(cx, run_id) is not None
     shots = []
     missing = {"input_token_bounds", "invoice_terms", "failed_or_cancelled_jobs", "polling",
@@ -123,6 +177,5 @@ def documented_projection(graph, run_id):
             "minimum_frames": revision.manifest["duration_policy"]["minimum_frames"],
             "lower_bound_microusd": subtotal if "unsupported_motion_or_reuse" not in missing else None,
             "estimated_microusd": None, "maximum_microusd": None,
-            "missing": sorted(missing), "settled_cents": settled, "unresolved_cents": unresolved,
-            "historical_authorizations_cents": authorized, "requote_required": held,
+            "missing": sorted(missing), **history, "requote_required": held,
             "provider_dispatch_authorized": False}

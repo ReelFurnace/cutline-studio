@@ -53,6 +53,40 @@ class FixtureSchedule:
         raise Conflict("An executable node has no verified price.")
 
 
+# The application comparison deliberately uses the same rounded test case
+# as #31. No price supplied by a browser, plan or provider is authoritative.
+COMPARISON_FIXTURE = FixtureSchedule(
+    "rounded-v1", "synthetic-pin-1", "synthetic-project",
+    Tariff("input", "rounded-v1", "utf8-byte", 100_000, units_per_price=1024,
+           increment=1024, evidence_ref="fixture:rounded-v1"),
+    Tariff("voice", "rounded-v1", "request", 600_000, evidence_ref="fixture:rounded-v1"),
+    Tariff("prompt-included", "rounded-v1", "utf8-byte", 0, evidence_ref="fixture:rounded-v1"),
+    Tariff("motion", "rounded-v1", "second", 80_000, evidence_ref="fixture:rounded-v1"))
+
+
+class _AccountGap(Conflict):
+    def __init__(self, label, gap):
+        self.label, self.gap = label, gap
+        super().__init__(f"The {label} spending limit is short by {gap} cent{'s' if gap != 1 else ''}. "
+                         "Wait for account headroom, reconcile existing holds, explicitly revise the plan or cancel.")
+
+
+def _editorial_identity(revision):
+    """Erase only timing choices from a fresh copy; never normalize away content."""
+    data = revision.manifest
+    data.pop("revision_id")
+    for shot in data["shots"]:
+        shot["generation"].pop("duration_frames")
+    for segment in data["audio"]:
+        segment.pop("planned_duration_frames")
+    timeline = data["timeline"]
+    timeline.pop("duration_frames")
+    for placement in timeline["audio"] + timeline["video"]:
+        placement.pop("start_frame")
+        placement.pop("duration_frames")
+    return digest_json(data)
+
+
 @dataclass(frozen=True)
 class Purchase:
     node_id: str
@@ -173,12 +207,73 @@ class PlanAdmission:
             raise Conflict("Whole-plan approval evidence is missing.")
         return rows
 
-    def _check_budget(self, cx, offer):
+    def compare(self, candidates, cap):
+        """Read-only snapshot over authenticated, editorially ranked V3 previews.
+
+        All entries must be comparable. A missing quote is not an expensive
+        option to skip. Simulated offers use preview identities, not run IDs;
+        no approval token, executable offer or new plan leaves this boundary.
+        """
+        identity = _editorial_identity(candidates[0][1])
+        floor = candidates[0][1].manifest["duration_policy"]["minimum_frames"]
+        if floor is not None and len(candidates) != 1:
+            raise Conflict("Compare the exact minimum-duration plan alone. Never substitute a different edit.")
+        offers = []
+        for plan, revision, rank in candidates:
+            if revision.scope != self.graph.scope or plan["revision_digest"] != revision.digest:
+                raise Conflict("Previews must match the selected workspace and exact saved execution.")
+            if _editorial_identity(revision) != identity:
+                raise Conflict("Compare only alternate timings of the same story, sources, quality and duration policy.")
+            offer = self._build(revision, "preview:" + plan["id"], cap, int(time.time()))
+            offers.append((plan, revision, rank, offer))
+
+        comparisons = []
+        # Keep parsing and compilation outside the account lock. Check the
+        # exact records again in the same locked snapshot as available funds.
+        with self.graph.legacy._budget_guard(), self.graph.tx(False) as cx:
+            for plan, revision, rank, offer in offers:
+                current = cx.execute("SELECT * FROM v3_api_plans WHERE id=? AND scope=?",
+                                     (plan["id"], self.ledger.scope)).fetchone()
+                if (not current or tuple(current) != tuple(plan)
+                        or cx.execute("SELECT 1 FROM v3_runs WHERE revision_id=? LIMIT 1",
+                                      (revision.revision_id,)).fetchone()):
+                    raise Conflict("Compare fresh, unadmitted previews only. An existing run cannot be replaced.")
+                gap, window = 0, None
+                # Use an independent run ceiling here so the applicable
+                # account window is visible separately from the scenario cap.
+                try:
+                    self._check_budget(cx, offer, comparison=True)
+                except _AccountGap as refusal:
+                    gap, window = refusal.gap, refusal.label
+                comparisons.append({"plan_id": plan["id"], "revision_id": revision.revision_id, "rank": rank,
+                                    "duration_frames": revision.manifest["timeline"]["duration_frames"],
+                                    "fixture_maximum_cents": offer.maximum_cents,
+                                    "ceiling_gap_cents": max(0, offer.maximum_cents - cap),
+                                    "account_gap_cents": gap, "account_window": window})
+            now = int(time.time())
+            if any(not p["created"] <= now < p["expires"] for p, _, _, _ in offers):
+                raise Conflict("A preview expired. Prepare fresh offline previews before comparing.")
+
+        selected = min((item for item in comparisons if not item["ceiling_gap_cents"] and not item["account_gap_cents"]),
+                       key=lambda item: (item["rank"], item["fixture_maximum_cents"]), default=None)
+        return {"schema_version": "cutline.offline-plan-comparison.v1", "mode": "offline",
+                "pricing": "synthetic_fixture_only", "tariff_revision": self.schedule.revision,
+                "comparison_cents": cap, "minimum_frames": floor, "comparisons": comparisons,
+                "selected_plan_id": selected["plan_id"] if selected else None,
+                "choices": ["review_selected_preview"] if selected else
+                           ["review_ceiling", "reconcile_account_holds", "explicitly_revise", "cancel"],
+                "account_check": "snapshot_only_recheck_at_reservation",
+                "is_paid_quote": False, "provider_dispatch_authorized": False}
+
+    def _check_budget(self, cx, offer, *, comparison=False):
         store = self.graph.legacy
         try:
             # The existing account authority alone decides admission. Only
             # diagnose a refusal, in the same locked snapshot, never override it.
-            store.check_budget(cx, offer.run_id, offer.run_cap_cents, offer.maximum_cents)
+            if comparison:
+                store.check_account_budget(cx, offer.maximum_cents)
+            else:
+                store.check_budget(cx, offer.run_id, offer.run_cap_cents, offer.maximum_cents)
         except Conflict as refusal:
             for label, start, limit in (("UTC day", "date('now')", DAILY_CAP),
                                         ("UTC month", "date('now','start of month')", MONTHLY_CAP)):
@@ -191,9 +286,7 @@ class PlanAdmission:
                 total += store.account_budget.suggestion_exposure(store.db, cx, window)
                 gap = total + offer.maximum_cents - limit
                 if gap > 0:
-                    raise Conflict(f"The {label} spending limit is short by {gap} cent{'s' if gap != 1 else ''}. "
-                                   "Wait for account headroom, reconcile existing holds, "
-                                   "explicitly revise the plan or cancel.") from None
+                    raise _AccountGap(label, gap) from None
             raise
 
     def reserve(self, offer, *, approved_digest, approved_cents):
@@ -396,7 +489,8 @@ class PlanAdmission:
     def requote(self, offer, proposed_revision):
         """Freeze first, then project a changed remaining plan. Never release money.
 
-        Caller is the trusted timing service, not a request body. A rejected edit
+        This internal fixture accepts an unbound revision, not a request body or
+        an already bound TimingService document. A rejected edit
         must still leave the previous purchases frozen. Historical amounts remain
         visible until an operator verifies non-dispatch / final billing.
         """

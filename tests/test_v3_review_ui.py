@@ -80,6 +80,19 @@ class HumanReviewUI(unittest.TestCase):
             with self.subTest(scenario=scenario):
                 self.assertFalse(any(r.get("method") == "POST" for r in self.dom(scenario)))
 
+    def test_cost_read_checks_identity_and_never_mutates(self):
+        requests = self.dom("costs")
+        self.assertTrue(all(r["method"] == "GET" for r in requests))
+        endpoint = self.api + "/cost-projection"
+        self.assertEqual(self.call(endpoint, authenticated=False)["status"], 401)
+        for override in ({"X-Cutline-Review-Scope": "another/default"}, {"X-Cutline-Workspace": "another"}):
+            self.assertEqual(self.call(endpoint, headers=override)["status"], 409)
+        detail = self.call("/reviews/" + self.run_id)
+        self.assertIn("Check saved costs", detail["body"])
+        self.assertNotIn("Authorize purchase", detail["body"])
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0], 0)
+
     def test_held_run_shows_saved_reason_named_steps_and_audio(self):
         with self.store.tx() as cx:
             cx.execute("UPDATE v3_runs SET state='hold',public_error=? WHERE id=?",
@@ -118,7 +131,7 @@ class HumanReviewUI(unittest.TestCase):
     def test_scope_pins_compare_authenticated_scope_without_selecting_it(self):
         original = json.loads(self.call(self.api)["body"])
         path = original["exports"][0]["url"]
-        urls = ["/reviews", "/reviews/" + self.run_id, self.api, path]
+        urls = ["/reviews", "/reviews/" + self.run_id, self.api, self.api + "/cost-projection", path]
         for url in urls:
             for query in ("workspace_scope=other", "review_scope=another%2Fdefault",
                           "workspace_scope=default&workspace_scope=default", "review_scope="):

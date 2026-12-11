@@ -230,16 +230,9 @@ class V3API:
                 "holds": ["SYNTHETIC_MEDIA_ONLY", "CREATIVE_QUALITY_UNVERIFIED"],
                 "provider_dispatch_authorized": False, "production_qualified": False}
 
-    def admit(self, data):
-        fields(data, {"api_version", "plan_id", "request_id", "confirmed_offline"})
-        if data["confirmed_offline"] is not True:
-            raise APIError(409, "OFFLINE_CONSENT", "Confirm that this is a local synthetic media run.")
-        if (not isinstance(data["plan_id"], str) or not _PLAN.fullmatch(data["plan_id"])
-                or not isinstance(data["request_id"], str) or not _REQUEST.fullmatch(data["request_id"])):
-            raise APIError(400, "REQUEST_ID", "Use the saved preview and a bounded submission identifier.")
-        with self.store.tx(False) as cx:
-            plan = cx.execute("SELECT * FROM v3_api_plans WHERE id=? AND scope=?",
-                              (data["plan_id"], self.scope_key)).fetchone()
+    def _stored_plan(self, cx, plan_id):
+        plan = cx.execute("SELECT * FROM v3_api_plans WHERE id=? AND scope=?",
+                          (plan_id, self.scope_key)).fetchone()
         if plan is None:
             raise APIError(404, "PLAN_UNAVAILABLE", "The saved plan is unavailable in this workspace.")
         try:
@@ -248,6 +241,50 @@ class V3API:
                 raise ValueError()
         except (ValueError, TypeError, KeyError, RecursionError):
             raise APIError(409, "PLAN_INTEGRITY", "The stored plan is unsupported or changed. Restore compatible evidence.") from None
+        return plan, revision
+
+    def compare_previews(self, data):
+        """Recommend an existing, unadmitted local edit; never change or authorize one."""
+        from .plan_admission import COMPARISON_FIXTURE, PlanAdmission
+
+        fields(data, {"api_version", "mode", "ranked_plans", "comparison_cents"})
+        entries, cap = data["ranked_plans"], data["comparison_cents"]
+        if data["mode"] != "offline":
+            raise APIError(409, "LIVE_EXECUTION_DISABLED", "Only offline comparison fixtures are supported.")
+        if (type(cap) is not int or not 1 <= cap <= 1_000_000
+                or type(entries) is not list or not 1 <= len(entries) <= 4
+                or any(type(e) is not dict or e.keys() != {"plan_id", "rank"}
+                       or not isinstance(e["plan_id"], str) or not _PLAN.fullmatch(e["plan_id"])
+                       or type(e["rank"]) is not int or not 1 <= e["rank"] <= 4 for e in entries)
+                or len({e["plan_id"] for e in entries}) != len(entries)):
+            raise APIError(400, "COMPARISON_FIELDS", "Rank one to four distinct saved previews and specify a comparison ceiling in cents.")
+        candidates = []
+        with self.store.tx(False) as cx:
+            for e in entries:
+                plan, revision = self._stored_plan(cx, e["plan_id"])
+                if (plan["registry_revision"] != policy_pin(REGISTRY_VERSION, ENVELOPE)
+                        or not plan["created"] <= int(time.time()) < plan["expires"]):
+                    raise APIError(409, "COMPARISON_STALE", "Prepare fresh offline previews before comparing.")
+                if any(n.request.get("source_revision_id") for n in revision.nodes):
+                    raise APIError(409, "COMPARISON_HELD", "Retained sources require a separate verified edit projection.")
+                self._assess_offline(None, revision, {})
+                candidates.append((plan, revision, e["rank"]))
+        try:
+            service = PlanAdmission(self.store, COMPARISON_FIXTURE)
+            value = service.compare(candidates, cap)
+        except Conflict as error:
+            raise APIError(409, "COMPARISON_HELD", str(error)) from None
+        return {"api_version": API_VERSION, **value}
+
+    def admit(self, data):
+        fields(data, {"api_version", "plan_id", "request_id", "confirmed_offline"})
+        if data["confirmed_offline"] is not True:
+            raise APIError(409, "OFFLINE_CONSENT", "Confirm that this is a local synthetic media run.")
+        if (not isinstance(data["plan_id"], str) or not _PLAN.fullmatch(data["plan_id"])
+                or not isinstance(data["request_id"], str) or not _REQUEST.fullmatch(data["request_id"])):
+            raise APIError(400, "REQUEST_ID", "Use the saved preview and a bounded submission identifier.")
+        with self.store.tx(False) as cx:
+            plan, revision = self._stored_plan(cx, data["plan_id"])
         previous = self.store.lookup_request(data["request_id"])
         if previous:
             if previous["request_digest"] != revision.digest:
@@ -394,6 +431,19 @@ class V3API:
         timing_history = re.fullmatch(rf"/api/v3/runs/({_RUN})/timing-plans", path)
         if timing_history:
             return self._timing("history", timing_history.group(1))
+        edit_cost = re.fullmatch(r"/api/v3/timing-plans/(timing_plan_[a-f0-9]{32})/cost-projection", path)
+        if edit_cost:
+            from .request_prices import bound_edit_projection
+            # The ordinary timing service initializes a new journal on first
+            # access. A cost lookup must not create one in an empty workspace.
+            with self.store.tx(False) as cx:
+                if not cx.execute("SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_timing_*' LIMIT 1").fetchone():
+                    raise APIError(404, "TIMING_PLAN_UNAVAILABLE", "The timing plan is unavailable in this workspace.")
+            try:
+                return {"api_version": API_VERSION,
+                        **bound_edit_projection(TimingService(self.store), edit_cost.group(1))}
+            except TimingError as error:
+                raise APIError(error.status, error.code, error.message) from None
         timing_plan = re.fullmatch(r"/api/v3/timing-plans/(timing_plan_[a-f0-9]{32})", path)
         if timing_plan:
             return self._timing("get", timing_plan.group(1))
@@ -443,6 +493,8 @@ class V3API:
         if resume:
             fields(data, {"api_version"})
             return 200, self._director("execute", resume.group(1))
+        if path == "/api/v3/plans/compare":
+            return 200, self.compare_previews(data)
         if path == "/api/v3/plans":
             return 200, self.preview(data)
         if path == "/api/v3/runs":

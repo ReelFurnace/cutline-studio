@@ -604,3 +604,120 @@ class PriceTests(unittest.TestCase):
         self.assertEqual(h.call(url, headers={"HTTP_AUTHORIZATION": ""})[0], 401)
         self.assertNotEqual(h.call(url, scope="missing")[0], 200)
         self.assertEqual(h.call(url, data={})[0], 404)
+
+
+class OfflineComparisonTests(unittest.TestCase):
+    """Authenticated previews consumed by the real offline admission endpoint."""
+
+    def setUp(self):
+        self.h = routes.V3Routes()
+        self.addCleanup(self.h.doCleanups)
+        self.h.setUp()
+        guard = patch("socket.socket", side_effect=AssertionError("Comparison is offline."))
+        guard.start()
+        self.addCleanup(guard.stop)
+        self.small = self.h.plan(manifest=example(8, None))
+        larger = retimed()
+        larger["duration_policy"].update(minimum_frames=None, target_frames=1350)
+        self.large = self.h.plan(manifest=larger)
+
+    def compare(self, entries, cap=550, *, mode="offline", extra=None, **options):
+        body = {"api_version": routes.API_VERSION, "mode": mode, "comparison_cents": cap,
+                "ranked_plans": [{"plan_id": p["plan_id"], "rank": r} for p, r in entries],
+                **(extra or {})}
+        status, _, value = self.h.call("/api/v3/plans/compare", data=body, **options)
+        return status, value
+
+    def records(self):
+        with self.h.root.tx(False) as cx:
+            return {name: [tuple(r) for r in cx.execute("SELECT * FROM " + name + " ORDER BY rowid")]
+                    for name in ("v3_runs", "v3_api_plans", "v3_events", "v3_nodes", "v3_attempts",
+                                 "v3_spend_reservations", "v3_spend_events")}
+
+    def test_ranked_affordable_edits_without_filling_or_authorizing(self):
+        before = self.records()
+        for large_rank, small_rank, ceiling, expected in (
+                (1, 2, 550, self.large), (1, 2, 500, self.small), (1, 1, 800, self.small),
+                (2, 1, 800, self.small), (1, 2, 454, self.small), (1, 2, 453, None)):
+            status, result = self.compare([(self.large, large_rank), (self.small, small_rank)], ceiling)
+            self.assertEqual(status, 200, result)
+            self.assertIsNone(result["minimum_frames"])
+            self.assertEqual(result["pricing"], "synthetic_fixture_only")
+            self.assertFalse(result["is_paid_quote"])
+            self.assertFalse(result["provider_dispatch_authorized"])
+            self.assertEqual([(v["duration_frames"], v["fixture_maximum_cents"]) for v in result["comparisons"]],
+                             [(1608, 502), (1350, 454)])
+            self.assertEqual(result["selected_plan_id"], expected and expected["plan_id"])
+            self.assertNotIn("plan_digest", json.dumps(result))
+        self.assertEqual(result["comparisons"][1]["ceiling_gap_cents"], 1)
+        self.assertIn("cancel", result["choices"])
+        self.assertEqual(self.records(), before)
+
+    def test_comparison_snapshots_account_limit_but_never_reserves(self):
+        self.h.root.reserve_topic_suggestion(DAILY_CAP - 454)
+        before = self.records()
+        status, result = self.compare([(self.large, 1), (self.small, 2)])
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["selected_plan_id"], self.small["plan_id"])
+        self.assertEqual(result["comparisons"][0]["account_gap_cents"], 48)
+        self.assertEqual(result["comparisons"][0]["account_window"], "UTC day")
+        self.assertEqual(self.records(), before)
+
+    def test_fixed_minimum_and_editorial_intent_are_not_substitutable(self):
+        exact = self.h.plan(manifest=example(9))
+        status, report = self.compare([(exact, 1)], 454)
+        self.assertEqual(status, 200, report)
+        self.assertEqual(report["minimum_frames"], 1350)
+        self.assertIsNone(report["selected_plan_id"])
+        self.assertEqual(report["comparisons"][0]["ceiling_gap_cents"], 48)
+        self.assertIn("explicitly_revise", report["choices"])
+        other = example(8, None)
+        other["audio"][0]["text"] = "A different narrator script must not replace this story."
+        changed = self.h.plan(manifest=other)
+        before = self.records()
+        for entries in ([(exact, 1), (self.small, 2)], [(self.small, 2), (exact, 1)],
+                        [(self.small, 1), (changed, 2)]):
+            status, report = self.compare(entries)
+            self.assertEqual((status, report["code"]), (409, "COMPARISON_HELD"))
+            self.assertNotIn("selected_plan_id", report)
+        self.assertEqual(self.records(), before)
+
+    def test_unknown_scope_stale_or_incomplete_previews_hold_the_entire_set(self):
+        unsupported = example(8, None)
+        unsupported["shots"][-1]["depends_on"] = []
+        unpriced = self.h.plan(manifest=unsupported)
+        entries = [(self.small, 1)]
+        before = self.records()
+        self.assertEqual(self.compare(entries, headers={"HTTP_AUTHORIZATION": ""})[0], 401)
+        self.assertEqual(self.compare(entries, scope="missing")[0], 409)
+        self.assertEqual(self.compare(entries, mode="live")[0], 409)
+        self.assertEqual(self.compare(entries, extra={"tariff": "mine"})[0], 400)
+        self.assertEqual(self.compare(entries, cap=True)[0], 400)
+        self.assertEqual(self.compare([(self.small, True)])[0], 400)
+        self.assertEqual(self.compare(entries * 2)[0], 400)
+        self.assertEqual(self.compare([({"plan_id": "plan_" + "1" * 32}, 1)])[0], 404)
+        self.assertEqual(self.compare(entries + [(unpriced, 2)])[0], 409)
+        with patch("cutline.v3.plan_admission.COMPARISON_FIXTURE", None):
+            self.assertEqual(self.compare(entries)[0], 409)
+        other = self.h.studio.workspaces.create("Another comparison workspace")
+        cookie = self.h.studio.workspaces.cookie(other).split(";", 1)[0]
+        self.assertEqual(self.compare(entries, scope=other, cookie=cookie)[0], 404)
+        with patch("cutline.v3.api.time.time", return_value=self.small["expires_at"]):
+            self.assertEqual(self.compare(entries)[0], 409)
+        self.assertEqual(self.records(), before)
+
+    def test_explicit_admission_uses_selected_revision_then_comparison_refuses_replacement(self):
+        entries = [(self.large, 1), (self.small, 2)]
+        selected = self.compare(entries, 480)[1]["selected_plan_id"]
+        self.assertEqual(selected, self.small["plan_id"])
+        status, _, admitted = self.h.admit({"plan_id": selected}, request_id="chosen-preview")
+        self.assertEqual(status, 201, admitted)
+        before = self.records()
+        self.assertEqual(self.h.call("/api/v3/runs/" + admitted["id"])[2]["revision_id"], self.small["revision_id"])
+        status, result = self.compare(entries, 900)
+        self.assertEqual((status, result["code"]), (409, "COMPARISON_HELD"))
+        self.assertNotIn("selected_plan_id", result)
+        replay = self.h.admit({"plan_id": selected}, request_id="chosen-preview")[2]
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["id"], admitted["id"])
+        self.assertEqual(self.records(), before)
