@@ -113,6 +113,7 @@ class Studio:
         return [payload]
 
     def _dispatch(self,e,start):
+        from . import saved_contract
         def respond(status,payload,content="application/json",more=(),*,private=False):
             if content=="application/json":
                 payload = json.dumps(payload).encode()
@@ -482,6 +483,9 @@ class Studio:
             if view:
                 if not action:
                     try:
+                        # The table namespace and immutable run id identify the original legacy contract.
+                        view.update(api_version="cutline.api.legacy.v1", action_version=saved_contract.ACTION,
+                                    execution_schema=saved_contract.LEGACY, execution_revision_id=rid)
                         view["actions"]=actions.eligibility(store,rid,live_enabled=paid_workspace(),authenticated=bool(owner_session or member))
                         if view["actions"]["replace"].get("quote"):
                             view["replacement"]=view["actions"]["replace"]["quote"]
@@ -526,7 +530,14 @@ class Studio:
                     raw = e["wsgi.input"].read(size)
                     if len(raw) != size:
                         raise ValueError("The request body is incomplete.")
-                    data = json.loads(raw)
+                    if match and match.group(2) in saved_contract.FIELDS:
+                        try:
+                            data = saved_contract.decode_action(raw)
+                        except (ValueError, UnicodeError, RecursionError):
+                            return respond("400 Bad Request",{"error_version":saved_contract.ERROR,"code":"INVALID_SAVED_ACTION",
+                                "error":"Use one JSON object with unique fields and finite values for this saved-run action."})
+                    else:
+                        data = json.loads(raw)
                 if type(data) is not dict:
                     raise ValueError("Invalid request.")
                 auth_paths=("/auth/youtube/start","/api/youtube/disconnect","/api/youtube/check","/api/auth/sign-out","/api/auth/sign-out-others")
@@ -640,6 +651,10 @@ class Studio:
                     return respond("201 Created",outcome)
                 if match:
                     rid,action = match.groups()
+                    if action in saved_contract.FIELDS:
+                        error = saved_contract.validate_versions(data, action)
+                        if error:
+                            return respond("409 Conflict",error)
                     if action=="video-captioned":
                         run=store.view(rid)
                         if not run or run["state"] not in ("review","approved"):
@@ -700,6 +715,8 @@ class Studio:
             except ValueError as err:
                 return respond("400 Bad Request",{"error":str(err)})
             except Conflict as err:
+                if match and isinstance(data,dict) and "action_version" in data:
+                    return respond("409 Conflict",{"error_version":saved_contract.ERROR,"code":"SAVED_ACTION_HELD","error":str(err)})
                 return respond("409 Conflict",{"error":str(err)})
             except (sqlite3.Error,OSError):
                 return respond("503 Service Unavailable",{"error":"Saved workspace data is unavailable. Keep the existing request ID and check again."})

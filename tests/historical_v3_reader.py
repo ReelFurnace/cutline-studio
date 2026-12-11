@@ -22,8 +22,9 @@ def predecessor_modules(case):
     case.assertEqual(record["commit"], "cf460ca6fecb66b89ab6065f825752e204fa2328")
     for name, entry in record["copied"].items():
         case.assertEqual(hashlib.sha256((PREDECESSOR / name).read_bytes()).hexdigest(), entry["sha256"])
+    retained_engine = ROOT / "tests/fixtures/native_predecessor_b7dcab67/cutline/engine.py"
     for name, expected in record["unchanged"].items():
-        case.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), expected,
+        case.assertEqual(hashlib.sha256((retained_engine if name == "cutline/engine.py" else ROOT / name).read_bytes()).hexdigest(), expected,
                          "Preserve the actual predecessor dependency before extending compatibility: " + name)
 
     with ExitStack() as stack:
@@ -36,6 +37,7 @@ def predecessor_modules(case):
                 stack.enter_context(patch.dict(sys.modules, {canonical: module}))
             return module
 
+        load("cutline._predecessor_engine", retained_engine, "cutline.engine")
         old_costing = load("cutline.v3._predecessor_costing", PREDECESSOR / "costing.py", "cutline.v3.costing")
         old_execution = load("cutline.v3._predecessor_execution", PREDECESSOR / "execution.py", "cutline.v3.execution")
         # The original store imports this module from its parent package;

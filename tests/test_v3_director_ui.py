@@ -99,6 +99,11 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
             for stream in (child.stdin, child.stdout, child.stderr): stream.close()
         return requests
 
+    def test_unrecognised_success_response_cannot_enable_actions(self):
+        for scenario in ("future_envelope", "absent_envelope"):
+            with self.subTest(scenario=scenario):
+                self.assertFalse(any(r.get("method") == "POST" for r in self.dom(scenario)))
+
     def test_import_renders_real_variable_plan_source_and_narration_choices(self):
         self.dom("import_review")
 

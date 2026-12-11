@@ -93,7 +93,12 @@ function page(shared = new Map(), options = {}) {
     if (hold) await new Promise(resolve => state.releases.push(resolve));
     if (state.loseNextWrite && message.method === "POST") { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
-      headers: {get: key => response.headers[key] || null}, json: async () => JSON.parse(response.body)};
+      headers: {get: key => response.headers[key] || null}, json: async () => {
+        const value = JSON.parse(response.body);
+        if (scenario === "future_envelope") value.api_version = "cutline.api.future";
+        else if (scenario === "absent_envelope") delete value.api_version;
+        return value;
+      }};
   };
   const context = {document: state.doc, window: state.window, fetch: request, sessionStorage: storage, crypto: webcrypto,
     AbortController, TextEncoder, URL, setTimeout, clearTimeout, console, history: {replaceState(_state, _unused, path) { state.path = path; }}};
@@ -133,7 +138,19 @@ function ratings(p, allInconclusive = false) {
   }
 }
 async function run() {
+  if (["future_envelope", "absent_envelope"].includes(scenario)) {
+    const p = page(); await until(() => p.n("review-error").textContent.includes("Unsupported saved response version"), "incompatible version refused");
+    assert.equal(p.n("review-start").disabled, true); assert.equal(postCount(p), 0);
+    process.stderr.write("PASS version refusal\n"); return;
+  }
   const p = page(); await loaded(p);
+  if (scenario === "held_details") {
+    assert.match(p.n("review-run-hold").textContent, /Saved audio needs attention/);
+    assert.match(p.n("review-steps").textContent, /failed · Missing local inputs/);
+    assert.match(p.n("review-audio").textContent, /starts at frame 0, lasts/);
+    assert.equal(p.n("review-start").disabled, true); assert.equal(postCount(p), 0);
+    assert.equal(p.n("review-video").src, ""); process.stderr.write("PASS held details\n"); return;
+  }
   assert.equal(postCount(p), 0);
   assert.match(p.n("review-video").src, /workspace_scope=default&review_scope=owner%2Fdefault$/);
   assert.equal(p.n("review-video").children[0].tagName, "TRACK");

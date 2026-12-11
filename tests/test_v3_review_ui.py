@@ -75,6 +75,19 @@ class HumanReviewUI(unittest.TestCase):
         self.assertIn(result["status"], (200, 201), result)
         return json.loads(result["body"])
 
+    def test_unrecognised_success_response_cannot_enable_actions(self):
+        for scenario in ("future_envelope", "absent_envelope"):
+            with self.subTest(scenario=scenario):
+                self.assertFalse(any(r.get("method") == "POST" for r in self.dom(scenario)))
+
+    def test_held_run_shows_saved_reason_named_steps_and_audio(self):
+        with self.store.tx() as cx:
+            cx.execute("UPDATE v3_runs SET state='hold',public_error=? WHERE id=?",
+                       ("Saved audio needs attention", self.run_id))
+            cx.execute("UPDATE v3_nodes SET state='failed',reason=? WHERE run_id=? AND node_id='render:video'",
+                       ("Missing local inputs", self.run_id))
+        self.dom("held_details")
+
     def test_authenticated_gated_page_and_escaped_server_scope(self):
         for path in ("/reviews", "/reviews/" + self.run_id):
             self.assertEqual(self.call(path, authenticated=False)["status"], 401)

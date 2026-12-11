@@ -103,7 +103,7 @@
     }
     let value;
     try { value = await response.json(); } catch (_) { throw new Error("The server response could not be checked. Keep the same save and retry when available."); }
-    if (value.code === "WORKSPACE_CHANGED") {
+    if (value?.code === "WORKSPACE_CHANGED") {
       stopForScope(); throw new Error("This review's account or workspace is no longer active.");
     }
     if (!response.ok) {
@@ -113,6 +113,9 @@
     if (response.headers.get("X-Cutline-Workspace") !== scope || response.headers.get("X-Cutline-Review-Scope") !== identityScope) {
       stopForScope(); throw new Error("The response does not match this review's account and workspace.");
     }
+    const supported = path === "/api/v3/capabilities"
+      ? value?.schema_version === "cutline.capabilities.v1" : value?.api_version === version;
+    if (!supported) throw new Error("Unsupported saved response version. Use a compatible app version before continuing.");
     return value;
   }
   function checkSession(value, expected) {
@@ -311,7 +314,15 @@
       if (current.id !== runID) { stopForScope(); return; }
       checked = true;
       run = current; renderHistory(history);
-      $("review-scenes").replaceChildren(...(run.storyboard || []).map(item => el("li", item.purpose)));
+      $("review-run-hold").hidden = run.state !== "hold";
+      $("review-run-hold").textContent = run.state === "hold"
+        ? `Video on hold: ${run.public_error || "No run-level reason was recorded. Check the saved steps below."}` : "";
+      $("review-scenes").replaceChildren(...(run.storyboard || []).map(item =>
+        el("li", `${item.scene_id} · ${item.id}: ${item.purpose}`)));
+      $("review-steps").replaceChildren(...(run.nodes || []).map(item =>
+        el("li", `${item.node_id} (${item.kind}): ${item.state}${item.reason ? " · " + item.reason : ""}`)));
+      $("review-audio").replaceChildren(...(run.timeline?.audio || []).map(item =>
+        el("li", `${item.audio_id} · ${item.id}: starts at frame ${item.start_frame}, lasts ${item.duration_frames} frames`)));
       if (view) {
         checkSession(view, id);
         // Reads may show a recorded result, but only exact server-checked replay

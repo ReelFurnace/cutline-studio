@@ -32,7 +32,7 @@ const videos=[], requests=[];
 const context={document:{getElementById:id=>nodes[id],createElement:tag=>{
       const node=element(tag);if(tag==="video") videos.push(node);return node;}},
     location:{pathname:"/runs/"+rid},navigator:{},setInterval(){},setTimeout,clearTimeout,URL,
-    fetch:(path,options)=>{requests.push([path,options.method||"GET"]);return fetch(base+path,{
+    fetch:(path,options)=>{requests.push([path,options.method||"GET",options.body]);return fetch(base+path,{
       ...options,headers:{...options.headers,Authorization:"Basic "+auth}
     });}};
 (async()=>{
@@ -87,6 +87,9 @@ const context={document:{getElementById:id=>nodes[id],createElement:tag=>{
       replacement:{name:"script",ceiling:10,kind:"script_output"},
       actions:{resume:{eligible:false,message:"Review the paid replacement."},
         replace:{eligible:true,message:"Explicit confirmation is required.",quote:{name:"script",ceiling:10,kind:"script_output",quote_id:"a".repeat(64)}}}};
+  // This synthetic held response models the older server as a whole. Mixing
+  // its unversioned quote with a newer envelope must not authorise replacement.
+  for(const key of ["api_version","execution_schema","execution_revision_id","action_version"]) delete context.held[key];
   vm.runInNewContext("liveEnabled=true; render(held)",context);
   const retry=body.lastElementChild.children.find(n=>n.className==="buttons").children[0];
   assert.match(retry.textContent,/Retry script/);
@@ -98,5 +101,18 @@ const context={document:{getElementById:id=>nodes[id],createElement:tag=>{
   assert.ok(body.lastElementChild.children.some(n=>n.attrs.role==="status"&&/already have accepted/.test(n.textContent)));
   assert.ok(!body.lastElementChild.children.some(n=>n.className==="buttons"));
   assert.ok(requests.every(([,method])=>method==="GET"));
+  // Go back to the real stored run. Actual authenticated WSGI handlers must
+  // accept the exact version the current reader saw for both local actions.
+  await context.refresh();
+  const look=(root,label)=>root.textContent===label?root:root.children.map(n=>look(n,label)).find(Boolean);
+  const version=data.action_version;
+  assert.equal(version,"cutline.saved-action.v1");
+  await look(body,"MP4 with captions").onclick();
+  assert.ok(look(body,"Download captioned MP4"));
+  await look(body,"Approve Short").onclick();
+  const after=await fetch(base+route,{headers:{Authorization:"Basic "+auth}}).then(r=>r.json());
+  assert.equal(after.state,"approved");
+  assert.deepEqual(requests.filter(r=>r[1]==="POST").map(([r,,b])=>[r,JSON.parse(b)]),
+    [[route+"/video-captioned",{action_version:version}],[route+"/approve",{action_version:version}]]);
   console.log("PASS: completed storyboard points, same protected video source, independent thumbnails, seek and persistence.");
 })().catch(e=>{console.error(e);process.exitCode=1;});

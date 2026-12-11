@@ -47,11 +47,16 @@
 <video id="review-video" controls preload="metadata" playsinline aria-label="Saved video for this review"></video>
 <p id="review-media-status" class="small" role="status"></p>
 <div id="review-downloads" class="buttons"></div>
-<details><summary>Story and scene notes</summary><ol id="review-scenes"></ol></details>
+<details class="review-run-details"><summary>Story, saved steps and audio</summary>
+<h3>Scenes and shots</h3><ol id="review-scenes"></ol>
+<h3>Saved steps</h3><ul id="review-steps"></ul>
+<h3>Audio placements</h3><ol id="review-audio"></ol>
+</details>
 <p class="small">Playing this video does not record a viewing declaration. Save an observation below only for what you personally checked.</p>
 </section>
 <section class="panel" aria-labelledby="review-state-title">
 <h2 id="review-state-title">Review status</h2>
+<p class="small" id="review-run-hold" hidden></p>
 <dl id="review-state" class="review-state"></dl>
 <ul id="review-holds" class="review-holds"></ul>
 <p id="review-identity" class="small"></p>
