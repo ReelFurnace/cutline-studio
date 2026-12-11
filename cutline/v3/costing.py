@@ -252,21 +252,37 @@ class BudgetLedger:
                 return self._public(row)
             if not quote.created_at <= now < quote.expires_at:
                 raise Conflict("The quote is stale. Review a new quote before dispatch.")
+            if self._has_plan(cx, quote.run_id):
+                raise Conflict("A plan reservation cannot be extended by a standalone purchase.")
             previous_cap = cx.execute("SELECT run_cap_cents FROM v3_spend_reservations "
                                       "WHERE scope=? AND run_id=? LIMIT 1", (self.scope, quote.run_id)).fetchone()
             if previous_cap is not None and previous_cap[0] != run_cap_cents:
                 raise Conflict("A request cannot silently change the run's authorized envelope.")
             self.store.check_budget(cx, quote.run_id, run_cap_cents, maximum)
-            cx.execute("INSERT INTO v3_spend_reservations(attempt_id,scope,run_id,revision_id,"
-                       "request_digest,quote_digest,quote_json,credential_version,provider_model,"
-                       "authorized_cents,run_cap_cents,ceiling,state,disposition,created) "
-                       "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'prepared','reserved',?)",
-                       (attempt_id, self.scope, quote.run_id, quote.revision_id, quote.request_digest,
-                        quote.digest, canonical(asdict(quote)), credential_version, provider_model,
-                        approved_cents, run_cap_cents, maximum, now))
-            row = self._row(cx, attempt_id)
-            self._event(cx, attempt_id, "reserve", "service", "Exact request maximum reserved", None, {}, self._public(row))
-            return self._public(row)
+            return self._insert_reservation(cx, quote, attempt_id, run_cap_cents,
+                                            credential_version, provider_model, now)
+
+    def _insert_reservation(self, cx, quote, attempt_id, run_cap_cents, credential_version,
+                            provider_model, now):
+        """Internal only: within a validated, budget-checked account transaction."""
+        maximum = quote.ceiling_cents
+        cx.execute("INSERT INTO v3_spend_reservations(attempt_id,scope,run_id,revision_id,"
+                   "request_digest,quote_digest,quote_json,credential_version,provider_model,"
+                   "authorized_cents,run_cap_cents,ceiling,state,disposition,created) "
+                   "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'prepared','reserved',?)",
+                   (attempt_id, self.scope, quote.run_id, quote.revision_id, quote.request_digest,
+                    quote.digest, canonical(asdict(quote)), credential_version, provider_model,
+                    maximum, run_cap_cents, maximum, now))
+        row = self._row(cx, attempt_id)
+        self._event(cx, attempt_id, "reserve", "service", "Exact request maximum reserved", None, {}, self._public(row))
+        return self._public(row)
+
+    @staticmethod
+    def _has_plan(cx, run_id):
+        # Use the immutable run event, not an attempt prefix that could predate this version.
+        return (cx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_events'").fetchone()
+                and cx.execute("SELECT 1 FROM v3_events WHERE run_id=? AND kind='plan_reserved' LIMIT 1",
+                               (run_id,)).fetchone())
 
     @staticmethod
     def _graph_run(cx, row):
@@ -317,6 +333,8 @@ class BudgetLedger:
                         return False
                     run = self._graph_run(cx, row)
                     if run is not None:
+                        if self._has_plan(cx, row["run_id"]):
+                            raise Conflict("A plan attempt requires a matching worker claim.")
                         if cx.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
                             raise GraphDispatchBlocked("Graph spending requires a WAL workspace. "
                                                        "The original reservation is retained.")

@@ -404,6 +404,14 @@ class V3API:
         match = re.fullmatch(rf"/api/v3/runs/({_RUN})(?:/exports/(asset_[a-f0-9]{{32}}))?", path)
         if match:
             return self.artifact(*match.groups()) if match.group(2) else self.run(match.group(1))
+        projection = re.fullmatch(rf"/api/v3/runs/({_RUN})/cost-projection", path)
+        if projection:
+            from .request_prices import documented_projection
+            run_id = projection.group(1)
+            if self.store.get_run(run_id) is None:
+                raise APIError(404, "RUN_UNAVAILABLE", "The run is unavailable in this workspace.")
+            self._saved_revision(run_id)
+            return {"api_version": API_VERSION, **documented_projection(self.store, run_id)}
         if path == "/api/v3/spending":
             return {"api_version": API_VERSION, "attempts": BudgetLedger(self.store.legacy, self.scope_key).inspect()}
         raise APIError(404, "NOT_FOUND", "This V3 resource is unavailable.")
