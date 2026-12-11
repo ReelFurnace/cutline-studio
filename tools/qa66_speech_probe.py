@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import struct
 import subprocess as sp
 import sys
 import tempfile
@@ -65,7 +66,20 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
             raise RuntimeError("Unclassifiable speech stream: "+label)
         active = [row for row in inputs if row["corked"] in (False,"no")]
         flags["max_concurrent_inputs"] = max(flags["max_concurrent_inputs"],len(active))
+        flags["active_pulse_input"] |= bool(active)
         if len(active) > 1:
+            # Only whitelisted, bounded structural metadata. Never print arbitrary names/paths, text, or sound.
+            def number(value):
+                return value if type(value) is int and 0 <= value < 2**32 else None
+            def category(value):
+                return value if value in ("sd_espeak-ng","speech-dispatcher","Speech Dispatcher","speech dispatcher") else "other"
+            flags["conflicting_inputs"] = [
+                {**{k:number(row.get(k)) for k in ("index","sink","client","owner_module")},
+                 "muted":row.get("mute") if type(row.get("mute")) is bool else None,
+                 "corked":False,
+                 "binary":category(row.get("properties",{}).get("application.process.binary")),
+                 "name":category(row.get("properties",{}).get("application.name"))}
+                for row in active[:4]]
             raise RuntimeError("Multiple concurrent audio producers: "+label)
         for row in active:
             flags["active_pulse_input"] = True
@@ -338,6 +352,28 @@ def launch(out):
         # Desktop bus activation is confined to this freshly launched bus, display, home and isolated namespace.
         cmd("gdbus","call","--session","--dest","org.a11y.Bus","--object-path","/org/a11y/bus",
             "--method","org.a11y.Bus.GetAddress")
+        # Own a foreground dispatcher; never auto-discover additional installed synthesis engines.
+        conf=Path(env["XDG_CONFIG_HOME"])/"speech-dispatcher";conf.mkdir(parents=True)
+        mods=root/"speech-modules";mods.mkdir()
+        paths=[Path(x) for x in cmd("dpkg-query","-L","speech-dispatcher-espeak-ng").splitlines()]
+        engine,=[p for p in paths if p.name=="sd_espeak-ng" and p.is_file() and os.access(p,os.X_OK)]
+        (mods/"sd_espeak-ng").symlink_to(engine)
+        engine_conf=Path("/etc/speech-dispatcher/modules/espeak-ng.conf")
+        if not engine_conf.is_file():
+            raise RuntimeError("Missing distro eSpeak NG configuration")
+        (conf/"speechd.conf").write_text('DisableAutoSpawn\nAudioOutputMethod "pulse"\n'
+                f'AddModule "espeak-ng" "sd_espeak-ng" "{engine_conf}"\nDefaultModule espeak-ng\n')
+        ssdir=runtime/"speech-dispatcher";ssdir.mkdir(mode=0o700)
+        ss=ssdir/"speechd.sock";env["SPEECHD_ADDRESS"]="unix_socket:"+str(ss)
+        dispatcher=child(["speech-dispatcher","--run-single","--config-dir",str(conf),"--module-dir",str(mods),
+                          "--communication-method","unix_socket","--socket-path",str(ss),"--timeout","0"])
+        until(ss.is_socket,6)
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as peer:
+            peer.settimeout(2);peer.connect(str(ss))
+            pid,uid,_=struct.unpack("3i",peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+            if dispatcher.poll() is not None or pid!=dispatcher.pid or uid!=os.getuid():
+                raise RuntimeError("Speech service socket is not owned by the private dispatcher")
+        print("QA66 owned_speech_dispatcher=true configured_engine=espeak-ng configured_output=pulse",flush=True)
         # Keep the recorder sampling *while* the speech client speaks. Its exit status alone isn't audio.
         control_processes=[]
         def say_control():
