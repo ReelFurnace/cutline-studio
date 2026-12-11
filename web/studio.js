@@ -174,8 +174,9 @@ const el = (tag,text,cls) => {
   if (cls) x.className=cls;
   return x;
 };
+function updateText(node,text) { if(node.textContent!==text) node.textContent=text; }
 function error(message) {
-  $("error").textContent=message||"";
+  updateText($("error"),message||"");
   $("error").hidden=!message;
 }
 async function req(url,data) {
@@ -594,7 +595,7 @@ function listSavedRecovery(runs) {
   const previous=focus && list.contains(focus)?focus.getAttribute("href"):null;
   list.replaceChildren(...held.map(item=>{
     const row=el("li"), link=el("a","Check recovery options: "+item.topic);
-    link.href="/runs/"+item.id+"#run-recovery-status";
+    link.href="/runs/"+item.id+"#saved-run-recovery";
     row.append(link);return row;
   }));
   $("saved-recovery").hidden=!held.length;
@@ -751,7 +752,6 @@ async function refresh() {
         }
       }
     }
-    $("connection").textContent=data.live?"Generation enabled":accountConnected?"Account connected":"Generation disabled";
     if ($("runs")) {
       latestRuns=data.runs;
       listing($("runs"),latestRuns,false,$("runs-filter")?.value||"all");
@@ -764,8 +764,9 @@ async function refresh() {
       $("workspace-limits").textContent="$"+(settings.daily_cap/100).toFixed(2)+" per UTC day · $"+(settings.monthly_cap/100).toFixed(2)+" per UTC month (estimated exposure)";
     }
     if (current) render(await req("/api/runs/"+current));
+    updateText($("connection"),data.live?"Generation enabled":accountConnected?"Account connected":"Generation disabled");
   } catch (err) {
-    $("connection").textContent="Connection interrupted";
+    updateText($("connection"),"Connection interrupted");
     for (const id of ["runs","library"]) {
       const list=$(id);
       if (list && !lastCollectionView.has(list))

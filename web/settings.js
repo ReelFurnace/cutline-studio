@@ -372,13 +372,12 @@
     const moved=event=>{if(event.target!==removedTrigger && event.target!==document.body) needsFocus=false;};
     if(needsFocus) document.addEventListener("focusin",moved);
     fieldset.disabled=true;
-    show(statusId,kind==="key"?"Updating Gemini key…":"Saving models…");
+    show(statusId,kind==="models"?"Saving models…":"Updating Gemini key…");
     let rendered=false;
     try {
       await request(kind==="account"?"/api/providers/account-key":kind==="key"?"/api/providers/key":"/api/providers",payload);
       if(kind==="account") show("account-key-value",payload.remove?"No account default saved":"Saved");
       if(kind==="key") show("key-status",payload.remove?"Not configured":"Configured");
-      show(statusId,kind==="models"?"Model settings saved.":payload.inherit?"Using the account default.":payload.remove?"Gemini key removed.":"Gemini key saved.");
       try {
         const [settings,provider]=await Promise.all([request("/api/settings"),request("/api/providers")]);
         if((settings.workspace_scope||settings.workspace_id)!==workspaceScope||(provider.workspace_id && (provider.workspace_scope||provider.workspace_id)!==workspaceScope)) {
@@ -398,6 +397,7 @@
            document.hasFocus() && removedTrigger.hidden &&
            (document.activeElement===removedTrigger || document.activeElement===document.body) &&
            !input.matches(":disabled") && input.getClientRects().length) input.focus();
+        show(statusId,kind==="models"?"Model settings saved.":payload.inherit?"Using the account default.":payload.remove?"Gemini key removed.":"Gemini key saved.");
       } catch (_) {
         show(statusId,"Saved. Reload Settings to refresh the displayed status.");
         $("settings-reload").hidden=false;

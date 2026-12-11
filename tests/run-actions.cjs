@@ -24,14 +24,22 @@ function walk(item) {return [item,...item.children.flatMap(walk)]}
     actions:{resume:{eligible:true,kind:"poll",label:"Check accepted request",revision:token,
       message:"Checks the original accepted operation. It stops before a new paid step."},
       replace:{eligible:false,message:"Check the original operation first."}}};
-  const sent=[];
+  const sent=[], changes=[];
+  let connection="",detailFailed=false;
+  Object.defineProperty(nodes.connection,"textContent",{get:()=>connection,set:v=>{changes.push(v);connection=v;}});
+
   const context={document:{getElementById:id=>nodes[id],createElement:node},location:{pathname:"/runs/"+id},setInterval(){},
     fetch:async(path,options={})=>{
       if(options.method==="POST") {sent.push([path,JSON.parse(options.body)]);return Response.json({ok:true,url:path})}
+      if(detailFailed && path!=="/api/runs") throw Error("Unavailable");
       return Response.json(path==="/api/runs"?metadata:view);
     }};
   vm.runInNewContext(source,context);
   for(let i=0;i<50&&!nodes["run-detail"].children.length;i++) await new Promise(r=>setTimeout(r,5));
+  await context.refresh();await context.refresh();
+  detailFailed=true;await context.refresh();await context.refresh();
+  detailFailed=false;await context.refresh();await context.refresh();
+  assert.deepEqual(changes,["Account connected","Connection interrupted","Account connected"]);
   const button=walk(nodes["run-detail"]).find(x=>x.tag==="button");
   assert.equal(button.textContent,"Check accepted request","removed current key must not hide original-pin recovery");
   assert.equal(button.type,"button","native buttons retain keyboard activation semantics");
@@ -46,6 +54,7 @@ function walk(item) {return [item,...item.children.flatMap(walk)]}
   assert.equal(walk(nodes["run-detail"]).filter(x=>x.tag==="button").length,0);
   const status=nodes["run-recovery-status"];
   assert.match(fs.readFileSync("web/run.html","utf8"),/id="run-recovery-status" role="status" aria-live="polite"/);
+  assert.match(fs.readFileSync("web/run.html","utf8"),/<section id="saved-run-recovery" aria-label="Saved run recovery" tabindex="-1">\s*<p id="run-recovery-status"/);
   assert.match(status.textContent,/original credential/);
   // If the next background response invalidates a focused receipt-poll button,
   // explain why without silently focusing a newly payable action.

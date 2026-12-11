@@ -57,6 +57,27 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
     raw = out / (label + ".raw")
     flags = dict(orca_line_seen=False,orca_expected=False,pulse_input_seen=False,active_pulse_input=False,routed_speech_stream=False,
                  pcm_has_speech_energy=False,finished_quiet=False)
+    require_preroll = label in ("key-removal-live", "library-unavailable-reason")
+    def inspect_inputs():
+        inputs = json.loads(sp.check_output(["pactl","--format=json","list","sink-inputs"],env=env,timeout=3))
+        flags["pulse_input_seen"] |= bool(inputs)
+        if any(row.get("corked") not in (True,False,"yes","no") for row in inputs):
+            raise RuntimeError("Unclassifiable speech stream: "+label)
+        active = [row for row in inputs if row["corked"] in (False,"no")]
+        flags["max_concurrent_inputs"] = max(flags["max_concurrent_inputs"],len(active))
+        if len(active) > 1:
+            raise RuntimeError("Multiple concurrent audio producers: "+label)
+        for row in active:
+            flags["active_pulse_input"] = True
+            if str(row.get("sink")) != str(sink):
+                raise RuntimeError("Unrelated sink: "+label)
+            props = row.get("properties", {})
+            identity = " ".join(str(props.get(k,"")) for k in
+                                ("application.process.binary","application.name")).lower()
+            if not any(x in identity for x in ("speech-dispatcher","sd_espeak","speech dispatcher")):
+                raise RuntimeError("Unattributed active audio producer: "+label)
+        return bool(active)
+    flags.update(max_concurrent_inputs=0,pretrigger_quiet_ms=0)
     def diagnostic():
         # These two predicates are hardcoded checks against synthetic UI only.
         print("QA66 "+json.dumps({"window":label,"purpose":"control" if control else "application",
@@ -67,6 +88,20 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                             "--device=qa66.monitor"], stdout=dest, env=env)
             try:
                 until(lambda: raw.stat().st_size >= 3200, 3)
+                if require_preroll:
+                    # Ctrl stops setup narration, but its effect is asynchronous. Observe rather than assume.
+                    # A cork-free speech stream may emit silence; measure actual PCM, not connection state.
+                    def quiet_before_event():
+                        if rec.poll() is not None:
+                            raise RuntimeError("Recorder ended before keyboard event: "+label)
+                        inspect_inputs()  # Never counts as an attributed post-trigger producer.
+                        with raw.open("rb") as before:
+                            if before.seek(0,2) < 40000:
+                                return False
+                            before.seek(-40000,2)
+                            return max(map(abs,array("h",before.read(40000)))) < 80
+                    until(quiet_before_event,6)
+                    flags["pretrigger_quiet_ms"] = 1250
                 t0 = raw.stat().st_size
                 start = trace.stat().st_size if required else 0
                 trigger()
@@ -76,20 +111,7 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                 while time.monotonic() < limit:
                     if rec.poll() is not None:
                         raise RuntimeError("Recorder ended early: "+label)
-                    inputs = json.loads(sp.check_output(["pactl","--format=json","list","sink-inputs"],env=env,timeout=3))
-                    flags["pulse_input_seen"] |= bool(inputs)
-                    for row in inputs:
-                        if row.get("corked") not in (False, "no"):
-                            continue
-                        flags["active_pulse_input"] = True
-                        if str(row.get("sink")) != str(sink):
-                            raise RuntimeError("Unrelated sink: "+label)
-                        props = row.get("properties", {})
-                        identity = " ".join(str(props.get(k,"")) for k in
-                                    ("application.process.binary","application.name")).lower()
-                        if not any(x in identity for x in ("speech-dispatcher","sd_espeak","speech dispatcher")):
-                            raise RuntimeError("Unattributed active audio producer: "+label)
-                        flags["routed_speech_stream"] = True
+                    flags["routed_speech_stream"] |= inspect_inputs()
                     if required:
                         with trace.open("rb") as f:
                             f.seek(start)
@@ -238,15 +260,16 @@ def run(out, env, sink):
         assert not after["current_key_configured"] and before["current_key_configured"]
         assert all(before[k]==after[k] for k in ("pin_identity_sha256","receipt_identity_sha256","exposure_cents"))
         wd(api+"/url",{"url":f.url+"/library"})
-        selector='a[href="/runs/'+f.runs["missing_pin"]+'#run-recovery-status"]'
+        selector='a[href="/runs/'+f.runs["missing_pin"]+'#saved-run-recovery"]'
         until(lambda: js("!!document.querySelector("+json.dumps(selector)+")"))
         tab_to(selector); key("Control_L");time.sleep(.5)
         records.append(capture(out,"library-unavailable-reason",
              ["original Gemini credential for this run is unavailable","restore that saved key version"],
              lambda:key("Return"),env,sink,gui=lambda:{
-                 "navigation_expected":js("location.pathname+location.hash")=="/runs/"+f.runs["missing_pin"]+"#run-recovery-status",
+                 "focus_expected":js("document.activeElement.id==='saved-run-recovery'"),
+                 "navigation_expected":js("location.pathname+location.hash")=="/runs/"+f.runs["missing_pin"]+"#saved-run-recovery",
                  "dom_expected":"restore that saved key version" in words(js("document.getElementById('run-recovery-status')?.textContent||''"))}))
-        assert js("location.pathname+location.hash") == "/runs/"+f.runs["missing_pin"]+"#run-recovery-status"
+        assert js("location.pathname+location.hash") == "/runs/"+f.runs["missing_pin"]+"#saved-run-recovery"
         assert not js("document.querySelector('[data-recovery-action]')")
         assert "restore that saved key version" in words(js("document.getElementById('run-recovery-status').textContent"))
         assert posts==[("POST","/api/providers/key")] and f.studio.worker is None and not f.blocked

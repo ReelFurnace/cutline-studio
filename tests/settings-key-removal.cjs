@@ -22,7 +22,9 @@ const doc={getElementById:id=>nodes[id],createElement:node,body,activeElement:bo
   hasFocus:()=>true,addEventListener:(event,fn)=>listeners.add(fn),removeEventListener:(event,fn)=>listeners.delete(fn)};
 function focus(target){doc.activeElement=target;for(const fn of listeners)fn({target});}
 const destination=nodes["provider-key"], source=nodes["provider-key-remove"], controls=nodes["provider-key-controls"];
-destination.focus=()=>focus(destination);
+const sequence=[];let feedback="";
+Object.defineProperty(nodes["provider-key-status"],"textContent",{get:()=>feedback,set:v=>{feedback=v;sequence.push(v);}});
+destination.focus=()=>{sequence.push("focus");focus(destination);};
 destination.matches=selector=>{assert.equal(selector,":disabled");return controls.disabled;};
 destination.getClientRects=()=>[{}];
 let disabled=false;
@@ -35,7 +37,7 @@ async function request(path,opts={}) {
   if(opts.method==="POST"){assert.equal(path,"/api/providers/key");assert.deepEqual(JSON.parse(opts.body),{remove:true});removals++;}
   const response=await fetch(origin+path,{...opts,headers:{...opts.headers,Authorization:auth}});
   if(path==="/api/providers"){
-    reads++;
+    reads++;if(reads===2)sequence.push("readback");
     if(reads===2 && process.argv[4]==="background"){
       assert.equal(doc.activeElement,body,"the disabled fieldset has displaced focus");
       focus(nodes["workspace-name"]);
@@ -57,6 +59,7 @@ async function waitFor(predicate) {
   await waitFor(()=>reads===2&&nodes["provider-key-remove"].hidden);
   assert.equal(nodes["key-status"].textContent,"Not configured");
   assert.equal(nodes["provider-key-status"].textContent,"Gemini key removed.");
+  assert.deepEqual(sequence.filter(Boolean),["Updating Gemini key…","readback",...(process.argv[4]==="background"?[]:["focus"]),"Gemini key removed."]);
   assert.equal(removals,1);
   assert.equal(doc.activeElement,process.argv[4]==="background"?nodes["workspace-name"]:destination);
   assert.equal(listeners.size,0);

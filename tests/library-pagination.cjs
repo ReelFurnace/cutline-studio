@@ -47,7 +47,7 @@ async function settle(test) {
     assert.match(fs.readFileSync("web/"+page+".html","utf8"),/id="saved-recovery-list"/);
   }
   const heldLink=nodes["saved-recovery-list"].querySelectorAll("a")[0];
-  assert.equal(heldLink.href,"/runs/"+runs[30].id+"#run-recovery-status");
+  assert.equal(heldLink.href,"/runs/"+runs[30].id+"#saved-run-recovery");
   assert.match(heldLink.textContent,/Check recovery options: Awaiting original receipt/);
   assert.equal(nodes["saved-recovery"].hidden,false);
   assert.equal(requests.length,2,"finding saved runs must not request authorizations in bulk");
