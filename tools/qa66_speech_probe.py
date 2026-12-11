@@ -114,7 +114,8 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                                 return False
                             before.seek(-40000,2)
                             return max(map(abs,array("h",before.read(40000)))) < 80
-                    until(quiet_before_event,6)
+                    # Library link focus can queue longer setup narration; never initiate navigation over it.
+                    until(quiet_before_event,18 if label == "library-unavailable-reason" else 6)
                     flags["pretrigger_quiet_ms"] = 1250
                 t0 = raw.stat().st_size
                 start = trace.stat().st_size if required else 0
