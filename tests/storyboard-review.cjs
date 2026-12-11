@@ -27,7 +27,7 @@ function element(tag) {
   };
   return e;
 }
-const nodes=Object.fromEntries(["connection","run-title","run-detail","error","replacement","replace-cancel","replace-heading","replace-confirm","replacement-quote"].map(id=>[id,element("native")]));
+const nodes=Object.fromEntries(["connection","run-title","run-detail","run-recovery-status","error","replacement","replace-cancel","replace-heading","replace-confirm","replacement-quote"].map(id=>[id,element("native")]));
 const videos=[], requests=[];
 const context={document:{getElementById:id=>nodes[id],createElement:tag=>{
       const node=element(tag);if(tag==="video") videos.push(node);return node;}},
@@ -98,7 +98,7 @@ const context={document:{getElementById:id=>nodes[id],createElement:tag=>{
   assert.match(nodes["replacement-quote"].textContent,/\$0\.10/);
   assert.match(nodes["replacement-quote"].textContent,/continues within your original run cap/);
   vm.runInNewContext('render({...held,replacement:null,steps:[{name:"script",state:"uncertain"}],actions:{resume:{eligible:false,message:"Gemini may already have accepted the request. Reconcile its original exposure before retrying."},replace:{eligible:false}}})',context);
-  assert.ok(body.lastElementChild.children.some(n=>n.attrs.role==="status"&&/already have accepted/.test(n.textContent)));
+  assert.match(nodes["run-recovery-status"].textContent,/already have accepted/);
   assert.ok(!body.lastElementChild.children.some(n=>n.className==="buttons"));
   assert.ok(requests.every(([,method])=>method==="GET"));
   // Go back to the real stored run. Actual authenticated WSGI handlers must

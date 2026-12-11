@@ -286,6 +286,10 @@ const savedActionHold="This saved action needs a compatible client. Refresh the 
 function action(label,id,verb,style="secondary",payload={}) {
   const b=el("button",label,style), key=id+verb;
   b.type="button";b.disabled=controls.has(key);
+  if (verb==="resume") {
+    b.setAttribute("data-recovery-action","resume:"+payload.intent);
+    b.setAttribute("aria-describedby","run-recovery-status");
+  }
   b.onclick=async () => {
     if (controls.has(key)) return;
     controls.add(key);b.disabled=true;error();
@@ -300,7 +304,8 @@ $("replace-cancel")?.addEventListener("click",()=>dialog.close());
 function offerReplacement(data,failed,versions) {
   const billing=failed.kind==="script_billing", script=failed.kind==="script_output";
   const button=el("button",billing?"Retry after fixing Gemini billing":script?"Retry script…":"Review paid replacement","secondary");
-  button.type="button";
+  button.type="button";button.setAttribute("data-recovery-action","replace");
+  button.setAttribute("aria-describedby","run-recovery-status");
   button.onclick=()=>{
     const key=data.id+"replace";
     if(controls.has(key)) return;
@@ -438,6 +443,9 @@ function render(data) {
   // An unchanged response should not reset playback, focus, or open disclosures.
   const view=JSON.stringify(data);
   if (view===lastRunView) return;
+  const previousAction=document.activeElement?.getAttribute?.("data-recovery-action");
+  const liveStatus=$("run-recovery-status");
+  let recoveryText="";
   lastRunView=view; latestSavedRun=data;
   $("run-title").textContent=data.topic;
   const summary=el("div",null,"run-summary");
@@ -466,7 +474,7 @@ function render(data) {
       if (preview.textTracks[0]) preview.textTracks[0].mode=previewCaptions?"showing":"hidden";
     }
   } else { preview=null; storyboardView=null; }
-  const bottom=el("div",null,"run-controls");
+  const bottom=el("div",null,"run-controls"); bottom.id="saved-run-actions"; bottom.tabIndex=-1;
   const storyboardFocus=storyboardView?.board.contains(document.activeElement)?document.activeElement:null;
   const buttons=el("div",null,"buttons");
   if (ready) {
@@ -534,16 +542,15 @@ function render(data) {
     if(board) bottom.append(board);
     bottom.append(toolbar);
   }
-  if(data.state==="hold"&&data.mode==="live") {
+  if(data.state==="hold") {
     const resume=data.actions?.resume, replacement=data.actions?.replace;
     const rv=savedActionVersions(data,"resume"), qv=savedActionVersions(data,"replace");
     if(resume?.eligible && rv) buttons.append(action(resume.label,data.id,"resume","secondary",{...rv,intent:resume.kind,revision:resume.revision}));
     if(replacement?.eligible&&replacement.quote&&qv) buttons.append(offerReplacement(data,replacement.quote,qv));
-    const messages=[(resume?.eligible&&!rv || replacement?.eligible&&!qv)?savedActionHold:null,resume?.message,replacement?.eligible?replacement.message:null].filter(Boolean);
-    const status=el("p",messages.join(" ")||"Recovery eligibility could not be checked. Refresh this saved run before continuing.","small");
-    status.setAttribute("role","status");
-    status.setAttribute("aria-live","polite");
-    bottom.append(status);
+    const showReplacement=replacement?.eligible || ["LIVE_PAUSED","BUDGET_HELD"].includes(replacement?.reason_code) ||
+      (resume?.reason_code==="REPLACEMENT_REQUIRED" && replacement?.reason_code!=="NO_REPLACEMENT");
+    const messages=[...new Set([(resume?.eligible&&!rv || replacement?.eligible&&!qv)?savedActionHold:null,resume?.message,showReplacement?replacement?.message:null].filter(Boolean))];
+    recoveryText=messages.join(" ")||"Recovery eligibility could not be checked. Refresh this saved run before continuing.";
   }
   if(buttons.childElementCount) bottom.append(buttons);
   if(steps.childElementCount) bottom.append(el("h2","Generation timeline"),steps);
@@ -564,10 +571,38 @@ function render(data) {
       old.replaceWith(bottom);
     }
   } else body.replaceChildren(top,...(preview?[preview]:[]),bottom);
+  if (liveStatus && liveStatus.textContent!==recoveryText) liveStatus.textContent=recoveryText;
+  if (previousAction) {
+    const retained=Array.from(body.querySelectorAll("[data-recovery-action]")).find(
+      item=>item.getAttribute("data-recovery-action")===previousAction && !item.disabled);
+    (retained || liveStatus)?.focus({preventScroll:true});
+  }
   if (storyboardFocus?.isConnected) storyboardFocus.focus({preventScroll:true});
 }
 const groupMatches=(state,filter)=>filter==="all" || (filter==="active" && ["queued","running"].includes(state)) ||
   (filter==="hold" && state==="hold") || (filter==="finished" && ["review","approved"].includes(state));
+// Entry points navigate to the single, server-checked action surface. Listing
+// a held run is not permission to resume it and cannot authorize a purchase.
+function listSavedRecovery(runs) {
+  const list=$("saved-recovery-list");
+  if (!list) return;
+  const held=runs.filter(run=>run.state==="hold" && validId.test(run.id));
+  const key=JSON.stringify(held.map(item=>[item.id,item.topic]));
+  if (lastCollectionView.get(list)===key) return;
+  lastCollectionView.set(list,key);
+  const focus=document.activeElement;
+  const previous=focus && list.contains(focus)?focus.getAttribute("href"):null;
+  list.replaceChildren(...held.map(item=>{
+    const row=el("li"), link=el("a","Check recovery options: "+item.topic);
+    link.href="/runs/"+item.id+"#run-recovery-status";
+    row.append(link);return row;
+  }));
+  $("saved-recovery").hidden=!held.length;
+  if (previous) {
+    const next=Array.from(list.querySelectorAll("a")).find(a=>a.getAttribute("href")===previous);
+    (next || $("saved-recovery-fallback") || $("connection")).focus();
+  }
+}
 function listing(list,runs,finished,filter="all") {
   const visible=runs.filter(run=>groupMatches(run.state,filter));
   const view=JSON.stringify([finished,filter,visible.map(run=>[run.id,run.mode,run.topic,run.state])]);
@@ -671,6 +706,7 @@ async function refresh() {
         if (submission) recovery(maybeQueued);
       }
     }
+    listSavedRecovery(data.runs);
     liveEnabled=data.live;
     accountConnected=!!data.account_connected;
     if ($("topic-suggestions")) {

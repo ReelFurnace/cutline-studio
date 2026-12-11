@@ -29,8 +29,9 @@
   let importing = false;
 
   function show(id, text) {
-    $(id).textContent=text||"";
-    $(id).hidden=!text;
+    const region=$(id);
+    region.textContent=text||"";
+    if (id!=="account-key-status" && id!=="provider-key-status") region.hidden=!text;
   }
 
   async function request(path, payload) {
@@ -201,14 +202,14 @@
     const sources={stored:"Configured · workspace override",account:"Configured · account default",environment:"Configured · server environment",missing:"Not configured"};
     if (key) {
       const mask=key.configured&&["stored","account"].includes(key.source)&&validMask(key.masked)?key.masked:null;
-      show("key-status",mask ? mask+(key.source==="account"?" · Account default":" · Workspace override")
+      show("key-status",!key.configured ? "Not configured" : mask ? mask+(key.source==="account"?" · Account default":" · Workspace override")
         : sources[key.source] || (key.configured?"Configured":"Not configured"));
       $("provider-key-inherit").hidden=!key.editable||!accountKey?.ready||key.policy==="inherit";
       $("provider-key-controls").disabled=!key.editable;
       $("provider-key-note").textContent=key.editable
         ? "Only the last four characters of a saved workspace key are shown."
         : "The server does not allow this key to be edited here.";
-      $("provider-key-remove").hidden=!key.editable||key.source!=="stored";
+      $("provider-key-remove").hidden=!key.editable||!key.configured||key.source!=="stored";
     }
     let complete=true;
     for(const role of ["text","tts","video"]) {
@@ -360,10 +361,16 @@
     finally{changingWorkspace=false;$("workspace-dialog-controls").disabled=false;}
   });
 
-  async function updateProvider(kind,payload,statusId) {
+  async function updateProvider(kind,payload,statusId,removedTrigger=null) {
     if(providerBusy)return;
     providerBusy=true;
     const fieldset=$(kind==="account"?"account-key-controls":kind==="key"?"provider-key-controls":"provider-model-controls");
+    // Closing the confirmation dialog normally restores its Remove button;
+    // disabling its fieldset can immediately drop that focus to the document.
+    const originalScope=workspaceScope;
+    let needsFocus=!!removedTrigger && (document.activeElement===removedTrigger || document.activeElement===document.body);
+    const moved=event=>{if(event.target!==removedTrigger && event.target!==document.body) needsFocus=false;};
+    if(needsFocus) document.addEventListener("focusin",moved);
     fieldset.disabled=true;
     show(statusId,kind==="key"?"Updating Gemini key…":"Saving models…");
     let rendered=false;
@@ -386,6 +393,11 @@
         renderProvider(settings);
         renderModels(provider);
         rendered=true;
+        const input=$(kind==="account"?"account-key":"provider-key");
+        if(needsFocus && workspaceScope===originalScope && !changingWorkspace &&
+           document.hasFocus() && removedTrigger.hidden &&
+           (document.activeElement===removedTrigger || document.activeElement===document.body) &&
+           !input.matches(":disabled") && input.getClientRects().length) input.focus();
       } catch (_) {
         show(statusId,"Saved. Reload Settings to refresh the displayed status.");
         $("settings-reload").hidden=false;
@@ -394,6 +406,7 @@
       // Never reflect raw errors from a key submission back into the browser.
       show(statusId,kind!=="models"?"Could not update the key. Check the value and studio settings, then try again.":err.message);
     } finally {
+      if(removedTrigger) document.removeEventListener("focusin",moved);
       providerBusy=false;
       if(!rendered)fieldset.disabled=false;
     }
@@ -434,7 +447,8 @@
   $("provider-key-cancel").addEventListener("click",()=>keyDialog.close());
   $("provider-key-confirm").addEventListener("click",()=>{
     keyDialog.close();
-    void updateProvider(keyToRemove,{remove:true},keyToRemove==="account"?"account-key-status":"provider-key-status");
+    void updateProvider(keyToRemove,{remove:true},keyToRemove==="account"?"account-key-status":"provider-key-status",
+      $(keyToRemove==="account"?"account-key-remove":"provider-key-remove"));
   });
   $("provider-model-form").addEventListener("submit",event=>{
     event.preventDefault();

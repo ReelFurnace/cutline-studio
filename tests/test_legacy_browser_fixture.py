@@ -1,6 +1,7 @@
 """The browser fixture serves real routes but cannot execute paid providers."""
 import os
 import socket
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +10,23 @@ from tools.legacy_browser_fixture import FIXTURE_KEY,FixtureNetworkBlocked,runni
 
 
 class LegacyBrowserFixtureTests(unittest.TestCase):
+    def test_settings_confirmed_remove_reports_no_effective_key_and_preserves_saved_run(self):
+        with running_fixture() as fixture:
+            before=fixture.snapshot("accepted")
+            subprocess.run(["node","tests/settings-key-removal.cjs",fixture.url,fixture.studio.credential],
+                           check=True,timeout=12)
+            after=fixture.snapshot("accepted")
+            self.assertFalse(after["current_key_configured"])
+            for key in ("pin_identity_sha256","receipt_identity_sha256","exposure_cents","actions"):
+                self.assertEqual(before[key],after[key],key)
+            self.assertFalse(fixture.blocked)
+
+    def test_settings_key_removal_does_not_steal_focus_during_readback(self):
+        with running_fixture() as fixture:
+            subprocess.run(["node","tests/settings-key-removal.cjs",fixture.url,fixture.studio.credential,"background"],
+                           check=True,timeout=12)
+            self.assertFalse(fixture.blocked)
+
     def test_live_disabled_fixture_captures_actual_redacted_pin_recovery(self):
         with patch.dict(os.environ,{"CUTLINE_ENABLE_LIVE":"outside-fixture"}):
             with running_fixture() as fixture:

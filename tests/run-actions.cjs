@@ -7,7 +7,8 @@ const source=fs.readFileSync("web/studio.js","utf8");
 function node(tag="div") {
   return {tag,textTracks:[],children:[],attributes:{},handlers:{},textContent:"",hidden:false,
     get childElementCount(){return this.children.length},
-    setAttribute(k,v){this.attributes[k]=v},
+    setAttribute(k,v){this.attributes[k]=v},getAttribute(k){return this.attributes[k]},
+    querySelectorAll(){return walk(this).filter(n=>n.attributes["data-recovery-action"])},
     append(...children){this.children.push(...children)},
     replaceChildren(...children){this.children=children},
     addEventListener(k,fn){this.handlers[k]=fn},
@@ -16,7 +17,7 @@ function node(tag="div") {
 function walk(item) {return [item,...item.children.flatMap(walk)]}
 (async()=>{
   const id=randomUUID(),token="a".repeat(64);
-  const nodes=Object.fromEntries(["run-title","run-detail","connection","error","replacement","replace-cancel",
+  const nodes=Object.fromEntries(["run-title","run-detail","run-recovery-status","connection","error","replacement","replace-cancel",
     "replace-confirm","replace-heading","replacement-quote"].map(id=>[id,node()]));
   let metadata={workspace_id:"default",workspace_scope:"default",live:false,account_connected:true,runs:[]};
   let view={id,topic:"Saved run",state:"hold",mode:"live",exposure:24,cap:550,steps:[],events:[],
@@ -43,9 +44,22 @@ function walk(item) {return [item,...item.children.flatMap(walk)]}
       message:"Restore the original credential. A new workspace key will not be substituted."},replace:{eligible:false}}};
   await context.refresh();
   assert.equal(walk(nodes["run-detail"]).filter(x=>x.tag==="button").length,0);
-  const status=walk(nodes["run-detail"]).find(x=>x.attributes.role==="status");
-  assert.equal(status.attributes["aria-live"],"polite");
+  const status=nodes["run-recovery-status"];
+  assert.match(fs.readFileSync("web/run.html","utf8"),/id="run-recovery-status" role="status" aria-live="polite"/);
   assert.match(status.textContent,/original credential/);
+  // If the next background response invalidates a focused receipt-poll button,
+  // explain why without silently focusing a newly payable action.
+  const pollDecision={eligible:true,kind:"poll",label:"Check accepted request",revision:token,message:"Check receipt."};
+  view={...view,actions:{resume:pollDecision,replace:{eligible:false}}};
+  await context.refresh();
+  const focusPoll=walk(nodes["run-detail"]).find(n=>n.attributes["data-recovery-action"]==="resume:poll");
+  context.document.activeElement=focusPoll;
+  nodes["run-recovery-status"].focus=()=>{context.document.activeElement=nodes["run-recovery-status"]};
+  view={...view,actions:{resume:{...pollDecision,eligible:false,reason_code:"REPLACEMENT_REQUIRED",message:"A new quote is required."},
+    replace:{eligible:false,reason_code:"LIVE_PAUSED",message:"New paid replacements are paused."}}};
+  await context.refresh();
+  assert.equal(context.document.activeElement,nodes["run-recovery-status"]);
+  assert.match(nodes["run-recovery-status"].textContent,/New paid replacements are paused/);
   const quote={name:"script",ceiling:10,kind:"script_output",quote_id:"b".repeat(64)};
   view={...view,actions:{resume:{eligible:false,message:"Review the paid replacement."},replace:{eligible:true,quote,message:"Explicit confirmation required."}}};
   await context.refresh();

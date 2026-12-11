@@ -1,0 +1,119 @@
+name: Saved recovery speech capture
+on:
+  pull_request:
+    branches: [development]
+    paths:
+      - 'web/index.html'
+      - 'web/settings.css'
+      - 'cutline/actions.py'
+      - 'cutline/provider_settings.py'
+      - 'cutline/server.py'
+      - 'cutline/db.py'
+      - 'cutline/saved_contract.py'
+      - 'web/studio.js'
+      - 'web/settings.js'
+      - 'web/run.html'
+      - 'web/settings.html'
+      - 'web/library.html'
+      - 'tools/legacy_browser_fixture.py'
+      - 'tools/qa66_speech_probe.py'
+      - '.github/workflows/saved-recovery-speech.yml'
+
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Prepare stock runner before checking out project code
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          google-chrome --version
+          chromedriver --version
+          # Use only Ubuntu's signed Noble sources, not third-party runner repositories.
+          test -f /etc/apt/sources.list.d/ubuntu.sources
+          sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${sources[@]}" update -qq
+          packages=(orca speech-dispatcher speech-dispatcher-espeak-ng espeak-ng pulseaudio pulseaudio-utils
+                    xvfb xauth x11-utils xdotool dbus-x11 at-spi2-core openbox python3-cryptography)
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get "${sources[@]}" install -y --no-install-recommends "${packages[@]}"
+          dpkg-query -W "${packages[@]}"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Capture in a private, loopback-only desktop
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          /usr/bin/git rev-parse HEAD HEAD^{tree}
+          # Dedicated account: no inherited runner groups, DBus, display, browser profile, secrets or sudo.
+          user=qa66capture
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
+          uid="$(id -u "$user")"; gid="$(id -g "$user")"
+          scratch="$(mktemp -d /var/tmp/qa66.XXXXXXXX)"
+          trap 'sudo rm -rf -- "$scratch"' EXIT
+          git clone --quiet --local --no-hardlinks "$GITHUB_WORKSPACE" "$scratch/repo"
+          test "$(git -C "$scratch/repo" rev-parse HEAD)" = "$EXPECTED_HEAD"
+          sudo chown -hR "$uid:$gid" "$scratch"
+          sudo /usr/bin/timeout --kill-after=5s 195s /usr/bin/unshare --net --mount --ipc --pid --fork --kill-child=KILL --mount-proc /bin/bash -ec '
+            /usr/bin/mount --make-rprivate /
+            /usr/bin/mount -t tmpfs -o mode=1777,size=768M,nosuid,nodev tmpfs /tmp
+            /usr/bin/mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+            /usr/bin/mount -t tmpfs -o mode=1777,size=192M,nosuid,nodev tmpfs /dev/shm
+            /usr/bin/install -d -m 1777 /tmp/.X11-unix
+            /usr/sbin/ip link set lo up
+            cd "$3/repo"
+            exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups /usr/bin/env -i \
+              PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -B tools/qa66_speech_probe.py "$3/clips"
+          ' _ "$uid" "$gid" "$scratch"
+          # The PID namespace has exited. Copy only two verified canonical PCM WAVs; don't upload the report/debug traces.
+          sudo chown -hR "$(id -u):$(id -g)" "$scratch"
+          mkdir -m700 "$RUNNER_TEMP/qa66-reviewed-format"
+          /usr/bin/python3 -I - "$scratch/clips" "$RUNNER_TEMP/qa66-reviewed-format" "$EXPECTED_HEAD" <<'PY'
+          import hashlib, json, pathlib, stat, sys, wave
+          src, dst = map(pathlib.Path, sys.argv[1:3])
+          assert src.is_dir() and not src.is_symlink()
+          names = ("key-removal-live", "library-unavailable-reason")
+          def checked(path, limit):
+              st = path.lstat()
+              assert stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and 0 < st.st_size <= limit
+              return path.read_bytes()
+          report = json.loads(checked(src / "report.json", 12000))
+          assert report["head"] == sys.argv[3] and report["current_key"] == [True,False]
+          assert report["provider_attempts"] == 0 and report["pin_and_original_receipt_unchanged"] is True
+          assert report["exposure_cents"] == [74, 74]
+          assert report["dismissals"] == {
+              key: {"focus":"provider-key-remove","posts":0} for key in ("cancel","escape")}
+          assert report["total_mutating_requests"] == 1
+          assert [s["scenario"] for s in report["samples"]] == list(names)
+          for name, sample in zip(names, report["samples"]):
+              path = src / (name + ".wav")
+              data = checked(path, 900044)
+              assert sample["assessment"] == "CAPTURED_REQUIRES_INDEPENDENT_LISTENING"
+              assert sample["clip"] == path.name and sample["sha256"] == hashlib.sha256(data).hexdigest()
+              with wave.open(str(path), "rb") as audio:
+                  assert (audio.getnchannels(),audio.getsampwidth(),audio.getframerate(),audio.getcomptype()) == (1,2,16000,"NONE")
+                  frames = audio.readframes(audio.getnframes())
+              # Match the collector's canonical WAV layout exactly; no appended data or metadata.
+              with wave.open(str(dst/path.name),"wb") as clean:
+                  clean.setparams((1,2,16000,0,"NONE","not compressed")); clean.writeframes(frames)
+              assert (dst/path.name).read_bytes() == data
+              print(path.name, sample["sha256"])
+          PY
+      - name: Retain clips for independent listening (not acceptance)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: saved-recovery-synthetic-speech-${{ github.event.pull_request.head.sha }}
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/qa66-reviewed-format/key-removal-live.wav
+            ${{ runner.temp }}/qa66-reviewed-format/library-unavailable-reason.wav
