@@ -46,9 +46,9 @@ class DirectorMeasurementReview(unittest.TestCase):
                     capabilities=capabilities,
                     scope=old_execution.TrustedScope(**scope.to_dict()))
 
-            with patch.object(journal, "director", old_director), \
-                    patch.object(journal, "execution", old_execution), \
-                    patch.object(journal, "compile_execution", compile_original):
+            old_journal = importlib.import_module("cutline.v3.director_journal")
+            with patch.object(old_journal, "compile_execution", compile_original), \
+                    patch.object(self, "service", old_journal.DirectorJournal(self.store)):
                 yield old_director, old_execution
 
     def test_authenticated_import_rejects_spoof_and_retains_original_evidence(self):
@@ -138,7 +138,7 @@ class DirectorMeasurementReview(unittest.TestCase):
 
     def test_original_policy_loader_restores_package_and_imports_on_both_exits(self):
         package = importlib.import_module("cutline.v3")
-        originals = {name: importlib.import_module("cutline.v3." + name) for name in ("director", "execution")}
+        originals = {name: importlib.import_module("cutline.v3." + name) for name in ("director", "execution", "director_journal")}
         attributes = {name: getattr(package, name) for name in originals}
         for interrupted in (False, True):
             with self.subTest(interrupted=interrupted):

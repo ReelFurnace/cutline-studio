@@ -154,6 +154,14 @@ async function main() {
     p.n("refresh").click(); await ready(p); assert.equal(postCount(p), 2);
     assert.equal(p.doc.activeElement, p.n("state-title"));
     assert.equal(p.n("sources-view").querySelectorAll("script").length, 0);
+  } else if (scenario === "saved_rejection_action") {
+    const p = page(); await ready(p);
+    assert.match(p.n("state").textContent, /rejected/);
+    const findings = p.n("issues").children.map(row => row.textContent);
+    assert.ok(findings.includes("CLAIM_MAP_REQUIRED: A nonfiction draft needs an explicit claim/source map. ($.claims) — Map material claims to supplied source IDs or label them as inference for review."), JSON.stringify(findings));
+    assert.ok(findings.some(row => row.startsWith("CORRECTION_EXHAUSTED:") && row.includes("Review the retained findings and revise the brief")), JSON.stringify(findings));
+    p.n("local-confirm").checked = true; p.n("local-confirm").dispatch("change");
+    assert.equal(p.n("prepare").disabled, true); assert.equal(postCount(p), 0);
   } else if (scenario === "compile_hold") {
     const p = page(); await ready(p);
     const timeline = fixture.candidate.manifest.timeline;

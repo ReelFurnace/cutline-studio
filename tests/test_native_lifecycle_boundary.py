@@ -11,6 +11,8 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 import tempfile
+
+from historical_director_policy import retained_source
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +37,7 @@ def _materialize(destination):
         raise AssertionError("Unknown native predecessor")
     for name, proof in manifest["records"].items():
         output = destination / _relative(name)
-        source = ROOT / _relative(proof["source"])
+        source = retained_source(ROOT, _relative(proof["source"]).as_posix(), proof["sha256"])
         if source.resolve() != source or not source.is_file():
             raise AssertionError("Missing regular local predecessor source: " + name)
         data = source.read_bytes()

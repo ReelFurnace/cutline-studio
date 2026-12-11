@@ -23,8 +23,8 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
         fixtures.fixtures.DirectorJournalTests.setUp(self)
         self.setup_bridge()
 
-    def dom(self, scenario):
-        child = subprocess.Popen(["node", "tests/director-ui.cjs", scenario, ""],
+    def dom(self, scenario, initial_job=""):
+        child = subprocess.Popen(["node", "tests/director-ui.cjs", scenario, initial_job],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
         requests, buffered, completed, changed_account = [], b"", False, False
         deadline = time.monotonic() + 40
@@ -106,6 +106,23 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
 
     def test_import_renders_real_variable_plan_source_and_narration_choices(self):
         self.dom("import_review")
+
+    def test_saved_rejected_plan_displays_corrective_action_without_another_attempt(self):
+        # A normal nonfiction import without a claim map; only its original
+        # caller-supplied attempt may exist after the user reopens the review.
+        raw = json.dumps({**self.case["candidate"], "claims": []})
+        job = self.job(responses=[raw])
+        self.assertEqual(self.service.execute(job)["state"], "rejected")
+        before = self.service.view(job, include_evidence=True)
+        self.assertEqual(before["provider_requests"], 0)
+        self.assertEqual(before["attempts"][0]["response"]["text"], raw)
+        counts = self.counts()
+        requests = self.dom("saved_rejection_action", initial_job=job)
+        self.assertTrue(any(r["path"].split("?")[0] == f"/api/v3/director/jobs/{job}/review" for r in requests))
+        self.assertTrue(all(r["method"] == "GET" for r in requests))
+        self.assertEqual(self.service.view(job, include_evidence=True), before)
+        self.assertEqual(self.counts(), counts)
+        self.assertEqual((counts["v3_runs"], counts["budget_records"]), (0, 0))
 
     def test_compiler_hold_explained_without_another_request(self):
         requests = self.dom("compile_hold")

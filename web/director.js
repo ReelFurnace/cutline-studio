@@ -132,7 +132,7 @@
       ["Preferred length", seconds(policy.target_frames)], ["Maximum", seconds(policy.maximum_frames)],
       ["Source revision", value.source_context_revision_id]]);
     $("brief-view").textContent = r.brief.brief;
-    $("issues").replaceChildren(...r.issues.map(i => el("li", `${i.code}: ${i.message}${i.path ? ` (${i.path})` : ""}${i.remediation ? ` — ${i.remediation}` : ""}`)));
+    $("issues").replaceChildren(...r.issues.map(i => el("li", `${i.code}: ${i.message}${i.path ? ` (${i.path})` : ""}${i.action ? ` — ${i.action}` : ""}`)));
     for (const i of value.preview_findings || []) {
       $("issues").append(el("li", `Offline preview · ${i.code}: ${i.message}${i.path ? ` (${i.path})` : ""} ${i.action}`));
     }

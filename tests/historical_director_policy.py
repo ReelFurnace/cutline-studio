@@ -16,6 +16,18 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = ROOT / "tests/fixtures/director_policy_da5daf2"
+RETAINED = ROOT / "tests/fixtures/director_policy_958fac67"
+PREVIEW_POLICY_SOURCES = {
+    "cutline/v3/director.py": "0dea49d5abd30160e21d8a56ffef1d78cede06aa6a1823f97b0b8b666605a586",
+    "cutline/v3/director_journal.py": "b0c45c42b1e9512a9eef11db99110450526ede35000b7bc409d2c87fe7982cfe",
+}
+
+
+def retained_source(root, name, digest):
+    # Both native inventories and their recorded hashes stay byte-for-byte intact.
+    if PREVIEW_POLICY_SOURCES.get(name) == digest:
+        return root / "tests/fixtures/director_policy_958fac67" / Path(name).name
+    return root / name
 
 
 @contextmanager
@@ -27,20 +39,38 @@ def predecessor_director_policy(case):
         case.assertEqual(entry["source"], "cutline/v3/" + name)
         case.assertEqual(hashlib.sha256((PREDECESSOR / name).read_bytes()).hexdigest(), entry["sha256"])
     for name, expected in record["unchanged"].items():
-        case.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), expected,
+        case.assertEqual(hashlib.sha256(retained_source(ROOT, name, expected).read_bytes()).hexdigest(), expected,
                          "Preserve the original policy dependency before extending compatibility: " + name)
 
-    package = importlib.import_module("cutline.v3")
-    # Ensure both original package attributes exist before entering the bounded
-    # replacements, including when this helper is the first policy test run.
-    for name in ("director", "execution"):
-        importlib.import_module("cutline.v3." + name)
+    with _load_modules(case, (("director", PREDECESSOR), ("execution", PREDECESSOR),
+                              ("director_journal", RETAINED))) as modules:
+        yield modules[:2]
 
+
+@contextmanager
+def pre_executable_policy(case):
+    # 958fac67's exact journal/director plus its original remaining policy dependencies.
+    for name, expected in {
+        **PREVIEW_POLICY_SOURCES,
+        "cutline/v3/execution.py": "0668d4105782cd49544a2de666f98c1277abe654287f050c0cf35fb220cbead7",
+        "cutline/v3/manifest.py": "da4e7b653f81ad6bade9ca9cbb5b5f4cc343828fecbb80d38f48a7a746c98704",
+        "cutline/v3/registry.py": "0124b6f93c090579208d8b0bcc4e37a94d236e24cc559958f6e0e1c943f2a762",
+    }.items():
+        case.assertEqual(hashlib.sha256(retained_source(ROOT, name, expected).read_bytes()).hexdigest(), expected)
+    with _load_modules(case, (("director", RETAINED), ("director_journal", RETAINED))) as modules:
+        yield modules[1]
+
+
+@contextmanager
+def _load_modules(case, selected):
+    package = importlib.import_module("cutline.v3")
+    for name, _ in selected:
+        importlib.import_module("cutline.v3." + name)
     with ExitStack() as stack:
         modules = []
-        for name in ("director", "execution"):
+        for name, folder in selected:
             canonical = "cutline.v3." + name
-            path = PREDECESSOR / (name + ".py")
+            path = folder / (name + ".py")
             spec = importlib.util.spec_from_file_location(canonical, path)
             module = importlib.util.module_from_spec(spec)
             stack.enter_context(patch.dict(sys.modules, {canonical: module}))
