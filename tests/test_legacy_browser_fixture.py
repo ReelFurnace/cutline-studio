@@ -21,6 +21,19 @@ class LegacyBrowserFixtureTests(unittest.TestCase):
                 self.assertEqual(before[key],after[key],key)
             self.assertFalse(fixture.blocked)
 
+    def test_hidden_tab_does_not_hold_settings_outcome_for_suspended_animation_frames(self):
+        with running_fixture() as fixture:
+            subprocess.run(["node","tests/settings-key-removal.cjs",fixture.url,fixture.studio.credential,"hide"],
+                           check=True,timeout=12)
+            self.assertFalse(fixture.blocked)
+
+    def test_confirmed_settings_key_removal_reports_readback_failure_without_retry(self):
+        with running_fixture() as fixture:
+            subprocess.run(["node","tests/settings-key-removal.cjs",fixture.url,fixture.studio.credential,"readfail"],
+                           check=True,timeout=12)
+            self.assertFalse(fixture.snapshot("accepted")["current_key_configured"])
+            self.assertFalse(fixture.blocked)
+
     def test_settings_key_removal_does_not_steal_focus_during_readback(self):
         with running_fixture() as fixture:
             subprocess.run(["node","tests/settings-key-removal.cjs",fixture.url,fixture.studio.credential,"background"],

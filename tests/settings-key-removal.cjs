@@ -17,12 +17,15 @@ for (const id of ["account-key-status","provider-key-status"]) {
   assert.match(html,new RegExp('id="'+id+'"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"'));
   Object.defineProperty(nodes[id],"hidden",{get:()=>false,set(){throw Error("Live feedback visibility must not toggle");}});
 }
-const listeners=new Set(), body=node();
+const listeners=new Set(), visibilityListeners=new Set(),body=node();
 const doc={getElementById:id=>nodes[id],createElement:node,body,activeElement:body,
-  hasFocus:()=>true,addEventListener:(event,fn)=>listeners.add(fn),removeEventListener:(event,fn)=>listeners.delete(fn)};
+  hasFocus:()=>true,addEventListener:(event,fn)=>(event==="focusin"?listeners:visibilityListeners).add(fn),removeEventListener:(event,fn)=>(event==="focusin"?listeners:visibilityListeners).delete(fn)};
 function focus(target){doc.activeElement=target;for(const fn of listeners)fn({target});}
 const destination=nodes["provider-key"], source=nodes["provider-key-remove"], controls=nodes["provider-key-controls"];
-const sequence=[];let feedback="";
+const sequence=[],frames=[];let feedback="";
+const browser={addEventListener(){},requestAnimationFrame(fn){frames.push(fn);return frames.length;},cancelAnimationFrame(){}};
+controls.setAttribute=(k,v)=>{assert.equal(k,"aria-busy");assert.equal(v,"true");sequence.push("busy");};
+controls.removeAttribute=k=>{assert.equal(k,"aria-busy");sequence.push("settled");};
 Object.defineProperty(nodes["provider-key-status"],"textContent",{get:()=>feedback,set:v=>{feedback=v;sequence.push(v);}});
 destination.focus=()=>{sequence.push("focus");focus(destination);};
 destination.matches=selector=>{assert.equal(selector,":disabled");return controls.disabled;};
@@ -38,6 +41,7 @@ async function request(path,opts={}) {
   const response=await fetch(origin+path,{...opts,headers:{...opts.headers,Authorization:auth}});
   if(path==="/api/providers"){
     reads++;if(reads===2)sequence.push("readback");
+    if(reads===2 && process.argv[4]==="readfail") throw Error("Readback unavailable");
     if(reads===2 && process.argv[4]==="background"){
       assert.equal(doc.activeElement,body,"the disabled fieldset has displaced focus");
       focus(nodes["workspace-name"]);
@@ -50,17 +54,34 @@ async function waitFor(predicate) {
   assert.ok(predicate(),"Settings did not reach its expected state");
 }
 (async()=>{
-  vm.runInNewContext(fs.readFileSync("web/settings.js","utf8"),{document:doc,window:{addEventListener(){}},URL,location:{href:origin+"/settings"},fetch:request});
+  vm.runInNewContext(fs.readFileSync("web/settings.js","utf8"),{document:doc,window:browser,URL,location:{href:origin+"/settings"},fetch:request});
   await waitFor(()=>/Workspace override/.test(nodes["key-status"].textContent));
   focus(source);
   nodes["provider-key-remove"].handlers.click();
   assert.ok(nodes["provider-key-dialog"].open);assert.equal(removals,0);
   nodes["provider-key-confirm"].handlers.click();
+  assert.equal(nodes["provider-key-progress"].hidden,false);
+  assert.equal(nodes["provider-key-status"].textContent,"");
+  if(process.argv[4]==="readfail"){
+    await waitFor(()=>nodes["provider-key-status"].textContent.startsWith("Saved. Reload"));
+    assert.equal(nodes["provider-key-progress"].hidden,true);assert.equal(removals,1);
+    assert.deepEqual(sequence,["busy","readback","settled","Saved. Reload Settings to refresh the displayed status."]);return;
+  }
   await waitFor(()=>reads===2&&nodes["provider-key-remove"].hidden);
+  if(process.argv[4]!=="background"){
+    assert.equal(feedback,"");assert.equal(frames.length,1);
+    if(process.argv[4]==="hide"){
+      doc.hidden=true;for(const fn of visibilityListeners)fn();
+    }else{
+      frames.shift()();assert.equal(feedback,"");assert.equal(frames.length,1);frames.shift()();
+    }
+    await waitFor(()=>feedback==="Gemini key removed.");
+  }
+  assert.equal(nodes["provider-key-progress"].hidden,true);
   assert.equal(nodes["key-status"].textContent,"Not configured");
   assert.equal(nodes["provider-key-status"].textContent,"Gemini key removed.");
-  assert.deepEqual(sequence.filter(Boolean),["Updating Gemini key…","readback",...(process.argv[4]==="background"?[]:["focus"]),"Gemini key removed."]);
+  assert.deepEqual(sequence.filter(Boolean),["busy","readback",...(process.argv[4]==="background"?[]:["focus"]),"settled","Gemini key removed."]);
   assert.equal(removals,1);
   assert.equal(doc.activeElement,process.argv[4]==="background"?nodes["workspace-name"]:destination);
-  assert.equal(listeners.size,0);
+  assert.equal(listeners.size,0);assert.equal(visibilityListeners.size,0);
 })().catch(error=>{console.error(error);process.exitCode=1});

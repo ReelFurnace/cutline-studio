@@ -361,6 +361,22 @@
     finally{changingWorkspace=false;$("workspace-dialog-controls").disabled=false;}
   });
 
+  // Present focus before publishing completion. A hidden tab may suspend frames;
+  // commit immediately there rather than holding the operation open.
+  function afterFocusRender() {
+    if(document.hidden || !window.requestAnimationFrame) return Promise.resolve();
+    return new Promise(resolve=>{
+      let frame;
+      const finish=()=>{
+        window.cancelAnimationFrame(frame);
+        document.removeEventListener("visibilitychange",visibility);
+        resolve();
+      };
+      const visibility=()=>{if(document.hidden)finish();};
+      document.addEventListener("visibilitychange",visibility);
+      frame=window.requestAnimationFrame(()=>{frame=window.requestAnimationFrame(finish);});
+    });
+  }
   async function updateProvider(kind,payload,statusId,removedTrigger=null) {
     if(providerBusy)return;
     providerBusy=true;
@@ -372,7 +388,16 @@
     const moved=event=>{if(event.target!==removedTrigger && event.target!==document.body) needsFocus=false;};
     if(needsFocus) document.addEventListener("focusin",moved);
     fieldset.disabled=true;
-    show(statusId,kind==="models"?"Saving models…":"Updating Gemini key…");
+    const progress=kind==="models"?null:$(kind==="account"?"account-key-progress":"provider-key-progress");
+    if(progress){
+      if($(statusId).textContent)show(statusId,"");
+      fieldset.setAttribute("aria-busy","true");
+      progress.hidden=false;
+    } else show(statusId,"Saving models…");
+    function finish(text){
+      if(progress){progress.hidden=true;fieldset.removeAttribute("aria-busy");}
+      show(statusId,text);
+    }
     let rendered=false;
     try {
       await request(kind==="account"?"/api/providers/account-key":kind==="key"?"/api/providers/key":"/api/providers",payload);
@@ -396,15 +421,19 @@
         if(needsFocus && workspaceScope===originalScope && !changingWorkspace &&
            document.hasFocus() && removedTrigger.hidden &&
            (document.activeElement===removedTrigger || document.activeElement===document.body) &&
-           !input.matches(":disabled") && input.getClientRects().length) input.focus();
-        show(statusId,kind==="models"?"Model settings saved.":payload.inherit?"Using the account default.":payload.remove?"Gemini key removed.":"Gemini key saved.");
+           !input.matches(":disabled") && input.getClientRects().length) {
+          input.focus();
+          await afterFocusRender();
+        }
+        if(workspaceScope!==originalScope || changingWorkspace) throw Error();
+        finish(kind==="models"?"Model settings saved.":payload.inherit?"Using the account default.":payload.remove?"Gemini key removed.":"Gemini key saved.");
       } catch (_) {
-        show(statusId,"Saved. Reload Settings to refresh the displayed status.");
+        finish("Saved. Reload Settings to refresh the displayed status.");
         $("settings-reload").hidden=false;
       }
     } catch (err) {
       // Never reflect raw errors from a key submission back into the browser.
-      show(statusId,kind!=="models"?"Could not update the key. Check the value and studio settings, then try again.":err.message);
+      finish(kind!=="models"?"Could not update the key. Check the value and studio settings, then try again.":err.message);
     } finally {
       if(removedTrigger) document.removeEventListener("focusin",moved);
       providerBusy=false;
