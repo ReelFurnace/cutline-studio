@@ -58,7 +58,7 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
     raw = out / (label + ".raw")
     flags = dict(orca_line_seen=False,orca_expected=False,pulse_input_seen=False,active_pulse_input=False,routed_speech_stream=False,
                  pcm_has_speech_energy=False,finished_quiet=False)
-    require_preroll = label in ("key-removal-live", "library-unavailable-reason")
+    require_preroll = label in ("orca-polite-control", "key-removal-live", "library-unavailable-reason")
     def inspect_inputs():
         inputs = json.loads(sp.check_output(["pactl","--format=json","list","sink-inputs"],env=env,timeout=3))
         flags["pulse_input_seen"] |= bool(inputs)
@@ -119,6 +119,7 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                     flags["pretrigger_quiet_ms"] = 1250
                 t0 = raw.stat().st_size
                 start = trace.stat().st_size if required else 0
+                event_start = time.monotonic()
                 trigger()
                 first_matching_at = None
                 # Navigation may announce the page and controls before the full denial and next step.
@@ -131,6 +132,12 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                         with trace.open("rb") as f:
                             f.seek(start)
                             utterances=spoken(f.read(2_000_000).decode(errors="replace"))
+                        if label == "orca-polite-control":
+                            # Public synthetic labels only. No actual Orca text is retained.
+                            for name, token in (("control_focus_echo","Audio readiness sample"),
+                                                ("control_polite","Polite channel calibration complete")):
+                                if words(token) in utterances:
+                                    flags.setdefault(name+"_first_observed_ms",round(1000*(time.monotonic()-event_start)))
                         flags["orca_line_seen"] |= bool(utterances)
                         flags["orca_expected"] |= all(words(p) in utterances for p in required)
                     data = raw.read_bytes()[t0:]
@@ -247,8 +254,13 @@ def run(out, env, sink):
         key("Control_L");time.sleep(.5)
         capture(tmp,"orca-focus-control",["Audio readiness sample"],lambda:tab_to("#sample"),env,sink,
                 gui=lambda:{"focus_expected":js("document.activeElement.id==='sample'")},control=True)
-        key("Control_L");time.sleep(.5)
-        capture(tmp,"orca-polite-control",["Polite channel calibration complete"],lambda:key("Return"),env,sink,
+        # Focus-control already required completed speech, so don't interrupt Orca again.
+        # Recheck the same focused control and still-empty live node immediately before the one real key event.
+        def activate_control():
+            if not js("document.hasFocus() && document.activeElement.id==='sample' && document.getElementById('heard').textContent===''"):
+                raise RuntimeError("Polite control not ready before keyboard activation")
+            key("Return")
+        capture(tmp,"orca-polite-control",["Polite channel calibration complete"],activate_control,env,sink,
                 gui=lambda:{"focus_expected":js("document.activeElement.id==='sample'"),
                             "dom_expected":js("document.getElementById('heard').textContent==='Polite channel calibration complete'")},control=True)
         wd(api+"/url",{"url":f.url+"/settings"})
