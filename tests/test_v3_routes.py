@@ -1,6 +1,7 @@
 """Actual WSGI admission, shared capacity and request-to-MP4 evidence."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import fcntl
 from hashlib import sha256
 from io import BytesIO
@@ -300,6 +301,53 @@ class V3Routes(unittest.TestCase):
             self.assertEqual((replay[0], replay[2]["id"], replay[2]["replayed"]), (201, previous["id"], True))
             self.assertEqual((expired[0], expired[2]["code"]), (409, "PLAN_EXPIRED"))
         self.assertEqual(self.root.db.read_bytes(), before)
+
+    def test_saved_preview_registry_change_blocks_only_new_work(self):
+        # Both proposals are genuine immutable rows with the original registry.
+        saved = self.plan()
+        pending = self.plan(count=4)
+        first = self.admit(saved, request_id="completed-admission")
+        self.assertEqual(first[0], 201, first[2])
+        with self.root.tx(False) as cx:
+            before = list(cx.iterdump())
+        with (patch("cutline.v3.api.REGISTRY_VERSION", "fixture-registry-next"),
+              patch.object(self.studio.tenants.admission, "slot",
+                           side_effect=AssertionError("no new admission may reserve capacity")),
+              patch("socket.socket", side_effect=AssertionError("no provider calls"))):
+            for proposal in (pending, saved):
+                status, _, body = self.admit(proposal, request_id="after-rollover")
+                self.assertEqual((status, body["code"]), (409, "PLAN_POLICY_CHANGED"), body)
+            replay = self.admit(saved, request_id="completed-admission")
+            self.assertEqual((replay[0], replay[2]["replayed"], replay[2]["id"]),
+                             (201, True, first[2]["id"]))
+        with self.root.tx(False) as cx:
+            self.assertEqual(list(cx.iterdump()), before)
+        with patch("cutline.v3.api.REGISTRY_VERSION", "fixture-registry-next"):
+            refreshed = self.plan(count=4)
+            admitted = self.admit(refreshed, request_id="after-rollover")
+            self.assertEqual((admitted[0], admitted[2]["replayed"]), (201, False))
+
+    def test_saved_preview_effective_profile_change_even_with_same_version(self):
+        plan = self.plan()
+        # Real policy values can change accidentally without a revision bump.
+        # Billing increment is a planning input; this is not a paid quote.
+        profiles = offline_profiles()
+        changed = {key: replace(profile, billing_increment_frames=60)
+                   for key, profile in profiles.items()}
+        with self.root.tx(False) as cx:
+            before = list(cx.iterdump())
+        with (patch("cutline.v3.api.offline_profiles", return_value=changed),
+              patch.object(self.studio.tenants.admission, "slot",
+                           side_effect=AssertionError("stale policy cannot allocate a slot")),
+              patch("socket.socket", side_effect=AssertionError("no provider calls"))):
+            status, _, body = self.admit(plan)
+            self.assertEqual((status, body["code"]), (409, "PLAN_POLICY_CHANGED"), body)
+        with self.root.tx(False) as cx:
+            self.assertEqual(list(cx.iterdump()), before)
+        with patch("cutline.v3.api.offline_profiles", return_value=changed):
+            refreshed = self.plan()
+            self.assertNotEqual(refreshed["digest"], plan["digest"])
+            self.assertEqual(self.admit(refreshed)[0], 201)
 
     def test_release_fence_prevents_preview_and_admission(self):
         plan = self.plan()

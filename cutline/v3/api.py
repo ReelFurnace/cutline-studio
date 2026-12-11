@@ -194,6 +194,18 @@ class V3API:
         if issues:
             raise APIError(422, "INVALID_PLAN", "The plan needs correction before local execution.",
                            details=[issue.to_dict() for issue in issues])
+        # Preview pins the registry label outside the execution document. Its
+        # draft digest also covers all effective limits and selected capability
+        # values (including billing increments), not just their version labels.
+        # Re-check both before allocating a fresh slot, never on historical replay.
+        matches_policy = False
+        if plan["registry_revision"] == REGISTRY_VERSION:
+            current = parse_and_validate_manifest(revision.manifest_json, capabilities=offline_profiles())
+            matches_policy = current.valid and current.digest == revision.draft_digest
+        if not matches_policy:
+            raise APIError(409, "PLAN_POLICY_CHANGED",
+                           "This saved plan no longer matches the current local planning rules. "
+                           "Create a new offline preview before starting a new run.")
         if self.admission is None:
             raise APIError(503, "ADMISSION_UNAVAILABLE", "The shared queue authority is unavailable; no run was queued.")
         with self.admission(data["request_id"], revision.digest, new_run=True) as ticket:
