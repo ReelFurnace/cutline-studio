@@ -17,6 +17,7 @@ import signal
 import time
 from threading import Event, Thread
 from wsgiref.simple_server import make_server, WSGIRequestHandler
+from urllib.error import HTTPError, URLError
 from urllib.request import build_opener, ProxyHandler, Request
 import wave
 
@@ -399,6 +400,79 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
         diagnostic()
 
 
+def webdriver_command(opener, port, path, data=None, method=None, *, timeout=10):
+    """Established commands retain their 10s bound; never replay a WebDriver command."""
+    req = Request("http://127.0.0.1:"+str(port)+path,
+                  None if data is None else json.dumps(data).encode(), method=method,
+                  headers={"Content-Type":"application/json"})
+    with opener.open(req, timeout=timeout) as response:
+        return json.load(response)["value"]
+
+
+def start_chrome_session(wd, driver, capabilities, *, ready_seconds=5, launch_seconds=30):
+    """Poll only GET /status. Send a single POST /session, even on an ambiguous timeout."""
+    started = time.monotonic()
+    ready_until = started + ready_seconds
+    while True:
+        remaining = ready_until - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("ChromeDriver readiness timed out before session creation")
+        if driver.poll() is not None:
+            raise RuntimeError("ChromeDriver exited before session creation")
+        try:
+            status = wd("/status", timeout=min(.5, remaining))
+        except HTTPError:
+            raise RuntimeError("Unexpected ChromeDriver readiness response") from None
+        except (ConnectionError, URLError):
+            # A not-yet-listening driver is normal. Do not swallow the outer
+            # collector's signal-raised TimeoutError (a subclass of OSError).
+            status = None
+        if isinstance(status, dict) and status.get("ready") is True and time.monotonic() < ready_until:
+            break
+        time.sleep(min(.1, max(0, ready_until-time.monotonic())))
+
+    # ChromeDriver may already have created Chrome when the HTTP client times out.
+    # Bound the whole (possibly streaming) request as well as the socket and NEVER
+    # resend or continue from a late reply. On failure the outer ExitStack stops
+    # the driver and the private desktop/namespace is torn down.
+    finished, attempted = Event(), Event()
+    outcome = {}
+    launched = time.monotonic()
+    def create_once():
+        try:
+            if time.monotonic()-launched >= launch_seconds:
+                return
+            attempted.set()
+            outcome["session"] = wd("/session", capabilities, timeout=launch_seconds)
+        except Exception:
+            outcome["transport_error"] = True   # Never display raw driver/session/profile data.
+        finally:
+            finished.set()
+    if driver.poll() is not None:
+        raise RuntimeError("ChromeDriver exited before session creation")
+    Thread(target=create_once, name="single-local-chrome-start", daemon=True).start()
+    while not finished.is_set() and driver.poll() is None:
+        remaining = launch_seconds-(time.monotonic()-launched)
+        if remaining <= 0:
+            break
+        finished.wait(min(remaining,.1))
+    duration = time.monotonic()-launched
+    session = outcome.get("session")
+    capabilities = session.get("capabilities") if isinstance(session,dict) else None
+    accepted = (isinstance(session,dict) and isinstance(session.get("sessionId"),str) and bool(session["sessionId"].strip())
+                and isinstance(capabilities,dict) and isinstance(capabilities.get("browserVersion"),str)
+                and bool(capabilities["browserVersion"].strip()))
+    result = ("driver_exited" if driver.poll() is not None else
+              "deadline" if duration > launch_seconds or not finished.is_set() else
+              "transport_error" if outcome.get("transport_error") else
+              "ready" if accepted else "invalid_session")
+    print("QA66_BROWSER_START", json.dumps({"ready_ms":round((launched-started)*1000),
+        "launch_ms":round(duration*1000),"result":result,"session_attempts":int(attempted.is_set())}), flush=True)
+    if result!="ready":
+        raise RuntimeError("Chrome startup unconfirmed; stopping before controls without retry")
+    return session
+
+
 def run(out, env, sink):
     if os.geteuid()==0 or {n for _,n in socket.if_nameindex()}!={"lo"}:
         raise RuntimeError("Use a non-root, loopback-only throwaway runner session")
@@ -425,19 +499,9 @@ def run(out, env, sink):
         driver = sp.Popen(["chromedriver","--port="+str(port)],env=env,stdout=sp.DEVNULL)
         stack.callback(stop,driver)
         http=build_opener(ProxyHandler({}))
-        def wd(path, data=None, method=None):
-            req=Request("http://127.0.0.1:"+str(port)+path,
-                        None if data is None else json.dumps(data).encode(),method=method,
-                        headers={"Content-Type":"application/json"})
-            with http.open(req,timeout=10) as result:
-                return json.load(result)["value"]
-        def ready():
-            try:
-                return wd("/status")["ready"]
-            except OSError:
-                return False
-        until(ready,5)
-        session=wd("/session",{"capabilities":{"alwaysMatch":{"browserName":"chrome",
+        def wd(path, data=None, method=None, *, timeout=10):
+            return webdriver_command(http,port,path,data,method,timeout=timeout)
+        session=start_chrome_session(wd,driver,{"capabilities":{"alwaysMatch":{"browserName":"chrome",
             "goog:chromeOptions":{"args":["--force-renderer-accessibility","--disable-background-networking",
             "--no-first-run","--disable-sync","--user-data-dir="+str(tmp/"chrome")]}}}})
         api="/session/"+session["sessionId"]

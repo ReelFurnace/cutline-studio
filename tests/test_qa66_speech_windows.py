@@ -9,9 +9,91 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from threading import Event
 
 from tools import qa66_speech_probe as probe
+
+
+class BrowserStartupTests(unittest.TestCase):
+    """Transport readiness is not speech or app evidence; all inputs are local fakes."""
+    valid = {"sessionId":"opaque-fixture","capabilities":{"browserVersion":"158.fixture"}}
+
+    def test_only_status_is_polled_and_launch_uses_one_longer_request(self):
+        driver = Mock(); driver.poll.return_value = None
+        responses = iter([ConnectionRefusedError(),{"ready":False},{"ready":True},self.valid])
+        calls = []
+        def wd(path,data=None,*,timeout):
+            calls.append((path,data,timeout))
+            response=next(responses)
+            if isinstance(response,Exception):raise response
+            return response
+        with redirect_stdout(StringIO()) as diag:
+            result=probe.start_chrome_session(wd,driver,{"capabilities":{}})
+        self.assertIs(result,self.valid)
+        self.assertEqual([x[0] for x in calls],["/status"]*3+["/session"])
+        self.assertTrue(all(x[1] is None and 0<x[2]<=.5 for x in calls[:3]))
+        self.assertEqual(calls[-1][1:],({"capabilities":{}},30))
+        self.assertIn('"session_attempts": 1',diag.getvalue())
+        self.assertNotIn("opaque-fixture",diag.getvalue())
+
+    def test_driver_exit_or_status_deadline_never_requests_session(self):
+        with self.subTest("exit"):
+            driver=Mock(); driver.poll.return_value=1; wd=Mock()
+            with self.assertRaisesRegex(RuntimeError,"exited"):
+                probe.start_chrome_session(wd,driver,{})
+            wd.assert_not_called()
+        with self.subTest("busy"):
+            driver=Mock(); driver.poll.return_value=None; wd=Mock(return_value={"ready":False})
+            with self.assertRaisesRegex(RuntimeError,"readiness timed out"):
+                probe.start_chrome_session(wd,driver,{},ready_seconds=.05)
+            self.assertTrue(wd.called)
+            self.assertTrue(all(c.args==("/status",) for c in wd.call_args_list))
+
+    def test_global_deadline_during_readiness_is_not_converted_to_another_attempt(self):
+        driver=Mock();driver.poll.return_value=None
+        wd=Mock(side_effect=TimeoutError("global deadline"))
+        with self.assertRaisesRegex(TimeoutError,"global deadline"):
+            probe.start_chrome_session(wd,driver,{})
+        self.assertEqual([c.args for c in wd.call_args_list],[("/status",)])
+
+    def test_single_uncertain_request_never_retried_even_if_response_arrives_later(self):
+        driver=Mock(); driver.poll.return_value=None
+        arrived, release, ended=Event(),Event(),Event()
+        calls=[]
+        def wd(path,data=None,*,timeout):
+            calls.append(path)
+            if path=="/status":return {"ready":True}
+            arrived.set();release.wait(3);ended.set()
+            return self.valid
+        try:
+            with redirect_stdout(StringIO()) as diag,self.assertRaisesRegex(RuntimeError,"without retry"):
+                probe.start_chrome_session(wd,driver,{},launch_seconds=.15)
+            self.assertIn('"result": "deadline"',diag.getvalue())
+            self.assertTrue(arrived.is_set())
+        finally:
+            release.set()
+        self.assertTrue(ended.wait(1))
+        self.assertEqual(calls,["/status","/session"])
+
+    def test_malformed_or_failed_session_stops_before_any_app_or_retry(self):
+        for response in (None,{},{"sessionId":"id"},{"sessionId":"id","capabilities":{"browserVersion":""}},
+                         {"sessionId":"","capabilities":{"browserVersion":"158"}},TimeoutError("private fixture")):
+            with self.subTest(kind=type(response).__name__):
+                driver=Mock();driver.poll.return_value=None
+                wd=Mock(side_effect=[{"ready":True},response])
+                with redirect_stdout(StringIO()) as diag,self.assertRaisesRegex(RuntimeError,"without retry"):
+                    probe.start_chrome_session(wd,driver,{})
+                self.assertEqual([c.args[0] for c in wd.call_args_list],["/status","/session"])
+                self.assertNotIn("private fixture",diag.getvalue())
+
+    def test_existing_session_commands_still_have_ten_second_timeout(self):
+        opener=Mock()
+        with patch.object(opener,"open",return_value=BytesIO(b'{"value":null}')) as opened:
+            self.assertIsNone(probe.webdriver_command(opener,1,"/session/fixture",method="DELETE"))
+        req,=opened.call_args.args
+        self.assertEqual(req.get_method(),"DELETE")
+        self.assertEqual(opened.call_args.kwargs,{"timeout":10})
 
 
 class SpeechWindowTests(unittest.TestCase):
