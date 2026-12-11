@@ -25,26 +25,55 @@
   let workspaceId = null, workspaceScope = null;
   let workspaceList = [];
   let changingWorkspace = false;
-  let providerBusy = false;
+  // Provider state has one writer per view. A full refresh may discover a new
+  // scope, but a snapshot that raced a write cannot render over its readback.
+  const providerView={active:null, snapshot:null, outcomes:new Map(), modelReady:false, reconciliation:null, revision:0, load:null, scopeFault:false, away:false, confirmation:null};
   let importing = false;
 
-  function show(id, text) {
-    const region=$(id);
-    region.textContent=text||"";
-    if (id!=="account-key-status" && id!=="provider-key-status") region.hidden=!text;
+  // Keep the visible outcome available for later reading. Only the channel
+  // responsible for feedback (focused field OR passive live region) announces it.
+  let clearKeyDescription=()=>{};
+  function describeOutcome(input,statusId) {
+    clearKeyDescription();
+    const tokens=()=>(input.getAttribute("aria-describedby")||"").split(/\s+/).filter(Boolean);
+    if(tokens().includes(statusId))return; // Never remove an association we didn't create.
+    input.setAttribute("aria-describedby",[statusId,...tokens()].join(" "));
+    function clear() {
+      const kept=tokens().filter(id=>id!==statusId);
+      if(kept.length)input.setAttribute("aria-describedby",kept.join(" "));
+      else input.removeAttribute("aria-describedby");
+      input.removeEventListener("blur",clear);
+      input.removeEventListener("input",clear);
+      clearKeyDescription=()=>{};
+    }
+    input.addEventListener("blur",clear);
+    input.addEventListener("input",clear);
+    clearKeyDescription=clear;
   }
 
-  async function request(path, payload) {
+  function show(id, text, announce=true) {
+    const region=$(id);
+    const isKey=id==="account-key-status" || id==="provider-key-status";
+    if(isKey)clearKeyDescription();
+    region.textContent=text||"";
+    if(isKey)$(id.replace("-status","-announcement")).textContent=announce?(text||""):"";
+    else region.hidden=!text;
+  }
+
+  async function request(path, payload, scope=workspaceScope) {
     const options = payload===undefined ? {} : {
       method:"POST",headers:{"Content-Type":"application/json","X-Cutline-Intent":"studio"},
       body:JSON.stringify(payload),
     };
-    if (payload!==undefined && workspaceScope) options.headers["X-Cutline-Workspace"]=workspaceScope;
+    if (payload!==undefined && scope) options.headers["X-Cutline-Workspace"]=scope;
     const response=await fetch(path,options);
     let data;
     try { data=await response.json(); }
     catch (_) { throw Error(response.status===401 ? "Your session has ended. Sign in to continue." : "The studio returned an unexpected response."); }
-    if (!response.ok) throw Error(typeof data?.error==="string" ? data.error : "The studio could not complete this request.");
+    if (!response.ok) {
+      const error=Error(typeof data?.error==="string"?data.error:"The studio could not complete this request.");
+      error.status=response.status;throw error;
+    }
     return data;
   }
 
@@ -75,8 +104,14 @@
 
   function renderPicker(data) {
     if (typeof data?.active!=="string" || !Array.isArray(data.workspaces)) throw Error("The active workspace could not be loaded.");
+    const nextScope=data.workspace_scope??data.active;
+    if(typeof nextScope!=="string"||!nextScope)throw Error("The active workspace could not be verified.");
+    if(workspaceScope!==null && workspaceScope!==nextScope) {
+      const account=scope=>scope.slice(0,scope.lastIndexOf("/")+1);
+      invalidateProviderView(account(workspaceScope)!==account(nextScope));
+    }
     workspaceId=data.active;
-    workspaceScope=data.workspace_scope||workspaceId;
+    workspaceScope=nextScope;
     workspaceList=data.workspaces;
     const picker=$("workspace-picker");
     picker.replaceChildren(...workspaceList.map(({id,name})=>{
@@ -196,7 +231,6 @@
     const validMask=mask=>typeof mask==="string"&&/^\*{4}[A-Za-z0-9._-]{4}$/.test(mask);
     if (accountKey) {
       show("account-key-value",validMask(accountKey.masked)?accountKey.masked:accountKey.configured?"Saved · unavailable":"No account default saved");
-      $("account-key-controls").disabled=!accountKey.editable;
       $("account-key-remove").hidden=!accountKey.editable||!accountKey.configured;
     }
     const sources={stored:"Configured · workspace override",account:"Configured · account default",environment:"Configured · server environment",missing:"Not configured"};
@@ -205,7 +239,6 @@
       show("key-status",!key.configured ? "Not configured" : mask ? mask+(key.source==="account"?" · Account default":" · Workspace override")
         : sources[key.source] || (key.configured?"Configured":"Not configured"));
       $("provider-key-inherit").hidden=!key.editable||!accountKey?.ready||key.policy==="inherit";
-      $("provider-key-controls").disabled=!key.editable;
       $("provider-key-note").textContent=key.editable
         ? "Only the last four characters of a saved workspace key are shown."
         : "The server does not allow this key to be edited here.";
@@ -226,39 +259,188 @@
       if(typeof models?.[role]==="string")select.value=models[role];
       if (!select.value) complete=false;
     }
-    $("provider-model-controls").disabled=!complete;
+    providerView.modelReady=complete;
   }
 
+  const providerKinds={
+    key:{field:"provider-key",status:"provider-key-status",route:"/api/providers/key"},
+    account:{field:"account-key",status:"account-key-status",route:"/api/providers/account-key"},
+    models:{field:"provider-model",status:"provider-model-status",route:"/api/providers"}
+  };
+  const scopeOf=data=>data?.workspace_scope??data?.workspace_id;
+  const currentIdentity=data=>scopeOf(data)===workspaceScope && data?.workspace_id===workspaceId;
+  function providerCapability(kind,verb) {
+    const snap=providerView.snapshot;
+    if(!snap)return false;
+    if(kind==="models")return providerView.modelReady;
+    const item=kind==="account"?snap.account_key:snap.key;
+    if(item.editable!==true)return false;
+    if(verb==="remove")return item.configured && (kind==="account"||item.source==="stored");
+    if(verb==="inherit")return kind==="key" && snap.account_key.ready && item.policy!=="inherit";
+    return true;
+  }
+  function syncProviderControls() {
+    const locked=providerView.away||loading||changingWorkspace||
+      (providerView.active && !providerView.active.presenting);
+    for(const [kind,{field}] of Object.entries(providerKinds))
+      $(field+"-controls").disabled=!!locked||!providerCapability(kind,"save");
+  }
+  function canAct(kind,verb) {
+    return !!workspaceScope && !providerView.away && !providerView.active &&
+      !loading && !changingWorkspace && providerCapability(kind,verb);
+  }
+  function dismissKeyConfirmation() {
+    providerView.confirmation=null;
+    if($("provider-key-dialog").open)$("provider-key-dialog").close();
+  }
+  function freezeWorkspace() {
+    providerView.scopeFault=true;
+    if(saving){saving=false;show("workspace-status","");}
+    $("workspace-picker-controls").disabled=true;$("workspace-inputs").disabled=true;
+  }
+  const focusable=el=>el?.matches && !el.matches(":disabled,[hidden]") && el.getClientRects?.().length;
+  function placeReload(status=null) {
+    const button=$("settings-reload"),anchor=$(status||"settings-reload-home");
+    if(anchor.nextElementSibling!==button)anchor.after?.(button);
+    button.textContent=status?"Refresh provider settings":"Retry loading settings";
+  }
+  function presentOutcome(kind,message,origin,destination,owned,current) {
+    const {field,status}=providerKinds[kind];
+    if(owned && !loading && !changingWorkspace && !document.hidden && document.hasFocus() &&
+       (document.activeElement===origin||document.activeElement===document.body) &&
+       destination!==document.activeElement && focusable(destination)){
+      if(kind==="models"){destination.focus();if(current())show(status,message);return;}
+      show(status,message,false);describeOutcome(destination,status);destination.focus();
+      if(current()&&(document.activeElement!==destination||document.hidden||!document.hasFocus())){
+        clearKeyDescription();$(field+"-announcement").textContent=message;
+      }
+    }else show(status,message);
+  }
+  function discardKeyDraft(field) {
+    const input=$(field);
+    input.value="";input.type="password";
+    input.dispatchEvent?.(new Event("reelfurnace:conceal"));
+  }
+  function invalidateProviderView(accountChanged) {
+    placeReload();
+    freezeWorkspace();show("workspace-status","");
+    providerView.revision++;
+    providerView.active=null;providerView.snapshot=null;providerView.modelReady=false;providerView.reconciliation=null;
+    dismissKeyConfirmation();clearKeyDescription();
+    providerView.outcomes.delete("key");
+    if(accountChanged)providerView.outcomes.delete("account");
+    discardKeyDraft("provider-key");
+    show("provider-key-status","");show("provider-model-status","");
+    if(accountChanged){discardKeyDraft("account-key");show("account-key-status","");}
+    for(const id of ["provider-key","account-key"]){
+      $(id+"-progress").hidden=true;$(id+"-controls").removeAttribute("aria-busy");
+    }
+    markProvidersUnverified();
+  }
+  function markProvidersUnverified() {
+    providerView.snapshot=null;providerView.modelReady=false;
+    for(const id of ["key-status","account-key-value","live-status","workspace-limits"])show(id,"Not verified");
+    for(const id of ["provider-key-remove","provider-key-inherit","account-key-remove"])$(id).hidden=true;
+    syncProviderControls();
+  }
+  function validateProviders(settings,data) {
+    if(!workspaceScope||!currentIdentity(settings)||!currentIdentity(data)){
+      freezeWorkspace();throw Error("The active workspace changed. Reload Settings to continue.");
+    }
+    const key=data?.key, account=data?.account_key;
+    if(typeof settings.key_configured!=="boolean"||settings.key_configured!==key?.configured||
+       typeof key?.editable!=="boolean"||typeof account?.editable!=="boolean"||
+       typeof account.configured!=="boolean"||typeof account.ready!=="boolean"||
+       !["stored","account","environment","missing"].includes(key.source)||
+       !["override","inherit","disabled"].includes(key.policy)||typeof settings.live!=="boolean"||
+       (key.source==="account"&&(key.masked??null)!==(account.masked??null))||
+       (account.ready&&!account.configured)||(settings.live&&(!key.configured||key.policy==="disabled"||(key.source==="account"&&!account.ready)))||
+       (key.policy==="override"&&(key.source!=="stored"||!key.configured))||
+       (key.policy==="disabled"&&key.source!=="stored")||
+       (key.policy==="inherit"&&(key.source==="stored"||
+         (key.source==="account")!==account.configured||(key.source==="missing")===key.configured))||
+       !["text","tts","video"].every(role=>typeof data.models?.[role]==="string"&&Array.isArray(data.options?.[role])))
+      throw Error("The studio could not verify provider settings.");
+  }
+  function keyDisposition(kind,data) {
+    // Only public state can disprove an earlier result. Equality, including a
+    // matching suffix, never confirms that two instances are the same secret.
+    const key=data.key,account=data.account_key;
+    return JSON.stringify(kind==="account"?[account.configured,account.ready,account.masked??null]:
+      [key.configured,key.source,key.policy,key.masked??null,key.policy==="inherit"&&account.ready]);
+  }
+  function displayProviders(settings,data) {
+    for(const [kind,prior] of providerView.outcomes){
+      if(keyDisposition(kind,data)!==prior.disposition){
+        providerView.outcomes.delete(kind);
+        const {status}=providerKinds[kind];
+        if($(status).textContent===prior.message)show(status,"");
+      }
+    }
+    renderProvider(settings);renderModels(data);providerView.snapshot=data;
+    syncProviderControls();
+  }
   async function load() {
-    if (loading||saving) return;
-    loading=true;
-    show("key-status","Checking…");
-    for(const id of ["settings-reload","workspace-picker-controls","workspace-inputs","account-key-controls","provider-key-controls","provider-model-controls"]) $(id).disabled=true;
+    if(loading||saving||providerView.away)return;
+    const token=providerView.load={},initialScope=workspaceScope,revision=providerView.revision,
+      writer=providerView.active;
+    const retry=$("settings-reload"),recovery=providerView.reconciliation;
+    let ownsRetry=!!recovery && document.activeElement===retry, completed=null;
+    const moved=event=>{if(event.target!==retry&&event.target!==document.body)ownsRetry=false;};
+    if(ownsRetry)document.addEventListener("focusin",moved);
+    const current=()=>providerView.load===token && !providerView.away;
+    const mayRender=()=>current() && !providerView.active &&
+      (workspaceScope!==initialScope || (!writer && revision===providerView.revision));
+    clearKeyDescription();dismissKeyConfirmation();loading=true;syncProviderControls();
+    for(const id of ["settings-reload","workspace-picker-controls","workspace-inputs"])$(id).disabled=true;
     show("error");
     try {
       const [settings,workspaces]=await Promise.all([request("/api/settings"),request("/api/workspaces")]);
-      if ((settings.workspace_scope||settings.workspace_id)!==(workspaces.workspace_scope||workspaces.active)) throw Error("The workspace changed in another tab. Reload settings to continue.");
-      renderWorkspace(settings);
-      renderPicker(workspaces);
-      renderConnections(settings);
-      renderProvider(settings);
-      $("settings-reload").hidden=true;
-      try {
-        const data=await request("/api/providers");
-        if(data.workspace_id && (data.workspace_scope||data.workspace_id)!==workspaceScope) throw Error();
-        renderModels(data);
-        show("provider-model-status");
-      } catch (_) {
-        show("provider-model-status","Provider configuration could not be loaded. Reload settings to try again.");
-        $("settings-reload").hidden=false;
+      if(!current())return;
+      const scope=scopeOf(settings);
+      if(!scope||scope!==(workspaces.workspace_scope??workspaces.active)||settings.workspace_id!==workspaces.active){
+        if(mayRender())freezeWorkspace();
+        throw Error("The workspace changed in another tab. Reload settings to continue.");
       }
-      $("workspace-inputs").disabled=false;
-    } catch (err) {
-      show("error",err.message);
-      $("settings-reload").hidden=false;
-    } finally {
-      loading=false;
-      $("settings-reload").disabled=false;
+      if(providerView.scopeFault && scope===initialScope && !mayRender())return;
+      renderWorkspace(settings);renderPicker(workspaces);renderConnections(settings);
+      if(mayRender()){
+        try {
+          const data=await request("/api/providers");
+          if(mayRender()){
+            validateProviders(settings,data);displayProviders(settings,data);providerView.scopeFault=false;show("provider-model-status");$("settings-reload").hidden=true;
+            const pending=providerView.reconciliation;
+            if(pending){
+              providerView.reconciliation=null;
+              completed={pending,message:pending.outcome==="unknown"?"Current settings refreshed. The earlier change was not confirmed.":
+                pending.outcome==="rejected"?"Current settings refreshed. The earlier change was rejected.":"Current settings refreshed."};
+            }
+          }
+        }catch(_){
+          if(mayRender()){
+            markProvidersUnverified();show("provider-model-status","Provider configuration could not be verified. Reload Settings to try again.");
+            $("settings-reload").hidden=false;
+          }
+        }
+      }
+      if(current()){
+        $("workspace-inputs").disabled=providerView.scopeFault;
+        if(providerView.scopeFault)$("workspace-picker-controls").disabled=true;
+      }
+    }catch(err){
+      if(current()){if(mayRender())markProvidersUnverified();show("error",err.message);$("settings-reload").hidden=false;}
+    }finally{
+      document.removeEventListener("focusin",moved);
+      if(current()){
+        loading=false;syncProviderControls();retry.disabled=false;
+        if(completed){
+          const {pending,message}=completed,{field}=providerKinds[pending.kind];
+          const destination=focusable(pending.origin)?pending.origin:$(pending.kind==="models"?"provider-text":field);
+          presentOutcome(pending.kind,message,retry,destination,ownsRetry&&pending===recovery,current);
+        }
+        if(retry.hidden)placeReload();
+        providerView.load=null;
+      }
     }
   }
 
@@ -286,7 +468,7 @@
   $("workspace-form").addEventListener("input",()=>show("workspace-status"));
   $("workspace-form").addEventListener("submit",async event=>{
     event.preventDefault();
-    if (!savedWorkspace||saving||loading) return;
+    if (!savedWorkspace||saving||loading||providerView.scopeFault||providerView.away) return;
     const capInput=$("workspace-cap");
     const cap=Math.round(Number(capInput.value)*100);
     const payload=readWorkspace();
@@ -294,22 +476,24 @@
       show("error","Enter a workspace name, choose a voice, and set a cap from $4 to $100.");
       return;
     }
-    saving=true;
+    const save=saving={scope:workspaceScope};
+    const current=()=>saving===save && workspaceScope===save.scope && !providerView.scopeFault && !providerView.away;
     $("workspace-inputs").disabled=true;
     show("error");
     show("workspace-status","Saving workspace settings…");
     try {
-      const saved=await request("/api/settings",payload);
+      const saved=await request("/api/settings",payload,save.scope);
+      if(!current())return;
       applyWorkspace(validWorkspace(saved?.workspace) ? saved.workspace : payload);
-      const current=[...$("workspace-picker").options].find(option=>option.value===workspaceId);
-      if(current) current.textContent=savedWorkspace.name;
+      const currentOption=[...$("workspace-picker").options].find(option=>option.value===workspaceId);
+      if(currentOption)currentOption.textContent=savedWorkspace.name;
       show("workspace-status","Workspace settings saved.");
     } catch (err) {
+      if(!current())return;
       show("workspace-status");
       show("error",err.message);
     } finally {
-      saving=false;
-      $("workspace-inputs").disabled=false;
+      if(current()){saving=false;$("workspace-inputs").disabled=false;}
     }
   });
 
@@ -342,6 +526,7 @@
   $("workspace-dialog-form").addEventListener("submit",async event=>{
     event.preventDefault();
     if(changingWorkspace||!workspaceAction)return;
+    clearKeyDescription();
     changingWorkspace=true;
     $("workspace-dialog-controls").disabled=true;
     show("workspace-dialog-error");
@@ -361,110 +546,90 @@
     finally{changingWorkspace=false;$("workspace-dialog-controls").disabled=false;}
   });
 
-  // Present focus before publishing completion. A hidden tab may suspend frames;
-  // commit immediately there rather than holding the operation open.
-  function afterFocusRender() {
-    if(document.hidden || !window.requestAnimationFrame) return Promise.resolve();
-    return new Promise(resolve=>{
-      let frame;
-      const finish=()=>{
-        window.cancelAnimationFrame(frame);
-        document.removeEventListener("visibilitychange",visibility);
-        resolve();
-      };
-      const visibility=()=>{if(document.hidden)finish();};
-      document.addEventListener("visibilitychange",visibility);
-      frame=window.requestAnimationFrame(()=>{frame=window.requestAnimationFrame(finish);});
+  async function updateProvider(kind,verb,payload,consent=null) {
+    if(!canAct(kind,verb))return;
+    if(verb==="remove" && (!consent||consent.kind!==kind||consent.scope!==workspaceScope||
+       consent.revision!==providerView.revision||consent.trigger!==$(providerKinds[kind].field+"-remove")))return;
+    const {field,status,route}=providerKinds[kind], fieldset=$(field+"-controls");
+    const op=providerView.active={scope:workspaceScope,revision:++providerView.revision,presenting:false};
+    const current=()=>providerView.active===op && workspaceScope===op.scope && !providerView.away;
+    const trigger=consent?.trigger||document.activeElement;
+    let needsFocus=consent?(trigger===document.activeElement||document.activeElement===document.body):
+      !!fieldset.contains?.(trigger);
+    const moved=event=>{if(event.target!==trigger && event.target!==document.body)needsFocus=false;};
+    if(needsFocus)document.addEventListener("focusin",moved);
+    const progress=kind==="models"?null:$(field+"-progress");
+    clearKeyDescription();syncProviderControls();
+    if(progress){
+      if($(status).textContent)show(status,"");
+      fieldset.setAttribute("aria-busy","true");progress.hidden=false;
+    }else show(status,"Saving models…");
+    function finish(message,restore=false){
+      if(!current())return;
+      if(progress){progress.hidden=true;fieldset.removeAttribute("aria-busy");}
+      op.presenting=true;syncProviderControls();
+      const input=$(kind==="models"?"provider-text":field);
+      const destination=!providerView.snapshot?$("settings-reload"):
+        (verb==="remove"||!focusable(trigger)?input:trigger);
+      presentOutcome(kind,message,trigger,destination,restore&&needsFocus,current);
+    }
+    let acknowledged=false;
+    try{
+      const pending=request(route,payload,op.scope); // Scope and payload are fixed before fetch yields.
+      const models=kind==="models"?{...payload}:null;
+      if("key" in payload)delete payload.key; // Do not keep the secret in controller state.
+      const receipt=await pending;
+      if(!current())return;
+      if(receipt?.ok!==true)throw Error("Unconfirmed provider response");
+      acknowledged=true;
+      const [settings,data]=await Promise.all([request("/api/settings"),request("/api/providers")]);
+      if(!current())return;
+      validateProviders(settings,data);
+      const matches=kind==="models"?Object.entries(models).every(([key,value])=>data.models[key]===value):
+        kind==="account"?data.account_key.configured===(verb==="save"):
+        verb==="inherit"?data.key.policy==="inherit":
+        verb==="remove"?data.key.policy==="disabled" && !data.key.configured:
+        data.key.policy==="override" && data.key.source==="stored" && data.key.configured;
+      if(!matches)throw Error("Readback no longer matches this action");
+      displayProviders(settings,data);
+      const message=kind==="models"?"Model settings saved.":verb==="inherit"?(data.key.source==="account"&&data.account_key.ready?"Using the account default.":"Set to inherit. No usable account default is available."):
+        verb==="remove"?"Gemini key removed.":"Gemini key saved.";
+      providerView.reconciliation=null;finish(message,true);
+      if(current()&&kind!=="models")providerView.outcomes.set(kind,{message,disposition:keyDisposition(kind,data)});
+    }catch(err){
+      if(!current())return;
+      // Never infer failure from a lost acknowledgement, replay a write, or echo raw key errors.
+      const rejected=!acknowledged && [400,401,403,409].includes(err.status);
+      const recheck=!rejected||err.status!==400;
+      if(recheck){
+        if(!acknowledged&&[401,403,409].includes(err.status))freezeWorkspace();
+        const origin=verb==="remove"||!fieldset.contains?.(trigger)?null:trigger;
+        providerView.reconciliation={kind,status,origin,outcome:acknowledged?"accepted":rejected?"rejected":"unknown"};
+        markProvidersUnverified();placeReload(status);$("settings-reload").hidden=false;
+      }
+      finish(acknowledged?"Saved. Reload Settings to refresh the displayed status.":
+        rejected?(recheck?"The studio rejected this change. Reload Settings to verify your account and workspace.":"The studio rejected this change. Check the settings and try again."):
+        "The studio could not confirm the change. Reload Settings before trying again.",true);
+    }finally{
+      if(trigger)document.removeEventListener("focusin",moved);
+      if(current()){providerView.active=null;syncProviderControls();}
+    }
+  }
+  for(const kind of ["account","key"]){
+    const {field,status}=providerKinds[kind];
+    $(field+"-form").addEventListener("submit",event=>{
+      event.preventDefault();if(!canAct(kind,"save"))return;
+      const key=$(field).value.trim();discardKeyDraft(field);
+      if(!key){show(status,"Enter a Gemini API key.");return;}
+      void updateProvider(kind,"save",{key});
     });
   }
-  async function updateProvider(kind,payload,statusId,removedTrigger=null) {
-    if(providerBusy)return;
-    providerBusy=true;
-    const fieldset=$(kind==="account"?"account-key-controls":kind==="key"?"provider-key-controls":"provider-model-controls");
-    // Closing the confirmation dialog normally restores its Remove button;
-    // disabling its fieldset can immediately drop that focus to the document.
-    const originalScope=workspaceScope;
-    let needsFocus=!!removedTrigger && (document.activeElement===removedTrigger || document.activeElement===document.body);
-    const moved=event=>{if(event.target!==removedTrigger && event.target!==document.body) needsFocus=false;};
-    if(needsFocus) document.addEventListener("focusin",moved);
-    fieldset.disabled=true;
-    const progress=kind==="models"?null:$(kind==="account"?"account-key-progress":"provider-key-progress");
-    if(progress){
-      if($(statusId).textContent)show(statusId,"");
-      fieldset.setAttribute("aria-busy","true");
-      progress.hidden=false;
-    } else show(statusId,"Saving models…");
-    function finish(text){
-      if(progress){progress.hidden=true;fieldset.removeAttribute("aria-busy");}
-      show(statusId,text);
-    }
-    let rendered=false;
-    try {
-      await request(kind==="account"?"/api/providers/account-key":kind==="key"?"/api/providers/key":"/api/providers",payload);
-      if(kind==="account") show("account-key-value",payload.remove?"No account default saved":"Saved");
-      if(kind==="key") show("key-status",payload.remove?"Not configured":"Configured");
-      try {
-        const [settings,provider]=await Promise.all([request("/api/settings"),request("/api/providers")]);
-        if((settings.workspace_scope||settings.workspace_id)!==workspaceScope||(provider.workspace_id && (provider.workspace_scope||provider.workspace_id)!==workspaceScope)) {
-          $("account-key-controls").disabled=true;
-          $("provider-key-controls").disabled=true;
-          $("provider-model-controls").disabled=true;
-          $("workspace-inputs").disabled=true;
-          $("workspace-picker-controls").disabled=true;
-          rendered=true;
-          throw Error();
-        }
-        renderProvider(settings);
-        renderModels(provider);
-        rendered=true;
-        const input=$(kind==="account"?"account-key":"provider-key");
-        if(needsFocus && workspaceScope===originalScope && !changingWorkspace &&
-           document.hasFocus() && removedTrigger.hidden &&
-           (document.activeElement===removedTrigger || document.activeElement===document.body) &&
-           !input.matches(":disabled") && input.getClientRects().length) {
-          input.focus();
-          await afterFocusRender();
-        }
-        if(workspaceScope!==originalScope || changingWorkspace) throw Error();
-        finish(kind==="models"?"Model settings saved.":payload.inherit?"Using the account default.":payload.remove?"Gemini key removed.":"Gemini key saved.");
-      } catch (_) {
-        finish("Saved. Reload Settings to refresh the displayed status.");
-        $("settings-reload").hidden=false;
-      }
-    } catch (err) {
-      // Never reflect raw errors from a key submission back into the browser.
-      finish(kind!=="models"?"Could not update the key. Check the value and studio settings, then try again.":err.message);
-    } finally {
-      if(removedTrigger) document.removeEventListener("focusin",moved);
-      providerBusy=false;
-      if(!rendered)fieldset.disabled=false;
-    }
-  }
-  $("provider-key-form").addEventListener("submit",event=>{
-    event.preventDefault();
-    if(providerBusy)return;
-    const input=$("provider-key");
-    const key=input.value.trim();
-    input.value="";
-    if(!key){show("provider-key-status","Enter a Gemini API key.");return;}
-    void updateProvider("key",{key},"provider-key-status");
-  });
-  $("account-key-form").addEventListener("submit",event=>{
-    event.preventDefault();
-    if(providerBusy)return;
-    const input=$("account-key");
-    const key=input.value.trim();
-    input.value="";
-    if(!key)return;
-    void updateProvider("account",{key},"account-key-status");
-  });
-  $("provider-key-inherit").addEventListener("click",()=>{
-    void updateProvider("key",{inherit:true},"provider-key-status");
-  });
+  $("provider-key-inherit").addEventListener("click",()=>void updateProvider("key","inherit",{inherit:true}));
   const keyDialog=$("provider-key-dialog");
-  let keyToRemove="key";
-  function confirmKeyRemoval(kind) {
-    keyToRemove=kind;
+  function confirmKeyRemoval(kind){
+    if(!canAct(kind,"remove")||keyDialog.open)return;
+    const trigger=$(providerKinds[kind].field+"-remove");
+    providerView.confirmation=Object.freeze({kind,scope:workspaceScope,revision:providerView.revision,trigger});
     $("provider-key-dialog-title").textContent=kind==="account"?"Remove the account default?":"Remove this workspace override?";
     $("provider-key-dialog-note").textContent=kind==="account"
       ?"Workspaces using this default won’t be able to start new Shorts. Workspace overrides and existing runs are unchanged."
@@ -473,15 +638,17 @@
   }
   $("provider-key-remove").addEventListener("click",()=>confirmKeyRemoval("key"));
   $("account-key-remove").addEventListener("click",()=>confirmKeyRemoval("account"));
-  $("provider-key-cancel").addEventListener("click",()=>keyDialog.close());
+  $("provider-key-cancel").addEventListener("click",dismissKeyConfirmation);
+  keyDialog.addEventListener("close",()=>{if(!keyDialog.open)providerView.confirmation=null;});
   $("provider-key-confirm").addEventListener("click",()=>{
-    keyDialog.close();
-    void updateProvider(keyToRemove,{remove:true},keyToRemove==="account"?"account-key-status":"provider-key-status",
-      $(keyToRemove==="account"?"account-key-remove":"provider-key-remove"));
+    const consent=providerView.confirmation;
+    if(!keyDialog.open||!consent)return;
+    dismissKeyConfirmation();
+    void updateProvider(consent.kind,"remove",{remove:true},consent);
   });
   $("provider-model-form").addEventListener("submit",event=>{
     event.preventDefault();
-    void updateProvider("models",Object.fromEntries(["text","tts","video"].map(role=>[role,$("provider-"+role).value])),"provider-model-status");
+    void updateProvider("models","save",Object.fromEntries(["text","tts","video"].map(role=>[role,$("provider-"+role).value])));
   });
 
   $("google-sign-out").addEventListener("click",async()=>{
@@ -552,8 +719,14 @@
     }
   });
 
+  window.addEventListener("pagehide",()=>{
+    providerView.away=true;providerView.load=null;loading=false;
+    invalidateProviderView(true);
+  });
   window.addEventListener("pageshow",event=>{
-    if (!event.persisted||!importing) return;
+    if(!event.persisted)return;
+    providerView.away=false;void load();
+    if(!importing)return;
     importing=false;
     const button=$("youtube-consent-confirm");
     button.disabled=$("youtube-consent-cancel").disabled=false;

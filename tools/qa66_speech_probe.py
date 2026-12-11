@@ -1,7 +1,7 @@
 """Opt-in #66 Orca evidence collector. Exit 0 = capture available, not listening acceptance."""
 import argparse
 from array import array
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -15,6 +15,9 @@ import tempfile
 import secrets
 import signal
 import time
+from threading import Event, Thread
+from wsgiref.simple_server import make_server, WSGIRequestHandler
+from urllib.error import HTTPError, URLError
 from urllib.request import build_opener, ProxyHandler, Request
 import wave
 
@@ -42,6 +45,144 @@ def spoken(log):
                           for line in log.splitlines() if "SPEECH OUTPUT:" in line))
 
 
+
+# Only this read-only, separate loopback origin can be tried twice; never the app.
+CHALLENGES = (("a","Audio readiness sample","Polite channel calibration complete"),
+              ("b","Second readiness sample","Independent channel check finished"))
+
+
+class PoliteCalibrationMiss(RuntimeError):
+    """A healthy, completely observed synthetic challenge, but no target utterance."""
+
+
+@contextmanager
+def sterile_control(tag, focus, phrase):
+    if (tag,focus,phrase) not in CHALLENGES:
+        raise ValueError("Unknown readiness fixture")
+    armed, release, cancelled = Event(), Event(), Event()
+    page = (f"<!doctype html><html lang=en><title>Reader health</title><button id=sample>{focus}</button>"
+            "<p id=heard role=status aria-live=polite aria-atomic=true></p><script nonce=qa66>"
+            "sample.addEventListener('click',async function activate(e){if(!e.isTrusted)return;"
+            "sample.removeEventListener('click',activate);"
+            "const r=await fetch('response',{cache:'no-store'});if(r.ok)heard.textContent=await r.text()"
+            "})</script></html>").encode()
+    def serve(req,start):
+        path=req["PATH_INFO"]
+        status,kind,body="404 Not Found","text/plain",b""
+        if req["REQUEST_METHOD"]=="GET" and not req["QUERY_STRING"] and not req.get("HTTP_AUTHORIZATION"):
+            if path=="/"+tag+"/":
+                status,kind,body="200 OK","text/html; charset=utf-8",page
+            elif path=="/"+tag+"/response" and not armed.is_set():
+                armed.set()
+                # No response can reach the old or new app: separate origin, no
+                # credentials, one GET per challenge, no application endpoints.
+                if release.wait(12) and not cancelled.is_set():
+                    status,body="200 OK",phrase.encode()
+        start(status,[("Content-Type",kind),("Content-Length",str(len(body))),("Cache-Control","no-store"),
+                      ("Content-Security-Policy","default-src 'none'; connect-src 'self'; script-src 'nonce-qa66'")])
+        return [body]
+    class Quiet(WSGIRequestHandler):
+        timeout=3  # A speculative browser connection cannot stall cleanup indefinitely.
+        def log_message(self,*args): pass
+    with make_server("127.0.0.1",0,serve,handler_class=Quiet) as httpd:
+        thread=Thread(target=httpd.serve_forever,kwargs={"poll_interval":.1},daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{httpd.server_port}/{tag}/",armed,release
+        finally:
+            cancelled.set();release.set();httpd.shutdown();thread.join(2)
+
+
+def readiness_challenges(attempt):
+    for tag,focus,phrase in CHALLENGES:
+        try:
+            attempt(tag,focus,phrase)
+            return
+        except PoliteCalibrationMiss:
+            if tag!="a":
+                raise
+
+
+def contains_phrase(utterances, phrase):
+    return (" "+words(phrase)+" ") in (" "+utterances+" ")
+
+
+class SpeechTrace:
+    """One private file identity, append-only evidence, from arming through drain."""
+    def __init__(self,path,stream):
+        self.path,self.stream=path,stream
+        st=os.fstat(stream.fileno())
+        self.identity=(st.st_dev,st.st_ino)
+        self.start=self.high=st.st_size
+        self.count=0
+        self.digest=hashlib.sha256(b"").digest()
+        self.boundary=True
+        if self.start:
+            stream.seek(self.start-1)
+            self.boundary=stream.read(1)==b"\n"
+
+    def checked_end(self):
+        try:
+            st=self.path.stat()
+        except FileNotFoundError:
+            raise RuntimeError("Uncovered Orca trace window: missing") from None
+        if (st.st_dev,st.st_ino)!=self.identity:
+            raise RuntimeError("Uncovered Orca trace window: replaced")
+        if st.st_size<self.high:
+            raise RuntimeError("Uncovered Orca trace window: truncated")
+        if st.st_size-self.start>2_000_000:
+            raise RuntimeError("Uncovered Orca trace window: overflow")
+        self.high=st.st_size
+        return self.high
+
+    def read(self):
+        n=self.checked_end()-self.start
+        self.stream.seek(self.start)
+        data=self.stream.read(n)
+        self.checked_end()  # Recheck identity and high-water after the bounded read.
+        if len(data)!=n or hashlib.sha256(memoryview(data)[:self.count]).digest()!=self.digest:
+            raise RuntimeError("Uncovered Orca trace window: rewritten")
+        self.count,self.digest=n,hashlib.sha256(data).digest()
+        clean=data if self.boundary else data.partition(b"\n")[2]
+        whole,_,partial=clean.rpartition(b"\n")
+        return whole.decode(errors="replace"),n,len(partial)
+
+
+# Window-wide markers do not attribute an event to a particular AX node.
+# Only same physical trace records receive a target-specific marker. Neither
+# category counts as Orca speech, even if a debug record contains the full text.
+def app_event_markers(new_lines, label, flags, elapsed_ms):
+    events={"child_add":"object:children-changed:add","text_insert":"object:text-changed:insert"}
+    markers=(*events.items(),
+             ("live_handled","WEB: Event to be handled as live region"),
+             ("live_ignored","WEB: Ignoring because live region event not to be handled"),
+             ("chromium_redundant","CHROMIUM: Event is believed to be redundant live region notification"),
+             ("web_duplicate","WEB: Event is believed to be duplicate message"),
+             ("inactive_tab","WEB: Live region source is not in active tab"),
+             ("queue_pumped","LIVE REGIONS: messages in queue:"),
+             ("queue_flushed","WEB: Flushing live region messages"))
+    targets=({"key-removal-live":(("terminal","Gemini key removed"),),
+              "library-unavailable-reason":(("reason","original Gemini credential for this run is unavailable"),
+                                             ("next_step","restore that saved key version"))}.get(label,()))
+    def mark(name):flags.setdefault(name+"_first_observed_ms",elapsed_ms)
+    for line in new_lines.splitlines():
+        if "SPEECH OUTPUT:" in line:continue
+        for key,needle in markers:
+            if needle in line:
+                mark("window_"+key)
+                if key in ("queue_flushed","queue_pumped"):
+                    flags["window_"+key+"_last_observed_ms"]=elapsed_ms
+                    for target,_ in targets:
+                        if target+"_in_non_speech_trace_first_observed_ms" in flags:
+                            mark("window_"+key+"_after_"+target+"_record")
+        lower=line.lower()
+        for key,phrase in targets:
+            if phrase.lower().split()[0] not in lower or not contains_phrase(words(line),phrase):continue
+            mark(key+"_in_non_speech_trace")
+            for event,needle in events.items():
+                if needle in line:mark(key+"_on_"+event+"_record")
+
+
 def stop(p):
     if p.poll() is None:
         p.terminate()
@@ -52,13 +193,44 @@ def stop(p):
             p.wait(2)
 
 
+def fresh_quiet_end(stream, fence):
+    """Return aligned cursor only for 1.25 s of quiet PCM received after arming."""
+    end = stream.seek(0, 2)
+    if end % 2 or end-fence < 40000:  # mono signed 16-bit, 16 kHz
+        return None
+    stream.seek(end-40000)
+    tail = stream.read(40000)
+    if len(tail) == 40000 and max(map(abs, array("h", tail))) < 80:
+        return end
+
+
+def complete_tail(pcm, matched_samples, elapsed):
+    """Wall time alone cannot turn a stopped recorder into a finished capture."""
+    return (elapsed >= 1.25 and len(pcm)-matched_samples >= 16000 and len(pcm)>32000
+            and max(map(abs,pcm[-16000:]))<80 and sum(abs(v)>100 for v in pcm[:-16000])>=1600)
+
+
+def settings_windows(tmp, out, prepare, confirm, prepared, removed, env, sink):
+    # Navigation is setup, not an accessibility assertion about a button name.
+    capture(tmp, "settings-confirm-focus", [], prepare, env, sink, gui=prepared, control=True)
+    # Independent recorder/log fence and one actual confirmation. Never retry a write.
+    return capture(out, "key-removal-live", ["Gemini key removed"], confirm, env, sink, gui=removed)
+
+
 def capture(out, label, required, trigger, env, sink, *, gui=None, control=False):
     """Collect one disjoint observation. Health clips never leave the session."""
     trace = Path(env["QA66_ORCA_LOG"])
     raw = out / (label + ".raw")
     flags = dict(orca_line_seen=False,orca_expected=False,pulse_input_seen=False,active_pulse_input=False,routed_speech_stream=False,
                  pcm_has_speech_energy=False,finished_quiet=False)
-    require_preroll = label in ("orca-polite-control", "key-removal-live", "library-unavailable-reason")
+    setup = label == "settings-confirm-focus"
+    if setup and (not control or required or gui is None):
+        raise ValueError("Setup cannot produce a speech verdict or a clip")
+    polite = next(((tag,focus,phrase) for tag,focus,phrase in CHALLENGES if label=="orca-polite-control-"+tag),None)
+    if polite and (not control or required!=[polite[2]] or gui is None):
+        raise ValueError("Invalid synthetic polite challenge")
+    app = label in ("key-removal-live","library-unavailable-reason")
+    require_preroll = polite or app
     def inspect_inputs():
         inputs = json.loads(sp.check_output(["pactl","--format=json","list","sink-inputs"],env=env,timeout=3))
         flags["pulse_input_seen"] |= bool(inputs)
@@ -91,37 +263,62 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
             if not any(x in identity for x in ("speech-dispatcher","sd_espeak","speech dispatcher")):
                 raise RuntimeError("Unattributed active audio producer: "+label)
         return bool(active)
-    flags.update(max_concurrent_inputs=0,pretrigger_quiet_ms=0)
+    flags.update(max_concurrent_inputs=0,pretrigger_quiet_ms=0,trigger_called=False)
     def diagnostic():
         # These two predicates are hardcoded checks against synthetic UI only.
-        print("QA66 "+json.dumps({"window":label,"purpose":"control" if control else "application",
+        print("QA66 "+json.dumps({"window":label,"purpose":"setup" if setup else ("control" if control else "application"),
               **flags,**(gui() if gui else {})},sort_keys=True),flush=True)
     try:
-        with raw.open("xb") as dest:
+        with raw.open("xb") as dest, ExitStack() as observed:
             rec = sp.Popen(["parec", "--raw", "--rate=16000", "--channels=1", "--format=s16le",
                             "--device=qa66.monitor"], stdout=dest, env=env)
             try:
                 until(lambda: raw.stat().st_size >= 3200, 3)
-                if require_preroll:
-                    # Let existing setup narration finish naturally before measuring the intended event.
-                    # A cork-free speech stream may emit silence; measure actual PCM, not connection state.
-                    def quiet_before_event():
+                def wait_quiet(prefix, budget, trace_sample=None):
+                    # Never credit PCM already queued before the caller's fence.
+                    fence = raw.stat().st_size
+                    armed_at = time.monotonic()
+                    def fresh_quiet():
                         if rec.poll() is not None:
-                            raise RuntimeError("Recorder ended before keyboard event: "+label)
-                        inspect_inputs()  # Never counts as an attributed post-trigger producer.
+                            raise RuntimeError("Recorder ended in quiet gate: "+label)
+                        if trace_sample is not None: trace_sample()
+                        inspect_inputs()  # Not post-trigger attribution.
                         with raw.open("rb") as before:
-                            if before.seek(0,2) < 40000:
-                                return False
-                            before.seek(-40000,2)
-                            return max(map(abs,array("h",before.read(40000)))) < 80
-                    # Library link focus can queue longer setup narration; never initiate navigation over it.
-                    until(quiet_before_event,18 if label == "library-unavailable-reason" else 6)
-                    flags["pretrigger_quiet_ms"] = 1250
-                t0 = raw.stat().st_size
-                start = trace.stat().st_size if required else 0
+                            return fresh_quiet_end(before, fence)
+                    try:
+                        offset = until(fresh_quiet, budget)
+                    finally:
+                        flags[prefix+"_wait_ms"] = round(1000*(time.monotonic()-armed_at))
+                        flags[prefix+"_new_pcm_bytes"] = min(2_000_000,max(0,raw.stat().st_size-fence))
+                    flags[prefix+"_quiet_ms"] = 1250
+                    return offset
+                if setup:
+                    # Previously allowed 18 s before navigation + 16 s after it.
+                    # Use one bounded 30 s budget for the real navigation AND its
+                    # natural audio drain. Orca may speak different text or none.
+                    deadline = time.monotonic()+30
+                    inspect_inputs()
+                    flags["trigger_called"] = True
+                    trigger()
+                    if not all(gui().values()):
+                        raise RuntimeError("Confirmation navigation did not prepare the real dialog")
+                    flags["setup_navigation_ready"] = True
+                    wait_quiet("post_navigation", deadline-time.monotonic())
+                    if not all(gui().values()):
+                        raise RuntimeError("Confirmation focus changed while setup speech settled")
+                    return None  # Never mix these samples or Orca lines into an app capture.
+                if require_preroll:
+                    t0 = wait_quiet("pretrigger",18 if label == "library-unavailable-reason" else 6)
+                else:
+                    t0 = raw.stat().st_size
+                start = trace.stat().st_size if required and not require_preroll else 0
+                lines_cursor=0
+                if require_preroll:
+                    window=SpeechTrace(trace,observed.enter_context(trace.open("rb",buffering=0)))
                 event_start = time.monotonic()
+                flags["trigger_called"] = True
                 trigger()
-                first_matching_at = None
+                first_match = None
                 # Navigation may announce the page and controls before the full denial and next step.
                 limit = time.monotonic() + {"library-unavailable-reason":32,"key-removal-live":28}.get(label,16)
                 while time.monotonic() < limit:
@@ -129,33 +326,58 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                         raise RuntimeError("Recorder ended early: "+label)
                     flags["routed_speech_stream"] |= inspect_inputs()
                     if required:
-                        with trace.open("rb") as f:
-                            f.seek(start)
-                            utterances=spoken(f.read(2_000_000).decode(errors="replace"))
+                        if require_preroll:
+                            lines,n,partial=window.read()
+                            flags.update(posttrigger_trace_bytes=n,partial_trace_bytes=partial,
+                                         speech_line_count=min(9999,lines.count("SPEECH OUTPUT:")))
+                            if app:
+                                app_event_markers(lines[lines_cursor:],label,flags,round(1000*(time.monotonic()-event_start)))
+                                lines_cursor=len(lines)
+                            else:
+                                for name,needle in (("live_event_handled","WEB: Event to be handled as live region"),
+                                                    ("live_event_ignored","WEB: Ignoring because live region event not to be handled"),
+                                                    ("live_queue_pumped","LIVE REGIONS: messages in queue:")):
+                                    if needle in lines: flags[name]=True
+                            utterances=spoken(lines)
+                        else:
+                            with trace.open("rb") as f:
+                                f.seek(start)
+                                utterances=spoken(f.read(2_000_000).decode(errors="replace"))
                         # Only fixed, public labels; no free-form content retained.
                         labels = {
-                            "orca-polite-control":(("control_focus_echo","Audio readiness sample"),
-                                                  ("control_polite","Polite channel calibration complete")),
                             "key-removal-live":(("settings_progress","Updating Gemini key"),
                                                 ("settings_field","New Gemini API key"),
                                                 ("settings_terminal","Gemini key removed")),
                         }
-                        for name,token in labels.get(label,()):
-                            if words(token) in utterances:
+                        for name,token in ((("control_focus_echo",polite[1]),("control_polite",polite[2])) if polite else labels.get(label,())):
+                            if contains_phrase(utterances,token):
                                 flags.setdefault(name+"_first_observed_ms",round(1000*(time.monotonic()-event_start)))
                         flags["orca_line_seen"] |= bool(utterances)
-                        flags["orca_expected"] |= all(words(p) in utterances for p in required)
+                        flags["orca_expected"] |= (all(contains_phrase(utterances,p) for p in required)
+                                                   if require_preroll else all(words(p) in utterances for p in required))
                     data = raw.read_bytes()[t0:]
                     pcm=array("h",data[:len(data)//2*2])
                     flags["pcm_has_speech_energy"] |= sum(abs(v)>100 for v in pcm[-24000:])>=1600
-                    if flags["routed_speech_stream"] and (not required or flags["orca_expected"]):
-                        first_matching_at = first_matching_at or time.monotonic()
-                    if (first_matching_at and time.monotonic()-first_matching_at >= 1.25 and len(pcm)>32000
-                            and max(map(abs,pcm[-16000:]))<80 and sum(abs(v)>100 for v in pcm[:-16000])>=1600):
+                    if first_match is None and flags["routed_speech_stream"] and (not required or flags["orca_expected"]):
+                        first_match = time.monotonic(), len(pcm)
+                    if first_match is not None and complete_tail(pcm,first_match[1],time.monotonic()-first_match[0]):
                         flags["finished_quiet"]=True
                         break
                     time.sleep(.1)
                 else:
+                    if (polite and not flags["orca_expected"] and flags["orca_line_seen"]
+                            and flags["routed_speech_stream"] and flags["pcm_has_speech_energy"]
+                            and all(gui().values())):
+                        # Check a separate advancing quiet tail and complete trace,
+                        # not finished_quiet (which is only set on positive speech).
+                        wait_quiet("miss_drain",6,window.read)
+                        final,n,partial=window.read()
+                        flags.update(posttrigger_trace_bytes=n,partial_trace_bytes=partial,
+                                     speech_line_count=min(9999,final.count("SPEECH OUTPUT:")))
+                        final_words=spoken(final)
+                        if partial==0 and final_words and not contains_phrase(final_words,polite[2]) and all(gui().values()):
+                            flags["qualified_calibration_miss"]=True
+                            raise PoliteCalibrationMiss("Exact synthetic polite utterance absent: "+label)
                     raise RuntimeError("Incomplete isolated speech window: "+label)
             finally:
                 stop(rec)
@@ -178,6 +400,79 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
         diagnostic()
 
 
+def webdriver_command(opener, port, path, data=None, method=None, *, timeout=10):
+    """Established commands retain their 10s bound; never replay a WebDriver command."""
+    req = Request("http://127.0.0.1:"+str(port)+path,
+                  None if data is None else json.dumps(data).encode(), method=method,
+                  headers={"Content-Type":"application/json"})
+    with opener.open(req, timeout=timeout) as response:
+        return json.load(response)["value"]
+
+
+def start_chrome_session(wd, driver, capabilities, *, ready_seconds=5, launch_seconds=30):
+    """Poll only GET /status. Send a single POST /session, even on an ambiguous timeout."""
+    started = time.monotonic()
+    ready_until = started + ready_seconds
+    while True:
+        remaining = ready_until - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("ChromeDriver readiness timed out before session creation")
+        if driver.poll() is not None:
+            raise RuntimeError("ChromeDriver exited before session creation")
+        try:
+            status = wd("/status", timeout=min(.5, remaining))
+        except HTTPError:
+            raise RuntimeError("Unexpected ChromeDriver readiness response") from None
+        except (ConnectionError, URLError):
+            # A not-yet-listening driver is normal. Do not swallow the outer
+            # collector's signal-raised TimeoutError (a subclass of OSError).
+            status = None
+        if isinstance(status, dict) and status.get("ready") is True and time.monotonic() < ready_until:
+            break
+        time.sleep(min(.1, max(0, ready_until-time.monotonic())))
+
+    # ChromeDriver may already have created Chrome when the HTTP client times out.
+    # Bound the whole (possibly streaming) request as well as the socket and NEVER
+    # resend or continue from a late reply. On failure the outer ExitStack stops
+    # the driver and the private desktop/namespace is torn down.
+    finished, attempted = Event(), Event()
+    outcome = {}
+    launched = time.monotonic()
+    def create_once():
+        try:
+            if time.monotonic()-launched >= launch_seconds:
+                return
+            attempted.set()
+            outcome["session"] = wd("/session", capabilities, timeout=launch_seconds)
+        except Exception:
+            outcome["transport_error"] = True   # Never display raw driver/session/profile data.
+        finally:
+            finished.set()
+    if driver.poll() is not None:
+        raise RuntimeError("ChromeDriver exited before session creation")
+    Thread(target=create_once, name="single-local-chrome-start", daemon=True).start()
+    while not finished.is_set() and driver.poll() is None:
+        remaining = launch_seconds-(time.monotonic()-launched)
+        if remaining <= 0:
+            break
+        finished.wait(min(remaining,.1))
+    duration = time.monotonic()-launched
+    session = outcome.get("session")
+    capabilities = session.get("capabilities") if isinstance(session,dict) else None
+    accepted = (isinstance(session,dict) and isinstance(session.get("sessionId"),str) and bool(session["sessionId"].strip())
+                and isinstance(capabilities,dict) and isinstance(capabilities.get("browserVersion"),str)
+                and bool(capabilities["browserVersion"].strip()))
+    result = ("driver_exited" if driver.poll() is not None else
+              "deadline" if duration > launch_seconds or not finished.is_set() else
+              "transport_error" if outcome.get("transport_error") else
+              "ready" if accepted else "invalid_session")
+    print("QA66_BROWSER_START", json.dumps({"ready_ms":round((launched-started)*1000),
+        "launch_ms":round(duration*1000),"result":result,"session_attempts":int(attempted.is_set())}), flush=True)
+    if result!="ready":
+        raise RuntimeError("Chrome startup unconfirmed; stopping before controls without retry")
+    return session
+
+
 def run(out, env, sink):
     if os.geteuid()==0 or {n for _,n in socket.if_nameindex()}!={"lo"}:
         raise RuntimeError("Use a non-root, loopback-only throwaway runner session")
@@ -196,15 +491,6 @@ def run(out, env, sink):
                     if posts!=[("POST","/api/providers/key")]:
                         start("405 Method Not Allowed",[("Content-Length","0")])
                         return [b""]
-                if environ["PATH_INFO"]=="/qa66-readiness-control" and environ["REQUEST_METHOD"]=="GET":
-                    body=(b"<!doctype html><html lang='en'><title>Reader health</title>"
-                          b"<button id='sample'>Audio readiness sample</button><p role='status' aria-live='polite' "
-                          b"aria-atomic='true' id='heard'></p><script nonce='qa66'>"
-                          b"document.getElementById('sample').onclick=()=>{document.getElementById('heard').textContent="
-                          b"'Polite channel calibration complete';}</script></html>")
-                    start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(body))),
-                          ("Cache-Control","no-store"),("Content-Security-Policy","default-src 'none'; script-src 'nonce-qa66'")])
-                    return [body]
                 return original_studio(environ,start)
         f.studio=AuditedFixture()
         before = f.snapshot("accepted")
@@ -213,19 +499,9 @@ def run(out, env, sink):
         driver = sp.Popen(["chromedriver","--port="+str(port)],env=env,stdout=sp.DEVNULL)
         stack.callback(stop,driver)
         http=build_opener(ProxyHandler({}))
-        def wd(path, data=None, method=None):
-            req=Request("http://127.0.0.1:"+str(port)+path,
-                        None if data is None else json.dumps(data).encode(),method=method,
-                        headers={"Content-Type":"application/json"})
-            with http.open(req,timeout=10) as result:
-                return json.load(result)["value"]
-        def ready():
-            try:
-                return wd("/status")["ready"]
-            except OSError:
-                return False
-        until(ready,5)
-        session=wd("/session",{"capabilities":{"alwaysMatch":{"browserName":"chrome",
+        def wd(path, data=None, method=None, *, timeout=10):
+            return webdriver_command(http,port,path,data,method,timeout=timeout)
+        session=start_chrome_session(wd,driver,{"capabilities":{"alwaysMatch":{"browserName":"chrome",
             "goog:chromeOptions":{"args":["--force-renderer-accessibility","--disable-background-networking",
             "--no-first-run","--disable-sync","--user-data-dir="+str(tmp/"chrome")]}}}})
         api="/session/"+session["sessionId"]
@@ -252,22 +528,29 @@ def run(out, env, sink):
                 key("Tab")
             raise RuntimeError("Keyboard cannot reach required control: "+selector)
         wd(api+"/goog/cdp/execute",{"cmd":"Network.enable","params":{}})
+        def calibrate(tag,focus,phrase):
+            with sterile_control(tag,focus,phrase) as (url,armed,release):
+                wd(api+"/url",{"url":url})
+                until(lambda: js("!!document.getElementById('sample')"))
+                def focused():
+                    return js("location.href==="+json.dumps(url)+" && document.hasFocus() && document.activeElement.id==='sample'")
+                def empty():
+                    return js("document.getElementById('heard').textContent===''")
+                capture(tmp,"orca-focus-control-"+tag,[focus],lambda:tab_to("#sample"),env,sink,
+                        gui=lambda:{"focus_expected":focused()},control=True)
+                if not focused() or not empty() or armed.is_set() or posts:
+                    raise RuntimeError("Synthetic fixture not pristine before activation")
+                key("Return")  # Actual keyboard click arms one pending, sterile GET.
+                until(armed.is_set,3)
+                def deliver():
+                    if not focused() or not empty() or not armed.is_set() or release.is_set() or posts:
+                        raise RuntimeError("Synthetic polite control was not safely armed")
+                    release.set()  # Only the fixture HTTP response, after the fresh PCM/trace fences.
+                capture(tmp,"orca-polite-control-"+tag,[phrase],deliver,env,sink,control=True,
+                        gui=lambda:{"focus_expected":focused(),"dom_expected":js("document.getElementById('heard').textContent==="+json.dumps(phrase))})
+        readiness_challenges(calibrate)
+        # No app navigation or credential/header before successful readiness.
         wd(api+"/goog/cdp/execute",{"cmd":"Network.setExtraHTTPHeaders","params":{"headers":{"Authorization":f.studio.credential}}})
-        # Actual Orca + browser control page, isolated from both app recordings.
-        wd(api+"/url",{"url":f.url+"/qa66-readiness-control"})
-        until(lambda: js("!!document.getElementById('sample')"))
-        key("Control_L");time.sleep(.5)
-        capture(tmp,"orca-focus-control",["Audio readiness sample"],lambda:tab_to("#sample"),env,sink,
-                gui=lambda:{"focus_expected":js("document.activeElement.id==='sample'")},control=True)
-        # Focus-control already required completed speech, so don't interrupt Orca again.
-        # Recheck the same focused control and still-empty live node immediately before the one real key event.
-        def activate_control():
-            if not js("document.hasFocus() && document.activeElement.id==='sample' && document.getElementById('heard').textContent===''"):
-                raise RuntimeError("Polite control not ready before keyboard activation")
-            key("Return")
-        capture(tmp,"orca-polite-control",["Polite channel calibration complete"],activate_control,env,sink,
-                gui=lambda:{"focus_expected":js("document.activeElement.id==='sample'"),
-                            "dom_expected":js("document.getElementById('heard').textContent==='Polite channel calibration complete'")},control=True)
         wd(api+"/url",{"url":f.url+"/settings"})
         until(lambda: js("document.querySelector('#provider-key-remove')?.hidden===false"))
         for close_key in ("Return","Escape"):
@@ -280,14 +563,25 @@ def run(out, env, sink):
             assert js("document.activeElement===document.getElementById('provider-key-remove')"
                       " && !document.activeElement.matches(':disabled,[hidden]') && document.activeElement.getClientRects().length>0")
             assert f.snapshot("accepted")==before and not posts, "Dismissal must not POST or change the synthetic run"
-        tab_to("#provider-key-remove"); key("Return"); tab_to("#provider-key-confirm")
+        def prepare_confirmation():
+            # Both deliberate dismissals already restored focus. Do not silently
+            # traverse unrelated controls or press Return if the fixture drifted.
+            if posts or f.snapshot("accepted")!=before or not js("document.hasFocus() && !document.getElementById('provider-key-dialog').open && document.activeElement.id==='provider-key-remove'"):
+                raise RuntimeError("Settings not pristine before arming")
+            key("Return")
+            until(lambda: js("document.getElementById('provider-key-dialog').open"))
+            tab_to("#provider-key-confirm")
+        def prepared():
+            return {"focus_expected":js("document.hasFocus() && document.getElementById('provider-key-dialog').open && document.activeElement.id==='provider-key-confirm'"),
+                    "status_empty":js("document.getElementById('provider-key-status').textContent.trim()===''")}
         def confirm_key_removal():
-            if not js("document.hasFocus() && document.getElementById('provider-key-dialog').open && document.activeElement.id==='provider-key-confirm' && document.getElementById('provider-key-status').textContent.trim()===''"):
+            if posts or f.snapshot("accepted")!=before or not all(prepared().values()):
                 raise RuntimeError("Settings confirmation or terminal state changed before keyboard activation")
             key("Return")
-        records=[capture(out,"key-removal-live",["Gemini key removed"],confirm_key_removal,env,sink,
-                gui=lambda:{"focus_expected":js("document.activeElement.id==='provider-key'"),
-                            "dom_expected":js("document.getElementById('provider-key-status').textContent.trim()==='Gemini key removed.'")})]
+        records=[settings_windows(tmp,out,prepare_confirmation,confirm_key_removal,prepared,lambda:{
+                "focus_expected":js("document.activeElement.id==='provider-key'"),
+                "dom_expected":js("document.getElementById('provider-key-status').textContent.trim()==='Gemini key removed.'")},
+                env,sink)]
         assert js("document.getElementById('key-status').textContent.trim()")== "Not configured"
         assert js("document.activeElement?.id==='provider-key'"), "Focus must reach surviving key input after removal"
         after=f.snapshot("accepted")

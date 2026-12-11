@@ -18,7 +18,9 @@ function element(){
 
 (async()=>{
   const nodes=Object.fromEntries(ids.map(id=>[id,element()]));
-  const document={getElementById:id=>nodes[id],createElement:element};
+  // Real add/remove listener identity and dispatch semantics, like a browser
+  // Document. Individual controls below retain the small explicit click harness.
+  const document=Object.assign(new EventTarget(),{getElementById:id=>nodes[id],createElement:element});
   const window=element();
   const attempts=[];
   let reply;
@@ -31,9 +33,14 @@ function element(){
     }
     const fixtures={
       "/api/settings":{workspace,workspace_id:"default",workspace_scope:"test-scope",
+        key_configured:false,live:false,daily_cap:2000,monthly_cap:18000,voices:["Kore"],
         account:{signed_in_with_google:true},youtube:{configured:true}},
       "/api/workspaces":{active:"default",workspace_scope:"test-scope",workspaces:[{id:"default",...workspace}]},
-      "/api/providers":{workspace_scope:"test-scope"},
+      "/api/providers":{workspace_id:"default",workspace_scope:"test-scope",
+        key:{configured:false,editable:true,source:"missing",policy:"inherit",masked:null},
+        account_key:{configured:false,editable:true,ready:false,masked:null},
+        models:{text:"fixture-text",tts:"fixture-voice",video:"fixture-video"},
+        options:{text:["fixture-text"],tts:["fixture-voice"],video:["fixture-video"]}},
     };
     assert(Object.hasOwn(fixtures,url),"Unexpected request: "+url);
     return Promise.resolve(Response.json(fixtures[url]));
@@ -43,6 +50,10 @@ function element(){
   await new Promise(resolve=>setImmediate(resolve));
   const connect=nodes["youtube-connect"],dialog=nodes["youtube-consent-dialog"];
   const cancel=nodes["youtube-consent-cancel"],confirm=nodes["youtube-consent-confirm"];
+  assert.equal(nodes["key-status"].textContent,"Not configured");
+  assert.equal(nodes["settings-reload"].hidden,true);
+  for(const id of ["workspace-inputs","account-key-controls","provider-key-controls","provider-model-controls"])
+    assert.equal(nodes[id].disabled,false,id+" must be enabled before consent");
   assert.equal(connect.hidden,false);
   connect.handlers.click();
   assert(dialog.open);

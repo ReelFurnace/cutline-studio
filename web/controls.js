@@ -180,17 +180,18 @@
   }
   function polishPassword(input) {
     const wrap=el("div","password-field"),button=el("button","password-toggle");
-    button.type="button";button.textContent="Show";
-    button.setAttribute("aria-label","Show key");button.setAttribute("aria-pressed","false");
+    button.type="button";
     button.setAttribute("aria-controls",input.id);
     input.before(wrap);wrap.append(input,button);
-    button.addEventListener("click",()=>{
-      const show=input.type==="password";
+    function setShown(show){
       input.type=show?"text":"password";
       button.textContent=show?"Hide":"Show";
       button.setAttribute("aria-label",show?"Hide key":"Show key");
       button.setAttribute("aria-pressed",String(show));
-    });
+    }
+    setShown(false);
+    button.addEventListener("click",()=>setShown(input.type==="password"));
+    input.addEventListener("reelfurnace:conceal",()=>setShown(false));
   }
   for (const select of document.querySelectorAll("main select[id]")) polishSelect(select);
   for (const input of document.querySelectorAll('main input[type="password"][id]')) polishPassword(input);
