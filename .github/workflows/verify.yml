@@ -1,11 +1,16 @@
 name: Verify ReelFurnace Studio
 on:
   push:
+    # Complement of feature-quick.yml. Tags still receive the release fallback.
+    branches: [development, staging, main, production, release, 'release/**', hotfix, 'hotfix/**']
+    tags: ['**']
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   frontend:
+    needs: ci_route
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -43,14 +48,22 @@ jobs:
       mode: ${{ steps.route.outputs.mode }}
     steps:
       - id: route
-        name: Select complete development shards or untouched monolithic execution
+        name: Select complete parallel or release-fallback execution
         run: |
           python - <<'PY'
           import os
-          development = ((os.environ["GITHUB_EVENT_NAME"] == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "development")
-                         or (os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF"] == "refs/heads/development"))
+          event, ref = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]
+          if event == "workflow_dispatch":
+              name = ref.removeprefix("refs/heads/")
+              if (name == ref or not name or os.environ.get("GITHUB_REF_PROTECTED") != "false"
+                      or name.split("/", 1)[0] in {"release", "hotfix"}
+                      or name in {"development", "staging", "main", "production"}):
+                  raise SystemExit("Manual full Verify is only for an unprotected feature branch")
+          parallel = (event == "workflow_dispatch"
+                      or (event == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "development")
+                      or (event == "push" and ref == "refs/heads/development"))
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write("mode=" + ("development" if development else "monolithic") + "\n")
+              output.write("mode=" + ("parallel" if parallel else "monolithic") + "\n")
           PY
 
   offline_monolithic:
@@ -105,7 +118,7 @@ jobs:
       source: ${{ github.sha }}
       run: ${{ github.run_id }}
       attempt: ${{ github.run_attempt }}
-    if: github.ref == 'refs/heads/staging' || github.base_ref == 'staging'
+    if: github.event_name != 'workflow_dispatch' && (github.ref == 'refs/heads/staging' || github.base_ref == 'staging')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
@@ -120,7 +133,7 @@ jobs:
 
 
   dev_inventory:
-    if: needs.ci_route.outputs.mode == 'development'
+    if: needs.ci_route.outputs.mode == 'parallel'
     needs: ci_route
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -152,7 +165,7 @@ jobs:
           retention-days: 3
 
   dev_shards:
-    if: needs.ci_route.outputs.mode == 'development'
+    if: needs.ci_route.outputs.mode == 'parallel'
     needs: [ci_route, dev_inventory]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -217,7 +230,7 @@ jobs:
           retention-days: 3
 
   dev_evidence:
-    if: needs.ci_route.outputs.mode == 'development'
+    if: needs.ci_route.outputs.mode == 'parallel'
     needs: ci_route
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -253,7 +266,7 @@ jobs:
           compression-level: 0
 
   dev_image:
-    if: needs.ci_route.outputs.mode == 'development'
+    if: needs.ci_route.outputs.mode == 'parallel'
     needs: ci_route
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -279,7 +292,7 @@ jobs:
         run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.frontend_preflight --require-no-node
 
   dev_inventory_verify:
-    if: ${{ !cancelled() && needs.ci_route.outputs.mode == 'development' }}
+    if: ${{ !cancelled() && needs.ci_route.outputs.mode == 'parallel' }}
     needs: [ci_route, dev_inventory, dev_shards]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -356,17 +369,25 @@ jobs:
       - name: Fail closed on every required gate, applicability and identity
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          ARM_APPLICABLE: ${{ github.ref == 'refs/heads/staging' || github.base_ref == 'staging' }}
+          ARM_APPLICABLE: ${{ github.event_name != 'workflow_dispatch' && (github.ref == 'refs/heads/staging' || github.base_ref == 'staging') }}
         run: |
           python - <<'PY'
           import json, os
           needs = json.loads(os.environ["NEEDS_JSON"])
-          development = ((os.environ["GITHUB_EVENT_NAME"] == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "development")
-                         or (os.environ["GITHUB_EVENT_NAME"] == "push" and os.environ["GITHUB_REF"] == "refs/heads/development"))
-          mode = "development" if development else "monolithic"
-          required = {"ci_route": "success", "offline_monolithic": "skipped" if development else "success",
+          event, ref = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]
+          if event == "workflow_dispatch":
+              name = ref.removeprefix("refs/heads/")
+              if (name == ref or not name or os.environ.get("GITHUB_REF_PROTECTED") != "false"
+                      or name.split("/", 1)[0] in {"release", "hotfix"}
+                      or name in {"development", "staging", "main", "production"}):
+                  raise SystemExit("Manual full Verify is only for an unprotected feature branch")
+          parallel = (event == "workflow_dispatch"
+                      or (event == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "development")
+                      or (event == "push" and ref == "refs/heads/development"))
+          mode = "parallel" if parallel else "monolithic"
+          required = {"ci_route": "success", "offline_monolithic": "skipped" if parallel else "success",
                       "staging_image_arm64": "success" if os.environ["ARM_APPLICABLE"] == "true" else "skipped"}
-          required.update({j: "success" if development else "skipped" for j in
+          required.update({j: "success" if parallel else "skipped" for j in
                            ("dev_inventory", "dev_shards", "dev_evidence", "dev_image", "dev_inventory_verify")})
           receipt = {"source": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
           if os.environ["ARM_APPLICABLE"] not in ("true", "false") or set(needs) != set(required):

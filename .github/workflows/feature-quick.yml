@@ -1,0 +1,25 @@
+name: Feature push quick checks
+on:
+  push:
+    # Complement of Verify's push branches; no tags or pull_request trigger.
+    branches-ignore: [development, staging, main, production, release, 'release/**', hotfix, 'hotfix/**']
+permissions:
+  contents: read
+jobs:
+  feature-push-syntax:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check exact push source, Python and browser JavaScript syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m compileall -q cutline tools tests
+          for file in web/*.js; do node --check "$file"; done
+      - name: Check workflow routing contract (not full verification)
+        run: python3 -m unittest -v tests.test_verify_workflow_routes.WorkflowRoutingTests
