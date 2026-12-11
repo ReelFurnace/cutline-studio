@@ -106,7 +106,7 @@ def contains_phrase(utterances, phrase):
     return (" "+words(phrase)+" ") in (" "+utterances+" ")
 
 
-class PoliteTrace:
+class SpeechTrace:
     """One private file identity, append-only evidence, from arming through drain."""
     def __init__(self,path,stream):
         self.path,self.stream=path,stream
@@ -145,6 +145,41 @@ class PoliteTrace:
         clean=data if self.boundary else data.partition(b"\n")[2]
         whole,_,partial=clean.rpartition(b"\n")
         return whole.decode(errors="replace"),n,len(partial)
+
+
+# Window-wide markers do not attribute an event to a particular AX node.
+# Only same physical trace records receive a target-specific marker. Neither
+# category counts as Orca speech, even if a debug record contains the full text.
+def app_event_markers(new_lines, label, flags, elapsed_ms):
+    events={"child_add":"object:children-changed:add","text_insert":"object:text-changed:insert"}
+    markers=(*events.items(),
+             ("live_handled","WEB: Event to be handled as live region"),
+             ("live_ignored","WEB: Ignoring because live region event not to be handled"),
+             ("chromium_redundant","CHROMIUM: Event is believed to be redundant live region notification"),
+             ("web_duplicate","WEB: Event is believed to be duplicate message"),
+             ("inactive_tab","WEB: Live region source is not in active tab"),
+             ("queue_pumped","LIVE REGIONS: messages in queue:"),
+             ("queue_flushed","WEB: Flushing live region messages"))
+    targets=({"key-removal-live":(("terminal","Gemini key removed"),),
+              "library-unavailable-reason":(("reason","original Gemini credential for this run is unavailable"),
+                                             ("next_step","restore that saved key version"))}.get(label,()))
+    def mark(name):flags.setdefault(name+"_first_observed_ms",elapsed_ms)
+    for line in new_lines.splitlines():
+        if "SPEECH OUTPUT:" in line:continue
+        for key,needle in markers:
+            if needle in line:
+                mark("window_"+key)
+                if key in ("queue_flushed","queue_pumped"):
+                    flags["window_"+key+"_last_observed_ms"]=elapsed_ms
+                    for target,_ in targets:
+                        if target+"_in_non_speech_trace_first_observed_ms" in flags:
+                            mark("window_"+key+"_after_"+target+"_record")
+        lower=line.lower()
+        for key,phrase in targets:
+            if phrase.lower().split()[0] not in lower or not contains_phrase(words(line),phrase):continue
+            mark(key+"_in_non_speech_trace")
+            for event,needle in events.items():
+                if needle in line:mark(key+"_on_"+event+"_record")
 
 
 def stop(p):
@@ -193,7 +228,8 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
     polite = next(((tag,focus,phrase) for tag,focus,phrase in CHALLENGES if label=="orca-polite-control-"+tag),None)
     if polite and (not control or required!=[polite[2]] or gui is None):
         raise ValueError("Invalid synthetic polite challenge")
-    require_preroll = polite or label in ("key-removal-live", "library-unavailable-reason")
+    app = label in ("key-removal-live","library-unavailable-reason")
+    require_preroll = polite or app
     def inspect_inputs():
         inputs = json.loads(sp.check_output(["pactl","--format=json","list","sink-inputs"],env=env,timeout=3))
         flags["pulse_input_seen"] |= bool(inputs)
@@ -274,9 +310,10 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                     t0 = wait_quiet("pretrigger",18 if label == "library-unavailable-reason" else 6)
                 else:
                     t0 = raw.stat().st_size
-                start = trace.stat().st_size if required and not polite else 0
-                if polite:
-                    window=PoliteTrace(trace,observed.enter_context(trace.open("rb",buffering=0)))
+                start = trace.stat().st_size if required and not require_preroll else 0
+                lines_cursor=0
+                if require_preroll:
+                    window=SpeechTrace(trace,observed.enter_context(trace.open("rb",buffering=0)))
                 event_start = time.monotonic()
                 flags["trigger_called"] = True
                 trigger()
@@ -288,14 +325,18 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                         raise RuntimeError("Recorder ended early: "+label)
                     flags["routed_speech_stream"] |= inspect_inputs()
                     if required:
-                        if polite:
+                        if require_preroll:
                             lines,n,partial=window.read()
                             flags.update(posttrigger_trace_bytes=n,partial_trace_bytes=partial,
                                          speech_line_count=min(9999,lines.count("SPEECH OUTPUT:")))
-                            for name,needle in (("live_event_handled","WEB: Event to be handled as live region"),
-                                                ("live_event_ignored","WEB: Ignoring because live region event not to be handled"),
-                                                ("live_queue_pumped","LIVE REGIONS: messages in queue:")):
-                                if needle in lines: flags[name]=True
+                            if app:
+                                app_event_markers(lines[lines_cursor:],label,flags,round(1000*(time.monotonic()-event_start)))
+                                lines_cursor=len(lines)
+                            else:
+                                for name,needle in (("live_event_handled","WEB: Event to be handled as live region"),
+                                                    ("live_event_ignored","WEB: Ignoring because live region event not to be handled"),
+                                                    ("live_queue_pumped","LIVE REGIONS: messages in queue:")):
+                                    if needle in lines: flags[name]=True
                             utterances=spoken(lines)
                         else:
                             with trace.open("rb") as f:
@@ -311,8 +352,8 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
                             if contains_phrase(utterances,token):
                                 flags.setdefault(name+"_first_observed_ms",round(1000*(time.monotonic()-event_start)))
                         flags["orca_line_seen"] |= bool(utterances)
-                        flags["orca_expected"] |= (contains_phrase(utterances,polite[2]) if polite else
-                                                   all(words(p) in utterances for p in required))
+                        flags["orca_expected"] |= (all(contains_phrase(utterances,p) for p in required)
+                                                   if require_preroll else all(words(p) in utterances for p in required))
                     data = raw.read_bytes()[t0:]
                     pcm=array("h",data[:len(data)//2*2])
                     flags["pcm_has_speech_energy"] |= sum(abs(v)>100 for v in pcm[-24000:])>=1600

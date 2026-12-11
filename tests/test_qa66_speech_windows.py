@@ -72,7 +72,7 @@ class CaptureBoundaryTests(unittest.TestCase):
     """Exercise the real collector loops with a deterministic clock, sink and fresh PCM."""
     def observe(self, *, setup=True, stream="quiet", valid_gui=True, inputs=1,
                 required=("Gemini key removed",), after_words="", upstream="sd_espeak-ng",
-                challenge=None, pre_words="Gemini key removed", late_words="", partial=False, dead=False, damage=None):
+                challenge=None, pre_words="Gemini key removed", late_words="", partial=False, dead=False, damage=None, domain_lines=(), app_label="key-removal-live"):
         with TemporaryDirectory() as d, ExitStack() as st:
             root=Path(d)
             trace=root/"orca.log"
@@ -93,6 +93,9 @@ class CaptureBoundaryTests(unittest.TestCase):
                         polls[0]+=1
                         if polls[0]==1 and after_words:
                             emit(after_words)
+                            if domain_lines:
+                                with trace.open("a") as log:
+                                    for line in domain_lines:log.write(line+"\n")
                             if partial:
                                 with trace.open("a") as pending: pending.write("pending line")
                         # Damage after a complete unrelated Orca line was already observed.
@@ -125,7 +128,7 @@ class CaptureBoundaryTests(unittest.TestCase):
             st.enter_context(patch.object(probe.time,"monotonic",lambda:now[0]))
             st.enter_context(patch.object(probe.time,"sleep",lambda dt:now.__setitem__(0,now[0]+dt)))
             def fire(): clicks.append("prepare" if setup else "confirm");event[0]=True;fence[0]=trace.stat().st_size
-            label="settings-confirm-focus" if setup else "key-removal-live"
+            label="settings-confirm-focus" if setup else app_label
             if challenge:
                 label="orca-polite-control-"+challenge[0]
                 required=[challenge[2]]
@@ -220,6 +223,36 @@ class CaptureBoundaryTests(unittest.TestCase):
             self.assertEqual(seen,calls)
         self.assertNotEqual(a[2],b[2])
 
+    def test_application_children_or_insert_records_are_not_terminal_speech(self):
+        for name,kind in (("child_add","object:children-changed:add"),("text_insert","object:text-changed:insert")):
+            evidence=["OBJECT EVENT: "+kind+" Gemini key removed.","WEB: Event to be handled as live region",
+                      "CHROMIUM: Event is believed to be redundant live region notification",
+                      "WEB: Ignoring because live region event not to be handled.",
+                      "LIVE REGIONS: messages in queue: 0","WEB: Flushing live region messages","private-unlisted-content"]
+            _,err,flags,actions,files=self.observe(setup=False,stream="speech",after_words="New Gemini API key",domain_lines=evidence)
+            self.assertIsNotNone(err);self.assertEqual(actions,["confirm"]);self.assertEqual(files,{".log"})
+            for key in ("settings_field","terminal_in_non_speech_trace","terminal_on_"+name+"_record","window_"+name,
+                        "window_live_handled","window_live_ignored","window_chromium_redundant","window_queue_pumped","window_queue_flushed_after_terminal_record"):
+                self.assertGreaterEqual(flags[key+"_first_observed_ms"],0)
+            self.assertFalse(flags["orca_expected"]);self.assertNotIn("settings_terminal_first_observed_ms",flags)
+            self.assertNotIn("private-unlisted-content",json.dumps(flags))
+            self.assertNotIn("qualified_calibration_miss",flags)
+
+    def test_application_trace_coverage_is_fail_closed_without_retry(self):
+        for damage in ("replace","above-fence","rewrite"):
+            _,err,flags,actions,files=self.observe(setup=False,stream="speech",after_words="Gemini key removed",damage=damage)
+            self.assertIn("Uncovered Orca trace",err);self.assertEqual(actions,["confirm"])
+            self.assertNotIn("qualified_calibration_miss",flags);self.assertEqual(files,{".log"})
+
+    def test_library_must_speak_both_exact_phrases_not_debug_evidence(self):
+        a,b="original Gemini credential for this run is unavailable","restore that saved key version"
+        for actual,passed in ((a,False),(b,False),(a+" "+b+"s",False),(a+". "+b,True)):
+            res,err,flags,actions,files=self.observe(setup=False,app_label="library-unavailable-reason",
+                stream="speech",required=(a,b),after_words=actual,domain_lines=["OBJECT EVENT: object:text-changed:insert "+a+" "+b])
+            self.assertEqual(actions,["confirm"]);self.assertEqual(flags["finished_quiet"],passed)
+            self.assertEqual(err is None,passed);self.assertEqual(".wav" in files,passed)
+            self.assertIn("reason_on_text_insert_record_first_observed_ms",flags);self.assertIn("next_step_on_text_insert_record_first_observed_ms",flags)
+
     def test_readiness_origin_has_only_one_gated_response_and_no_app_or_credentials(self):
         http=build_opener(ProxyHandler({}))
         def get(req):
@@ -257,7 +290,7 @@ class CaptureBoundaryTests(unittest.TestCase):
             trace=Path(d)/"trace"
             trace.write_bytes(b"old SPEECH OUTPUT: before")
             with trace.open("rb",buffering=0) as f:
-                window=probe.PoliteTrace(trace,f)
+                window=probe.SpeechTrace(trace,f)
                 with trace.open("ab") as writer:writer.write(b" danger\nSPEECH OUTPUT: eligible\nincomplete")
                 text,n,partial=window.read()
                 self.assertEqual(probe.spoken(text),"eligible")
