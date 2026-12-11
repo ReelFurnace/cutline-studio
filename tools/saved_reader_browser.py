@@ -24,6 +24,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from cutline.db import Store
 from cutline.server import Studio, Quiet
 from test_v3_routes import V3Routes
+from settings_key_feedback_browser import check_key_feedback, check_lifecycle
 from workspace_names_browser import check_workspace_names, prepare_local_cert
 
 
@@ -131,6 +132,8 @@ def run():
         print("PASS: 8 real Chrome visits at 320/390 CSS pixels; empty, partially populated/held, "
               "unsupported revision, and legacy. No HTTP mutations or external interfaces.")
         check_workspace_names(command, api, cdp, js, home)
+        check_key_feedback(command,api,cdp,js)
+        check_lifecycle(command,api,cdp,js)
 
 
 if __name__ == "__main__":

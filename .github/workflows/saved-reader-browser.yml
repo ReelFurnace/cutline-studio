@@ -8,6 +8,7 @@ on:
       - 'tests/test_v3_routes.py'
       - 'tools/saved_reader_browser.py'
       - 'tools/workspace_names_browser.py'
+      - 'tools/settings_key_feedback_browser.py'
       - '.github/workflows/saved-reader-browser.yml'
 permissions:
   contents: read

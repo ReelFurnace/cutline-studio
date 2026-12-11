@@ -40,6 +40,14 @@ class LegacyBrowserFixtureTests(unittest.TestCase):
                            check=True,timeout=12)
             self.assertFalse(fixture.blocked)
 
+    def test_settings_falls_back_only_on_failed_focus_and_cleans_description_on_edit(self):
+        for mode in ("refuse","redirect","input","reload","pagehide","scope-mismatch"):
+            with self.subTest(mode=mode), running_fixture() as fixture:
+                subprocess.run(["node","tests/settings-key-removal.cjs",fixture.url,fixture.studio.credential,mode],
+                               check=True,timeout=12)
+                self.assertFalse(fixture.snapshot("accepted")["current_key_configured"])
+                self.assertFalse(fixture.blocked)
+
     def test_live_disabled_fixture_captures_actual_redacted_pin_recovery(self):
         with patch.dict(os.environ,{"CUTLINE_ENABLE_LIVE":"outside-fixture"}):
             with running_fixture() as fixture:

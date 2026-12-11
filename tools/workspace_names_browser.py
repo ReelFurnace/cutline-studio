@@ -189,8 +189,11 @@ def check_workspace_names(command, api, cdp, js, home):
             assert catalog.store(wid).workspace()["name"] == "😀"*80
             assert default.workspace()["name"] == "é"*80
             for status_id in ("account-key-status", "provider-key-status"):
-                assert js("let e=document.getElementById("+json.dumps(status_id)+");return "
-                          "e.getAttribute('role')==='status' && e.getAttribute('aria-live')==='polite'")
+                assert js("const visible=document.getElementById("+json.dumps(status_id)+"),"
+                          "speaker=document.getElementById("+json.dumps(status_id.replace("-status","-announcement"))+");"
+                          "return visible.isConnected && !visible.hidden && !visible.closest('[role=status],[aria-live],[role=alert]') && "
+                          "speaker.isConnected && !speaker.hidden && speaker.getAttribute('role')==='status' && "
+                          "speaker.getAttribute('aria-live')==='polite' && speaker.getAttribute('aria-atomic')==='true'")
         assert len(trace) == 12 and all(path in accepted_posts for path, _ in trace), trace
         print("PASS: 12 native form submissions at 320/390; Unicode NFC/astral/Hindi 80 accepted, "
               "81 rejected; reloaded SQLite names match; no provider or other mutation.")
