@@ -27,7 +27,7 @@
 <button type="button" id="check-submission" class="secondary">Check this submission</button>
 <a href="/runs">See all Runs</a>
 </div>
-<p class="notice" id="generation-warning" role="status" hidden><span id="generation-warning-text"></span> <a href="/settings">Open Settings</a></p>
+<p class="notice" id="generation-warning" role="status" hidden><span id="generation-warning-text"></span> <a href="/settings">Open Settings</a> to enable new generation. Saved runs are checked separately using their original settings.</p>
 <form id="new">
 <label class="sr-only" for="topic">Creative brief</label>
 <textarea id="topic" name="topic" minlength="4" maxlength="750" required placeholder="A brisk science explainer about why sunsets on Mars look blue…" rows="6" aria-describedby="brief-help"></textarea>
@@ -47,12 +47,17 @@
 </div>
 <label for="voice">Narrator</label><select name="voice" id="voice"><option>Kore</option></select>
 <div id="approval" hidden><label for="cap">Maximum authorized cost (USD)</label><input id="cap" type="number" min="4" max="100" step=".01" value="5.50"><label class="check"><input type="checkbox" id="confirm"> I authorize paid provider calls for this run up to this estimated limit.</label></div>
-<div class="composer-submit"><button type="submit" id="queue" disabled>Create Short <span aria-hidden="true">→</span></button><a href="/runs">View runs</a></div>
+<div class="composer-submit"><button type="submit" id="queue" disabled>Create Short <span aria-hidden="true">→</span></button><a href="/runs" id="saved-recovery-fallback">View runs</a></div>
 </form>
 </section>
 <aside class="production-guide" aria-labelledby="guide-title"><h2 id="guide-title">What happens next</h2>
 <ol><li><b>Script &amp; voice</b><span>The story and narration set the pace.</span></li><li><b>Full-motion clips</b><span>Shots are generated to fit that narration.</span></li><li><b>Review &amp; export</b><span>Watch the cut and download the MP4.</span></li></ol>
 <a href="/settings#provider-heading">Gemini and spending settings →</a></aside></div>
+<section id="saved-recovery" class="panel" aria-labelledby="saved-recovery-title" hidden>
+<h2 id="saved-recovery-title">Recent runs needing attention</h2>
+<p>Open a run to see why it stopped and what you can do. Checking its options does not start generation or buy a replacement.</p>
+<ul id="saved-recovery-list"></ul><a href="/runs">View all runs</a>
+</section>
 </main>
 <footer>ReelFurnace <span><a href="/privacy">Privacy</a></span></footer>
 </body></html>

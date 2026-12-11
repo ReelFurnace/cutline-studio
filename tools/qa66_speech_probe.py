@@ -1,0 +1,428 @@
+"""Opt-in #66 Orca evidence collector. Exit 0 = capture available, not listening acceptance."""
+import argparse
+from array import array
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import struct
+import subprocess as sp
+import sys
+import tempfile
+import secrets
+import signal
+import time
+from urllib.request import build_opener, ProxyHandler, Request
+import wave
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.legacy_browser_fixture import running_fixture
+
+
+def until(fn, seconds=12):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        value = fn()
+        if value:
+            return value
+        time.sleep(.1)
+    raise RuntimeError("Timed out: " + getattr(fn, "__name__", "fixture observation"))
+
+
+def words(s):
+    return " ".join(re.findall(r"[\w]+", s.lower()))
+
+
+def spoken(log):
+    # Only the actual Orca 46 speech-output channel; accessible names / event traces do not count.
+    return words(" ".join(line.split("SPEECH OUTPUT:", 1)[1].split(" ACSS", 1)[0]
+                          for line in log.splitlines() if "SPEECH OUTPUT:" in line))
+
+
+def stop(p):
+    if p.poll() is None:
+        p.terminate()
+        try:
+            p.wait(3)
+        except sp.TimeoutExpired:
+            p.kill()
+            p.wait(2)
+
+
+def capture(out, label, required, trigger, env, sink, *, gui=None, control=False):
+    """Collect one disjoint observation. Health clips never leave the session."""
+    trace = Path(env["QA66_ORCA_LOG"])
+    raw = out / (label + ".raw")
+    flags = dict(orca_line_seen=False,orca_expected=False,pulse_input_seen=False,active_pulse_input=False,routed_speech_stream=False,
+                 pcm_has_speech_energy=False,finished_quiet=False)
+    require_preroll = label in ("orca-polite-control", "key-removal-live", "library-unavailable-reason")
+    def inspect_inputs():
+        inputs = json.loads(sp.check_output(["pactl","--format=json","list","sink-inputs"],env=env,timeout=3))
+        flags["pulse_input_seen"] |= bool(inputs)
+        if any(row.get("corked") not in (True,False,"yes","no") for row in inputs):
+            raise RuntimeError("Unclassifiable speech stream: "+label)
+        active = [row for row in inputs if row["corked"] in (False,"no")]
+        flags["max_concurrent_inputs"] = max(flags["max_concurrent_inputs"],len(active))
+        flags["active_pulse_input"] |= bool(active)
+        if len(active) > 1:
+            # Only whitelisted, bounded structural metadata. Never print arbitrary names/paths, text, or sound.
+            def number(value):
+                return value if type(value) is int and 0 <= value < 2**32 else None
+            def category(value):
+                return value if value in ("sd_espeak-ng","speech-dispatcher","Speech Dispatcher","speech dispatcher") else "other"
+            flags["conflicting_inputs"] = [
+                {**{k:number(row.get(k)) for k in ("index","sink","client","owner_module")},
+                 "muted":row.get("mute") if type(row.get("mute")) is bool else None,
+                 "corked":False,
+                 "binary":category(row.get("properties",{}).get("application.process.binary")),
+                 "name":category(row.get("properties",{}).get("application.name"))}
+                for row in active[:4]]
+            raise RuntimeError("Multiple concurrent audio producers: "+label)
+        for row in active:
+            flags["active_pulse_input"] = True
+            if str(row.get("sink")) != str(sink):
+                raise RuntimeError("Unrelated sink: "+label)
+            props = row.get("properties", {})
+            identity = " ".join(str(props.get(k,"")) for k in
+                                ("application.process.binary","application.name")).lower()
+            if not any(x in identity for x in ("speech-dispatcher","sd_espeak","speech dispatcher")):
+                raise RuntimeError("Unattributed active audio producer: "+label)
+        return bool(active)
+    flags.update(max_concurrent_inputs=0,pretrigger_quiet_ms=0)
+    def diagnostic():
+        # These two predicates are hardcoded checks against synthetic UI only.
+        print("QA66 "+json.dumps({"window":label,"purpose":"control" if control else "application",
+              **flags,**(gui() if gui else {})},sort_keys=True),flush=True)
+    try:
+        with raw.open("xb") as dest:
+            rec = sp.Popen(["parec", "--raw", "--rate=16000", "--channels=1", "--format=s16le",
+                            "--device=qa66.monitor"], stdout=dest, env=env)
+            try:
+                until(lambda: raw.stat().st_size >= 3200, 3)
+                if require_preroll:
+                    # Let existing setup narration finish naturally before measuring the intended event.
+                    # A cork-free speech stream may emit silence; measure actual PCM, not connection state.
+                    def quiet_before_event():
+                        if rec.poll() is not None:
+                            raise RuntimeError("Recorder ended before keyboard event: "+label)
+                        inspect_inputs()  # Never counts as an attributed post-trigger producer.
+                        with raw.open("rb") as before:
+                            if before.seek(0,2) < 40000:
+                                return False
+                            before.seek(-40000,2)
+                            return max(map(abs,array("h",before.read(40000)))) < 80
+                    # Library link focus can queue longer setup narration; never initiate navigation over it.
+                    until(quiet_before_event,18 if label == "library-unavailable-reason" else 6)
+                    flags["pretrigger_quiet_ms"] = 1250
+                t0 = raw.stat().st_size
+                start = trace.stat().st_size if required else 0
+                event_start = time.monotonic()
+                trigger()
+                first_matching_at = None
+                # Navigation may announce the page and controls before the full denial and next step.
+                limit = time.monotonic() + {"library-unavailable-reason":32,"key-removal-live":28}.get(label,16)
+                while time.monotonic() < limit:
+                    if rec.poll() is not None:
+                        raise RuntimeError("Recorder ended early: "+label)
+                    flags["routed_speech_stream"] |= inspect_inputs()
+                    if required:
+                        with trace.open("rb") as f:
+                            f.seek(start)
+                            utterances=spoken(f.read(2_000_000).decode(errors="replace"))
+                        # Only fixed, public labels; no free-form content retained.
+                        labels = {
+                            "orca-polite-control":(("control_focus_echo","Audio readiness sample"),
+                                                  ("control_polite","Polite channel calibration complete")),
+                            "key-removal-live":(("settings_progress","Updating Gemini key"),
+                                                ("settings_field","New Gemini API key"),
+                                                ("settings_terminal","Gemini key removed")),
+                        }
+                        for name,token in labels.get(label,()):
+                            if words(token) in utterances:
+                                flags.setdefault(name+"_first_observed_ms",round(1000*(time.monotonic()-event_start)))
+                        flags["orca_line_seen"] |= bool(utterances)
+                        flags["orca_expected"] |= all(words(p) in utterances for p in required)
+                    data = raw.read_bytes()[t0:]
+                    pcm=array("h",data[:len(data)//2*2])
+                    flags["pcm_has_speech_energy"] |= sum(abs(v)>100 for v in pcm[-24000:])>=1600
+                    if flags["routed_speech_stream"] and (not required or flags["orca_expected"]):
+                        first_matching_at = first_matching_at or time.monotonic()
+                    if (first_matching_at and time.monotonic()-first_matching_at >= 1.25 and len(pcm)>32000
+                            and max(map(abs,pcm[-16000:]))<80 and sum(abs(v)>100 for v in pcm[:-16000])>=1600):
+                        flags["finished_quiet"]=True
+                        break
+                    time.sleep(.1)
+                else:
+                    raise RuntimeError("Incomplete isolated speech window: "+label)
+            finally:
+                stop(rec)
+        if gui and not all(gui().values()):
+            raise RuntimeError("Unexpected focus or displayed state: "+label)
+        if control:
+            return None
+        data = raw.read_bytes()[t0:]
+        if len(data) > {"library-unavailable-reason":1_412_000,"key-removal-live":1_284_000}.get(label,900_000):
+            raise RuntimeError("Oversized recording: "+label)
+        wav = out/(label+".wav")
+        with wave.open(str(wav),"wb") as f:
+            f.setparams((1,2,16000,0,"NONE","not compressed"))
+            f.writeframes(data)
+        return {"scenario":label,"matched_speech_phrases":required,"clip":wav.name,
+                "sha256":hashlib.sha256(wav.read_bytes()).hexdigest(),
+                "assessment":"CAPTURED_REQUIRES_INDEPENDENT_LISTENING"}
+    finally:
+        raw.unlink(missing_ok=True)
+        diagnostic()
+
+
+def run(out, env, sink):
+    if os.geteuid()==0 or {n for _,n in socket.if_nameindex()}!={"lo"}:
+        raise RuntimeError("Use a non-root, loopback-only throwaway runner session")
+    out.mkdir(mode=0o700,exist_ok=False)
+    with ExitStack() as stack:
+        tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        f = stack.enter_context(running_fixture())
+        original_studio=f.studio
+        posts=[]
+        class AuditedFixture:
+            def __getattr__(self,name):
+                return getattr(original_studio,name)
+            def __call__(self,environ,start):
+                if environ["REQUEST_METHOD"] not in {"GET","HEAD"}:
+                    posts.append((environ["REQUEST_METHOD"],environ["PATH_INFO"]))
+                    if posts!=[("POST","/api/providers/key")]:
+                        start("405 Method Not Allowed",[("Content-Length","0")])
+                        return [b""]
+                if environ["PATH_INFO"]=="/qa66-readiness-control" and environ["REQUEST_METHOD"]=="GET":
+                    body=(b"<!doctype html><html lang='en'><title>Reader health</title>"
+                          b"<button id='sample'>Audio readiness sample</button><p role='status' aria-live='polite' "
+                          b"aria-atomic='true' id='heard'></p><script nonce='qa66'>"
+                          b"document.getElementById('sample').onclick=()=>{document.getElementById('heard').textContent="
+                          b"'Polite channel calibration complete';}</script></html>")
+                    start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(body))),
+                          ("Cache-Control","no-store"),("Content-Security-Policy","default-src 'none'; script-src 'nonce-qa66'")])
+                    return [body]
+                return original_studio(environ,start)
+        f.studio=AuditedFixture()
+        before = f.snapshot("accepted")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
+        driver = sp.Popen(["chromedriver","--port="+str(port)],env=env,stdout=sp.DEVNULL)
+        stack.callback(stop,driver)
+        http=build_opener(ProxyHandler({}))
+        def wd(path, data=None, method=None):
+            req=Request("http://127.0.0.1:"+str(port)+path,
+                        None if data is None else json.dumps(data).encode(),method=method,
+                        headers={"Content-Type":"application/json"})
+            with http.open(req,timeout=10) as result:
+                return json.load(result)["value"]
+        def ready():
+            try:
+                return wd("/status")["ready"]
+            except OSError:
+                return False
+        until(ready,5)
+        session=wd("/session",{"capabilities":{"alwaysMatch":{"browserName":"chrome",
+            "goog:chromeOptions":{"args":["--force-renderer-accessibility","--disable-background-networking",
+            "--no-first-run","--disable-sync","--user-data-dir="+str(tmp/"chrome")]}}}})
+        api="/session/"+session["sessionId"]
+        stack.callback(lambda: wd(api,method="DELETE"))
+        def js(code):
+            return wd(api+"/execute/sync",{"script":"return "+code,"args":[]})
+        def key(k):
+            active = sp.check_output(["xdotool","getactivewindow","getwindowpid"],env=env,text=True,timeout=2).strip()
+            # Check ancestry, not a window title which any program could advertise.
+            pid = int(active)
+            for _ in range(30):
+                if pid == driver.pid:
+                    break
+                if pid <= 1:
+                    raise RuntimeError("Refusing key: active window is not this ChromeDriver browser")
+                pid = int(Path("/proc",str(pid),"status").read_text().split("PPid:",1)[1].split()[0])
+            else:
+                raise RuntimeError("Cannot attribute active window to this specific browser")
+            sp.run(["xdotool","key","--clearmodifiers",k],env=env,check=True,timeout=3)
+        def tab_to(selector):
+            for _ in range(80):
+                if js("document.activeElement?.matches("+json.dumps(selector)+")"):
+                    return
+                key("Tab")
+            raise RuntimeError("Keyboard cannot reach required control: "+selector)
+        wd(api+"/goog/cdp/execute",{"cmd":"Network.enable","params":{}})
+        wd(api+"/goog/cdp/execute",{"cmd":"Network.setExtraHTTPHeaders","params":{"headers":{"Authorization":f.studio.credential}}})
+        # Actual Orca + browser control page, isolated from both app recordings.
+        wd(api+"/url",{"url":f.url+"/qa66-readiness-control"})
+        until(lambda: js("!!document.getElementById('sample')"))
+        key("Control_L");time.sleep(.5)
+        capture(tmp,"orca-focus-control",["Audio readiness sample"],lambda:tab_to("#sample"),env,sink,
+                gui=lambda:{"focus_expected":js("document.activeElement.id==='sample'")},control=True)
+        # Focus-control already required completed speech, so don't interrupt Orca again.
+        # Recheck the same focused control and still-empty live node immediately before the one real key event.
+        def activate_control():
+            if not js("document.hasFocus() && document.activeElement.id==='sample' && document.getElementById('heard').textContent===''"):
+                raise RuntimeError("Polite control not ready before keyboard activation")
+            key("Return")
+        capture(tmp,"orca-polite-control",["Polite channel calibration complete"],activate_control,env,sink,
+                gui=lambda:{"focus_expected":js("document.activeElement.id==='sample'"),
+                            "dom_expected":js("document.getElementById('heard').textContent==='Polite channel calibration complete'")},control=True)
+        wd(api+"/url",{"url":f.url+"/settings"})
+        until(lambda: js("document.querySelector('#provider-key-remove')?.hidden===false"))
+        for close_key in ("Return","Escape"):
+            tab_to("#provider-key-remove");key("Return")
+            until(lambda: js("document.querySelector('#provider-key-dialog').open"))
+            if close_key == "Return":
+                tab_to("#provider-key-cancel")
+            key(close_key)
+            until(lambda: js("!document.querySelector('#provider-key-dialog').open"))
+            assert js("document.activeElement===document.getElementById('provider-key-remove')"
+                      " && !document.activeElement.matches(':disabled,[hidden]') && document.activeElement.getClientRects().length>0")
+            assert f.snapshot("accepted")==before and not posts, "Dismissal must not POST or change the synthetic run"
+        tab_to("#provider-key-remove"); key("Return"); tab_to("#provider-key-confirm")
+        def confirm_key_removal():
+            if not js("document.hasFocus() && document.getElementById('provider-key-dialog').open && document.activeElement.id==='provider-key-confirm' && document.getElementById('provider-key-status').textContent.trim()===''"):
+                raise RuntimeError("Settings confirmation or terminal state changed before keyboard activation")
+            key("Return")
+        records=[capture(out,"key-removal-live",["Gemini key removed"],confirm_key_removal,env,sink,
+                gui=lambda:{"focus_expected":js("document.activeElement.id==='provider-key'"),
+                            "dom_expected":js("document.getElementById('provider-key-status').textContent.trim()==='Gemini key removed.'")})]
+        assert js("document.getElementById('key-status').textContent.trim()")== "Not configured"
+        assert js("document.activeElement?.id==='provider-key'"), "Focus must reach surviving key input after removal"
+        after=f.snapshot("accepted")
+        assert not after["current_key_configured"] and before["current_key_configured"]
+        assert all(before[k]==after[k] for k in ("pin_identity_sha256","receipt_identity_sha256","exposure_cents"))
+        wd(api+"/url",{"url":f.url+"/library"})
+        selector='a[href="/runs/'+f.runs["missing_pin"]+'#saved-run-recovery"]'
+        until(lambda: js("!!document.querySelector("+json.dumps(selector)+")"))
+        tab_to(selector)
+        def open_saved_run():
+            if not js("document.hasFocus() && location.pathname==='/library' && document.activeElement.matches("+json.dumps(selector)+")"):
+                raise RuntimeError("Library focus changed before keyboard activation")
+            key("Return")
+        records.append(capture(out,"library-unavailable-reason",
+             ["original Gemini credential for this run is unavailable","restore that saved key version"],
+             open_saved_run,env,sink,gui=lambda:{
+                 "focus_expected":js("document.activeElement.id==='saved-run-recovery'"),
+                 "navigation_expected":js("location.pathname+location.hash")=="/runs/"+f.runs["missing_pin"]+"#saved-run-recovery",
+                 "dom_expected":"restore that saved key version" in words(js("document.getElementById('run-recovery-status')?.textContent||''"))}))
+        assert js("location.pathname+location.hash") == "/runs/"+f.runs["missing_pin"]+"#saved-run-recovery"
+        assert not js("document.querySelector('[data-recovery-action]')")
+        assert "restore that saved key version" in words(js("document.getElementById('run-recovery-status').textContent"))
+        assert posts==[("POST","/api/providers/key")] and f.studio.worker is None and not f.blocked
+        report={"head":sp.check_output(["git","rev-parse","HEAD"],text=True).strip(),
+                "browser":session["capabilities"]["browserVersion"], "samples":records,
+                "current_key":[True,False],"exposure_cents":[before["exposure_cents"],after["exposure_cents"]],
+                "pin_and_original_receipt_unchanged":True,"provider_attempts":0,
+                "dismissals":{"cancel":{"focus":"provider-key-remove","posts":0},
+                              "escape":{"focus":"provider-key-remove","posts":0}},"total_mutating_requests":1}
+        (out/"report.json").write_text(json.dumps(report,indent=2)+"\n")
+        print("Captured two synthetic speech scenarios. Reviewer must listen; not a speech acceptance verdict.")
+
+
+
+def launch(out):
+    """Own every session service. No inherited display, accessibility bus, audio or desktop state."""
+    if os.getuid()==0 or {name for _,name in socket.if_nameindex()}!={"lo"}:
+        raise RuntimeError("Requires dedicated unprivileged, loopback-only disposable namespace")
+    # Trusted runner scaffolding mounts a new /tmp tmpfs and starts this launcher as PID 1.
+    # Refuse a personal/shared host, including one which simply disabled networking.
+    if os.getpid()!=1 or sp.check_output(["/usr/bin/findmnt","-n","-T","/tmp","-o","TARGET,FSTYPE"],text=True).split()!=["/tmp","tmpfs"]:
+        raise RuntimeError("Requires private PID namespace (launcher PID 1) and fresh /tmp tmpfs")
+    os.umask(0o077)
+    def deadline(_sig,_frame):
+        raise TimeoutError("Speech collector exceeded 170s; aborting without approval")
+    signal.signal(signal.SIGALRM,deadline)
+    signal.alarm(170)
+    with ExitStack() as stack:
+        stack.callback(signal.alarm,0)
+        root=Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp",prefix="qa66-private-")))
+        if any(Path("/tmp/.X11-unix").glob("X*")):
+            raise RuntimeError("Refusing pre-existing X11 server")
+        runtime=root/"run";runtime.mkdir(mode=0o700)
+        env={"PATH":"/usr/local/bin:/usr/bin:/bin","LANG":"C.UTF-8","HOME":str(root),
+             "XDG_RUNTIME_DIR":str(runtime),"XDG_CONFIG_HOME":str(root/"config"),
+             "XAUTHORITY":str(root/"xauth"),"DISPLAY":":77",
+             "DBUS_SESSION_BUS_ADDRESS":"unix:path="+str(runtime/"bus"),
+             "PULSE_SERVER":"unix:"+str(runtime/"pulse.sock"),"PULSE_SINK":"qa66",
+             "NO_AT_BRIDGE":"0","QA66_ORCA_LOG":str(root/"orca.log")}
+        def child(args):
+            proc=sp.Popen(args,env=env,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+            stack.callback(stop,proc)
+            return proc
+        def cmd(*args):
+            return sp.check_output(args,env=env,timeout=7,text=True)
+        def probe(*args):
+            def ready():
+                try:
+                    return bool(cmd(*args))
+                except (sp.CalledProcessError,sp.TimeoutExpired):
+                    return False
+            return ready
+        cmd("xauth","-f",env["XAUTHORITY"],"add",":77",".",secrets.token_hex(16))
+        child(["Xvfb",":77","-screen","0","1280x900x24","-auth",env["XAUTHORITY"],"-nolisten","tcp"])
+        until(probe("xdpyinfo"),6)
+        child(["dbus-daemon","--session","--nofork","--nopidfile","--address="+env["DBUS_SESSION_BUS_ADDRESS"]])
+        until(lambda:(runtime/"bus").is_socket(),5)
+        child(["openbox"])
+        child(["pulseaudio","-n","--daemonize=no","--exit-idle-time=-1",
+               "-L","module-native-protocol-unix socket="+str(runtime/"pulse.sock"),"-L","module-null-sink sink_name=qa66"])
+        until(probe("pactl","info"),5)
+        sinks=json.loads(cmd("pactl","--format=json","list","sinks"))
+        if len(sinks)!=1 or sinks[0]["name"]!="qa66":
+            raise RuntimeError("Sound session must contain only the dedicated qa66 sink")
+        cmd("gsettings","set","org.gnome.desktop.interface","toolkit-accessibility","true")
+        # Desktop bus activation is confined to this freshly launched bus, display, home and isolated namespace.
+        cmd("gdbus","call","--session","--dest","org.a11y.Bus","--object-path","/org/a11y/bus",
+            "--method","org.a11y.Bus.GetAddress")
+        # Own a foreground dispatcher; never auto-discover additional installed synthesis engines.
+        conf=Path(env["XDG_CONFIG_HOME"])/"speech-dispatcher";conf.mkdir(parents=True)
+        mods=root/"speech-modules";mods.mkdir()
+        paths=[Path(x) for x in cmd("dpkg-query","-L","speech-dispatcher-espeak-ng").splitlines()]
+        engine,=[p for p in paths if p.name=="sd_espeak-ng" and p.is_file() and os.access(p,os.X_OK)]
+        (mods/"sd_espeak-ng").symlink_to(engine)
+        engine_conf=Path("/etc/speech-dispatcher/modules/espeak-ng.conf")
+        if not engine_conf.is_file():
+            raise RuntimeError("Missing distro eSpeak NG configuration")
+        (conf/"speechd.conf").write_text('DisableAutoSpawn\nAudioOutputMethod "pulse"\n'
+                f'AddModule "espeak-ng" "sd_espeak-ng" "{engine_conf}"\nDefaultModule espeak-ng\n')
+        ssdir=runtime/"speech-dispatcher";ssdir.mkdir(mode=0o700)
+        ss=ssdir/"speechd.sock";env["SPEECHD_ADDRESS"]="unix_socket:"+str(ss)
+        dispatcher=child(["speech-dispatcher","--run-single","--config-dir",str(conf),"--module-dir",str(mods),
+                          "--communication-method","unix_socket","--socket-path",str(ss),"--timeout","0"])
+        until(ss.is_socket,6)
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as peer:
+            peer.settimeout(2);peer.connect(str(ss))
+            pid,uid,_=struct.unpack("3i",peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+            if dispatcher.poll() is not None or pid!=dispatcher.pid or uid!=os.getuid():
+                raise RuntimeError("Speech service socket is not owned by the private dispatcher")
+        print("QA66 owned_speech_dispatcher=true configured_engine=espeak-ng configured_output=pulse",flush=True)
+        # Keep the recorder sampling *while* the speech client speaks. Its exit status alone isn't audio.
+        control_processes=[]
+        def say_control():
+            control_processes.append(child(["spd-say","-w","Isolated audio rendering calibration for this disposable session"]))
+        capture(root,"renderer-control",[],say_control,env,sinks[0]["index"],control=True)
+        if not control_processes or control_processes[0].wait(timeout=4)!=0:
+            raise RuntimeError("Speech Dispatcher calibration command did not finish")
+        orca=child(["orca","--replace","--debug-file="+env["QA66_ORCA_LOG"]])
+        trace=Path(env["QA66_ORCA_LOG"])
+        def orca_ready():
+            if orca.poll() is not None:
+                raise RuntimeError("Private Orca process stopped before UI verification")
+            if not trace.is_file():
+                return False
+            with trace.open("rb") as f:
+                log=f.read(2_000_000).decode(errors="replace")
+            if "SPEECH: Not available" in log:
+                raise RuntimeError("Private Orca reported no speech backend")
+            return bool(re.search(r"SPEECH: Using speech server factory:[^\n]*speechdispatcherfactory",log))
+        until(orca_ready,12)
+        print('QA66 private_orca_speech_dispatcher_selected=true',flush=True)
+        run(out.resolve(),env,sinks[0]["index"])
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("output",type=Path)
+    launch(p.parse_args().output)

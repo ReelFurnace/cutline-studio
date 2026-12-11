@@ -101,7 +101,8 @@
             <p class="field-note small">Used by your workspaces unless they have their own key. Never shared with other accounts.</p>
             <div class="buttons"><button type="submit">Save account key</button><button id="account-key-remove" type="button" class="secondary" hidden>Remove account key</button></div>
           </fieldset>
-          <p id="account-key-status" class="settings-feedback" role="status" hidden></p>
+          <p id="account-key-progress" class="settings-feedback" hidden>Updating Gemini key…</p>
+          <p id="account-key-status" class="settings-feedback" role="status" aria-live="polite" aria-atomic="true" data-live-feedback></p>
         </form>
         <form id="provider-key-form" autocomplete="off">
           <fieldset id="provider-key-controls" disabled>
@@ -111,7 +112,8 @@
             <p class="field-note small" id="provider-key-note">Write-only. The saved key is never sent back to this page.</p>
             <div class="buttons"><button id="provider-key-save" type="submit">Save override</button><button id="provider-key-inherit" type="button" class="secondary" hidden>Use account default</button><button id="provider-key-remove" type="button" class="secondary" hidden>Remove stored key</button></div>
           </fieldset>
-          <p id="provider-key-status" class="settings-feedback" role="status" hidden></p>
+          <p id="provider-key-progress" class="settings-feedback" hidden>Updating Gemini key…</p>
+          <p id="provider-key-status" class="settings-feedback" role="status" aria-live="polite" aria-atomic="true" data-live-feedback></p>
         </form>
         <form id="provider-model-form">
           <fieldset id="provider-model-controls" disabled>
