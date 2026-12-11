@@ -51,9 +51,16 @@ def stop(p):
             p.wait(2)
 
 
-def capture(out, label, required, trigger, env, sink):
+def capture(out, label, required, trigger, env, sink, *, gui=None, control=False):
+    """Collect one disjoint observation. Health clips never leave the session."""
     trace = Path(env["QA66_ORCA_LOG"])
     raw = out / (label + ".raw")
+    flags = dict(orca_line_seen=False,orca_expected=False,pulse_input_seen=False,active_pulse_input=False,routed_speech_stream=False,
+                 pcm_has_speech_energy=False,finished_quiet=False)
+    def diagnostic():
+        # These two predicates are hardcoded checks against synthetic UI only.
+        print("QA66 "+json.dumps({"window":label,"purpose":"control" if control else "application",
+              **flags,**(gui() if gui else {})},sort_keys=True),flush=True)
     try:
         with raw.open("xb") as dest:
             rec = sp.Popen(["parec", "--raw", "--rate=16000", "--channels=1", "--format=s16le",
@@ -61,51 +68,54 @@ def capture(out, label, required, trigger, env, sink):
             try:
                 until(lambda: raw.stat().st_size >= 3200, 3)
                 t0 = raw.stat().st_size
-                start = trace.stat().st_size
+                start = trace.stat().st_size if required else 0
                 trigger()
-                source_seen = False
-                last = ""
                 first_matching_at = None
                 limit = time.monotonic() + 16
                 while time.monotonic() < limit:
                     if rec.poll() is not None:
-                        raise RuntimeError("Recorder ended early")
-                    # Dedicated PulseAudio session + sink. Reject *any* other active producer.
+                        raise RuntimeError("Recorder ended early: "+label)
                     inputs = json.loads(sp.check_output(["pactl","--format=json","list","sink-inputs"],env=env,timeout=3))
+                    flags["pulse_input_seen"] |= bool(inputs)
                     for row in inputs:
                         if row.get("corked") not in (False, "no"):
                             continue
-                        props = row.get("properties", {})
+                        flags["active_pulse_input"] = True
                         if str(row.get("sink")) != str(sink):
-                            raise RuntimeError("Speech stream did not belong to dedicated recorded sink")
+                            raise RuntimeError("Unrelated sink: "+label)
+                        props = row.get("properties", {})
                         identity = " ".join(str(props.get(k,"")) for k in
                                     ("application.process.binary","application.name")).lower()
                         if not any(x in identity for x in ("speech-dispatcher","sd_espeak","speech dispatcher")):
-                            raise RuntimeError("Non-Orca/speech-service audio; cannot attribute this clip")
-                        source_seen = True
-                    with trace.open("rb") as f:
-                        f.seek(start)
-                        last = spoken(f.read(2_000_000).decode(errors="replace"))
-                    # Continue recording a bounded tail even after Orca logs the phrase, as logging precedes synthesis.
-                    if source_seen and all(words(p) in last for p in required):
+                            raise RuntimeError("Unattributed active audio producer: "+label)
+                        flags["routed_speech_stream"] = True
+                    if required:
+                        with trace.open("rb") as f:
+                            f.seek(start)
+                            utterances=spoken(f.read(2_000_000).decode(errors="replace"))
+                        flags["orca_line_seen"] |= bool(utterances)
+                        flags["orca_expected"] |= all(words(p) in utterances for p in required)
+                    data = raw.read_bytes()[t0:]
+                    pcm=array("h",data[:len(data)//2*2])
+                    flags["pcm_has_speech_energy"] |= sum(abs(v)>100 for v in pcm[-24000:])>=1600
+                    if flags["routed_speech_stream"] and (not required or flags["orca_expected"]):
                         first_matching_at = first_matching_at or time.monotonic()
-                    # Finishing requires active speech already captured and a continuous final second of near silence.
-                    if first_matching_at and time.monotonic()-first_matching_at >= 1.25:
-                        b = raw.read_bytes()[t0:]
-                        if len(b)>64000:
-                            pcm=array("h",b[:len(b)//2*2])
-                            if max(map(abs,pcm[-16000:]))<80 and sum(abs(v)>100 for v in pcm[:-16000])>=1600:
-                                break
+                    if (first_matching_at and time.monotonic()-first_matching_at >= 1.25 and len(pcm)>32000
+                            and max(map(abs,pcm[-16000:]))<80 and sum(abs(v)>100 for v in pcm[:-16000])>=1600):
+                        flags["finished_quiet"]=True
+                        break
                     time.sleep(.1)
                 else:
-                    raise RuntimeError("Missing attributable speech output and/or actual speech-service stream: "+label)
+                    raise RuntimeError("Incomplete isolated speech window: "+label)
             finally:
                 stop(rec)
+        if gui and not all(gui().values()):
+            raise RuntimeError("Unexpected focus or displayed state: "+label)
+        if control:
+            return None
         data = raw.read_bytes()[t0:]
-        samples = array("h")
-        samples.frombytes(data)
-        if not samples or sum(abs(v)>100 for v in samples) < 1600 or len(data)>900_000:
-            raise RuntimeError("Missing, silent or oversized recording: "+label)
+        if len(data)>900_000:
+            raise RuntimeError("Oversized recording: "+label)
         wav = out/(label+".wav")
         with wave.open(str(wav),"wb") as f:
             f.setparams((1,2,16000,0,"NONE","not compressed"))
@@ -115,6 +125,7 @@ def capture(out, label, required, trigger, env, sink):
                 "assessment":"CAPTURED_REQUIRES_INDEPENDENT_LISTENING"}
     finally:
         raw.unlink(missing_ok=True)
+        diagnostic()
 
 
 def run(out, env, sink):
@@ -135,6 +146,15 @@ def run(out, env, sink):
                     if posts!=[("POST","/api/providers/key")]:
                         start("405 Method Not Allowed",[("Content-Length","0")])
                         return [b""]
+                if environ["PATH_INFO"]=="/qa66-readiness-control" and environ["REQUEST_METHOD"]=="GET":
+                    body=(b"<!doctype html><html lang='en'><title>Reader health</title>"
+                          b"<button id='sample'>Audio readiness sample</button><p role='status' aria-live='polite' "
+                          b"aria-atomic='true' id='heard'></p><script nonce='qa66'>"
+                          b"document.getElementById('sample').onclick=()=>{document.getElementById('heard').textContent="
+                          b"'Polite channel calibration complete';}</script></html>")
+                    start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(body))),
+                          ("Cache-Control","no-store"),("Content-Security-Policy","default-src 'none'; script-src 'nonce-qa66'")])
+                    return [body]
                 return original_studio(environ,start)
         f.studio=AuditedFixture()
         before = f.snapshot("accepted")
@@ -183,6 +203,16 @@ def run(out, env, sink):
             raise RuntimeError("Keyboard cannot reach required control: "+selector)
         wd(api+"/goog/cdp/execute",{"cmd":"Network.enable","params":{}})
         wd(api+"/goog/cdp/execute",{"cmd":"Network.setExtraHTTPHeaders","params":{"headers":{"Authorization":f.studio.credential}}})
+        # Actual Orca + browser control page, isolated from both app recordings.
+        wd(api+"/url",{"url":f.url+"/qa66-readiness-control"})
+        until(lambda: js("!!document.getElementById('sample')"))
+        key("Control_L");time.sleep(.5)
+        capture(tmp,"orca-focus-control",["Audio readiness sample"],lambda:tab_to("#sample"),env,sink,
+                gui=lambda:{"focus_expected":js("document.activeElement.id==='sample'")},control=True)
+        key("Control_L");time.sleep(.5)
+        capture(tmp,"orca-polite-control",["Polite channel calibration complete"],lambda:key("Return"),env,sink,
+                gui=lambda:{"focus_expected":js("document.activeElement.id==='sample'"),
+                            "dom_expected":js("document.getElementById('heard').textContent==='Polite channel calibration complete'")},control=True)
         wd(api+"/url",{"url":f.url+"/settings"})
         until(lambda: js("document.querySelector('#provider-key-remove')?.hidden===false"))
         for close_key in ("Return","Escape"):
@@ -198,7 +228,9 @@ def run(out, env, sink):
         tab_to("#provider-key-remove"); key("Return"); tab_to("#provider-key-confirm")
         # Stop any audible focus echo before measuring the *automatic* live-region update.
         key("Control_L"); time.sleep(.5)
-        records=[capture(out,"key-removal-live",["Gemini key removed"],lambda:key("Return"),env,sink)]
+        records=[capture(out,"key-removal-live",["Gemini key removed"],lambda:key("Return"),env,sink,
+                gui=lambda:{"focus_expected":js("document.activeElement.id==='provider-key'"),
+                            "dom_expected":js("document.getElementById('provider-key-status').textContent.trim()==='Gemini key removed.'")})]
         assert js("document.getElementById('key-status').textContent.trim()")== "Not configured"
         assert js("document.activeElement?.id==='provider-key'"), "Focus must reach surviving key input after removal"
         after=f.snapshot("accepted")
@@ -210,7 +242,9 @@ def run(out, env, sink):
         tab_to(selector); key("Control_L");time.sleep(.5)
         records.append(capture(out,"library-unavailable-reason",
              ["original Gemini credential for this run is unavailable","restore that saved key version"],
-             lambda:key("Return"),env,sink))
+             lambda:key("Return"),env,sink,gui=lambda:{
+                 "navigation_expected":js("location.pathname+location.hash")=="/runs/"+f.runs["missing_pin"]+"#run-recovery-status",
+                 "dom_expected":"restore that saved key version" in words(js("document.getElementById('run-recovery-status')?.textContent||''"))}))
         assert js("location.pathname+location.hash") == "/runs/"+f.runs["missing_pin"]+"#run-recovery-status"
         assert not js("document.querySelector('[data-recovery-action]')")
         assert "restore that saved key version" in words(js("document.getElementById('run-recovery-status').textContent"))
@@ -280,9 +314,27 @@ def launch(out):
         # Desktop bus activation is confined to this freshly launched bus, display, home and isolated namespace.
         cmd("gdbus","call","--session","--dest","org.a11y.Bus","--object-path","/org/a11y/bus",
             "--method","org.a11y.Bus.GetAddress")
-        cmd("spd-say","-w","Isolated audio calibration")
+        # Keep the recorder sampling *while* the speech client speaks. Its exit status alone isn't audio.
+        control_processes=[]
+        def say_control():
+            control_processes.append(child(["spd-say","-w","Isolated audio rendering calibration for this disposable session"]))
+        capture(root,"renderer-control",[],say_control,env,sinks[0]["index"],control=True)
+        if not control_processes or control_processes[0].wait(timeout=4)!=0:
+            raise RuntimeError("Speech Dispatcher calibration command did not finish")
         orca=child(["orca","--replace","--debug-file="+env["QA66_ORCA_LOG"]])
-        until(lambda: orca.poll() is None and Path(env["QA66_ORCA_LOG"]).exists(),6)
+        trace=Path(env["QA66_ORCA_LOG"])
+        def orca_ready():
+            if orca.poll() is not None:
+                raise RuntimeError("Private Orca process stopped before UI verification")
+            if not trace.is_file():
+                return False
+            with trace.open("rb") as f:
+                log=f.read(2_000_000).decode(errors="replace")
+            if "SPEECH: Not available" in log:
+                raise RuntimeError("Private Orca reported no speech backend")
+            return bool(re.search(r"SPEECH: Using speech server factory:[^\n]*speechdispatcherfactory",log))
+        until(orca_ready,12)
+        print('QA66 private_orca_speech_dispatcher_selected=true',flush=True)
         run(out.resolve(),env,sinks[0]["index"])
 
 
