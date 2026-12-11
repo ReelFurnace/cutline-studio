@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+from historical_director_policy import retained_source
 import unittest
 
 from test_native_lifecycle_boundary import ROOT, _relative
@@ -20,7 +22,7 @@ class PreviousDevelopmentNativeSource(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             tree = Path(folder)
             for name, proof in inventory["records"].items():
-                source = ROOT / _relative(proof["source"])
+                source = retained_source(ROOT, _relative(proof["source"]).as_posix(), proof["sha256"])
                 self.assertEqual(source.resolve(), source)
                 data = source.read_bytes()
                 self.assertEqual(hashlib.sha256(data).hexdigest(), proof["sha256"], name)

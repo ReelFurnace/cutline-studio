@@ -16,15 +16,15 @@ import sqlite3
 import time
 import uuid
 
-from . import director, execution, manifest
+from . import audio, director, execution, manifest, plan_assessment
 from .execution import canonical, compile_execution, digest_json
-from .manifest import Limits
+from .manifest import Limits, ValidationIssue
 from .registry import REGISTRY_VERSION, offline_profiles
 from .store import V3Store
 
 SCHEMA = "cutline.director-journal.v1"
 SOURCE_SCHEMA = "cutline.director-source-context.v1"
-POLICY = "offline-import-journal-1"
+POLICY = "offline-import-journal-2"
 MAX_CONTEXTS, MAX_JOBS, MAX_ANCESTRY = 128, 64, 32
 MAX_INPUT_BYTES, MAX_DOCUMENT_BYTES = 262144, 2 * 1024 * 1024
 _REQUEST = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
@@ -178,7 +178,7 @@ def _pins():
     # Version labels plus exact local implementation bytes prevent silent reuse
     # of validation semantics after a changed build with an unchanged label.
     sources = {}
-    modules = [(module.__name__, Path(module.__file__)) for module in (director, execution, manifest)]
+    modules = [(module.__name__, Path(module.__file__)) for module in (director, execution, manifest, plan_assessment, audio)]
     for name, path in (*modules, (__name__, Path(__file__))):
         if not 0 < path.stat().st_size <= 2 * 1024 * 1024:
             raise JournalError(503, "DIRECTOR_POLICY_UNAVAILABLE", "The director policy cannot be pinned.")
@@ -187,8 +187,24 @@ def _pins():
         "response_version": director.RESPONSE_VERSION, "compiler_version": execution.COMPILER_VERSION,
         "registry_version": REGISTRY_VERSION, "capabilities": director._capability_data(offline_profiles()),
         "limits": asdict(Limits()), "implementation_sha256": sources,
+        "offline_assessment": plan_assessment.policy_pin(REGISTRY_VERSION, plan_assessment.ENVELOPE),
         "response_provenance": "caller_supplied", "response_source": "offline_import",
         "provider_requests": 0, "newly_model_generated": False}
+
+
+def _repairable_candidate_findings(validation):
+    """Reuse the same service-owned policies as local preview, without admitting work.
+
+    Compiler-held edits (including ordering or trims) already have an explicit
+    author-review path: retain those creative drafts rather than consuming
+    another response. Account, source, price and media holds aren't attempts.
+    """
+    if execution.offline_placement_issues(validation.manifest):
+        return ()
+    assessment = plan_assessment.assess(validation, offline=True, envelope=plan_assessment.ENVELOPE)
+    repairable = {"UTTERANCE_LIMIT", "SPEECH_TEXT", "PLAN_NARRATION_BYTES_LIMIT", "PLAN_SOURCE_WORK_LIMIT"}
+    return tuple(ValidationIssue(**item) for item in assessment["issues"]
+                 if item["code"] in repairable)
 
 
 class OfflineImportedResponses:
@@ -475,7 +491,8 @@ class DirectorJournal:
             model=callback, capabilities=offline_profiles(), limits=Limits(),
             authorized_budget_usd=Decimal(f"{ceiling // 100}.{ceiling % 100:02d}") if ceiling is not None else None,
             max_model_calls=len(job["input"]["responses"]), correction_limit=len(job["input"]["responses"])-1,
-            provenance="caller_supplied", attempt_observer=observe)
+            provenance="caller_supplied", attempt_observer=observe,
+            candidate_findings=_repairable_candidate_findings)
         return self._result(job, result, self.store.scope)
 
     def execute(self, job_id):

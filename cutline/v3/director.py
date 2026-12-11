@@ -22,6 +22,7 @@ from .manifest import (
     CapabilityProfile,
     Limits,
     ValidationIssue,
+    ValidationResult,
     manifest_json_schema,
     parse_and_validate_manifest,
 )
@@ -486,6 +487,7 @@ def plan_draft(
     authorized_budget_usd: Decimal | None = None, max_model_calls: int = 1,
     correction_limit: int = 0, provenance: str = "caller_supplied",
     attempt_observer: Callable[[ModelRequest, Attempt], None] | None = None,
+    candidate_findings: Callable[[ValidationResult], tuple[ValidationIssue, ...]] | None = None,
 ) -> DirectorResult:
     """Produce a validated creative draft using an explicitly bounded callback.
 
@@ -494,7 +496,9 @@ def plan_draft(
     outcome may be uncertain. No successful result authorizes execution. Raw
     responses are retained only within the byte limit and omitted from summaries.
     An optional trusted observer may persist each assessment before correction;
-    observer failure propagates and never causes another callback here.
+    observer failure propagates and never causes another callback here. A trusted
+    local planner may add repairable executable findings before an assessment
+    is recorded. Creative-only callers do not inherit adapter restrictions.
     """
     attempts: list[Attempt] = []
     clean: dict[str, Any] | None = None
@@ -502,7 +506,8 @@ def plan_draft(
         if type(max_model_calls) is not int or not 1 <= max_model_calls <= 3 or type(correction_limit) is not int or not 0 <= correction_limit <= 2:
             raise RequestRejected((_issue("MODEL_CALL_BUDGET", "$", "The model-call budget is invalid.", "Choose one to three total calls and zero to two correction attempts."),))
         if (not isinstance(provenance, str) or provenance not in _PROVENANCE or not callable(model)
-                or (attempt_observer is not None and not callable(attempt_observer))):
+                or (attempt_observer is not None and not callable(attempt_observer))
+                or (candidate_findings is not None and not callable(candidate_findings))):
             raise RequestRejected((_issue("MODEL_BOUNDARY", "$", "A callback and valid provenance label are required.", "Supply an explicit model callback and identify fixture, recorded or caller-supplied responses."),))
         clean = _validate_brief(brief)
         if not isinstance(capabilities, Mapping) or not capabilities or len(capabilities) > 16 or any(not isinstance(key, str) or not isinstance(profile, CapabilityProfile) or profile.profile_id != key for key, profile in capabilities.items()):
@@ -545,6 +550,8 @@ def plan_draft(
                         issues += (_issue("BRIEF_MODE_CHANGED", "$.manifest.shots", "The candidate omitted an explicitly required video mode.", "Use each required mode in motivated coverage or revise the explicit requirement before planning."),)
                     claims, claim_issues = _claims(candidate["claims"], clean, validation.manifest)
                     issues += claim_issues
+                    if not issues and candidate_findings is not None:
+                        issues += candidate_findings(validation)
             attempts.append(Attempt(number, request.prompt_digest, provenance, digest, size, issues, retained is not None, retained))
             if attempt_observer is not None:
                 attempt_observer(request, attempts[-1])
