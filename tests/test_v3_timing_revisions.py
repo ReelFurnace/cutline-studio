@@ -253,6 +253,25 @@ class MeasuredTimingTests(unittest.TestCase):
                         for table in ("v3_spend_reservations", "v3_spend_events")}
         before = financial_history()
         proposal = self.preview()
+        endpoint = "/api/v3/timing-plans/" + proposal["plan_id"] + "/cost-projection"
+        self.assertEqual(self.call(endpoint, auth=False)[0], 401)
+        self.assertEqual(self.call(endpoint, headers={"HTTP_X_CUTLINE_REVIEW_SCOPE": "other/default"})[0], 409)
+        self.assertEqual(self.call(endpoint, headers={"HTTP_X_CUTLINE_WORKSPACE": "other"})[0], 409)
+        status, _, quoted = self.call(endpoint)
+        self.assertEqual(status, 200, quoted)
+        self.assertEqual(quoted["parent_run_id"], self.record["id"])
+        self.assertEqual(quoted["proposal_digest"], proposal["proposal_digest"])
+        self.assertEqual(quoted["reused_sources"], len(proposal["sources"]))
+        self.assertEqual(quoted["incremental_provider_cents"], 0)
+        self.assertEqual(quoted["new_provider_requests"], 0)
+        self.assertEqual(quoted["exposure_scope"], "selected_parent_run_only")
+        self.assertEqual(quoted["parent_exposure"], {"settled_cents": 0, "unresolved_cents": 100,
+                                                     "historical_authorizations_cents": 100})
+        self.assertFalse(quoted["is_paid_quote"])
+        self.assertFalse(quoted["provider_dispatch_authorized"])
+        self.assertNotIn("fixture-original-receipt", json.dumps(quoted))
+        self.assertEqual(self.call(endpoint, data={"api_version": API_VERSION, "authorize": True})[0], 404)
+        self.assertEqual(financial_history(), before)
         admitted = self.service.admit(proposal["plan_id"], {"request_id": "local-edit-with-retained-obligation", "confirmed_offline": True})
         self.assertFalse(admitted["provider_dispatch_authorized"])
         self.assertEqual(financial_history(), before)
@@ -260,6 +279,43 @@ class MeasuredTimingTests(unittest.TestCase):
             self.assertEqual(cx.execute("SELECT sum(ceiling) FROM all_exposure").fetchone()[0], 100)
         self.assertEqual(proposal["cost"]["provider_calls"], 0)
         self.assertFalse(proposal["cost"]["is_paid_quote"])
+
+    def test_edit_projection_rechecks_bytes_after_timing_validation(self):
+        proposal = self.preview()
+        endpoint = "/api/v3/timing-plans/" + proposal["plan_id"] + "/cost-projection"
+        source = next(s for s in proposal["sources"].values() if s["kind"] == "audio")
+        path = self.assets.path(self.assets.get(source["revision_id"]))
+        get = TimingService.get
+
+        def replace_after_probe(service, plan_id):
+            result = get(service, plan_id)
+            self.assertTrue(result["current_binding"])
+            raw = path.read_bytes()
+            path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+            return result
+
+        with patch.object(TimingService, "get", replace_after_probe):
+            status, _, message = self.call(endpoint)
+        self.assertEqual((status, message["code"]), (409, "COST_BINDING_HELD"))
+        self.assertNotIn("incremental_provider_cents", message)
+
+    def test_edit_projection_refuses_noncurrent_inventory_and_cross_workspace_replay(self):
+        proposal = self.preview()
+        endpoint = "/api/v3/timing-plans/" + proposal["plan_id"] + "/cost-projection"
+        other = self.studio.workspaces.create("Different workspace")
+        cookie = self.studio.workspaces.cookie(other).split(";", 1)[0]
+        def timing_objects():
+            with self.studio.workspaces.store(other).tx(False) as cx:
+                return list(cx.execute("SELECT name FROM sqlite_master WHERE name GLOB 'v3_timing_*'"))
+        self.assertEqual(timing_objects(), [])
+        self.assertEqual(self.call(endpoint, cookie=cookie, headers={"HTTP_X_CUTLINE_WORKSPACE": other})[0], 404)
+        self.assertEqual(timing_objects(), [])
+        source = next(iter(proposal["sources"].values()))
+        path = self.assets.path(self.assets.get(source["revision_id"]))
+        path.write_bytes(b"unavailable calibration source")
+        status, _, message = self.call(endpoint)
+        self.assertEqual((status, message["code"]), (409, "COST_BINDING_HELD"))
+        self.assertNotIn("incremental_provider_cents", message)
 
     def test_uncovered_motion_bounds_and_public_measurement_forgery_are_refused(self):
         invalid = self.request()

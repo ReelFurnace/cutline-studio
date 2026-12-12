@@ -727,6 +727,18 @@ class V3Routes(unittest.TestCase):
         self.assertEqual(self.admit(self.plan(**opts), **opts)[0], 409)
         other = {"cookie": members[1], "scope": members[1] + "/default", "headers": {"HTTP_ORIGIN": "http://localhost"}}
         self.assertEqual(self.call("/api/v3/runs/" + rid, **other)[0], 404)
+        endpoint = "/api/v3/runs/" + rid + "/cost-projection"
+        self.assertEqual(self.call(endpoint, **opts)[0], 200)
+        status, _, message = self.call(endpoint, **other)
+        self.assertEqual(status, 404, message)
+        preview = self.plan(**opts)
+        data = {"api_version": API_VERSION, "mode": "offline", "comparison_cents": 454,
+                "ranked_plans": [{"plan_id": preview["plan_id"], "rank": 1}]}
+        result = self.call("/api/v3/plans/compare", data=data, **other)
+        self.assertEqual(result[0], 404, result[2])
+        self.assertNotIn(preview["plan_id"], json.dumps(result[2]))
+        self.assertNotIn(rid, json.dumps(message))
+        self.assertNotIn("settled_cents", message)
         with patch("cutline.admission.MAX_HOSTED_PENDING", 1):
             self.assertEqual(self.admit(self.plan(**other), **other)[0], 409)
             # A retained legacy run consumes the same global slot after V3 is

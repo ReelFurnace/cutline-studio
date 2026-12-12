@@ -87,7 +87,7 @@ function page(shared = new Map(), options = {}) {
     assert.equal(opts.credentials, "same-origin"); assert.equal(opts.cache, "no-store");
     assert.equal(opts.headers["X-Cutline-Review-Scope"], "owner/default");
     if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
-    const hold = state.delayNextRead && message.method === "GET" && path === api;
+    const hold = state.delayNextRead && message.method === "GET" && (path === api || path.endsWith("/cost-projection"));
     if (hold) state.delayNextRead = false;
     const response = await rpc(message);
     if (hold) await new Promise(resolve => state.releases.push(resolve));
@@ -95,6 +95,7 @@ function page(shared = new Map(), options = {}) {
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
       headers: {get: key => response.headers[key] || null}, json: async () => {
         const value = JSON.parse(response.body);
+        if (state.invalidCosts && path.endsWith("/cost-projection")) value.revision_id = "different-revision";
         if (scenario === "future_envelope") value.api_version = "cutline.api.future";
         else if (scenario === "absent_envelope") delete value.api_version;
         return value;
@@ -144,6 +145,46 @@ async function run() {
     process.stderr.write("PASS version refusal\n"); return;
   }
   const p = page(); await loaded(p);
+  if (scenario === "costs") {
+    const button = p.n("review-cost-read"), note = p.n("review-cost-status"), amounts = p.n("review-costs");
+    assert.equal(button.disabled, false); assert.equal(amounts.textContent, "");
+    button.click(); button.click();
+    await until(() => /Offline record/.test(note.textContent), "read costs");
+    assert.equal(p.requests.filter(r => r.path.endsWith("/cost-projection")).length, 1);
+    assert.match(amounts.textContent, /Settled.*\$0.00/); assert.match(amounts.textContent, /No paid quote/);
+    for (const flag of ["failNextRead", "invalidCosts"]) {
+      p[flag] = true; button.click(); assert.equal(amounts.textContent, "");
+      await until(() => /Costs unavailable/.test(note.textContent), "invalid costs held");
+      assert.equal(amounts.textContent, ""); p[flag] = false;
+    }
+    p.delayNextRead = true; button.click();
+    await until(() => p.releases.length === 1, "cost read pending");
+    p.n("review-refresh").click(); await loaded(p); p.releases.shift()();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(amounts.textContent, ""); assert.equal(note.textContent, "");
+    for (const delayed of [false, true]) {
+      p.delayNextRead = delayed; button.click();
+      await until(() => delayed ? p.releases.length === 1 : amounts.textContent !== "", "old costs visible or pending");
+      p.failNextRead = true;
+      if (delayed) p.docListeners.get("visibilitychange")();
+      else p.windowListeners.get("focus")();
+      await until(() => button.disabled && /could not be checked/.test(p.n("review-error").textContent), "scope unavailable");
+      if (delayed) { p.releases.shift()(); await new Promise(resolve => setTimeout(resolve, 10)); }
+      assert.equal(amounts.textContent, ""); assert.equal(note.textContent, "");
+      p.n("review-refresh").click(); await loaded(p);
+    }
+    p.delayNextRead = true; p.n("review-refresh").click();
+    await until(() => p.releases.length === 1, "canonical read pending");
+    p.failNextRead = true; p.windowListeners.get("focus")();
+    await until(() => /could not be checked/.test(p.n("review-error").textContent), "scope lost during refresh");
+    p.releases.shift()(); await until(() => settled(p), "old canonical read finished");
+    assert.equal(button.disabled, true);
+    p.windowListeners.get("focus")(); await tick(); await tick();
+    assert.equal(button.disabled, true, "capabilities alone cannot restore cost access");
+    p.n("review-refresh").click(); await loaded(p);
+    assert.equal(button.disabled, false);
+    assert.equal(postCount(p), 0); process.stderr.write("PASS read-only costs\n"); return;
+  }
   if (scenario === "held_details") {
     assert.match(p.n("review-run-hold").textContent, /Saved audio needs attention/);
     assert.match(p.n("review-steps").textContent, /failed · Missing local inputs/);

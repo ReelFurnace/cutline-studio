@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 PINS = {
     "cutline/server.py": "bc8a446137c65f386fe401aaceff438d18733cbfaee87bd18d93f85c387450f3",
-    "cutline/v3/api.py": "91ce345960eb4d836b0c19421fce3ac5a5de318a1dd837c2ac45aed364ed8b01",
+    "cutline/v3/api.py": "67b08a5989e875a9aa6407f0caf0dd6469fcba7f7c2c1495f3b38056a8e734dc",
     "deploy/node404/deploy-cutline": "8c9bc3b8f116ffa02d4ddb7d7066a32948790c549fd7355d4bdda58ccdafdd9d",
 }
 MARKER = b"cutline.native-boundary.disposable.v1\n"

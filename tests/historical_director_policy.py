@@ -23,8 +23,16 @@ PREVIEW_POLICY_SOURCES = {
 }
 
 
+PLAN_PREDECESSOR = {
+    "cutline/v3/api.py": "91ce345960eb4d836b0c19421fce3ac5a5de318a1dd837c2ac45aed364ed8b01",
+    "cutline/v3/costing.py": "533aa82d8d47282f7f55958c16e5f5185ec210ce367b65b97c0e7db54898866b",
+}
+
+
 def retained_source(root, name, digest):
     # Both native inventories and their recorded hashes stay byte-for-byte intact.
+    if PLAN_PREDECESSOR.get(name) == digest:
+        return root / "tests/fixtures/plan_predecessor_95c34ba3" / Path(name).name
     if PREVIEW_POLICY_SOURCES.get(name) == digest:
         return root / "tests/fixtures/director_policy_958fac67" / Path(name).name
     return root / name
