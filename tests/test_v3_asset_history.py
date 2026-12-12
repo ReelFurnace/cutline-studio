@@ -57,6 +57,79 @@ class AssetHistoryTests(unittest.TestCase):
                  for path in self.assets.directory.iterdir() if path.is_file()}
         return rows, schema, files
 
+    def test_upgrade_refuses_unresolved_attempts_in_isolation_without_changing_any_row(self):
+        # A previous *genuine* graph digest must never authorize new DDL
+        # once an operation has appeared. Give each refusal its own store so
+        # one earlier hold cannot hide a missing check for a different class.
+        from dataclasses import replace
+        import time
+        from cutline.legacy_polling import RecoveryCursor
+        from cutline.provider_settings import save_settings
+        from cutline.v3.costing import BudgetLedger
+        from cutline.v3.provider_adapters import MODEL, ProviderJournal, PollPolicy, prepare_omni_request
+        from tools.v3_restore_inventory import _rows, _schema
+        from tools.v3_restore_rehearsal import FIXTURE_KEY, offline_environment
+        from test_v3_costing import quote
+        from test_v3_provider_adapters import identity, SPEC
+        network = self.enterContext(offline_environment())
+        for kind, states in (("legacy", ("dispatching", "accepted", "uncertain")),
+                             ("v3", ("prepared", "dispatching", "accepted", "uncertain", "settled_receipt"))):
+            for state in states:
+                with self.subTest(kind=kind, state=state):
+                    legacy = Store(self.root / (kind + "-" + state), allow_legacy_key=False)
+                    graph = V3Store(legacy, self.scope)
+                    reviewed = asset_history.inspect_offline(legacy, self.scope)["inventory_sha256"]
+                    with legacy.tx() as cx:
+                        save_settings(cx, {"enabled": True, "key": FIXTURE_KEY})
+                        version = cx.execute("SELECT id FROM cutline_provider_versions").fetchone()[0]
+                    if kind == "legacy":
+                        rid = legacy.create("Unresolved fixture", "Kore", "live", 550, pin_provider=True)
+                        with legacy.tx() as cx:
+                            cx.execute("UPDATE runs SET state='running' WHERE id=?", (rid,))
+                        legacy.step(rid, "shot 1", 11, "gemini", 10)
+                        legacy.dispatch(rid, "shot 1")
+                        if state == "accepted":
+                            RecoveryCursor(legacy).accept(rid, "shot 1", "saved-legacy", {"status": "in_progress"})
+                        if state == "uncertain":
+                            legacy.transition(rid, "shot 1", "uncertain", reason="Unknown outcome")
+                        legacy.hold(rid, "Preserve original exposure")
+                    else:
+                        ledger = BudgetLedger(legacy, "owner/default")
+                        request = prepare_omni_request(SPEC, identity=identity(credential_version=version))
+                        price = replace(quote(run="run-1", amount=100000), request_digest=request.digest)
+                        ledger.reserve(price, attempt_id="attempt-1", approved_cents=10, run_cap_cents=100,
+                                       credential_version=version, provider_model=MODEL)
+                        journal = ProviderJournal(graph, ledger)
+                        journal.prepare(request)
+                        if state != "prepared":
+                            self.assertTrue(ledger.mark_dispatching("attempt-1"))
+                            journal.dispatching("attempt-1", time.time(), PollPolicy())
+                        if state in ("accepted", "settled_receipt"):
+                            journal.acknowledge("attempt-1", "saved-receipt", "1" * 64)
+                        if state == "uncertain":
+                            journal.problem("attempt-1", "UNKNOWN_OUTCOME", uncertain=True)
+                        if state == "settled_receipt":
+                            # A settled charge alone still leaves an accepted read.
+                            ledger.reconcile("attempt-1", evidence_id="fixture-charge", kind="confirmed_charge",
+                                             amount_cents=10, actor="fixture", reason="Fixture settlement only",
+                                             evidence_ref="fixture:charge", billing_at=int(time.time()),
+                                             expected_version=ledger.inspect("attempt-1")["version"])
+                            self.assertEqual(ledger.inspect("attempt-1")["state"], "settled")
+                        self.assertEqual(journal.public("attempt-1")["phase"],
+                                         "accepted" if state == "settled_receipt" else state)
+                    with legacy.tx() as cx:
+                        cx.execute("DROP TRIGGER " + asset_history.GUARD_NAME)
+                        self.assertEqual(cx.execute("SELECT sum(ceiling) FROM all_exposure").fetchone()[0], 10)
+                        snapshot = _schema(cx), _rows(cx)
+                    for _ in range(2):
+                        with self.assertRaisesRegex(Conflict, "asset-history contract"):
+                            asset_history.inspect_offline(legacy, self.scope)
+                        with self.assertRaisesRegex(Conflict, "asset-history contract"):
+                            asset_history.upgrade_offline(legacy, self.scope, expected_inventory_sha256=reviewed)
+                        with legacy.tx(False) as cx:
+                            self.assertEqual((_schema(cx), _rows(cx)), snapshot)
+        network.assert_not_called()
+
     def test_fresh_and_reopened_graph_install_and_validate_the_same_guard(self):
         saved = self.ingest()
         before = self.snapshot()

@@ -619,6 +619,164 @@ class DirectorLineageMediaTests(BridgeFixture, unittest.TestCase):
         self.assertEqual(self.bridge.lineage(replay["id"])["origin"]["root_run_id"], self.parent)
         self.assertion("LINEAGE_ALREADY_ADMITTED", self.bridge.admit_edit, proposal["plan_id"], self.confirmation("new-request"))
 
+    def test_populated_lineage_guard_upgrade_interrupted_at_commit_keeps_every_row_and_file(self):
+        """#76: exercise the one supported DDL upgrade, not host admission."""
+        import sys
+        from cutline.engine import Engine
+        from cutline.v3 import asset_history
+        from cutline.restore_gate import restore_held
+        from tools.v3_restore_inventory import (backup, check_enrollment, create_fixture_controls, digest,
+            inventory, read_json, restore, restore_exclusion, save_new, seal_contract)
+        proposal = self.timing_plan()
+        child = self.post(f"/api/v3/director/timing-plans/{proposal['plan_id']}/admit",
+                          self.confirmation("migration-timing"))["id"]
+        Worker(self.store, handlers=offline_handlers()).run_until_idle(child)
+        self.assertEqual(self.store.get_run(child)["state"], "review")
+        origin = self.bridge.lineage(child)
+        self.assertEqual(origin["origin"]["root_run_id"], self.parent)
+        self.assertEqual(self.lineage_counts()["v3_plan_lineage_edits"], 1)
+        legacy = self.legacy.create("Legacy migration fixture", "Kore", "fixture", 0)
+        Engine(self.legacy, allow_live=False).tick()
+        self.assertEqual(self.legacy.view(legacy)["state"], "review")
+        root = self.legacy.root
+        # Include a paused, partly complete run and a never-dispatched run,
+        # both pinned to the same *former* synthetic credential. This local
+        # submission intent never calls a provider. Keep a separately settled
+        # V3 budget record so empty ledgers cannot satisfy the equality test.
+        import time
+        from cutline.provider_settings import save_settings
+        from cutline.v3.costing import BudgetLedger
+        from tools.v3_restore_rehearsal import FIXTURE_KEY, FIXTURE_STORAGE
+        from test_v3_costing import quote
+        self.enterContext(patch.dict(os.environ, {"CUTLINE_STORAGE_ENCRYPTION_KEY": FIXTURE_STORAGE}))
+        with self.legacy.tx() as cx:
+            save_settings(cx, {"enabled": True, "key": FIXTURE_KEY})
+            manifest = cx.execute("SELECT manifest FROM runs WHERE id=?", (legacy,)).fetchone()[0]
+        partial = self.legacy.create("Saved partial fixture", "Kore", "live", 550, pin_provider=True)
+        pending = self.legacy.create("Never dispatched fixture", "Kore", "live", 550, pin_provider=True)
+        with self.legacy.tx() as cx:
+            cx.execute("UPDATE runs SET state='running',manifest=? WHERE id=?", (manifest, partial))
+            cx.execute("UPDATE runs SET state='hold' WHERE id=?", (pending,))
+            pins = [row[0] for row in cx.execute("SELECT provider_key_version FROM runs WHERE mode='live'")]
+            self.assertTrue(pins[0] and pins == [pins[0]] * 2)
+            save_settings(cx, {"enabled": True, "key": "different-offline-fixture-key-not-for-recovery"})
+        self.legacy.step(pending, "script", 0, "gemini", 10)
+        self.legacy.step(partial, "script", 0, "gemini", 10)
+        self.legacy.dispatch(partial, "script")
+        (root / partial).mkdir()
+        shutil.copyfile(root / legacy / "script.json", root / partial / "script.json")
+        self.legacy.transition(partial, "script", "done", artifact="script.json")
+        self.legacy.step(partial, "narration 1", 1, "gemini", 10)
+        self.legacy.hold(partial, "Saved script; narration has not started")
+        ledger = BudgetLedger(self.legacy, "owner/default")
+        attempt = "settled-fixture"
+        ledger.reserve(quote(amount=100000), attempt_id=attempt, approved_cents=10, run_cap_cents=100,
+                       credential_version=pins[0], provider_model="offline-fixture")
+        self.assertTrue(ledger.mark_dispatching(attempt))
+        accepted = ledger.record_outcome(attempt, state="accepted", receipt_ref="fixture-settled-receipt")
+        ledger.reconcile(attempt, evidence_id="fixture-charge", kind="confirmed_charge", amount_cents=7,
+                         actor="fixture", reason="Synthetic settlement only", evidence_ref="fixture:charge",
+                         billing_at=int(time.time()), expected_version=accepted["version"])
+        contract = seal_contract(root)
+        before = inventory(root, contract)
+        self.assertEqual({row["run_id"] for row in before["exports"]}, {legacy, child})
+        self.assertEqual(before["databases"][0]["exposure_cents"], 17)
+        self.assertEqual(before["databases"][0]["tables"]["cutline_provider_versions"]["rows"], 2)
+        self.assertEqual(before["databases"][0]["tables"]["budget_records"]["rows"], 1)
+        self.assertEqual(before["databases"][0]["tables"]["v3_spend_reservations"]["rows"], 1)
+        # Work on an actual enrolled, verified copy. The retained source
+        # and backup stay untouched. Only the test reconstructs the one
+        # recognized predecessor trigger shape, never an operator tool.
+        base = Path(self.temp.name)
+        controls, snapshot, restored = base / "controls", base / "snapshot", base / "restored"
+        create_fixture_controls(controls)
+        saved = backup(root, snapshot, contract)["manifest_sha256"]
+        restore(snapshot, restored, saved, contract, controls=controls, image_labels=contract["required_image_labels"])
+        source, root = root, restored / "data"
+        self.assertTrue(restore_held(root))
+        with restore_exclusion(controls) as lease:
+            check_enrollment(controls, root, saved, lease)
+            self.legacy = Store(root, require_existing=True, allow_legacy_key=False)
+            with self.legacy.tx() as cx:
+                cx.execute("DROP TRIGGER " + asset_history.GUARD_NAME)
+            predecessor = asset_history.inspect_offline(self.legacy, self.store.scope)
+            self.assertFalse(predecessor["contract_installed"])
+            intent = {"inventory": digest(before), "upgrade": predecessor["inventory_sha256"],
+                      "contract": asset_history.GUARD_NAME, "snapshot": saved}
+            journal = controls / "migration-intent.json"
+            save_new(journal, intent)
+        code = r"""
+import os, sqlite3, sys
+from unittest.mock import patch
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd()))
+from cutline.db import Store
+from cutline.v3 import asset_history
+from cutline.v3.execution import TrustedScope
+from tools.v3_restore_inventory import check_enrollment, digest, read_json, restore_exclusion
+root = Path(sys.argv[1])
+controls = root.parent.parent / "controls"
+with patch("socket.socket", side_effect=AssertionError("No migration network")), restore_exclusion(controls) as lease:
+    intent = read_json(controls / "migration-intent.json")
+    if digest(intent) != sys.argv[3] or intent["contract"] != asset_history.GUARD_NAME:
+        raise AssertionError("Migration intent changed")
+    check_enrollment(controls, root, intent["snapshot"], lease)
+    legacy = Store(root, require_existing=True, allow_legacy_key=False)
+    class Interrupted(sqlite3.Connection):
+        def commit(self):
+            if not self.execute("SELECT 1 FROM sqlite_master WHERE name=?", (asset_history.GUARD_NAME,)).fetchone():
+                raise AssertionError("Migration transaction never installed its guard")
+            if sys.argv[2] == "before":
+                os._exit(81)
+            super().commit()
+            os._exit(82)
+    connect = sqlite3.connect
+    with patch.object(sqlite3, "connect", lambda *a, **kw: connect(*a, factory=Interrupted, **kw)):
+        asset_history.upgrade_offline(legacy, TrustedScope("owner", "default"),
+                                      expected_inventory_sha256=intent["upgrade"])
+raise AssertionError("No commit interruption")
+"""
+        for boundary, exit_code in (("before", 81), ("after", 82)):
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(root), boundary, digest(intent)],
+                                    cwd=Path(__file__).resolve().parents[1], env=ENVIRONMENT, text=True,
+                                    capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, exit_code, result.stderr)
+            self.assertTrue(restore_held(root))
+            with restore_exclusion(controls) as lease:
+                check_enrollment(controls, root, saved, lease)
+                observed = asset_history.inspect_offline(self.legacy, self.store.scope)
+                self.assertEqual(observed["inventory_sha256"], intent["upgrade"])
+                self.assertEqual(observed["contract_installed"], boundary == "after")
+                self.assertEqual(read_json(journal), intent)
+                if boundary == "before":
+                    with self.assertRaises(Conflict):
+                        V3Store(self.legacy, self.store.scope)
+        with restore_exclusion(controls) as lease:
+            check_enrollment(controls, root, saved, lease)
+            replay = asset_history.upgrade_offline(self.legacy, self.store.scope,
+                                                  expected_inventory_sha256=intent["upgrade"])
+            self.assertTrue(replay["replayed"])
+            self.store = V3Store(self.legacy, self.store.scope)
+            self.assertEqual(DirectorExecution(self.store).lineage(child), origin)
+            after = inventory(root, contract)
+        self.assertTrue(restore_held(root))
+        self.assertEqual(inventory(source, contract), before)
+        self.assertEqual(after, before)
+        tables = after["databases"][0]["tables"]
+        evidence = {"intent": digest(intent), "snapshot": saved, "dispatch_held": True,
+                    "graph_inventory_sha256": intent["upgrade"],
+                    "before": intent["inventory"], "after": digest(after),
+                    "logical_tables_sha256": digest(tables), "tables": len(tables),
+                    "rows": sum(proof["rows"] for proof in tables.values()), "files": len(after["files"]),
+                    "asset_count": replay["asset_count"], "commit_exit_codes": [81, 82],
+                    "legacy_pins": len(pins), "provider_versions": tables["cutline_provider_versions"]["rows"],
+                    "pin_manifest_sha256": after["databases"][0]["legacy_pin_manifest_sha256"],
+                    "synthetic_exposure_cents": after["databases"][0]["exposure_cents"],
+                    "v3_reservations": tables["v3_spend_reservations"]["rows"],
+                    "lineage_counts": self.lineage_counts()}
+        save_new(controls / "migration-verified.json", evidence)
+        print("POPULATED_LINEAGE_UPGRADE " + canonical(evidence))
+
     def test_preexisting_generic_timing_admission_never_gains_director_lineage(self):
         proposal = self.timing_plan()
         generic = self.bridge.timing.admit(proposal["plan_id"], self.confirmation("generic-timing-admission"))

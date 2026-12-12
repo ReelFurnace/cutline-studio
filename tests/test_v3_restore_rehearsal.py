@@ -8,6 +8,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from cutline.v3.store import POLL_DELAYS
+from cutline.legacy_polling import RecoveryCursor
+from cutline.v3.provider_adapters import PollPolicy
+from tools.v3_restore_rehearsal import FixtureTransport, _response
 from tools.v3_restore_inventory import (RecoveryError, backup, create_fixture_controls, digest,
     file_record, inventory, read_database, read_json, restore, save_new, verify_backup)
 from tools.v3_restore_rehearsal import (Fixture, LEGACY_RECEIPT, V3_ATTEMPT, V3_RECEIPT, UNKNOWN_ATTEMPT,
@@ -141,7 +145,7 @@ class RestoreFixtures(unittest.TestCase):
 
     def test_reconciliation_interruptions_keep_receipt_and_retry_without_duplicates(self):
         self.restore()
-        for boundary in ("legacy_receipt", "v3_acknowledged", "v3_observed", "v3_receipt", "restored_dispatch_hold"):
+        for boundary in ("legacy_receipt", "legacy_observed", "v3_acknowledged", "v3_observed", "v3_receipt", "restored_dispatch_hold"):
             with self.subTest(boundary=boundary):
                 def interrupt(point):
                     if point == boundary:
@@ -295,11 +299,146 @@ class RestoreFixtures(unittest.TestCase):
             inventory(data, self.fixture.contract)
 
 
+class SchedulerRestore(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sockets = self.enterContext(offline_environment())
+        self.fixture = Fixture(self.root / "source", actual_media=False, include_scheduler=True)
+        self.rid = self.fixture.ids["v3_cohort"]
+        self.contract = self.fixture.contract
+        self.controls, self.dest = self.root / "controls", self.root / "restored"
+        create_fixture_controls(self.controls)
+        self.saved = self.fixture.snapshot_during_requests(self.root / "snapshot")["manifest_sha256"]
+        self.kwargs = dict(checkpoint_digest=self.saved, contract=self.contract, controls=self.controls,
+                           image_labels=self.contract["required_image_labels"])
+        restore(self.root / "snapshot", self.dest, self.saved, self.contract,
+                controls=self.controls, image_labels=self.kwargs["image_labels"])
+
+    def history(self):
+        with self.fixture.member.tx(False) as cx:
+            return tuple(cx.execute("SELECT count(*),max(created) FROM v3_events WHERE run_id=? AND kind='poll_claim'",
+                                    (self.rid,)).fetchone())
+
+    def assert_read_hold(self, code):
+        path = self.root / "rejected-tail.json"
+        tail = capture_tail(self.fixture, self.root / "snapshot", self.saved, path)
+        before = inventory(self.dest / "data", self.contract)
+        with patch("tools.v3_restore_rehearsal.open_restored") as opened:
+            with self.assertRaisesRegex(RecoveryError, code):
+                reconcile(self.dest, path, expected_tail=tail, **self.kwargs)
+            opened.assert_not_called()
+        self.assertFalse((self.dest / "reconciled.json").exists())
+        self.assertEqual(inventory(self.dest / "data", self.contract), before)
+        self.assertEqual(self.sockets.call_count, 0)
+
+    def test_real_post_snapshot_adapter_poll_holds_before_open(self):
+        f = self.fixture
+        before = operation_census(f.root, f.contract)
+        transport = FixtureTransport(_response(V3_RECEIPT))
+        f.adapter(transport, now=f.now+30).poll(V3_ATTEMPT)
+        self.assertEqual([r["method"] for r in transport.calls], ["GET"])
+        self.assertEqual(f.journal._row(V3_ATTEMPT)["poll_count"], 1)
+        self.assertEqual(before, operation_census(f.root, f.contract))
+        self.assert_read_hold("V3_READ_HISTORY_HOLD")
+
+    def test_file_read_intent_after_snapshot_holds(self):
+        f = self.fixture
+        f.journal.read_intent(V3_ATTEMPT, "file", f.now + 30, PollPolicy())
+        self.assert_read_hold("V3_READ_HISTORY_HOLD")
+
+    def test_download_read_intent_after_snapshot_holds(self):
+        f = self.fixture
+        f.journal.read_intent(V3_ATTEMPT, "download", f.now + 30, PollPolicy())
+        self.assert_read_hold("V3_READ_HISTORY_HOLD")
+
+    def test_terminal_observation_after_snapshot_holds(self):
+        f = self.fixture
+        f.adapter(FixtureTransport(_response(V3_RECEIPT, "failed")), now=f.now+30).poll(V3_ATTEMPT)
+        self.assertEqual(f.journal._row(V3_ATTEMPT)["phase"], "failed")
+        self.assert_read_hold("V3_READ_HISTORY_HOLD")
+
+    def test_restored_deadline_changed_holds(self):
+        with sqlite3.connect(self.dest / "data" / "studio.sqlite3") as cx:
+            cx.execute("UPDATE v3_provider_attempts SET deadline_at=deadline_at+1 WHERE attempt_id=?", (V3_ATTEMPT,))
+        self.assert_read_hold("V3_READ_HISTORY_HOLD")
+
+    def test_preexisting_legacy_accepted_read_holds(self):
+        f = self.fixture
+        cursor = RecoveryCursor(f.store, clock=lambda: f.now+30, poll_delay=0)
+        row = cursor.get(f.ids["legacy_accepted"], "shot 1", "fixture-accepted-earlier")
+        cursor.before_read(row, "poll")
+        self.assert_read_hold("OTHER_READ_HISTORY_HOLD")
+
+    def test_new_legacy_accepted_read_holds(self):
+        f = self.fixture
+        cursor = RecoveryCursor(f.store, clock=lambda: f.now+30, poll_delay=0)
+        row = cursor.get(f.ids["legacy_post"], "shot 1", LEGACY_RECEIPT)
+        cursor.before_read(row, "poll")
+        self.assert_read_hold("LEGACY_READ_HISTORY_HOLD")
+
+    def test_polls_after_snapshot_cannot_restore_a_fresh_backoff_or_budget(self):
+        f = self.fixture
+        baseline = inventory(self.dest / "data", self.contract)
+        original = operation_census(f.root, self.contract)
+        for expected in range(1, len(POLL_DELAYS) + 1):
+            count, last = self.history()
+            self.assertEqual(count, expected)
+            delay = POLL_DELAYS[count] if count < len(POLL_DELAYS) else 100
+            with patch("cutline.v3.store.time.time", return_value=last + delay + .99):
+                f.scheduler.tick(self.rid)
+            self.assertEqual(self.history(), (count, last))
+            with patch("cutline.v3.store.time.time", return_value=last + delay + 1):
+                f.scheduler.tick(self.rid)
+            self.assertEqual(self.history()[0], min(count + 1, len(POLL_DELAYS)))
+            if expected in (1, len(POLL_DELAYS)):
+                # Both a newer single poll and an exhausted cursor have
+                # identical spend/receipt identities to the retained snapshot.
+                self.assertEqual(operation_census(f.root, self.contract), original)
+                tail_path = self.root / f"tail-{expected}.json"
+                tail = capture_tail(f, self.root / "snapshot", self.saved, tail_path)
+                with patch("tools.v3_restore_rehearsal.open_restored") as opened:
+                    with self.assertRaisesRegex(RecoveryError, "POST_SNAPSHOT_GRAPH_HOLD"):
+                        reconcile(self.dest, tail_path, expected_tail=tail, **self.kwargs)
+                    with self.assertRaisesRegex(RecoveryError, "RECONCILIATION_REQUIRED"):
+                        recover_original_operations(self.dest, f, self.contract, tail_path=tail_path,
+                            expected_tail=tail, checkpoint_digest=self.saved, controls=self.controls)
+                    opened.assert_not_called()
+                self.assertEqual(inventory(self.dest / "data", self.contract), baseline)
+                self.assertFalse((self.dest / "reconciled.json").exists())
+        self.assertEqual(self.sockets.call_count, 0)
+
+    def test_synthetic_approval_cannot_mask_missing_byok_or_another_scope(self):
+        import copy
+        without = copy.deepcopy(self.contract)
+        without["synthetic_plans"] = {}
+        with self.assertRaisesRegex(RecoveryError, "ORIGINAL_V3_PIN_UNAVAILABLE"):
+            inventory(self.dest / "data", without)
+        wrong = copy.deepcopy(self.contract)
+        directory = next(iter(wrong["synthetic_plans"]))
+        wrong["synthetic_plans"][directory][self.rid]["approval"] = "0"*64
+        with self.assertRaisesRegex(RecoveryError, "SYNTHETIC_PLAN_HOLD"):
+            inventory(self.dest / "data", wrong)
+        with sqlite3.connect(self.dest / "data" / "studio.sqlite3") as cx:
+            cx.execute("UPDATE v3_spend_reservations SET credential_version='synthetic-pin-1' WHERE attempt_id=?",
+                       (V3_ATTEMPT,))
+        with self.assertRaisesRegex(RecoveryError, "ORIGINAL_V3_PIN_UNAVAILABLE"):
+            inventory(self.dest / "data", self.contract)
+
+    def test_unknown_schema_is_not_a_successful_queue_hold(self):
+        # Root queue is already held. A separate child schema rejection
+        # must not be masked by the recursive helper's first refusal.
+        child = self.fixture.child.root.relative_to(self.fixture.root)
+        with sqlite3.connect(self.dest / "data" / child / "studio.sqlite3") as cx:
+            cx.execute("CREATE TABLE v3_plan_lineage_future (id TEXT)")
+        with self.assertRaisesRegex(RecoveryError, "UNEXPECTED_QUEUE_HOLD"):
+            release_compatibility(self.dest / "data", self.contract)
+
+
 class ActualMediaRestore(unittest.TestCase):
     def test_real_legacy_and_v3_exports_original_receipt_recovery_and_roll_forward(self):
         with tempfile.TemporaryDirectory(prefix="cutline-real-restore-") as tmp, offline_environment() as network:
             root = Path(tmp)
-            fixture = Fixture(root / "source", actual_media=True)
+            fixture = Fixture(root / "source", actual_media=True, include_scheduler=True)
             controls = root / "controls"
             create_fixture_controls(controls)
             saved = fixture.snapshot_during_requests(root / "snapshot")
@@ -309,11 +448,16 @@ class ActualMediaRestore(unittest.TestCase):
                     controls=controls, image_labels=fixture.contract["required_image_labels"])
             reconcile(restored, root / "tail.json", expected_tail=tail, checkpoint_digest=saved["manifest_sha256"],
                       contract=fixture.contract, controls=controls, image_labels=fixture.contract["required_image_labels"])
-            compatibility = release_compatibility(restored / "data")
+            compatibility = release_compatibility(restored / "data", fixture.contract)
+            self.assertEqual(set(compatibility["hold_reasons"]), {".", "members/" + fixture.member_id})
             self.assertEqual(compatibility["incapable_rollback"], "held")
             checked = verify_exports(restored / "data", fixture.contract)
             self.assertEqual({row["kind"] for row in checked["exports"]}, {"legacy", "v3"})
-            result = recover_original_operations(restored, fixture, fixture.contract)
+            self.assertEqual(len(checked["rebuilt"]), 1)
+            self.assertEqual(checked["rebuilt"][0]["run_id"], fixture.ids["legacy_completed"])
+            self.assertIn(fixture.ids["v3_timing_child"], {row["run_id"] for row in checked["exports"]})
+            result = recover_original_operations(restored, fixture, fixture.contract, tail_path=root / "tail.json",
+                expected_tail=tail, checkpoint_digest=saved["manifest_sha256"], controls=controls)
             self.assertEqual(result["new_provider_submissions"], 0)
             self.assertEqual(result["legacy_receipt_polls"], 1)
             self.assertEqual(result["v3_receipt_polls"], 1)
@@ -325,6 +469,20 @@ class ActualMediaRestore(unittest.TestCase):
                 exported = cx.execute("SELECT run_id,node_id,asset_revision_id FROM v3_nodes WHERE kind='render' AND state='done'").fetchone()
                 wrong = cx.execute("SELECT asset_revision_id FROM v3_nodes WHERE kind='timeline' AND state='done'").fetchone()[0]
             with sqlite3.connect(restored / "data" / "studio.sqlite3") as cx:
+                child = fixture.ids["v3_timing_child"]
+                sources = cx.execute("SELECT node_id,asset_revision_id FROM v3_nodes "
+                                     "WHERE run_id=? AND kind='video' ORDER BY node_id", (child,)).fetchall()
+                self.assertEqual(len(sources), 2)
+                cx.execute("UPDATE v3_nodes SET asset_revision_id=? WHERE run_id=? AND node_id=?",
+                           (sources[1][1], child, sources[0][0]))
+                cx.execute("UPDATE v3_attempts SET asset_revision_id=? WHERE run_id=? AND node_id=?",
+                           (sources[1][1], child, sources[0][0]))
+            with self.assertRaisesRegex(RecoveryError, "EXPORT_OWNER_MISMATCH"):
+                inventory(restored / "data", fixture.contract)
+            with sqlite3.connect(restored / "data" / "studio.sqlite3") as cx:
+                for table in ("v3_nodes", "v3_attempts"):
+                    cx.execute("UPDATE " + table + " SET asset_revision_id=? WHERE run_id=? AND node_id=?",
+                               (sources[0][1], child, sources[0][0]))
                 cx.execute("UPDATE v3_nodes SET asset_revision_id=? WHERE run_id=? AND node_id=?", (wrong, exported[0], exported[1]))
             with self.assertRaisesRegex(RecoveryError, "EXPORT_OWNER_MISMATCH"):
                 inventory(restored / "data", fixture.contract)

@@ -755,6 +755,9 @@ def main():
     p.add_argument("--port",type=int,default=8078)
     p.add_argument("--data",default="data")
     options = p.parse_args()
+    from .restore_gate import HOLD, restore_held
+    if restore_held(options.data):
+        p.error(HOLD)
     password = os.getenv("CUTLINE_OWNER_PASSWORD")
     public=os.getenv("CUTLINE_PUBLIC_SIGNUP")=="1"
     if not public and (options.host not in ("127.0.0.1","::1","localhost") or Live().deployment_enabled) and (not password or len(password)<24):
