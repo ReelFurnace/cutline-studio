@@ -25,6 +25,9 @@ def _unique_archive_keys(pairs):
 _SUBMISSION = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _RECEIPT = re.compile(r"[A-Za-z0-9_-]{1,200}\Z")
 MAX_LOCAL_ATTEMPTS = 3
+# An acquired poll counts even if the process dies before the callback returns.
+# Only synthetic adapters use this policy. It authorizes no live reads.
+POLL_DELAYS = (0, 1, 2, 4, 8, 16, 30, 30)
 _DDL = (
     """CREATE TABLE IF NOT EXISTS v3_workspace (
        singleton INTEGER PRIMARY KEY CHECK(singleton=1), account_id TEXT NOT NULL,
@@ -98,11 +101,12 @@ class Claim:
 
 
 class V3Store:
-    def __init__(self, legacy_store, scope: TrustedScope, *, fixture_plan_digest=None):
+    def __init__(self, legacy_store, scope: TrustedScope, *, fixture_plan_digest=None, fixture_receipt=None):
         if not isinstance(scope, TrustedScope):
             raise ValueError("A trusted workspace scope is required.")
         self.legacy, self.scope, self.root = legacy_store, scope, legacy_store.root
         self._fixture_plan_digest = fixture_plan_digest
+        self._fixture_receipt = fixture_receipt
         budget = legacy_store.account_budget
         if scope.workspace_id != "default":
             if budget is None or self.root != budget.root / "owner-workspaces" / scope.workspace_id:
@@ -306,8 +310,10 @@ class V3Store:
     def recover_interrupted(self):
         """Only call while holding the worker's exclusive workspace file lock."""
         with self.tx() as cx:
-            rows = cx.execute("SELECT n.run_id,n.node_id,n.state,r.cancel_requested FROM v3_nodes n "
-                              "JOIN v3_runs r ON r.id=n.run_id WHERE n.state IN ('running','dispatching')").fetchall()
+            rows = cx.execute("SELECT n.run_id,n.node_id,n.state,n.claim_token,r.revision_id,r.cancel_requested "
+                              "FROM v3_nodes n JOIN v3_runs r ON r.id=n.run_id "
+                              "WHERE n.state IN ('running','dispatching') OR "
+                              "(n.state='accepted' AND n.claim_token NOT LIKE 'parked:%')").fetchall()
             compatible = set()
             for rid in {row["run_id"] for row in rows}:
                 try:
@@ -319,7 +325,28 @@ class V3Store:
                 rid, nid = row["run_id"], row["node_id"]
                 if rid not in compatible:
                     continue
-                if row["state"] == "dispatching":
+                if row["state"] == "accepted":
+                    # Older readers used identical bare UUIDs for parked and
+                    # active accepted claims. Under the exclusive worker lock,
+                    # retire either once, strictly on its matched receipt row.
+                    # Do not rotate unrelated attempts or infer a new delivery.
+                    old = row["claim_token"]
+                    if not re.fullmatch(r"(?:poll:)?[0-9a-f]{32}", old):
+                        continue
+                    saved = cx.execute("SELECT id FROM v3_attempts WHERE run_id=? AND node_id=? AND revision_id=? "
+                                       "AND state='accepted' AND transport='synthetic_offline' "
+                                       "AND receipt IS NOT NULL AND claim_token=? LIMIT 2",
+                                       (rid, nid, row["revision_id"], old)).fetchall()
+                    if len(saved) != 1:
+                        continue
+                    token = "parked:" + uuid.uuid4().hex
+                    cx.execute("UPDATE v3_nodes SET claim_token=? WHERE run_id=? AND node_id=?",
+                               (token, rid, nid))
+                    cx.execute("UPDATE v3_attempts SET claim_token=? WHERE id=?", (token, saved[0]["id"]))
+                    cx.execute("UPDATE v3_runs SET state='hold',public_error='An accepted offline operation is "
+                               "awaiting its result.',updated=unixepoch() WHERE id=? AND state='running'", (rid,))
+                    self._event(cx, rid, "poll_retired", "Prior worker fenced; original operation retained.", nid)
+                elif row["state"] == "dispatching":
                     message = "A submission may have been accepted; reconciliation is required before any new attempt."
                     cx.execute("UPDATE v3_nodes SET state='uncertain',reason=? WHERE run_id=? AND node_id=?", (message, rid, nid))
                     cx.execute("UPDATE v3_attempts SET state='uncertain',updated=unixepoch() WHERE run_id=? AND node_id=? AND state='dispatching'", (rid, nid))
@@ -330,15 +357,97 @@ class V3Store:
                     cx.execute("UPDATE v3_nodes SET state=?,claim_token=NULL WHERE run_id=? AND node_id=?", (state, rid, nid))
                     cx.execute("UPDATE v3_attempts SET state='interrupted',updated=unixepoch() WHERE run_id=? AND node_id=? AND state='running'", (rid, nid))
                     if not row["cancel_requested"]:
-                        cx.execute("UPDATE v3_runs SET state='queued',updated=unixepoch() WHERE id=?", (rid,))
+                        cx.execute("UPDATE v3_runs SET state='queued',updated=unixepoch() WHERE id=? AND NOT EXISTS "
+                                   "(SELECT 1 FROM v3_nodes WHERE run_id=? AND state IN ('accepted','uncertain','failed'))",
+                                   (rid, rid))
                     self._event(cx, rid, "local_recovery", "Interrupted local work is eligible to resume from verified assets.", nid)
             for rid in compatible:
                 self._finish(cx, rid)
 
+    def _receipt_claim(self, cx, run, node, rows, accepted_kinds):
+        """Recover only the original dispatched attempt, never a purchase grant.
+
+        The ledger commit can outlive an interrupted write to the graph. A
+        synchronous bookkeeping marker is not a pollable operation: in this
+        case only an already registered output can finish the attempt.
+        """
+        rid, nid = run["id"], node["node_id"]
+        attempt = cx.execute("SELECT * FROM v3_attempts WHERE run_id=? AND node_id=? "
+                             "AND transport='synthetic_offline' AND state=? AND claim_token=?",
+                             (rid, nid, node["state"], node["claim_token"])).fetchone()
+        if (not attempt or attempt["revision_id"] != run["revision_id"]
+                or digest_json(self._materialize(cx, run, node, rows)) != attempt["request_digest"]):
+            raise Conflict("The saved operation no longer matches its inputs.")
+        aid = attempt["id"]
+        receipt = attempt["receipt"]
+        if self._fixture_plan_digest:
+            if not self._fixture_receipt:
+                return None
+            recorded = self._fixture_receipt(cx, rid, nid)
+            if receipt and recorded != receipt:
+                raise Conflict("The original receipt does not match the plan.")
+            receipt = recorded
+        if not receipt:
+            if node["state"] == "accepted":
+                raise Conflict("The saved receipt is missing.")
+            return None
+
+        local = cx.execute("SELECT 1 FROM v3_assets WHERE producer_attempt_id=? AND producer_node_id=?",
+                           (aid, nid)).fetchone() is not None
+        synchronous = receipt == "fixture:" + aid
+        if synchronous:
+            if node["state"] != "uncertain" or not local:
+                return None  # No saved delivery. Keep the original uncertain hold.
+        elif not _RECEIPT.fullmatch(receipt):
+            raise Conflict("The operation identifier is not pollable.")
+        elif node["state"] == "uncertain":
+            self._save_receipt(cx, rid, nid, aid, receipt)
+
+        if not local and node["kind"] not in accepted_kinds:
+            return None
+        kind = "asset_resume" if local else "poll_claim"
+        count, last = cx.execute("SELECT count(*),max(created) FROM v3_events "
+                                 "WHERE run_id=? AND node_id=? AND kind=?", (rid, nid, kind)).fetchone()
+        if count >= (MAX_LOCAL_ATTEMPTS if local else len(POLL_DELAYS)):
+            self._operation_hold(cx, rid, nid, "RECOVERY_LIMIT_REACHED: Review the saved attempt; "
+                                 "automatic recovery stopped without resubmission.")
+            return None
+        # Historical events persist whole UTC seconds, including on upgrade.
+        # Measure from the *end* of that second, not its beginning. A poll at
+        # xx:00.99 must not be retried at xx:01.01 on a one-second delay.
+        now = time.time()
+        if not local and count and now < last + 1 + POLL_DELAYS[count]:
+            return None
+
+        token = ("" if synchronous else "poll:") + uuid.uuid4().hex
+        state = "dispatching" if synchronous else "accepted"
+        cx.execute("UPDATE v3_attempts SET state=?,claim_token=?,updated=unixepoch() WHERE id=?",
+                   (state, token, aid))
+        cx.execute("UPDATE v3_nodes SET state=?,claim_token=?,generation=generation+1,reason=NULL "
+                   "WHERE run_id=? AND node_id=?", (state, token, rid, nid))
+        detail = "Verify already saved output." if local else "Accepted operation selected for polling."
+        cx.execute("INSERT INTO v3_events(run_id,node_id,kind,detail,created) VALUES (?,?,?,?,?)",
+                   (rid, nid, kind, detail, int(now)))
+        return Claim(rid, run["revision_id"], nid, aid, token, attempt["request_digest"],
+                     node["request_digest"], "asset_resume" if local else state, None if local else receipt)
+
+    @staticmethod
+    def _operation_hold(cx, rid, nid, message):
+        cx.execute("UPDATE v3_nodes SET reason=? WHERE run_id=? AND node_id=? AND reason IS NOT ?",
+                   (message, rid, nid, message))
+        if not V3Store._plan_barrier(cx, rid):
+            cx.execute("UPDATE v3_runs SET state='hold',public_error=?,updated=unixepoch() WHERE id=? "
+                       "AND (state!='hold' OR public_error IS NOT ?)", (message, rid, message))
+
     def claim_next(self, run_id=None, *, accepted_kinds=()) -> Claim | None:
         with self.tx() as cx:
-            runs = cx.execute("SELECT * FROM v3_runs" + (" WHERE id=?" if run_id else "") + " ORDER BY created,rowid",
-                              (run_id,) if run_id else ()).fetchall()
+            if run_id:
+                runs = cx.execute("SELECT * FROM v3_runs WHERE id=?", (run_id,)).fetchall()
+            else:
+                # Durable round robin: service order survives worker restarts.
+                runs = cx.execute("SELECT r.* FROM v3_runs r LEFT JOIN (SELECT run_id,max(id) AS turn "
+                                  "FROM v3_events WHERE kind IN ('admitted','local_claim','poll_claim','asset_resume') "
+                                  "GROUP BY run_id) t ON t.run_id=r.id ORDER BY t.turn,r.rowid").fetchall()
             for run in runs:
                 # A normal local worker cannot pick a reserved cohort, nor can
                 # a plan-bound worker accidentally consume a different run.
@@ -356,52 +465,53 @@ class V3Store:
                     continue
                 states = {n["node_id"]: n["state"] for n in rows}
                 changed = bool(plan) and self._plan_barrier(cx, run["id"]) is not None
+                outstanding = any(state in ("accepted", "dispatching", "uncertain") for state in states.values())
                 for node in rows:
-                    accepted = node["state"] == "accepted" and node["kind"] in accepted_kinds
-                    pending = (not changed and node["state"] == "pending" and run["state"] in ("queued", "running")
-                               and not run["cancel_requested"])
-                    if not (accepted or pending):
-                        continue
-                    if pending and any(states.get(d) != "done" for d in json.loads(node["dependencies"])):
-                        continue
-                    token = uuid.uuid4().hex
-                    if accepted:
-                        attempt = cx.execute("SELECT * FROM v3_attempts WHERE run_id=? AND node_id=? AND state='accepted' ORDER BY rowid DESC LIMIT 1",
-                                             (run["id"], node["node_id"])).fetchone()
-                        if attempt is None or not attempt["receipt"]:
-                            raise Conflict("An accepted node has no durable operation evidence.")
-                        aid, receipt = attempt["id"], attempt["receipt"]
-                        request_digest = attempt["request_digest"]
-                        cx.execute("UPDATE v3_attempts SET claim_token=?,updated=unixepoch() WHERE id=?", (token, aid))
-                    else:
-                        aid, receipt = str(uuid.uuid4()), None
-                        attempts = cx.execute("SELECT count(*) FROM v3_attempts WHERE run_id=? AND node_id=?",
-                                              (run["id"], node["node_id"])).fetchone()[0]
-                        if attempts >= MAX_LOCAL_ATTEMPTS:
-                            message = "ATTEMPT_LIMIT_REACHED: This local node needs operator review before a new execution revision."
-                            cx.execute("UPDATE v3_nodes SET state='failed',reason=? WHERE run_id=? AND node_id=?",
-                                       (message, run["id"], node["node_id"]))
-                            cx.execute("UPDATE v3_runs SET state='hold',public_error=? WHERE id=?", (message, run["id"]))
-                            self._event(cx, run["id"], "attempt_limit", message, node["node_id"])
-                            break
+                    if node["state"] == "accepted" or (plan and node["state"] == "uncertain"):
                         try:
-                            materialized = self._materialize(cx, run, node, rows)
-                        except (Conflict, TypeError, ValueError, KeyError):
-                            message = "INPUT_EVIDENCE_UNAVAILABLE: Restore the original saved input revisions before resuming."
-                            cx.execute("UPDATE v3_runs SET state='hold',public_error=? WHERE id=?", (message, run["id"]))
+                            claim = self._receipt_claim(cx, run, node, rows, accepted_kinds)
+                        except (Conflict, ValueError, TypeError, KeyError, IndexError, RecursionError):
+                            self._operation_hold(cx, run["id"], node["node_id"],
+                                "RECEIPT_EVIDENCE_INVALID: Restore original operation evidence before recovery.")
                             break
-                        request_digest = digest_json(materialized)
-                        cx.execute("INSERT INTO v3_attempts(id,run_id,node_id,revision_id,claim_token,request_digest,request_json,state) "
-                                   "VALUES (?,?,?,?,?,?,?,'running')",
-                                   (aid, run["id"], node["node_id"], run["revision_id"], token, request_digest, canonical(materialized)))
-                    cx.execute("UPDATE v3_nodes SET state=?,claim_token=?,generation=generation+1,reason=NULL WHERE run_id=? AND node_id=?",
-                               ("accepted" if accepted else "running", token, run["id"], node["node_id"]))
-                    if not changed:  # polling an existing receipt cannot clear a spending hold
+                        if claim:
+                            return claim
+                        continue
+                    # One outstanding submission at a time. Independent local
+                    # silence can proceed during a wait, never during a plan hold.
+                    independent = (node["kind"] == "silence" and accepted_kinds and
+                                   "accepted" in states.values() and "uncertain" not in states.values())
+                    if (changed or node["state"] != "pending" or run["cancel_requested"]
+                            or (not independent and (outstanding or run["state"] not in ("queued", "running")))
+                            or any(states.get(d) != "done" for d in json.loads(node["dependencies"]))):
+                        continue
+                    token, aid = uuid.uuid4().hex, str(uuid.uuid4())
+                    attempts = cx.execute("SELECT count(*) FROM v3_attempts WHERE run_id=? AND node_id=?",
+                                          (run["id"], node["node_id"])).fetchone()[0]
+                    if attempts >= MAX_LOCAL_ATTEMPTS:
+                        message = "ATTEMPT_LIMIT_REACHED: This local node needs operator review before a new execution revision."
+                        cx.execute("UPDATE v3_nodes SET state='failed',reason=? WHERE run_id=? AND node_id=?",
+                                   (message, run["id"], node["node_id"]))
+                        cx.execute("UPDATE v3_runs SET state='hold',public_error=? WHERE id=?", (message, run["id"]))
+                        self._event(cx, run["id"], "attempt_limit", message, node["node_id"])
+                        break
+                    try:
+                        materialized = self._materialize(cx, run, node, rows)
+                    except (Conflict, TypeError, ValueError, KeyError):
+                        message = "INPUT_EVIDENCE_UNAVAILABLE: Restore the original saved input revisions before resuming."
+                        cx.execute("UPDATE v3_runs SET state='hold',public_error=? WHERE id=?", (message, run["id"]))
+                        break
+                    request_digest = digest_json(materialized)
+                    cx.execute("INSERT INTO v3_attempts(id,run_id,node_id,revision_id,claim_token,request_digest,request_json,state) "
+                               "VALUES (?,?,?,?,?,?,?,'running')",
+                               (aid, run["id"], node["node_id"], run["revision_id"], token, request_digest, canonical(materialized)))
+                    cx.execute("UPDATE v3_nodes SET state='running',claim_token=?,generation=generation+1,reason=NULL "
+                               "WHERE run_id=? AND node_id=?", (token, run["id"], node["node_id"]))
+                    if not outstanding:
                         cx.execute("UPDATE v3_runs SET state='running',public_error=NULL,updated=unixepoch() WHERE id=?", (run["id"],))
-                    self._event(cx, run["id"], "poll_claim" if accepted else "local_claim",
-                                "Accepted operation selected for polling." if accepted else "Node claimed with a durable fencing token.", node["node_id"])
+                    self._event(cx, run["id"], "local_claim", "Node claimed with a durable fencing token.", node["node_id"])
                     return Claim(run["id"], run["revision_id"], node["node_id"], aid, token,
-                                 request_digest, node["request_digest"], "accepted" if accepted else "running", receipt)
+                                 request_digest, node["request_digest"], "running")
                 self._finish(cx, run["id"])
         return None
 
@@ -437,11 +547,12 @@ class V3Store:
         row = cx.execute("SELECT n.state,n.claim_token,n.request_digest,r.revision_id,r.cancel_requested "
                          "FROM v3_nodes n JOIN v3_runs r ON r.id=n.run_id WHERE n.run_id=? AND n.node_id=?",
                          (claim.run_id, claim.node_id)).fetchone()
-        attempt = cx.execute("SELECT claim_token,revision_id,request_digest FROM v3_attempts WHERE id=? AND run_id=? AND node_id=?",
+        attempt = cx.execute("SELECT claim_token,revision_id,request_digest,state FROM v3_attempts WHERE id=? AND run_id=? AND node_id=?",
                              (claim.attempt_id, claim.run_id, claim.node_id)).fetchone()
         if (row is None or attempt is None or row["state"] not in allowed or row["claim_token"] != claim.token
+                or not isinstance(claim.token, str) or claim.token.startswith("parked:")
                 or row["revision_id"] != claim.revision_id or row["request_digest"] != claim.node_digest
-                or tuple(attempt) != (claim.token, claim.revision_id, claim.request_digest)):
+                or tuple(attempt) != (claim.token, claim.revision_id, claim.request_digest, row["state"])):
             raise Conflict("The execution claim changed; this stale result cannot commit.")
         return row
 
@@ -515,6 +626,13 @@ class V3Store:
 
     def reusable_asset(self, claim):
         with self.tx(False) as cx:
+            if claim.state == "asset_resume":
+                # Recovery-only claim. Never fall through to a submit handler.
+                row = cx.execute("SELECT revision_id FROM v3_assets WHERE producer_attempt_id=? "
+                                 "AND producer_node_id=?", (claim.attempt_id, claim.node_id)).fetchone()
+                if not row:
+                    raise Conflict("Restore the original delivery before recovery.")
+                return row[0]
             row = cx.execute("SELECT a.revision_id FROM v3_assets a JOIN v3_attempts t ON a.producer_attempt_id=t.id "
                              "WHERE t.run_id=? AND t.node_id=? AND t.request_digest=? ORDER BY a.rowid DESC LIMIT 1",
                              (claim.run_id, claim.node_id, claim.request_digest)).fetchone()
@@ -546,6 +664,14 @@ class V3Store:
             cx.execute("UPDATE v3_attempts SET state='completed',asset_revision_id=?,updated=unixepoch() WHERE id=?",
                        (asset_revision_id, claim.attempt_id))
             self._event(cx, claim.run_id, "completed", "Measured immutable node output saved.", claim.node_id)
+            if claim.state in ("accepted", "asset_resume"):
+                # Polling keeps a run held until the result really commits.
+                # Never lift a financial hold or a sibling failure.
+                if not self._plan_barrier(cx, claim.run_id):
+                    cx.execute("UPDATE v3_runs SET state=CASE WHEN cancel_requested=0 THEN 'running' ELSE state END,"
+                               "public_error=NULL,updated=unixepoch() WHERE id=? AND NOT EXISTS "
+                               "(SELECT 1 FROM v3_nodes WHERE run_id=? AND state NOT IN ('pending','done','cancelled'))",
+                               (claim.run_id, claim.run_id))
             if self._fixture_plan_digest and node.kind == "audio":
                 rate = asset.metadata["sample_rate"]
                 measured = (asset.metadata["sample_count"] * 30 + rate - 1) // rate
@@ -568,8 +694,11 @@ class V3Store:
             message = ("A submission outcome is unknown; reconcile the saved attempt before retrying." if unknown else
                        "The accepted operation is retained; resume may only poll that receipt." if state == "accepted" else
                        f"{code}: A local node stopped. Saved inputs were kept; review the issue before resuming.")
-            cx.execute("UPDATE v3_nodes SET state=?,reason=? WHERE run_id=? AND node_id=?", (state, message, claim.run_id, claim.node_id))
-            cx.execute("UPDATE v3_attempts SET state=?,updated=unixepoch() WHERE id=?", (state, claim.attempt_id))
+            token = ("parked:" if state == "accepted" else "") + uuid.uuid4().hex
+            cx.execute("UPDATE v3_nodes SET state=?,reason=?,claim_token=? WHERE run_id=? AND node_id=?",
+                       (state, message, token, claim.run_id, claim.node_id))
+            cx.execute("UPDATE v3_attempts SET state=?,claim_token=?,updated=unixepoch() WHERE id=?",
+                       (state, token, claim.attempt_id))
             cx.execute("UPDATE v3_runs SET state='hold',public_error=?,updated=unixepoch() WHERE id=?", (message, claim.run_id))
             self._event(cx, claim.run_id, state, message, claim.node_id)
             self._finish(cx, claim.run_id)
@@ -601,11 +730,22 @@ class V3Store:
             old = cx.execute("SELECT receipt,transport FROM v3_attempts WHERE id=?", (claim.attempt_id,)).fetchone()
             if old["transport"] != "synthetic_offline" or (old["receipt"] is not None and old["receipt"] != receipt):
                 raise Conflict("An accepted operation cannot change its identity.")
-            cx.execute("UPDATE v3_nodes SET state='accepted',reason=NULL WHERE run_id=? AND node_id=?", (claim.run_id, claim.node_id))
-            cx.execute("UPDATE v3_attempts SET state='accepted',receipt=?,updated=unixepoch() WHERE id=?", (receipt, claim.attempt_id))
-            cx.execute("UPDATE v3_runs SET state='hold',public_error='An accepted offline operation is awaiting its result.',updated=unixepoch() WHERE id=?", (claim.run_id,))
-            self._event(cx, claim.run_id, "accepted", "Original synthetic operation receipt preserved for polling.", claim.node_id)
+            if self._fixture_plan_digest and (not self._fixture_receipt or
+                    self._fixture_receipt(cx, claim.run_id, claim.node_id) != receipt):
+                raise Conflict("The accepted operation does not match the plan receipt.")
+            self._save_receipt(cx, claim.run_id, claim.node_id, claim.attempt_id, receipt)
             self._finish(cx, claim.run_id)
+
+    def _save_receipt(self, cx, rid, nid, aid, receipt):
+        # Retire the just-finished callback's authority even before the next poll.
+        token = "parked:" + uuid.uuid4().hex
+        cx.execute("UPDATE v3_nodes SET state='accepted',claim_token=?,reason=NULL WHERE run_id=? AND node_id=?",
+                   (token, rid, nid))
+        cx.execute("UPDATE v3_attempts SET state='accepted',receipt=?,claim_token=?,updated=unixepoch() WHERE id=?",
+                   (receipt, token, aid))
+        cx.execute("UPDATE v3_runs SET state='hold',public_error='An accepted offline operation is awaiting its result.',"
+                   "updated=unixepoch() WHERE id=?", (rid,))
+        self._event(cx, rid, "accepted", "Original synthetic operation receipt preserved for polling.", nid)
 
     def cancel(self, run_id):
         with self.tx() as cx:
