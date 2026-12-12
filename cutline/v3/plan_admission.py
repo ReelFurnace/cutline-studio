@@ -173,6 +173,28 @@ class PlanAdmission:
             revision = self.graph._read_revision(cx, run_id)
             return self._build(revision, run_id, run_cap_cents, int(time.time()))
 
+    def saved_offer(self, run_id):
+        """Rebuild the original plan from its scoped reservation, not today's clock.
+
+        The single row supplies only reconstruction inputs. Verify the entire
+        cohort, immutable approval and all pinned prices before returning it.
+        Expired offers can recover original receipts, not extend spending.
+        """
+        with self.graph.tx(False) as cx:
+            saved = cx.execute("SELECT quote_json,run_cap_cents FROM v3_spend_reservations "
+                               "WHERE scope=? AND run_id=? LIMIT 1", (self.ledger.scope, run_id)).fetchone()
+            if not saved:
+                raise Conflict("There is no saved plan in this workspace.")
+            self.graph._verified_graph_rows(cx, run_id)
+            revision = self.graph._read_revision(cx, run_id)
+            try:
+                created = json.loads(saved["quote_json"])["created_at"]
+                offer = self._build(revision, run_id, saved["run_cap_cents"], created)
+            except (ValueError, TypeError, KeyError, RecursionError):
+                raise Conflict("The saved quote cannot be verified.") from None
+            self._existing(cx, offer)
+            return offer
+
     def _verify(self, cx, offer):
         self.graph._verified_graph_rows(cx, offer.run_id)
         revision = self.graph._read_revision(cx, offer.run_id)
@@ -326,15 +348,27 @@ class PlanAdmission:
         The handler is local synthetic I/O only, not an HTTP transport. Polling
         an accepted operation reuses its receipt and cannot obtain another grant.
         """
-        from .store import V3Store
+        from .store import V3Store, _RECEIPT
         from .worker import OperationAccepted, Worker
 
         with self.graph.tx(False) as cx:
             offer = self._verify(cx, offer)
             if not self._existing(cx, offer):
                 raise Conflict("A complete plan reservation is required before dispatch.")
-        claims = V3Store(self.graph.legacy, self.graph.scope, fixture_plan_digest=offer.fingerprint)
         purchases = {p.node_id: p for p in offer.purchases}
+
+        def original_receipt(cx, run_id, node_id):
+            # Delivery and billing are independent. A corrected/zero invoice
+            # does not change the operation or make a missing receipt appear.
+            if run_id != offer.run_id or node_id not in purchases:
+                raise Conflict("The saved operation has no matching reservation.")
+            row = self._existing(cx, offer)[purchases[node_id].attempt]
+            if row["state"] in ("accepted", "settled", "corrected", "released"):
+                return row["receipt_ref"]
+            return None
+
+        claims = V3Store(self.graph.legacy, self.graph.scope, fixture_plan_digest=offer.fingerprint,
+                         fixture_receipt=original_receipt)
 
         def submit(context, destination):
             purchase = purchases[context.node.node_id]
@@ -344,6 +378,12 @@ class PlanAdmission:
             try:
                 result = callback(context, destination)
             except OperationAccepted as accepted:
+                # Ledger bookkeeping permits wider redacted references than
+                # polling does. Never book an unpollable ID as an operation.
+                if (not isinstance(accepted.receipt, str) or not _RECEIPT.fullmatch(accepted.receipt)
+                        or not accepted.receipt[0].isalnum()):
+                    self.ledger.record_outcome(purchase.attempt, state="uncertain")
+                    raise Conflict("The submitted operation needs receipt reconciliation.") from None
                 self.ledger.record_outcome(purchase.attempt, state="accepted", receipt_ref=accepted.receipt)
                 raise
             except Exception:
@@ -485,6 +525,38 @@ class PlanAdmission:
             return True
 
         return {p.node_id for p in offer.purchases if reusable(p.node_id)}, pending
+
+    def replacement_impact(self, offer, *, node_id, asset_revision_id):
+        """Inspect a specific saved purchase; neither freeze nor authorize an edit.
+
+        A replacement of the same request still invalidates every transitive
+        consumer. Only independently verified, unaffected purchased media is
+        listed for reuse. No replacement execution or fresh spend is admitted.
+        """
+        with self.graph.tx(False) as cx:
+            offer = self._verify(cx, offer)
+            rows = self._existing(cx, offer)
+            if not rows or not any(p.node_id == node_id for p in offer.purchases):
+                raise Conflict("Choose a purchase from the original reserved plan.")
+            current = self.graph._read_revision(cx, offer.run_id)
+            saved = {row["node_id"]: row for row in self.graph._verified_graph_rows(cx, offer.run_id)}
+            if (saved[node_id]["state"] != "done" or not asset_revision_id
+                    or saved[node_id]["asset_revision_id"] != asset_revision_id):
+                raise Conflict("Select the original completed asset revision before replacing it.")
+            reusable, pending = self._custody(cx, offer, rows, current, current)
+            if node_id not in reusable:
+                raise Conflict("Restore or reconcile this purchase before replacing it.")
+            affected = {node_id}
+            # A consumer may precede its dependency in the manifest.
+            while dependents := {node.node_id for node in current.nodes if node.node_id not in affected
+                                 and affected.intersection(node.dependencies)}:
+                affected.update(dependents)
+            return {"run_id": offer.run_id, "revision_id": current.revision_id,
+                    "node_id": node_id, "asset_revision_id": asset_revision_id,
+                    "invalidated": [node.node_id for node in current.nodes if node.node_id in affected],
+                    "unaffected_purchases": sorted(reusable - affected), "awaiting_evidence": pending,
+                    "retained_cents": sum(row["ceiling"] for row in rows.values()),
+                    "requires_new_approval": True, "provider_dispatch_authorized": False}
 
     def requote(self, offer, proposed_revision):
         """Freeze first, then project a changed remaining plan. Never release money.

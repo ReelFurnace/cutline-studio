@@ -271,7 +271,8 @@ class PlanTests(unittest.TestCase):
         self.assertIsNone(waiting["remaining_cents"])
         self.assertEqual(waiting["awaiting_evidence"], ["audio:voice"])
         self.assertFalse(worker.tick(self.run))
-        self.assertTrue(worker.tick(self.run))
+        with patch("cutline.v3.store.time.time", return_value=time.time() + 2):
+            self.assertTrue(worker.tick(self.run))
         self.assertEqual(calls, ["submit", "original_receipt", "original_receipt"])
         self.assertFalse(worker.tick(self.run))
         state = self.graph.get_run(self.run)
@@ -321,7 +322,8 @@ class PlanTests(unittest.TestCase):
                     self.assertIsNone(estimate["projected_after_review_cents"])
                 self.assertFalse(worker.tick(rid))
                 self.assertIsNone(service.requote(offer, change)["remaining_cents"])
-                self.assertTrue(worker.tick(rid))
+                with patch("cutline.v3.store.time.time", return_value=time.time() + 2):
+                    self.assertTrue(worker.tick(rid))
                 result = service.requote(offer, change)
                 self.assertEqual(result["remaining_cents"], 432)
                 self.assertEqual(result["projected_after_review_cents"], 432 + decisions[-1][1])
