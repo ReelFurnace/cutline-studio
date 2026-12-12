@@ -416,7 +416,36 @@ def _assert_database_idle(db, directory, *, require_contract):
         _assert_timing_history(db)
 
 
+RESTORE_EPOCH = "restore-epoch-v1"
+RESTORE_VOLUME = ".cutline-restore-v1"
+RESTORE_HELD = ("Restored data is held; no image switch, retry or rollback is supported. "
+                "Preserve the snapshot and receipts for reviewed offline forward repair.")
+
+
+class RestoreHeld(RuntimeError):
+    pass
+
+
+def refuse_restored(mount=None):
+    # Presence alone denies. Never trust a data-side document, missing
+    # counterpart, interrupted enrollment, or a symlink as rollout approval.
+    # Root code must not import an application module from a checkout.
+    checks = [CONFIG / RESTORE_EPOCH]
+    if mount is not None:
+        checks.extend((mount / RESTORE_VOLUME, mount / "RESTORE_HOLD.json",
+                       mount.parent / "RESTORE_HOLD.json"))
+    for path in checks:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            raise RestoreHeld(RESTORE_HELD) from None
+        raise RestoreHeld(RESTORE_HELD)
+
+
 def assert_idle(mount, *, require_contract=False):
+    refuse_restored(mount)
     if not (mount / "studio.sqlite3").is_file():
         raise RuntimeError("Production database not found; refusing replacement.")
     for file in mount.rglob("studio.sqlite3"):
@@ -457,8 +486,9 @@ def verify(runtime):
 
 
 def switch(image, previous, runtime, *, prior_budget_compatible, budget_activated,
-           prior_contract_compatible, contract_activated, prior_asset_compatible, asset_activated):
+           prior_contract_compatible, contract_activated, prior_asset_compatible, asset_activated, mount=None):
     """Switch under the exclusive admission lock, with no active or queued work."""
+    refuse_restored(mount)
     money_compatible = prior_budget_compatible and prior_contract_compatible
     compatible = money_compatible and prior_asset_compatible
     if contract_activated and not money_compatible:
@@ -480,6 +510,7 @@ def switch(image, previous, runtime, *, prior_budget_compatible, budget_activate
         write_override(rollback, previous if compatible else image, effective_runtime)
         invoke(*compose(incoming, "config", "--quiet"))
         invoke(*compose(rollback, "config", "--quiet"))
+        refuse_restored(mount)
         try:
             if not compatible or not asset_activated:
                 # Persist only the capable image before stopping the legacy
@@ -493,15 +524,20 @@ def switch(image, previous, runtime, *, prior_budget_compatible, budget_activate
                 write_production_file(CONFIG / BUDGET_CONTRACT_MARKER, "1\n")
             if not asset_activated:
                 write_production_file(CONFIG / ASSET_HISTORY_MARKER, "1\n")
+            refuse_restored(mount)
             invoke(*compose(incoming, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
             assert_gate_mounted()
             if activation_held:
                 assert_paid_off()
             verify(effective_runtime)
+            refuse_restored(mount)
             write_override(current, image, effective_runtime)
             if activation_held:
                 print("The compatible image is ready with paid features held. Separate operator-reviewed activation is required.")
+        except RestoreHeld:
+            raise
         except (RuntimeError, OSError, subprocess.SubprocessError):
+            refuse_restored(mount)
             if not compatible:
                 write_override(current, image, safe_runtime)
                 invoke(*compose(rollback, "stop", "studio"))
@@ -510,12 +546,17 @@ def switch(image, previous, runtime, *, prior_budget_compatible, budget_activate
                 raise
             write_override(current, previous, effective_runtime)
             try:
+                refuse_restored(mount)
                 invoke(*compose(rollback, "up", "-d", "--no-build", "--pull", "never", "--no-deps", "studio"))
                 assert_gate_mounted()
                 if activation_held:
                     assert_paid_off()
                 verify(effective_runtime)
+                refuse_restored(mount)
+            except RestoreHeld:
+                raise
             except (RuntimeError, OSError, subprocess.SubprocessError):
+                refuse_restored(mount)
                 invoke(*compose(rollback, "stop", "studio"))
                 raise
             print("Readiness failed; restored the previous spending-and-asset-compatible Cutline image.", file=sys.stderr)
@@ -527,10 +568,12 @@ def deploy(sha, digest, username, token):
         raise RuntimeError("Run only as the installed root-owned deployment helper.")
     protected(BASE)
     protected(CONFIG)
+    refuse_restored()
     runtime = runtime_config()
     image = REGISTRY + "@" + digest
     with (CONFIG / "release.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        refuse_restored()
         previous = output(DOCKER, "inspect", "--format", "{{.Config.Image}}", CONTAINER)
         if not image_allowed(previous):
             raise RuntimeError("Current image is outside Cutline’s release namespace.")
@@ -587,6 +630,10 @@ def deploy(sha, digest, username, token):
                 verify(runtime)
                 print("Cutline is already at the requested immutable image.")
             return
+        # Before registry login, detect data-only copies even when the
+        # external deny marker is lost. Reinspect under admission below.
+        mount = Path(output(DOCKER, "volume", "inspect", "--format", "{{.Mountpoint}}", VOLUME))
+        refuse_restored(mount)
         with tempfile.TemporaryDirectory(prefix="cutline-ghcr-") as auth:
             invoke(DOCKER, "--config", auth, "login", "ghcr.io", "--username", username,
                    "--password-stdin", input=token + "\n", text=True,
@@ -596,7 +643,8 @@ def deploy(sha, digest, username, token):
                           '{{index .Config.Labels "org.opencontainers.image.revision"}}', image)
         if revision != sha:
             raise RuntimeError("The image revision does not match the verified commit.")
-        mount = Path(output(DOCKER, "volume", "inspect", "--format", "{{.Mountpoint}}", VOLUME))
+        if Path(output(DOCKER, "volume", "inspect", "--format", "{{.Mountpoint}}", VOLUME)) != mount:
+            raise RestoreHeld(RESTORE_HELD)
         assert_gate_image(image)
         if image_label(image, ACCOUNT_BUDGET_LABEL) != "1":
             raise RuntimeError("The image does not enforce account-wide budgets; refusing downgrade.")
@@ -609,7 +657,7 @@ def deploy(sha, digest, username, token):
             switch(image, previous, runtime, prior_budget_compatible=prior_budget_compatible,
                    budget_activated=budget_activated, prior_contract_compatible=prior_contract_compatible,
                    contract_activated=contract_activated, prior_asset_compatible=prior_asset_compatible,
-                   asset_activated=asset_activated)
+                   asset_activated=asset_activated, mount=mount)
         print("Cutline deployed: " + sha)
 
 

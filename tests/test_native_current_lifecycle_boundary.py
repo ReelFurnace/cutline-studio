@@ -1,7 +1,8 @@
 """Independent native negative witnesses on the exact WSGI transport candidate.
 
 This file is NOT the historical suite. It repeats the native observations on
-the current plain-development server, unchanged helper and new request reader.
+the current unmarked development server and helper. Enrolled restore copies
+are refused separately in test_restore_entry; these probes have no enrollment.
 A passing test documents the previous native gap; it does not install managed
 startup, qualify ARM64 or prove deployment/rollback safety.
 """
@@ -25,9 +26,10 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 PINS = {
-    "cutline/server.py": "bc8a446137c65f386fe401aaceff438d18733cbfaee87bd18d93f85c387450f3",
+    "cutline/server.py": "b481020e50b6890113bcfac853f5382d745f476d5ee5596b0af35c204b09096e",
+    "cutline/restore_gate.py": "5017755f64465306c74850504fa64e4fdf5711096d017d6f14ff72c5b808bce9",
     "cutline/v3/api.py": "67b08a5989e875a9aa6407f0caf0dd6469fcba7f7c2c1495f3b38056a8e734dc",
-    "deploy/node404/deploy-cutline": "8c9bc3b8f116ffa02d4ddb7d7066a32948790c549fd7355d4bdda58ccdafdd9d",
+    "deploy/node404/deploy-cutline": "7b5f82681c7e2481873fce30c53a1d637aae8203d7b397726ecbed16390d6f47",
 }
 MARKER = b"cutline.native-boundary.disposable.v1\n"
 
@@ -201,8 +203,21 @@ class NativeCurrentLifecycleBoundaryTests(unittest.TestCase):
         prior = ROOT / "tests/fixtures/native_predecessor_08938497/cutline/server.py"
         self.assertEqual(hashlib.sha256(prior.read_bytes()).hexdigest(),
                          "e70e000b0d4a3ab3c7d07454f0bd6519cd207250901116de202649677c62e7a0")
+        def before_restore(path):
+            # #76 adds one exact pre-Store guard. Reconstruct and verify
+            # the unchanged #72 source, not an allowlist of AST exceptions.
+            raw = path.read_bytes()
+            if path == ROOT / "cutline/server.py":
+                guard = (b"    from .restore_gate import HOLD, restore_held\n"
+                         b"    if restore_held(options.data):\n        p.error(HOLD)\n")
+                self.assertEqual(raw.count(guard), 1)
+                self.assertLess(raw.index(guard), raw.index(b"db = Store(options.data"))
+                raw = raw.replace(guard, b"")
+                self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                                 "bc8a446137c65f386fe401aaceff438d18733cbfaee87bd18d93f85c387450f3")
+            return ast.parse(raw)
         def protected(path):
-            tree = ast.parse(path.read_text())
+            tree = before_restore(path)
             tree.body = [node for node in tree.body if not
                 (isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == "v3.api")]
             studio, = [node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Studio"]
@@ -216,7 +231,7 @@ class NativeCurrentLifecycleBoundaryTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(before.read_bytes()).hexdigest(),
                          "233f4748361c2d037bc0317d5bae48be334d686c0873622955d974404ac8100e")
         def outside_dispatch(path):
-            tree = ast.parse(path.read_text())
+            tree = before_restore(path)
             studio, = [n for n in tree.body if isinstance(n,ast.ClassDef) and n.name == "Studio"]
             handler, = [n for n in studio.body if isinstance(n,ast.FunctionDef) and n.name == "_dispatch"]
             studio.body.remove(handler)

@@ -31,6 +31,9 @@ PLAN_PREDECESSOR = {
 
 def retained_source(root, name, digest):
     # Both native inventories and their recorded hashes stay byte-for-byte intact.
+    if (name == "deploy/node404/deploy-cutline"
+            and digest == "8c9bc3b8f116ffa02d4ddb7d7066a32948790c549fd7355d4bdda58ccdafdd9d"):
+        return root / "tests/fixtures/native_predecessor_0bbfdb90/deploy-cutline"
     if PLAN_PREDECESSOR.get(name) == digest:
         return root / "tests/fixtures/plan_predecessor_95c34ba3" / Path(name).name
     if PREVIEW_POLICY_SOURCES.get(name) == digest:
