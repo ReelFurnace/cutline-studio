@@ -24,6 +24,7 @@ CATEGORIES = frozenset(("planning", "narration", "references", "video",
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}\Z")
 _DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 _MAX = 10**12
+DIRECTOR_NAMESPACE = "director-prism-v1:"
 
 
 def _identity(value, label):
@@ -229,11 +230,21 @@ class BudgetLedger:
             raise Conflict("The spending attempt is unavailable in this workspace.")
         return dict(row)
 
+    @staticmethod
+    def _check_namespace(attempt_id, run_id, director_binding=None):
+        """All mutation paths, including idempotent replays, respect the same ownership."""
+        attempt, run = (v.startswith(DIRECTOR_NAMESPACE) for v in (attempt_id, run_id))
+        if attempt != run or attempt != (director_binding is not None):
+            raise Conflict("A protected Director request cannot use a generic spending operation.")
+        if director_binding is not None:
+            _digest(director_binding, "Director binding")
+
     def reserve(self, quote, *, attempt_id, approved_cents, run_cap_cents,
                 credential_version, provider_model, now=None):
         if not isinstance(quote, Quote) or quote.scope != self.scope:
             raise Conflict("The quote belongs to another workspace.")
         _identity(attempt_id, "attempt identifier")
+        self._check_namespace(attempt_id, quote.run_id)
         _identity(credential_version, "credential version")
         _identity(provider_model, "provider model")
         maximum = quote.ceiling_cents
@@ -248,6 +259,7 @@ class BudgetLedger:
             existing = cx.execute("SELECT * FROM v3_spend_reservations WHERE attempt_id=?", (attempt_id,)).fetchone()
             if existing is not None:
                 row = dict(existing)
+                self._check_namespace(row["attempt_id"], row["run_id"])
                 identity = (row["scope"], row["quote_digest"], row["credential_version"],
                             row["provider_model"], row["authorized_cents"], row["run_cap_cents"])
                 if identity != (self.scope, quote.digest, credential_version, provider_model,
@@ -267,8 +279,9 @@ class BudgetLedger:
                                             credential_version, provider_model, now)
 
     def _insert_reservation(self, cx, quote, attempt_id, run_cap_cents, credential_version,
-                            provider_model, now):
+                            provider_model, now, *, director_binding=None):
         """Internal only: within a validated, budget-checked account transaction."""
+        self._check_namespace(attempt_id, quote.run_id, director_binding)
         maximum = quote.ceiling_cents
         cx.execute("INSERT INTO v3_spend_reservations(attempt_id,scope,run_id,revision_id,"
                    "request_digest,quote_digest,quote_json,credential_version,provider_model,"
@@ -279,6 +292,9 @@ class BudgetLedger:
                     maximum, run_cap_cents, maximum, now))
         row = self._row(cx, attempt_id)
         self._event(cx, attempt_id, "reserve", "service", "Exact request maximum reserved", None, {}, self._public(row))
+        if director_binding is not None:
+            self._event(cx, attempt_id, "director_bound", "service", "One reviewed Director request",
+                        director_binding, self._public(row), self._public(row))
         return self._public(row)
 
     @staticmethod
@@ -306,7 +322,16 @@ class BudgetLedger:
             raise GraphDispatchBlocked("This execution cannot start another provider request. "
                                        "The original spending reservation is retained.")
 
-    def _commit_intent(self, cx, row, *, upgrade=False):
+    def _require_binding(self, cx, row, director_binding):
+        self._check_namespace(row["attempt_id"], row["run_id"], director_binding)
+        if director_binding is not None:
+            bindings = cx.execute("SELECT evidence_ref FROM v3_spend_events WHERE attempt_id=? "
+                                  "AND action='director_bound' LIMIT 2", (row["attempt_id"],)).fetchall()
+            if [r[0] for r in bindings] != [director_binding]:
+                raise Conflict("A Director attempt requires the original one-use authority.")
+
+    def _commit_intent(self, cx, row, *, upgrade=False, director_binding=None):
+        self._require_binding(cx, row, director_binding)
         if int(time.time()) >= json.loads(row["quote_json"])["expires_at"]:
             raise QuoteInvalidated("The prepared quote expired before dispatch; reconcile its unsent reservation.")
         try:
@@ -333,6 +358,7 @@ class BudgetLedger:
                 # keeps the account lock until after the commit/rollback.
                 with ExitStack() as guards, self.store.tx(False) as cx:
                     row = self._row(cx, attempt_id)
+                    self._check_namespace(row["attempt_id"], row["run_id"])
                     if row["state"] != "prepared":
                         return False
                     run = self._graph_run(cx, row)
@@ -349,6 +375,7 @@ class BudgetLedger:
                 # A graph installed after the first read needs its own fresh check.
                 with self.store._budget_guard(), self.store.tx() as cx:
                     row = self._row(cx, attempt_id)
+                    self._check_namespace(row["attempt_id"], row["run_id"])
                     if row["state"] != "prepared":
                         return False
                     if self._graph_run(cx, row) is None:
@@ -358,12 +385,17 @@ class BudgetLedger:
         # Another caller may have won this very attempt on our final stale
         # read. Never report global non-dispatch or return a second grant.
         with self.store.tx(False) as cx:
-            if self._row(cx, attempt_id)["state"] != "prepared":
+            row = self._row(cx, attempt_id)
+            self._check_namespace(row["attempt_id"], row["run_id"])
+            if row["state"] != "prepared":
                 return False
         raise DispatchSnapshotChanged("This call did not dispatch. Recheck the original prepared "
                                       "attempt; do not buy a replacement.")
 
     def record_outcome(self, attempt_id, *, state, receipt_ref=None):
+        return self._record_outcome(attempt_id, state=state, receipt_ref=receipt_ref)
+
+    def _record_outcome(self, attempt_id, *, state, receipt_ref, director_binding=None):
         if state not in ("accepted", "uncertain"):
             raise ValueError("Only accepted or uncertain provider outcomes are supported here.")
         if receipt_ref is not None:
@@ -372,6 +404,12 @@ class BudgetLedger:
             raise ValueError("An accepted operation needs a durable receipt reference.")
         with self.store._budget_guard(), self.store.tx() as cx:
             row = self._row(cx, attempt_id)
+            self._require_binding(cx, row, director_binding)
+            if director_binding is not None and receipt_ref is not None:
+                opening = cx.execute("SELECT evidence_ref FROM v3_spend_events WHERE attempt_id=? "
+                                     "AND action='director_opening' LIMIT 2", (attempt_id,)).fetchall()
+                if [r[0] for r in opening] != [director_binding] or not re.fullmatch("sha256:[0-9a-f]{64}", receipt_ref):
+                    raise Conflict("Director outcomes require matching opening and redacted receipt evidence.")
             if row["state"] == state and row["receipt_ref"] == receipt_ref:
                 return self._public(row)
             if row["state"] not in ("dispatching", "uncertain"):
@@ -412,6 +450,9 @@ class BudgetLedger:
                     "reason": reason, "evidence_ref": evidence_ref, "billing_at": billing_at}
         with self.store._budget_guard(), self.store.tx() as cx:
             row = self._row(cx, attempt_id)
+            # No protected settlement capability exists yet. Never admit a
+            # release or correction via generic evidence, even on replay.
+            self._check_namespace(row["attempt_id"], row["run_id"])
             old_evidence = cx.execute("SELECT * FROM v3_spend_evidence WHERE evidence_id=? AND attempt_id=?",
                                       (evidence_id, attempt_id)).fetchone()
             if old_evidence is not None:
