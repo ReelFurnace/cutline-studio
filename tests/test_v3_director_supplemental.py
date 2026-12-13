@@ -7,34 +7,26 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import unittest
+import wave
 
 from cutline.v3.execution import canonical, digest_json
 from cutline.v3.api import API_VERSION
+from cutline.v3.media_probe import ToolRunner
 from historical_director_policy import predecessor_director_policy
 from test_v3_director import RecordingModel, profiles
 from cutline.v3.director import plan_draft
 import test_v3_director_benchmark as benchmark
-from test_v3_director_execution import BridgeFixture
-import test_v3_director_journal as journal
+from director_media_benchmark import SavedMediaFixture
 
 FIXTURES = Path(__file__).parent / "fixtures" / "v3_director"
 SUPPLEMENT = json.loads((FIXTURES / "supplemental_midstory_silence_v1.json").read_text())
+CALIBRATION = json.loads((FIXTURES / "listening_calibration_v2.json").read_text())
+MEDIA_TOOLS = all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "prlimit"))
 
 
-class SupplementalDirectorTests(BridgeFixture, unittest.TestCase):
-    def setUp(self):
-        journal.DirectorJournalTests.setUp(self)
-        self.setup_bridge()
-
-    # Exercise the same authenticated WSGI service used by the UI for both
-    # saving a bound execution plan and explicitly admitting that saved plan.
-    def prepare(self, job_id=None, request="supplement-plan"):
-        return self.post(f"/api/v3/director/jobs/{job_id}/execution-plans", self.confirmation(request))
-
-    def admit(self, plan=None, request="supplement-admit"):
-        return self.post(f"/api/v3/director/execution-plans/{plan['plan_id']}/admit", self.confirmation(request))
-
+class SupplementalDirectorTests(SavedMediaFixture, unittest.TestCase):
     def test_original_corpus_and_supplement_provenance_are_pinned(self):
         self.assertEqual(hashlib.sha256((FIXTURES / "corpus.json").read_bytes()).hexdigest(), SUPPLEMENT["base_corpus_sha256"])
         self.assertEqual(len(json.loads((FIXTURES / "corpus.json").read_text())["cases"]), 12)
@@ -92,6 +84,60 @@ class SupplementalDirectorTests(BridgeFixture, unittest.TestCase):
         self.assertTrue(all(not r["provider_dispatch_authorized"] for r in requests))
         self.assertEqual(self.lineage_counts()["budget_records"], 0)
         self.assertEqual(self.store.get_run(run_id)["state"], "cancelled")
+
+    @unittest.skipUnless(MEDIA_TOOLS, "Actual local media tools required")
+    def test_original_listening_gap_holds_on_measured_speech(self):
+        result, timeline = self.replay(SUPPLEMENT["case"], expected_samples=CALIBRATION["original_samples"],
+                                       expect_hold=True)
+        self.assertIsNone(timeline)
+        self.assertEqual(result["spoken_frames"], [271, 231])
+        self.assertLess(sum(result["spoken_frames"]) + 180, 900)
+        self.assertEqual(self.lineage_counts()["v3_runs"], 1)
+
+    @unittest.skipUnless(MEDIA_TOOLS, "Actual local media tools required")
+    def test_authored_listening_gap_passes_with_whole_voices_and_no_caption_bleed(self):
+        self.assertEqual(hashlib.sha256((FIXTURES / "supplemental_midstory_silence_v1.json").read_bytes()).hexdigest(),
+                         CALIBRATION["base_sha256"])
+        case = copy.deepcopy(SUPPLEMENT["case"])
+        manifest = case["candidate"]["manifest"]
+        manifest["revision_id"] = CALIBRATION["revision_id"]
+        manifest["audio"][0]["text"] = CALIBRATION["voice_anticipation_prefix"] + manifest["audio"][0]["text"]
+        manifest["audio"][2]["text"] += CALIBRATION["voice_reveal_suffix"]
+        case["manifest_digest"] = CALIBRATION["calibrated_manifest_digest"]
+        self.assert_supplement_draft(case, plan_draft, "cutline.director.v3.2",
+                                     "5e1c375969c7c74ea6de94eed9ad474d004718fa41f57ca95a0e0364065fd2dc")
+        result, timeline = self.replay(case, expected_samples=CALIBRATION["calibrated_samples"], expect_hold=False)
+        self.assertEqual(self.lineage_counts()["v3_runs"], 1)
+        self.assertEqual(result["frames"], 900)
+        self.assertEqual([(v["start_frame"], v["duration_frames"]) for v in timeline["video"]],
+                         [(0, 300), (300, 300), (600, 300)])
+        audio = timeline["audio"]
+        self.assertEqual([(a["kind"], a["start_frame"], a["duration_frames"]) for a in audio],
+                         [("narration", 0, 360), ("silence", 360, 180), ("narration", 540, 360)])
+        self.assertEqual([(a["source_in_sample"], a["sample_count"]) for a in (audio[0], audio[2])],
+                         [(0, n) for n in CALIBRATION["calibrated_samples"]])
+        self.assertEqual(timeline["caption_status"], "measured_utterance_windows")
+        self.assertEqual(timeline["caption_precision"], "utterance_window")
+        cues = timeline["captions"]
+        self.assertEqual(len(cues), 9)
+        self.assertEqual({cue["asset_id"] for cue in cues}, {"voice_anticipation", "voice_reveal"})
+        self.assertTrue(all(cue["end_ms"] <= 12000 or cue["start_ms"] >= 18000 for cue in cues))
+
+        # Independently check the encoded export, not just the intended placements.
+        # Exclude 100 ms at each boundary to allow AAC transform overlap.
+        with self.store.tx(False) as db:
+            run_id = db.execute("SELECT id FROM v3_runs").fetchone()[0]
+        _, export = self.asset(run_id, "_render")
+        decoded = Path(self.temp.name) / "listening-gap.wav"
+        ToolRunner().run("ffmpeg", ["-nostdin", "-v", "error", "-n", "-i", str(export), "-map", "0:a:0",
+                                    "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(decoded)],
+                         cwd=decoded.parent, timeout=60)
+        with wave.open(str(decoded), "rb") as pcm:
+            self.assertTrue(any(pcm.readframes(12 * 16000)))
+            pcm.setpos(12 * 16000 + 1600)
+            self.assertEqual(pcm.readframes(6 * 16000 - 3200), bytes(2 * (6 * 16000 - 3200)))
+            pcm.setpos(18 * 16000)
+            self.assertTrue(any(pcm.readframes(12 * 16000)))
 
     def test_plan_below_explicit_minimum_is_rejected_before_admission(self):
         case = copy.deepcopy(SUPPLEMENT["case"])
