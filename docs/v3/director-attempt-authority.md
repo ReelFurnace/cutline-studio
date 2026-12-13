@@ -21,16 +21,29 @@ negative route test still expects `409 DIRECTOR_LIVE_DISABLED`.
   Its nonce is single-use in this workspace. No real issuer exists here.
   A digest alone, a budget alert and public price arithmetic are not approval.
 * Existing account lock + SQLite write transaction: reserve once and append
-  the binding atomically. The protected namespace rejects generic reservation,
-  intent and outcome paths. The transport must use `issue` and `claim`,
-  resolving the original Settings override between the two. Claim commits
-  the single dispatch intent before the opener runs. An invalidated approval
-  leaves a prepared hold and a permanent refusal; transient budget refusals
-  roll back. A race loser, restart or missing acknowledgement cannot resend.
-* Acceptance records only the digest of independently retained evidence,
-  never a signature, secret or raw operation ID. Unknown and accepted outcomes
-  retain the entire hold; neither proves the bill, a valid plan, creative
-  quality or permission for media.
+  the binding atomically. Both attempt and run belong to the protected
+  namespace. All generic mutation paths, including exact reservation replay,
+  intent, outcome, release, corrections and other reconciliation, refuse it.
+  No protected settlement path exists. Ordinary ledger behavior is unchanged.
+* The transport must use `issue` and `claim`, resolving the original Settings
+  override between the two. Invalidation before claim leaves a prepared
+  hold and a permanent refusal. Temporary budget refusal rolls back.
+  A race loser, restart or missing acknowledgement cannot resend.
+* After the dispatch intent commits, the permit requires a final local
+  observation. A revocation or expiry observed here denies opening and
+  records uncertainty. The irreversible **local cutoff** is this observation
+  committing and releasing the locks. No network runs under these locks.
+  A later change cannot atomically recall an HTTP request. The opening
+  marker is not evidence that bytes left: interruption or a subsequent
+  transport deadline may still leave a consumed dispatching hold.
+* `record()` accepts no evidence argument. Only a trusted adapter installed
+  at construction may attest an independently retained, authenticated
+  provider effect for this attempt, request and approval. Neither an intent
+  nor an opaque digest qualifies. No such live adapter exists. Without
+  evidence the only report is uncertainty. Accepted outcomes require the
+  opening marker and store only a receipt digest, not a signature, raw ID or
+  secret. Both outcomes retain the full hold; neither proves the bill,
+  a valid plan, creative quality or permission for media.
 
 ## Evidence and limits
 

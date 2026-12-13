@@ -83,12 +83,16 @@ class NetworkPermit:
     provider_account_id: str
     issued_at: int
     expires_at: int
+    # An issuer may require a second, local observation after the durable
+    # claim. This travels with the permit, not a caller-controlled request.
+    before_open: Callable[[float], bool] | None = field(default=None, repr=False)
 
     def __post_init__(self):
         if (not isinstance(self.scope, TrustedScope) or not _id(self.permit_id)
                 or not _id(self.credential_version) or not _id(self.provider_account_id)
                 or not isinstance(self.request_digest, str) or not _SHA.fullmatch(self.request_digest)
                 or self.operation not in {r[2] for r in _ROUTES}
+                or (self.before_open is not None and not callable(self.before_open))
                 or type(self.issued_at) is not int or type(self.expires_at) is not int
                 or not 0 <= self.issued_at < self.expires_at <= self.issued_at + 600):
             raise HTTPTransportError("INVALID_PERMIT")
@@ -403,13 +407,15 @@ class ControlledHTTPTransport:
                 raise HTTPTransportError("PERMIT_CLAIM_UNAVAILABLE") from None
             if claimed is not True:
                 raise HTTPTransportError("PERMIT_CLAIM_REFUSED")
-            if not permit.issued_at <= self.clock() < permit.expires_at:
-                raise HTTPTransportError("PERMIT_MISMATCH_OR_EXPIRED")
-            remaining = self._deadline(deadline)
             headers = dict(request.headers)
             headers.update({"x-goog-api-key": credential.api_key, "Accept-Encoding": "identity"})
             wire = urlrequest.Request(request.url, data=request.body_json.encode("utf-8") if request.body_json is not None else None,
                                       headers=headers, method=request.method)
+            if permit.before_open is not None and permit.before_open(self.clock()) is not True:
+                raise HTTPTransportError("PERMIT_CLAIM_REFUSED")
+            if not permit.issued_at <= self.clock() < permit.expires_at:
+                raise HTTPTransportError("PERMIT_MISMATCH_OR_EXPIRED")
+            remaining = self._deadline(deadline)
             sent = True  # Once open begins, no error is proof that Google saw nothing.
             try:
                 response = opener.open(wire, timeout=min(request.timeout_seconds, remaining))

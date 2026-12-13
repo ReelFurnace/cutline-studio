@@ -53,13 +53,24 @@ class DirectorApproval:
         return digest(asdict(self))
 
 
+@dataclass(frozen=True)
+class RetainedReceipt:
+    """Returned only by a trusted adapter after independently securing the actual response."""
+    attempt_id: str
+    request_digest: str
+    approval_digest: str
+    receipt_sha256: str
+
+
 class DirectorAttempt:
-    def __init__(self, journal, job_id, request, approval, *, current_approval):
+    def __init__(self, journal, job_id, request, approval, *, current_approval, retained_receipt=None):
         if (type(journal) is not DirectorJournal or type(approval) is not DirectorApproval
-                or type(request) is not TransportRequest or not callable(current_approval)):
+                or type(request) is not TransportRequest or not callable(current_approval)
+                or (retained_receipt is not None and not callable(retained_receipt))):
             raise Conflict("Missing trusted Director authority.")
         self.journal, self.job_id, self.approval = journal, job_id, approval
         self.current_approval = current_approval
+        self._retained_receipt = retained_receipt
         self.scope = journal.store.scope
         self.store = journal.store.legacy
         self.ledger = BudgetLedger(self.store, self.scope.account_id + "/" + self.scope.workspace_id)
@@ -72,7 +83,7 @@ class DirectorAttempt:
         self.attempt_id = DIRECTOR_NAMESPACE + approval.nonce_sha256
         self._permit = NetworkPermit(self.attempt_id, self.scope, q.request_digest, "create",
                                      request.credential_version, request.provider_account_id,
-                                     q.created_at, q.expires_at)
+                                     q.created_at, q.expires_at, before_open=self._before_open)
 
     def _current(self, cx):
         # Called under BEGIN IMMEDIATE on this same workspace. The journal's
@@ -123,34 +134,34 @@ class DirectorAttempt:
             if not q.created_at <= now < q.expires_at:
                 raise QuoteInvalidated("Director approval expired before reservation.")
             row = self.ledger._insert_reservation(cx, q, self.attempt_id, cap, self._permit.credential_version,
-                                                  _MODEL, now)
-            self.ledger._event(cx, self.attempt_id, "director_bound", "service", "One reviewed Director request",
-                               self.approval.fingerprint, row, row)
+                                                  _MODEL, now, director_binding=self.approval.fingerprint)
             self._current(cx)  # A late revocation rolls back both the reservation and its audit.
             return row
 
-    def _prepared(self, cx):
+    def _held(self, cx, *, claimed=False):
         row = self.ledger._row(cx, self.attempt_id)
         q, cap = self.quote, self.approval.approved_cents
         expected = dict(run_id=q.run_id, revision_id=q.revision_id, request_digest=q.request_digest,
                         quote_digest=q.digest, quote_json=canonical(asdict(q)), provider_model=_MODEL,
                         credential_version=self._permit.credential_version, authorized_cents=cap,
-                        run_cap_cents=cap, ceiling=cap, state="prepared", disposition="reserved",
+                        run_cap_cents=cap, ceiling=cap, state="dispatching" if claimed else "prepared", disposition="reserved",
                         receipt_ref=None, billing_at=None, version=0)
         if (any(row[k] != v for k, v in expected.items()) or self.ledger._graph_run(cx, row)
                 or self.ledger._has_plan(cx, row["run_id"])):
             raise Conflict("Director reservation is not available for this permit.")
         events = cx.execute("SELECT action,evidence_ref,before_json,after_json FROM v3_spend_events "
-                            "WHERE attempt_id=? ORDER BY id LIMIT 3", (self.attempt_id,))
-        held = canonical(self.ledger._public(row))
-        if [tuple(e) for e in events] != [("reserve", None, "{}", held),
-                                          ("director_bound", self.approval.fingerprint, held, held)]:
+                            "WHERE attempt_id=? ORDER BY id LIMIT 4", (self.attempt_id,))
+        held = canonical({**self.ledger._public(row), "state": "prepared"})
+        expected_events = [("reserve", None, "{}", held), ("director_bound", self.approval.fingerprint, held, held)]
+        if claimed:
+            expected_events.append(("dispatch", None, held, canonical(self.ledger._public(row))))
+        if [tuple(e) for e in events] != expected_events:
             raise Conflict("Director permit is unavailable or already consumed.")
         return row
 
     def _authorize(self, *, claim):
         with self._guard(), self.journal.store.tx() as cx:
-            row = self._prepared(cx)
+            row = self._held(cx)
             cx.execute("SAVEPOINT director_intent")
             try:
                 self._current(cx)
@@ -176,12 +187,42 @@ class DirectorAttempt:
         return None
 
     def claim(self, permit):
-        return type(permit) is NetworkPermit and permit == self._permit and self._authorize(claim=True)
+        return permit is self._permit and self._authorize(claim=True)
 
-    def record(self, *, receipt_sha256=None):
-        """Reference independently retained acceptance evidence, not plan quality or a charge."""
-        if receipt_sha256 is not None and not re.fullmatch("[0-9a-f]{64}", receipt_sha256):
-            raise ValueError("Only a redacted receipt digest is accepted.")
-        return self.ledger._record_outcome(self.attempt_id, state="accepted" if receipt_sha256 else "uncertain",
-                                           receipt_ref="sha256:" + receipt_sha256 if receipt_sha256 else None,
+    def _before_open(self, observed_at):
+        """Last local cutoff, not atomic revocation of an in-flight HTTP request."""
+        try:
+            with self._guard(), self.journal.store.tx() as cx:
+                row = self._held(cx, claimed=True)
+                if not self.quote.created_at <= observed_at < self.quote.expires_at:
+                    raise QuoteInvalidated("The claimed permit expired.")
+                self.store.check_budget(cx, row["run_id"], row["run_cap_cents"], 0)
+                held = self.ledger._public(row)
+                self.ledger._event(cx, self.attempt_id, "director_opening", "service",
+                                   "Final local observation, not proof of network I/O",
+                                   self.approval.fingerprint, held, held)
+                self._current(cx)
+            return True
+        except Conflict:
+            # The intent was already committed. Any observation failure is
+            # fail-closed: no second permit and no inferred release.
+            self.ledger._record_outcome(self.attempt_id, state="uncertain", receipt_ref=None,
+                                        director_binding=self.approval.fingerprint)
+            return False
+
+    def record(self):
+        """No receipt argument: only the independently trusted custody reader can attest acceptance.
+
+        The reader must verify a retained provider effect, never infer one
+        from a permit or intent. No live reader is implemented or registered.
+        Missing evidence means uncertainty, not settlement or plan approval.
+        """
+        receipt = self._retained_receipt() if self._retained_receipt is not None else None
+        if receipt is not None and (type(receipt) is not RetainedReceipt
+                or receipt.attempt_id != self.attempt_id or receipt.request_digest != self.quote.request_digest
+                or receipt.approval_digest != self.approval.fingerprint or type(receipt.receipt_sha256) is not str
+                or not re.fullmatch("[0-9a-f]{64}", receipt.receipt_sha256)):
+            raise Conflict("Unverified Director receipt binding.")
+        return self.ledger._record_outcome(self.attempt_id, state="accepted" if receipt else "uncertain",
+                                           receipt_ref="sha256:" + receipt.receipt_sha256 if receipt else None,
                                            director_binding=self.approval.fingerprint)

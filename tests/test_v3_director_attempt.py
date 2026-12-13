@@ -14,7 +14,7 @@ from cutline.workspaces import Workspaces
 from cutline.v3.api import API_VERSION
 from cutline.v3.costing import CATEGORIES, DIRECTOR_NAMESPACE, Charge, Quote, Tariff
 from cutline.v3.director import ModelRequest
-from cutline.v3.director_attempt import DirectorApproval, DirectorAttempt
+from cutline.v3.director_attempt import DirectorApproval, DirectorAttempt, RetainedReceipt
 from cutline.v3.director_journal import DirectorJournal
 from cutline.v3.execution import canonical
 from cutline.v3.provider_adapters import INTERACTIONS, TransportRequest
@@ -84,6 +84,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
                            tuple((c, "Not in fixture") for c in sorted(CATEGORIES - {"planning"})), now, now+300)
         self.approval = DirectorApproval("a"*40, "b"*40, "c"*64, "d"*64, 21, self.quote)
         self.current = self.approval
+        self.retained = None
         self.authz = self.bind(self.approval)
         self.ledger = self.authz.ledger
         self.attempt = self.authz.attempt_id
@@ -92,7 +93,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
 
     def bind(self, approval, request=None):
         return DirectorAttempt(self.service, self.job_id, request or self.request, approval,
-                               current_approval=lambda cx: self.current)
+                               current_approval=lambda cx: self.current, retained_receipt=lambda: self.retained)
 
     def inspect(self, state, actions):
         entry = self.ledger.inspect(self.attempt)
@@ -108,19 +109,26 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
             import fcntl
             with (self.legacy.root / "account-budget.lock").open("rb") as lock, self.legacy.tx(timeout=0):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.inspect("dispatching", ["dispatch"])
+                self.inspect("dispatching", ["dispatch", "director_opening"])
                 self.assertEqual((len(wire.data), sha256(wire.data).hexdigest()), (18521, self.pin["body_sha256"]))
             return original(wire, timeout=timeout)
         self.opener.open = observe
         response = transport(self.authz, self.opener).request(self.request)
         with self.assertRaises(Conflict):
             self.ledger.record_outcome(self.attempt, state="accepted", receipt_ref="job-original")
+        receipt = RetainedReceipt(self.attempt, self.quote.request_digest, self.approval.fingerprint,
+                                  sha256(response.body).hexdigest())
+        for bad in ("a"*64, replace(receipt, attempt_id="other"), replace(receipt, request_digest="1"*64),
+                    replace(receipt, approval_digest="2"*64), replace(receipt, receipt_sha256="job-original")):
+            self.retained = bad
+            with self.assertRaises(Conflict):
+                self.authz.record()
+        self.retained = receipt
         with self.assertRaises(Conflict):
-            self.bind(replace(self.approval, candidate_sha="2"*40)).record(receipt_sha256="a"*64)
-        with self.assertRaises(ValueError):
-            self.authz.record(receipt_sha256="job-original")
-        self.authz.record(receipt_sha256=sha256(response.body).hexdigest())
-        entry = self.inspect("accepted", ["dispatch", "accepted"])
+            self.bind(replace(self.approval, candidate_sha="2"*40)).record()
+        self.authz.record()
+        entry = self.inspect("accepted", ["dispatch", "director_opening", "accepted"])
+        self.refuse_generic_mutation()
         for marker in (MARKER, "fixture_prism_1", "only_injected_offline_token", "version-test", "project-test"):
             self.assertNotIn(marker, canonical(entry))
         self.assertIn("sha256:", entry["audit"][-1]["evidence_ref"])
@@ -144,7 +152,8 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
             transport(self.authz, opener).request(self.request)
         self.assertTrue(error.exception.may_have_been_sent)
         self.authz.record()
-        self.inspect("uncertain", ["dispatch", "uncertain"])
+        self.inspect("uncertain", ["dispatch", "director_opening", "uncertain"])
+        self.refuse_generic_mutation()
         with self.assertRaises(HTTPTransportError):
             transport(reopen(*self.args), opener).request(self.request)
         self.assertEqual(len(opener.calls), 1)
@@ -166,7 +175,8 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
             proc.join(45)
             self.assertEqual(proc.exitcode, 0)
         self.assertEqual(sorted(pipe.recv() for _, pipe in pipes), [0, 1])
-        self.inspect("dispatching", ["dispatch"])
+        self.inspect("dispatching", ["dispatch", "director_opening"])
+        self.refuse_generic_mutation()
         with self.assertRaises(HTTPTransportError):
             transport(reopen(*self.args), self.opener).request(self.request)
         self.assertFalse(self.opener.calls)
@@ -176,6 +186,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
             self.ledger.reserve(self.quote, attempt_id="other", approved_cents=21, run_cap_cents=21,
                                 credential_version="version-test", provider_model=prism.MODEL)
         self.authz.reserve()
+        self.refuse_generic_mutation()
         with self.assertRaises(Conflict):
             self.ledger.mark_dispatching(self.attempt)
         self.current = replace(self.approval, nonce_sha256="e"*64)
@@ -185,6 +196,83 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
             self.bind(replace(self.approval, quote=replace(self.quote, scope="other/default")))
         self.assertIsNone(self.authz.issue(self.store.scope, self.quote.request_digest, "poll"))
         self.inspect("prepared", [])
+
+    @staticmethod
+    def reconcile(ledger, attempt, kind="confirmed_no_charge"):
+        charge = kind == "confirmed_charge"
+        return ledger.reconcile(attempt, evidence_id="example", kind=kind, amount_cents=1 if charge else 0,
+                                actor="operator", reason="Placeholder evidence", evidence_ref="example",
+                                billing_at=int(time.time()) if charge else None, expected_version=0)
+
+    def refuse_generic_mutation(self):
+        before = self.ledger.inspect(self.attempt)
+        # The exact generic replay used to return the protected reservation.
+        with self.assertRaises(Conflict):
+            self.ledger.reserve(self.quote, attempt_id=self.attempt, approved_cents=21, run_cap_cents=21,
+                                credential_version="version-test", provider_model=prism.MODEL)
+        with self.assertRaises(Conflict):
+            self.ledger.mark_dispatching(self.attempt)
+        with self.assertRaises(Conflict):
+            self.ledger.record_outcome(self.attempt, state="uncertain")
+        with self.assertRaises(Conflict):
+            self.ledger.record_outcome(self.attempt, state="accepted", receipt_ref="sha256:" + "a"*64)
+        for kind in ("confirmed_no_charge", "correction", "proven_not_dispatched", "confirmed_charge"):
+            with self.subTest(kind=kind), self.assertRaises(Conflict):
+                self.reconcile(self.ledger, self.attempt, kind)
+        self.assertEqual(self.ledger.inspect(self.attempt), before)
+        with self.legacy.tx(False) as cx:
+            self.assertFalse(cx.execute("SELECT 1 FROM v3_spend_evidence WHERE attempt_id=?",
+                                        (self.attempt,)).fetchone())
+
+    def test_ordinary_ledger_can_still_replay_dispatch_and_reconcile(self):
+        q = replace(self.quote, run_id="ordinary", request_digest="a"*64)
+        def reserve():
+            return self.ledger.reserve(q, attempt_id="ordinary", approved_cents=21, run_cap_cents=21,
+                                       credential_version="version-test", provider_model=prism.MODEL)
+        self.assertEqual(reserve(), reserve())
+        self.assertTrue(self.ledger.mark_dispatching("ordinary"))
+        self.assertFalse(self.ledger.mark_dispatching("ordinary"))
+        self.ledger.record_outcome("ordinary", state="uncertain")
+        result = self.reconcile(self.ledger, "ordinary")
+        self.assertEqual((result["state"], result["ceiling"]), ("released", 0))
+        self.assertEqual(self.reconcile(self.ledger, "ordinary"), result)
+
+    def test_claim_alone_is_not_proof_of_acceptance(self):
+        self.authz.reserve()
+        permit = self.authz.issue(self.store.scope, self.quote.request_digest, "create")
+        self.assertFalse(self.authz.claim(replace(permit, before_open=None)))
+        self.assertTrue(self.authz.claim(permit))
+        with self.assertRaises(TypeError):
+            self.authz.record(receipt_sha256="a"*64)
+        self.retained = RetainedReceipt(self.attempt, self.quote.request_digest, self.approval.fingerprint, "b"*64)
+        with self.assertRaises(Conflict):
+            self.authz.record()
+        reopen(*self.args).record()  # no trusted reader installed
+        self.inspect("uncertain", ["dispatch", "uncertain"])
+        self.refuse_generic_mutation()
+
+    def refuse_after_claim(self, change):
+        self.authz.reserve()
+        tr = transport(self.authz, self.opener)
+        def claim_then_change(permit):
+            self.assertTrue(self.authz.claim(permit))
+            change(tr)
+            return True
+        tr.claim_permit = claim_then_change
+        with self.assertRaises(HTTPTransportError) as error:
+            tr.request(self.request)
+        self.assertFalse(error.exception.may_have_been_sent)
+        self.inspect("uncertain", ["dispatch", "uncertain"])
+        self.refuse_generic_mutation()
+        with self.assertRaises(HTTPTransportError):
+            transport(reopen(*self.args), self.opener).request(self.request)
+        self.assertFalse(self.opener.calls)
+
+    def test_revocation_after_committed_claim_stops_before_opener(self):
+        self.refuse_after_claim(lambda tr: setattr(self, "current", None))
+
+    def test_expiry_after_committed_claim_stops_before_opener(self):
+        self.refuse_after_claim(lambda tr: setattr(tr, "clock", lambda: self.quote.expires_at))
 
     def test_body_or_fingerprint_drift_or_no_authenticated_grant_never_reserves(self):
         for change in (dict(body_json="{}"), dict(timeout_seconds=9), dict(provider_account_id="other")):
