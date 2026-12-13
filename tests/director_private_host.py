@@ -74,6 +74,17 @@ def main():
             mark("approval")
             if mode == "recover" or not cx.in_transaction:
                 raise AssertionError()
+            if case == "public-prices":
+                from dataclasses import replace
+                from tools.v3_prism_quote import review
+                # Even the rounded public subtotals cannot renew the original
+                # fictional hold. A failed approval read returns no authority.
+                for candidate, cents in zip(review(journal, job, req), (82, 164), strict=True):
+                    try:
+                        return replace(approval, quote=candidate, approved_cents=cents)
+                    except ValueError:
+                        mark("incomplete")
+                return None
             return approval
 
         def verify(body):
