@@ -9,7 +9,7 @@ import json
 import time
 
 from cutline.db import Conflict, DAILY_CAP, MONTHLY_CAP
-from .costing import BudgetLedger, CATEGORIES, Quote, Tariff, _identity, _integer, digest
+from .costing import BudgetLedger, CATEGORIES, Quote, QuoteInvalidated, Tariff, _identity, _integer, digest
 from .execution import canonical, compile_execution, digest_json
 from .registry import offline_profiles
 from .request_prices import Units, purchased_seconds, request_charges
@@ -29,8 +29,12 @@ class FixtureSchedule:
     speech_output: Tariff
     video_input: Tariff
     video_output: Tariff
+    valid_from: int
+    valid_until: int
 
     def __post_init__(self):
+        _integer(self.valid_from, "tariff start")
+        _integer(self.valid_until, "tariff expiry", minimum=self.valid_from + 1)
         for name in ("revision", "credential_version", "provider_account"):
             _identity(getattr(self, name), name)
         for rate, unit in ((self.speech_input, "utf8-byte"), (self.speech_output, "request"),
@@ -61,7 +65,9 @@ COMPARISON_FIXTURE = FixtureSchedule(
            increment=1024, evidence_ref="fixture:rounded-v1"),
     Tariff("voice", "rounded-v1", "request", 600_000, evidence_ref="fixture:rounded-v1"),
     Tariff("prompt-included", "rounded-v1", "utf8-byte", 0, evidence_ref="fixture:rounded-v1"),
-    Tariff("motion", "rounded-v1", "second", 80_000, evidence_ref="fixture:rounded-v1"))
+    Tariff("motion", "rounded-v1", "second", 80_000, evidence_ref="fixture:rounded-v1"),
+    # Static comparison fixture across the supported clock range, not Gemini terms.
+    valid_from=0, valid_until=10**12)
 
 
 class _AccountGap(Conflict):
@@ -128,15 +134,39 @@ class Offer:
 class PlanAdmission:
     """Service-owned schedule and authenticated workspace, never HTTP parameters."""
 
-    def __init__(self, graph, schedule: FixtureSchedule):
+    def __init__(self, graph, schedule: FixtureSchedule, *, read_schedule=None):
         if type(schedule) is not FixtureSchedule or graph.legacy.account_budget is None:
             raise Conflict("An account catalog and an offline billing contract are required.")
         self.graph = graph
         self.schedule = schedule
+        # The pin reconstructs original receipts. Only a trusted *current*
+        # source may authorize new fixture purchases. Never default to the pin.
+        self._read_schedule = read_schedule
         self.ledger = BudgetLedger(graph.legacy, f"{graph.scope.account_id}/{graph.scope.workspace_id}")
+
+    def _require_current(self, offer):
+        try:
+            current = COMPARISON_FIXTURE if self._read_schedule is None else self._read_schedule()
+        except Exception:
+            current = None  # A failed lookup cannot mask expiry or authorize I/O.
+        now = int(time.time())
+        # All purchases in the verified cohort share one half-open validity window.
+        if not offer.created_at <= now < offer.purchases[0].quote.expires_at:
+            raise QuoteInvalidated("The plan quote is stale or expired. Review a new quote before purchasing.")
+        if type(current) is not FixtureSchedule:
+            raise Conflict("The current offline tariff cannot be verified.")
+        if current != self.schedule:
+            raise QuoteInvalidated("The offline tariff changed. Review a new quote.")
+        return now
 
     def _build(self, revision, run_id, cap, created):
         _integer(cap, "run ceiling", minimum=1, maximum=1_000_000)
+        _integer(created, "quote creation")
+        # Reconstruct receipts at the original issue time. Only new purchases
+        # must also pass a current-time check, including after a worker restart.
+        if not self.schedule.valid_from <= created < self.schedule.valid_until:
+            raise Conflict("The offline tariff is not valid at the quote creation time.")
+        expires = min(created + 600, self.schedule.valid_until)
         # Checking the digest alone would accept a consistent but incomplete graph.
         compiled = compile_execution(revision.manifest_json, scope=self.graph.scope,
                                      capabilities=offline_profiles())
@@ -159,7 +189,7 @@ class PlanAdmission:
             quote = Quote(self.ledger.scope, run_id, revision.revision_id, request,
                           self.schedule.revision, charges,
                           tuple((key, "Not purchased by this synthetic request.") for key in sorted(missing)),
-                          created, created + 600)
+                          created, expires)
             if not quote.complete or not quote.ceiling_cents:
                 raise Conflict("Unknown or unbounded request price; no reservation can be made.")
             result.append(Purchase(node.node_id, model, quote))
@@ -171,7 +201,9 @@ class PlanAdmission:
         with self.graph.tx(False) as cx:
             self.graph._verified_graph_rows(cx, run_id)
             revision = self.graph._read_revision(cx, run_id)
-            return self._build(revision, run_id, run_cap_cents, int(time.time()))
+            offer = self._build(revision, run_id, run_cap_cents, int(time.time()))
+            self._require_current(offer)
+            return offer
 
     def saved_offer(self, run_id):
         """Rebuild the original plan from its scoped reservation, not today's clock.
@@ -275,6 +307,8 @@ class PlanAdmission:
             now = int(time.time())
             if any(not p["created"] <= now < p["expires"] for p, _, _, _ in offers):
                 raise Conflict("A preview expired. Prepare fresh offline previews before comparing.")
+            for _, _, _, offer in offers:
+                self._require_current(offer)
 
         selected = min((item for item in comparisons if not item["ceiling_gap_cents"] and not item["account_gap_cents"]),
                        key=lambda item: (item["rank"], item["fixture_maximum_cents"]), default=None)
@@ -333,13 +367,12 @@ class PlanAdmission:
                                   (offer.run_id,)).fetchone()):
                 raise Conflict("Only a pristine queued run can receive an initial plan reservation.")
             self._check_budget(cx, offer)
-            now = int(time.time())
-            if not offer.created_at <= now < offer.purchases[0].quote.expires_at:
-                raise Conflict("The plan quote is stale.")
+            now = self._require_current(offer)
             for p in offer.purchases:
                 self.ledger._insert_reservation(cx, p.quote, p.attempt, offer.run_cap_cents,
                                                 self.schedule.credential_version, p.model, now)
             self.graph._event(cx, offer.run_id, "plan_reserved", offer.fingerprint)
+            self._require_current(offer)
             return {"replayed": False, "provider_dispatch_authorized": False}
 
     def fixture_worker(self, offer, *, handlers, poll_handlers=None):
@@ -376,6 +409,9 @@ class PlanAdmission:
             if not callable(callback) or not self.begin_fixture(offer, context.claim):
                 raise Conflict("This request cannot be dispatched again.")
             try:
+                # Account checks and COMMIT can outlast the authorization.
+                # Never replay or release a committed intent on this path.
+                self._require_current(offer)
                 result = callback(context, destination)
             except OperationAccepted as accepted:
                 # Ledger bookkeeping permits wider redacted references than
@@ -424,9 +460,25 @@ class PlanAdmission:
                 raise Conflict("The materialized request changed.")
             if node["kind"] == "video":
                 self._require_measured_speech(cx, offer, existing)
-            self.ledger._commit_intent(cx, row)
-            self.graph._record_fixture_dispatch(cx, claim)
-            return True
+            # Only a proven invalidation consumes the approval. Roll back its
+            # tentative intent but latch a re-quote under the same account lock
+            # across restart/clock rollback. Other failures abort the entire
+            # transaction without consuming the original prepared reservation.
+            cx.execute("SAVEPOINT plan_intent")
+            try:
+                self._require_current(offer)
+                self.ledger._commit_intent(cx, row)
+                self.graph._record_fixture_dispatch(cx, claim)
+                self._require_current(offer)
+            except QuoteInvalidated as error:
+                cx.execute("ROLLBACK TO plan_intent")
+                cx.execute("RELEASE plan_intent")
+                self.graph._hold_plan(cx, offer.run_id)
+                refusal = error
+            else:
+                cx.execute("RELEASE plan_intent")
+                return True
+        raise refusal
 
     def _require_measured_speech(self, cx, offer, existing):
         # Do not let a missing explicit re-quote call buy motion against a stale
@@ -588,6 +640,7 @@ class PlanAdmission:
             remaining = [p for p in proposed.purchases if p.node_id not in reusable and p.node_id not in pending]
             new_cost = None if pending else sum(p.quote.ceiling_cents for p in remaining)
             projected = None if pending else retained - conditional_credit + new_cost
+            self._require_current(proposed)
             return {"plan_digest": proposed.fingerprint, "retained_cents": retained,
                     "awaiting_evidence": pending, "remaining_cents": new_cost,
                     "pending_unsent_review_cents": conditional_credit,

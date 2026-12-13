@@ -32,7 +32,14 @@ PRICES = FixtureSchedule("rounded-v1", "synthetic-pin-1", "synthetic-project",
                          rate("input", "utf8-byte", 100_000, units_per_price=1024, increment=1024),
                          rate("voice", "request", 600_000),
                          rate("prompt-included", "utf8-byte", 0),
-                         rate("motion", "second", 80_000))
+                         rate("motion", "second", 80_000),
+                         valid_from=0, valid_until=10**12)
+
+
+def renewed_prices(**terms):
+    rates = {name: replace(getattr(PRICES, name), revision="rounded-v2")
+             for name in ("speech_input", "speech_output", "video_input", "video_output")}
+    return replace(PRICES, revision="rounded-v2", **rates, **terms)
 
 
 def example(seconds=8, minimum=1350):
@@ -443,7 +450,7 @@ class PlanTests(unittest.TestCase):
     def test_changed_identity_and_concurrent_worker_dispatch(self):
         self.reserve()
         changed = replace(PRICES, credential_version="pin-2")
-        new = PlanAdmission(self.graph, changed)
+        new = PlanAdmission(self.graph, changed, read_schedule=lambda: changed)
         changed_offer = new.preview(self.run, run_cap_cents=454)
         self.assertEqual([p.attempt for p in self.offer.purchases], [p.attempt for p in changed_offer.purchases])
         with self.assertRaises(Conflict):
@@ -487,6 +494,211 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.exposure(), 454)
         self.assertEqual(self.service.ledger.inspect(self.speech.attempt)["state"], "prepared")
 
+    def tariff_boundary(self):
+        # Synthetic times, not a claim about the timezone of an invoice.
+        now = self.offer.created_at
+        prices = replace(PRICES, valid_from=now, valid_until=now + 1)
+        self.service = PlanAdmission(self.graph, prices, read_schedule=lambda: prices)
+        with patch("time.time", return_value=now):
+            self.offer = self.service.preview(self.run, run_cap_cents=454)
+        self.speech = self.offer.purchases[-1]
+        return now + 1
+
+    def test_tariff_window_and_same_amount_still_require_new_consent(self):
+        for fields in ({"valid_until": None}, {"valid_from": False}, {"valid_from": 5, "valid_until": 5}):
+            with self.assertRaises(ValueError):
+                replace(PRICES, **fields)
+        cutoff = self.tariff_boundary()
+        self.assertEqual({p.quote.expires_at for p in self.offer.purchases}, {cutoff})
+        for now in (cutoff - 2, cutoff):
+            with patch("time.time", return_value=now):
+                with self.assertRaisesRegex(Conflict, "tariff"):
+                    self.service.preview(self.run, run_cap_cents=454)
+                with self.assertRaisesRegex(Conflict, "stale"):
+                    self.reserve()
+        prices = renewed_prices(valid_from=cutoff)
+        current = PlanAdmission(self.graph, prices, read_schedule=lambda: prices)
+        with patch("time.time", return_value=cutoff):
+            offer = current.preview(self.run, run_cap_cents=454)
+            self.assertEqual(offer.maximum_cents, self.offer.maximum_cents)
+            self.assertEqual(offer.purchases[0].quote.expires_at, cutoff + 600)
+            with self.assertRaisesRegex(Conflict, "Approval"):
+                current.reserve(offer, approved_digest=self.offer.fingerprint, approved_cents=454)
+            self.assertEqual(self.exposure(), 0)
+            self.assertFalse(self.reserve(current, offer)["replayed"])
+            self.assertEqual(self.exposure(), 454)
+
+    def test_tariff_expires_after_claim_no_intent_or_new_reservation(self):
+        cutoff = self.tariff_boundary()
+        with patch("time.time", return_value=cutoff - 1):
+            self.reserve()
+            claim = self.claim()
+        with patch("time.time", return_value=cutoff):
+            with self.assertRaisesRegex(Conflict, "expired"):
+                self.service.begin_fixture(self.offer, claim)
+            self.assertTrue(self.reserve()["replayed"])
+        prices = self.service.schedule
+        reopened = PlanAdmission(V3Store(self.graph.legacy, self.graph.scope), prices, read_schedule=lambda: prices)
+        with patch("time.time", return_value=cutoff - 1):
+            self.assertEqual(reopened.saved_offer(self.run), self.offer)
+            with self.assertRaisesRegex(Conflict, "reconcile"):
+                reopened.begin_fixture(self.offer, claim)
+            with self.assertRaisesRegex(Conflict, "new quote"):
+                reopened.graph.resume(self.run)
+            self.assertEqual(self.exposure(), 454)
+            self.assertEqual(reopened.ledger.inspect(self.speech.attempt)["state"], "prepared")
+
+    def test_tariff_replaced_mid_ttl_blocks_captured_worker_before_intent(self):
+        prices = PRICES
+        service = PlanAdmission(self.graph, PRICES, read_schedule=lambda: prices)
+        calls = []
+        with patch("time.time", return_value=self.offer.created_at + 1):
+            for prices in (None, renewed_prices()):
+                with self.assertRaisesRegex(Conflict, "tariff"):
+                    self.reserve(service)
+                self.assertEqual(self.exposure(), 0)
+            prices = PRICES
+            self.reserve(service)
+            worker = service.fixture_worker(self.offer, handlers={"audio": lambda *_: calls.append(1)})
+            prices = renewed_prices()
+            self.assertTrue(worker.tick(self.run))
+            self.assertEqual(calls, [])
+            hold = service.ledger.inspect(self.speech.attempt)
+            self.assertEqual((hold["state"], self.exposure()), ("prepared", 454))
+            self.assertEqual([e["action"] for e in hold["audit"]], ["reserve"])
+
+    def test_tariff_or_budget_temporarily_unavailable_does_not_consume_consent(self):
+        prices = PRICES
+        service = PlanAdmission(self.graph, prices, read_schedule=lambda: prices)
+        self.reserve(service)
+        claim = self.claim()
+        before = service.ledger.inspect()
+        prices = None
+        with self.assertRaisesRegex(Conflict, "tariff"):
+            service.begin_fixture(self.offer, claim)
+        prices = PRICES
+        with patch.object(service.ledger.store, "check_account_budget", side_effect=Conflict("headroom")):
+            with self.assertRaisesRegex(Conflict, "headroom"):
+                service.begin_fixture(self.offer, claim)
+        self.assertEqual(service.ledger.inspect(), before)
+        self.assertEqual(self.exposure(), 454)
+        with self.graph.tx(False) as cx:
+            self.assertFalse(self.graph._requires_requote(cx, self.run))
+        self.assertTrue(service.begin_fixture(self.offer, claim))
+        self.assertFalse(service.begin_fixture(self.offer, claim))
+        self.assertEqual(self.exposure(), 454)
+        audit = service.ledger.inspect(self.speech.attempt)["audit"]
+        self.assertEqual([e["action"] for e in audit], ["reserve", "dispatch"])
+
+    def test_tariff_changed_inside_intent_rolls_back_markers_and_latches_hold(self):
+        prices = PRICES
+        service = PlanAdmission(self.graph, prices, read_schedule=lambda: prices)
+        self.reserve(service)
+        claim = self.claim()
+        record = self.graph._record_fixture_dispatch
+
+        def rotate(*args):
+            nonlocal prices
+            record(*args)
+            prices = renewed_prices()
+
+        with patch.object(self.graph, "_record_fixture_dispatch", side_effect=rotate):
+            with self.assertRaisesRegex(Conflict, "tariff"):
+                service.begin_fixture(self.offer, claim)
+        with self.graph.tx(False) as cx:
+            events = [r[0] for r in cx.execute("SELECT kind FROM v3_events WHERE run_id=?", (self.run,))]
+        self.assertNotIn("fixture_dispatch", events)
+        self.assertEqual(events.count("plan_requote"), 1)
+        self.assertEqual(service.ledger.inspect(self.speech.attempt)["state"], "prepared")
+        prices = PRICES
+        with self.assertRaisesRegex(Conflict, "reconcile"):
+            service.begin_fixture(self.offer, claim)
+
+    def test_tariff_replaced_post_commit_zero_callbacks_vs_one_lost_ack(self):
+        for rotate in (True, False):
+            prices = PRICES
+            graph, _, rid = self.fresh(self.catalog.create("Rotated" if rotate else "Timeout"))
+            service = PlanAdmission(graph, PRICES, read_schedule=lambda: prices)
+            offer = service.preview(rid, run_cap_cents=454)
+            self.reserve(service, offer)
+            calls = []
+            begin = service.begin_fixture
+
+            def after_intent(*args):
+                nonlocal prices
+                granted = begin(*args)
+                if rotate:
+                    prices = renewed_prices()
+                return granted
+
+            def lost_ack(*args):
+                calls.append("sent")
+                raise TimeoutError()
+
+            with patch.object(service, "begin_fixture", side_effect=after_intent):
+                worker = service.fixture_worker(offer, handlers={"audio": lost_ack})
+                self.assertTrue(worker.tick(rid))
+            reopened = PlanAdmission(V3Store(graph.legacy, graph.scope), PRICES)
+            self.assertTrue(self.reserve(reopened, reopened.saved_offer(rid))["replayed"])
+            self.assertFalse(reopened.fixture_worker(offer, handlers={"audio": lost_ack}).tick(rid))
+            self.assertEqual(calls, [] if rotate else ["sent"])
+            self.assertEqual(reopened.ledger.inspect(offer.purchases[-1].attempt)["state"], "uncertain")
+            self.assertEqual(sum(r["ceiling"] for r in reopened.ledger.inspect()), 454)
+
+    def test_tariff_expires_during_commit_no_callback_and_hold_survives_restart(self):
+        cutoff = self.tariff_boundary()
+        begin = self.service.begin_fixture
+        calls = []
+        with patch("time.time", return_value=cutoff - 1) as clock:
+            self.reserve()
+
+            def pause_after_intent(*args):
+                granted = begin(*args)
+                clock.return_value = cutoff
+                return granted
+
+            handlers = {"audio": lambda ctx, dest: calls.append(ctx.claim.attempt_id)}
+            with patch.object(self.service, "begin_fixture", side_effect=pause_after_intent):
+                self.assertTrue(self.service.fixture_worker(self.offer, handlers=handlers).tick(self.run))
+            self.assertEqual(clock.return_value, cutoff)
+            reopened = PlanAdmission(V3Store(self.graph.legacy, self.graph.scope), self.service.schedule)
+            original = reopened.saved_offer(self.run)
+            self.assertTrue(self.reserve(reopened, original)["replayed"])
+            self.assertFalse(reopened.fixture_worker(original, handlers=handlers).tick(self.run))
+            self.assertEqual(calls, [])
+            held = reopened.ledger.inspect(self.speech.attempt)
+            self.assertEqual((held["state"], held["ceiling"]), ("uncertain", 70))
+            self.assertEqual(self.exposure(), 454)
+            prices = replace(PRICES, valid_from=cutoff)
+            replacement = PlanAdmission(self.graph, prices, read_schedule=lambda: prices)
+            with self.assertRaisesRegex(Conflict, "bound"):
+                self.reserve(replacement, replacement.preview(self.run, run_cap_cents=454))
+            self.assertEqual(self.exposure(), 454)
+
+    def test_tariff_rollover_does_not_erase_an_accepted_receipt(self):
+        cutoff = self.tariff_boundary()
+        calls = []
+
+        def submit(ctx, destination):
+            calls.append("submit")
+            raise OperationAccepted("saved_before_cutoff")
+
+        def poll(ctx, destination):
+            calls.append(ctx.claim.receipt)
+            raise OperationPending()
+
+        with patch("time.time", return_value=cutoff - 1):
+            self.reserve()
+            worker = self.service.fixture_worker(self.offer, handlers={"audio": submit})
+            self.assertTrue(worker.tick(self.run))
+        with patch("time.time", return_value=cutoff + 2):
+            reopened = PlanAdmission(V3Store(self.graph.legacy, self.graph.scope), self.service.schedule)
+            worker = reopened.fixture_worker(reopened.saved_offer(self.run), handlers={"audio": submit},
+                                             poll_handlers={"audio": poll})
+            self.assertFalse(worker.tick(self.run))
+            self.assertEqual(calls, ["submit", "saved_before_cutoff"])
+            self.assertEqual(self.exposure(), 454)
+
     def test_expired_unstarted_plan_explains_reconciliation_without_futile_claim(self):
         self.reserve()
         worker = self.service.fixture_worker(self.offer, handlers={})
@@ -499,6 +711,12 @@ class PlanTests(unittest.TestCase):
                 self.assertIn("expired", state["public_error"])
                 with self.assertRaisesRegex(Conflict, "expired"):
                     self.graph.resume(self.run)
+        with patch("time.time", return_value=self.offer.created_at + 1):
+            reopened = V3Store(self.graph.legacy, self.graph.scope)
+            with self.assertRaisesRegex(Conflict, "expired"):
+                reopened.resume(self.run)
+            self.assertFalse(worker.tick(self.run))
+            self.assertEqual(reopened.get_run(self.run)["attempt_count"], 0)
         self.assertEqual(self.exposure(), 454)
 
     def test_after_expiry_replay_is_read_only(self):

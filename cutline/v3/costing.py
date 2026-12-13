@@ -188,6 +188,10 @@ class Quote:
                 "is_reservation": False, "authorizes_dispatch": False}
 
 
+class QuoteInvalidated(Conflict):
+    """The quote itself is no longer valid, not a temporary inability to spend."""
+
+
 class GraphDispatchBlocked(Conflict):
     code = "GRAPH_DISPATCH_BLOCKED"
 
@@ -304,7 +308,7 @@ class BudgetLedger:
 
     def _commit_intent(self, cx, row, *, upgrade=False):
         if int(time.time()) >= json.loads(row["quote_json"])["expires_at"]:
-            raise Conflict("The prepared quote expired before dispatch; reconcile its unsent reservation.")
+            raise QuoteInvalidated("The prepared quote expired before dispatch; reconcile its unsent reservation.")
         try:
             cx.execute("UPDATE v3_spend_reservations SET state='dispatching',updated=unixepoch() "
                        "WHERE attempt_id=?", (row["attempt_id"],))
