@@ -14,9 +14,9 @@ import re
 import time
 
 from cutline.db import Conflict
-from cutline.provider_settings import ProviderSettingsError, _eligible
+from cutline.provider_settings import _eligible
 from .costing import BudgetLedger, DIRECTOR_NAMESPACE, Quote, QuoteInvalidated, canonical, digest
-from .director_journal import DirectorJournal, JournalError
+from .director_journal import DirectorJournal
 from .execution import digest_json
 from .provider_adapters import API_REVISION, INTERACTIONS, TransportRequest
 from .provider_http import NetworkPermit, request_fingerprint
@@ -28,6 +28,15 @@ _BODY = "e1a01b6cf9edc7d83039554ba0882c550007710592cac5b470e1d424266ba591"
 _PROMPT = "38bd7f372ce3ae8a14d7c3127cd007e45d9e122b632a6b5702903fa8a4bad930"
 _BRIEF = "d2a12fc59cd0ef7f62325875b0094832fd069430bf540f7a80ea42950596f792"
 _MODEL = "gemini-3.8-flash"
+_UNAVAILABLE = object()
+
+
+def _observe(callback, *args, **kwargs):
+    """Discard private exceptions, including their contexts, before reporting refusal."""
+    try:
+        return callback(*args, **kwargs)
+    except Exception:
+        return _UNAVAILABLE
 
 
 @dataclass(frozen=True)
@@ -85,14 +94,18 @@ class DirectorAttempt:
                                      request.credential_version, request.provider_account_id,
                                      q.created_at, q.expires_at, before_open=self._before_open)
 
+    def _approved(self, cx):
+        current = self.current_approval(cx)
+        return type(current) is DirectorApproval and current.fingerprint == self.approval.fingerprint
+
     def _current(self, cx):
         # Called under BEGIN IMMEDIATE on this same workspace. The journal's
         # independent read-only replay cannot race another writer.
-        try:
-            view = self.journal.view(self.job_id, include_evidence=True)
-            source, version, models = _eligible(cx, inherited_key=None, allow_legacy=False)
-        except (JournalError, ProviderSettingsError):
-            raise QuoteInvalidated("Director source or pin unavailable.") from None
+        view = _observe(self.journal.view, self.job_id, include_evidence=True)
+        pin = _observe(_eligible, cx, inherited_key=None, allow_legacy=False)
+        if view is _UNAVAILABLE or pin is _UNAVAILABLE:
+            raise QuoteInvalidated("Director source or pin unavailable.")
+        source, version, models = pin
         saved = cx.execute("SELECT account_id,workspace_id FROM v3_workspace WHERE singleton=1").fetchone()
         if (not saved or tuple(saved) != (self.scope.account_id, self.scope.workspace_id)
                 or view["scope"] != self.scope.to_dict() or view["state"] != "valid_draft"
@@ -104,10 +117,9 @@ class DirectorAttempt:
         intent = view["attempts"][0]["intent"]
         request = intent["request"]
         cap = view["request"]["input"]["quote_ceiling_cents"]
-        current = self.current_approval(cx)
         if (digest_json(intent) != self.quote.revision_id or request["prompt_digest"] != _PROMPT
                 or request["brief_digest"] != _BRIEF or (cap is not None and cap < self.approval.approved_cents)
-                or type(current) is not DirectorApproval or current.fingerprint != self.approval.fingerprint
+                or _observe(self._approved, cx) is not True
                 or not self.quote.created_at <= time.time() < self.quote.expires_at):
             raise QuoteInvalidated("The original Director approval is no longer current.")
 
@@ -203,12 +215,35 @@ class DirectorAttempt:
                                    self.approval.fingerprint, held, held)
                 self._current(cx)
             return True
-        except Conflict:
+        except Exception:
             # The intent was already committed. Any observation failure is
             # fail-closed: no second permit and no inferred release.
-            self.ledger._record_outcome(self.attempt_id, state="uncertain", receipt_ref=None,
-                                        director_binding=self.approval.fingerprint)
-            return False
+            pass
+        self._outcome(None)
+        return False
+
+    def _outcome(self, receipt_ref):
+        # Never retry an ambiguous write. A failed write leaves the durable
+        # claim consumed, even if uncertainty itself could not be persisted.
+        row = _observe(self.ledger._record_outcome, self.attempt_id,
+                       state="accepted" if receipt_ref else "uncertain", receipt_ref=receipt_ref,
+                       director_binding=self.approval.fingerprint)
+        if row is _UNAVAILABLE:
+            raise Conflict("Director outcome unavailable. Retain the hold; do not retry.")
+        return row
+
+    def _receipt_ref(self):
+        receipt = self._retained_receipt() if self._retained_receipt is not None else None
+        if receipt is None:
+            return None
+        if (type(receipt) is not RetainedReceipt
+                or any(type(v) is not str for v in (receipt.attempt_id, receipt.request_digest,
+                                                    receipt.approval_digest, receipt.receipt_sha256))
+                or receipt.attempt_id != self.attempt_id or receipt.request_digest != self.quote.request_digest
+                or receipt.approval_digest != self.approval.fingerprint
+                or not re.fullmatch("[0-9a-f]{64}", receipt.receipt_sha256)):
+            return _UNAVAILABLE
+        return "sha256:" + receipt.receipt_sha256
 
     def record(self):
         """No receipt argument: only the independently trusted custody reader can attest acceptance.
@@ -217,12 +252,8 @@ class DirectorAttempt:
         from a permit or intent. No live reader is implemented or registered.
         Missing evidence means uncertainty, not settlement or plan approval.
         """
-        receipt = self._retained_receipt() if self._retained_receipt is not None else None
-        if receipt is not None and (type(receipt) is not RetainedReceipt
-                or receipt.attempt_id != self.attempt_id or receipt.request_digest != self.quote.request_digest
-                or receipt.approval_digest != self.approval.fingerprint or type(receipt.receipt_sha256) is not str
-                or not re.fullmatch("[0-9a-f]{64}", receipt.receipt_sha256)):
-            raise Conflict("Unverified Director receipt binding.")
-        return self.ledger._record_outcome(self.attempt_id, state="accepted" if receipt else "uncertain",
-                                           receipt_ref="sha256:" + receipt.receipt_sha256 if receipt else None,
-                                           director_binding=self.approval.fingerprint)
+        receipt_ref = _observe(self._receipt_ref)
+        if receipt_ref is _UNAVAILABLE:
+            self._outcome(None)
+            raise Conflict("Director receipt unavailable. Retain the hold; do not retry.")
+        return self._outcome(receipt_ref)

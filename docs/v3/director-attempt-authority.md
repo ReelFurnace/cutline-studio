@@ -44,6 +44,11 @@ negative route test still expects `409 DIRECTOR_LIVE_DISABLED`.
   opening marker and store only a receipt digest, not a signature, raw ID or
   secret. Both outcomes retain the full hold; neither proves the bill,
   a valid plan, creative quality or permission for media.
+* Private reader errors are never returned, logged or attached as exception
+  chains by this boundary. A failed approval read before reservation creates
+  no hold. A failed or malformed receipt read after intent records uncertainty
+  and refuses acceptance. If that write is unavailable, the original
+  consumed claim remains the fence: inspect it, never resend.
 
 ## Evidence and limits
 

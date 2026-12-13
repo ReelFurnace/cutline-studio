@@ -1,6 +1,8 @@
 """Real journal, transaction and transport ordering; only test doubles supply authority and I/O."""
 from dataclasses import replace
 from hashlib import sha256
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 from multiprocessing import get_context
 import os
@@ -127,7 +129,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
         with self.assertRaises(Conflict):
             self.bind(replace(self.approval, candidate_sha="2"*40)).record()
         self.authz.record()
-        entry = self.inspect("accepted", ["dispatch", "director_opening", "accepted"])
+        entry = self.inspect("accepted", ["dispatch", "director_opening", "uncertain", "accepted"])
         self.refuse_generic_mutation()
         for marker in (MARKER, "fixture_prism_1", "only_injected_offline_token", "version-test", "project-test"):
             self.assertNotIn(marker, canonical(entry))
@@ -151,12 +153,62 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
         with self.assertRaises(HTTPTransportError) as error:
             transport(self.authz, opener).request(self.request)
         self.assertTrue(error.exception.may_have_been_sent)
+        self.assertIsNone(error.exception.__context__)
+        self.assertIsNone(error.exception.__cause__)
         self.authz.record()
         self.inspect("uncertain", ["dispatch", "director_opening", "uncertain"])
         self.refuse_generic_mutation()
         with self.assertRaises(HTTPTransportError):
             transport(reopen(*self.args), opener).request(self.request)
         self.assertEqual(len(opener.calls), 1)
+
+    def test_private_reader_failures_leave_no_chain_no_leak_and_no_replay(self):
+        def fail(*args):
+            raise RuntimeError(MARKER) from ValueError(MARKER)
+
+        def refused(error, call):
+            output = StringIO()
+            with (self.assertNoLogs(level="DEBUG"), redirect_stdout(output), redirect_stderr(output),
+                  self.assertRaises(error) as caught):
+                call()
+            self.assertIsNone(caught.exception.__context__)
+            self.assertIsNone(caught.exception.__cause__)
+            self.assertNotIn(MARKER, repr(caught.exception))
+            self.assertEqual(output.getvalue(), "")
+
+        for boundary in (patch.object(self.authz, "current_approval", fail),
+                         patch.object(self.service, "view", side_effect=RuntimeError(MARKER)),
+                         patch("cutline.v3.director_attempt._eligible", side_effect=RuntimeError(MARKER))):
+            with boundary:
+                refused(Conflict, self.authz.reserve)
+        self.assertEqual(self.ledger.inspect(), [])
+        self.authz.reserve()
+        refused(HTTPTransportError, lambda: transport(self.authz, self.opener, fail).request(self.request))
+        self.assertFalse(self.opener.calls)
+        transport(self.authz, self.opener).request(self.request)
+        with patch.object(self.authz, "_retained_receipt", fail):
+            refused(Conflict, self.authz.record)
+        reopened = reopen(*self.args)
+        entry = self.inspect("uncertain", ["dispatch", "director_opening", "uncertain"])
+        self.assertEqual(reopened.ledger.inspect(self.attempt), entry)
+        self.assertNotIn(MARKER, canonical(entry))
+        refused(HTTPTransportError, lambda: transport(reopened, self.opener).request(self.request))
+        self.assertEqual(len(self.opener.calls), 1)
+
+    def test_outcome_storage_unavailable_retains_consumed_claim(self):
+        self.authz.reserve()
+        transport(self.authz, self.opener).request(self.request)
+        with (patch.object(self.authz, "_retained_receipt", side_effect=RuntimeError(MARKER)),
+              patch.object(self.ledger, "_record_outcome", side_effect=RuntimeError(MARKER)) as write,
+              self.assertRaises(Conflict) as failure):
+            self.authz.record()
+        write.assert_called_once()
+        self.assertNotIn(MARKER, repr(failure.exception))
+        self.assertIsNone(failure.exception.__context__)
+        self.inspect("dispatching", ["dispatch", "director_opening"])
+        with self.assertRaises(HTTPTransportError):
+            transport(reopen(*self.args), self.opener).request(self.request)
+        self.assertEqual(len(self.opener.calls), 1)
 
     def test_two_processes_one_opener_then_restart_after_claim_lost_ack(self):
         self.authz.reserve()

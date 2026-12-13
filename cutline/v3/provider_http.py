@@ -433,12 +433,11 @@ class ControlledHTTPTransport:
                 raise HTTPTransportError("PARTIAL_RESPONSE", may_have_been_sent=True)
             return TransportResponse(status, body, safe_headers, request.url)
         except Exception as exc:
-            if isinstance(exc, HTTPTransportError):
-                if exc.may_have_been_sent != sent:
-                    raise HTTPTransportError(exc.code, may_have_been_sent=sent) from None
-                raise
-            raise HTTPTransportError("HTTP_OUTCOME_UNKNOWN" if sent else "LOCAL_TRANSPORT_REFUSAL",
-                                     may_have_been_sent=sent) from None
+            # Keep only a fixed classification. Never re-raise an injected
+            # reader/opener error or retain it via __cause__ or __context__.
+            code = "HTTP_OUTCOME_UNKNOWN" if sent else "LOCAL_TRANSPORT_REFUSAL"
+            if type(exc) is HTTPTransportError and type(getattr(exc, "code", None)) is str:
+                code = exc.code
         finally:
             for handle in (response, spool):
                 if handle is not None:
@@ -447,3 +446,4 @@ class ControlledHTTPTransport:
                     except Exception:
                         pass
             self._lock.release()
+        raise HTTPTransportError(code, may_have_been_sent=sent)
