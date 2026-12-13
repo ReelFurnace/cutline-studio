@@ -16,6 +16,7 @@ from cutline.v3.registry import offline_profiles
 FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "v3_director"
 MODEL = "gemini-3.8-flash"
 OUTPUT_LIMIT = 8192  # Combined text and thoughts. Not a byte limit or a spending cap.
+MAX_FIXTURE_BYTES = 524288
 PROFILE = "prism-interactions-projection-v1"
 HEADERS = (("Api-Revision", API_REVISION), ("Content-Type", "application/json"), ("Accept", "application/json"))
 
@@ -104,7 +105,11 @@ def evaluate_fixture_interaction(raw):
     Accept only the single text step and explicit counters exercised here.
     Unknown provider shapes require review, never a retry or inferred price.
     """
-    data = strict_interaction(raw, 524288)
+    return evaluate(_fixture_text(strict_interaction(raw, MAX_FIXTURE_BYTES)))
+
+
+def _fixture_text(data):
+    """Common synthetic envelope checks after strict, bounded JSON decoding."""
     fixed = {"id": "fixture_prism_1", "object": "interaction", "model": MODEL,
              "status": "completed", "service_tier": "standard"}
     if data.keys() != fixed.keys() | {"usage", "steps"} or any(data[k] != v for k, v in fixed.items()):
@@ -120,7 +125,7 @@ def evaluate_fixture_interaction(raw):
         raise ValueError("Unexpected synthetic usage")
     match data["steps"]:
         case [{"type": "model_output", "content": [{"type": "text", "text": str(text), **part}], **step}] if not part and not step:
-            return evaluate(text)
+            return text
         case _:
             raise ValueError("Expected one synthetic text response")
 
