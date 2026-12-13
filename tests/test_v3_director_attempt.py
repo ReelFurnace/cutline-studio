@@ -35,10 +35,9 @@ def fake_pin(scope, version, account):
     return PinnedCredential(scope, version, account, "only_injected_offline_token")
 
 
-def transport(auth, opener, resolve=fake_pin):
-    assert opener is not None
-    return ControlledHTTPTransport(enabled=True, scope=auth.scope, opener=opener, permit_issuer=auth.issue,
-                                   claim_permit=auth.claim, credential_resolver=resolve)
+def send(auth, request, opener, resolve=fake_pin):
+    transport = ControlledHTTPTransport(enabled=True, scope=auth.scope, opener=opener, credential_resolver=resolve)
+    return auth.exchange(request, transport=transport)
 
 
 def reopen(root, scope, job, request, approval):
@@ -54,7 +53,7 @@ def compete(args, barrier, pipe):
         opener = Opener(Response())
         barrier.wait(timeout=30)
         try:
-            transport(auth, opener).request(args[3])
+            send(auth, args[3], opener)
         except HTTPTransportError:
             pass
         pipe.send(len(opener.calls))
@@ -115,7 +114,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
                 self.assertEqual((len(wire.data), sha256(wire.data).hexdigest()), (18521, self.pin["body_sha256"]))
             return original(wire, timeout=timeout)
         self.opener.open = observe
-        response = transport(self.authz, self.opener).request(self.request)
+        response = send(self.authz, self.request, self.opener)
         with self.assertRaises(Conflict):
             self.ledger.record_outcome(self.attempt, state="accepted", receipt_ref="job-original")
         receipt = RetainedReceipt(self.attempt, self.quote.request_digest, self.approval.fingerprint,
@@ -142,7 +141,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
         self.assertFalse(result["dispatch_authorized"])
         self.assertIsNone(result["invoice_ceiling"])
         with self.assertRaises(HTTPTransportError):
-            transport(reopen(*self.args), self.opener).request(self.request)
+            send(reopen(*self.args), self.request, self.opener)
         self.assertEqual(len(self.opener.calls), 1)
         source = self.service.view(self.job_id)
         self.assertEqual((source["provider_requests"], source["response_source"]), (0, "offline_import"))
@@ -151,15 +150,16 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
         self.authz.reserve()
         opener = Opener(TimeoutError("private"))
         with self.assertRaises(HTTPTransportError) as error:
-            transport(self.authz, opener).request(self.request)
+            send(self.authz, self.request, opener)
         self.assertTrue(error.exception.may_have_been_sent)
         self.assertIsNone(error.exception.__context__)
         self.assertIsNone(error.exception.__cause__)
+        self.inspect("uncertain", ["dispatch", "director_opening", "uncertain"])
         self.authz.record()
         self.inspect("uncertain", ["dispatch", "director_opening", "uncertain"])
         self.refuse_generic_mutation()
         with self.assertRaises(HTTPTransportError):
-            transport(reopen(*self.args), opener).request(self.request)
+            send(reopen(*self.args), self.request, opener)
         self.assertEqual(len(opener.calls), 1)
 
     def test_private_reader_failures_leave_no_chain_no_leak_and_no_replay(self):
@@ -183,21 +183,21 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
                 refused(Conflict, self.authz.reserve)
         self.assertEqual(self.ledger.inspect(), [])
         self.authz.reserve()
-        refused(HTTPTransportError, lambda: transport(self.authz, self.opener, fail).request(self.request))
+        refused(HTTPTransportError, lambda: send(self.authz, self.request, self.opener, fail))
         self.assertFalse(self.opener.calls)
-        transport(self.authz, self.opener).request(self.request)
+        send(self.authz, self.request, self.opener)
         with patch.object(self.authz, "_retained_receipt", fail):
             refused(Conflict, self.authz.record)
         reopened = reopen(*self.args)
         entry = self.inspect("uncertain", ["dispatch", "director_opening", "uncertain"])
         self.assertEqual(reopened.ledger.inspect(self.attempt), entry)
         self.assertNotIn(MARKER, canonical(entry))
-        refused(HTTPTransportError, lambda: transport(reopened, self.opener).request(self.request))
+        refused(HTTPTransportError, lambda: send(reopened, self.request, self.opener))
         self.assertEqual(len(self.opener.calls), 1)
 
     def test_outcome_storage_unavailable_retains_consumed_claim(self):
         self.authz.reserve()
-        transport(self.authz, self.opener).request(self.request)
+        send(self.authz, self.request, self.opener)
         with (patch.object(self.authz, "_retained_receipt", side_effect=RuntimeError(MARKER)),
               patch.object(self.ledger, "_record_outcome", side_effect=RuntimeError(MARKER)) as write,
               self.assertRaises(Conflict) as failure):
@@ -207,7 +207,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
         self.assertIsNone(failure.exception.__context__)
         self.inspect("dispatching", ["dispatch", "director_opening"])
         with self.assertRaises(HTTPTransportError):
-            transport(reopen(*self.args), self.opener).request(self.request)
+            send(reopen(*self.args), self.request, self.opener)
         self.assertEqual(len(self.opener.calls), 1)
 
     def test_two_processes_one_opener_then_restart_after_claim_lost_ack(self):
@@ -230,8 +230,42 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
         self.inspect("dispatching", ["dispatch", "director_opening"])
         self.refuse_generic_mutation()
         with self.assertRaises(HTTPTransportError):
-            transport(reopen(*self.args), self.opener).request(self.request)
+            send(reopen(*self.args), self.request, self.opener)
         self.assertFalse(self.opener.calls)
+
+    def test_only_explicit_opener_and_no_foreign_authority(self):
+        self.authz.reserve()
+        resolver = Mock(side_effect=fake_pin)
+        transport = ControlledHTTPTransport(scope=self.store.scope, credential_resolver=resolver, opener=self.opener)
+        with self.assertRaises(HTTPTransportError):
+            self.authz.exchange(self.request, transport=transport)
+        transport.enabled = True
+        for change in (dict(opener=None), dict(scope=None), dict(permit_issuer=Mock()), dict(claim_permit=Mock())):
+            with patch.multiple(transport, **change), self.assertRaises(HTTPTransportError):
+                self.authz.exchange(self.request, transport=transport)
+        resolver.assert_not_called()
+        self.assertFalse(self.opener.calls)
+        self.inspect("prepared", [])
+        with patch.object(transport, "request", side_effect=AssertionError("borrow only injected dependencies")):
+            self.authz.exchange(self.request, transport=transport)
+        self.assertIsNone(transport.claim_permit)
+        self.assertIsNone(transport.permit_issuer)
+        self.assertIs(transport.opener, self.opener)
+        self.assertEqual(len(self.opener.calls), 1)
+
+    def test_elapsed_final_observation_cannot_extend_transport_deadline(self):
+        self.authz.reserve()
+        guard = self.authz._before_open
+        def slow_guard():
+            result = guard()
+            self.enterContext(patch("cutline.v3.director_attempt.time.monotonic", return_value=time.monotonic() + 20))
+            return result
+        with patch.object(self.authz, "_before_open", slow_guard), self.assertRaises(HTTPTransportError) as error:
+            send(self.authz, self.request, self.opener)
+        self.assertEqual(error.exception.code, "TRANSPORT_DEADLINE")
+        self.assertFalse(error.exception.may_have_been_sent)
+        self.assertFalse(self.opener.calls)
+        self.inspect("uncertain", ["dispatch", "director_opening", "uncertain"])
 
     def test_no_generic_or_replacement_or_cross_scope_bypass(self):
         with self.assertRaises(Conflict):
@@ -246,7 +280,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
             self.bind(self.current).reserve()
         with self.assertRaises(Conflict):
             self.bind(replace(self.approval, quote=replace(self.quote, scope="other/default")))
-        self.assertIsNone(self.authz.issue(self.store.scope, self.quote.request_digest, "poll"))
+        self.assertIsNone(self.authz._issue(self.store.scope, self.quote.request_digest, "poll"))
         self.inspect("prepared", [])
 
     @staticmethod
@@ -291,9 +325,9 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
 
     def test_claim_alone_is_not_proof_of_acceptance(self):
         self.authz.reserve()
-        permit = self.authz.issue(self.store.scope, self.quote.request_digest, "create")
-        self.assertFalse(self.authz.claim(replace(permit, before_open=None)))
-        self.assertTrue(self.authz.claim(permit))
+        permit = self.authz._issue(self.store.scope, self.quote.request_digest, "create")
+        self.assertFalse(self.authz._claim(replace(permit)))
+        self.assertTrue(self.authz._claim(permit))
         with self.assertRaises(TypeError):
             self.authz.record(receipt_sha256="a"*64)
         self.retained = RetainedReceipt(self.attempt, self.quote.request_digest, self.approval.fingerprint, "b"*64)
@@ -305,26 +339,26 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
 
     def refuse_after_claim(self, change):
         self.authz.reserve()
-        tr = transport(self.authz, self.opener)
+        claim = self.authz._claim
         def claim_then_change(permit):
-            self.assertTrue(self.authz.claim(permit))
-            change(tr)
+            self.assertTrue(claim(permit))
+            change()
             return True
-        tr.claim_permit = claim_then_change
-        with self.assertRaises(HTTPTransportError) as error:
-            tr.request(self.request)
+        with patch.object(self.authz, "_claim", claim_then_change), self.assertRaises(HTTPTransportError) as error:
+            send(self.authz, self.request, self.opener)
         self.assertFalse(error.exception.may_have_been_sent)
         self.inspect("uncertain", ["dispatch", "uncertain"])
         self.refuse_generic_mutation()
         with self.assertRaises(HTTPTransportError):
-            transport(reopen(*self.args), self.opener).request(self.request)
+            send(reopen(*self.args), self.request, self.opener)
         self.assertFalse(self.opener.calls)
 
     def test_revocation_after_committed_claim_stops_before_opener(self):
-        self.refuse_after_claim(lambda tr: setattr(self, "current", None))
+        self.refuse_after_claim(lambda: setattr(self, "current", None))
 
     def test_expiry_after_committed_claim_stops_before_opener(self):
-        self.refuse_after_claim(lambda tr: setattr(tr, "clock", lambda: self.quote.expires_at))
+        self.refuse_after_claim(lambda: self.enterContext(
+            patch("cutline.v3.director_attempt.time.time", return_value=self.quote.expires_at)))
 
     def test_body_or_fingerprint_drift_or_no_authenticated_grant_never_reserves(self):
         for change in (dict(body_json="{}"), dict(timeout_seconds=9), dict(provider_account_id="other")):
@@ -346,9 +380,9 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
         resolve = Mock(side_effect=fake_pin)
         with patch("cutline.v3.director_attempt.time.time", return_value=self.quote.expires_at):
             with self.assertRaises(HTTPTransportError):
-                transport(self.authz, self.opener, resolve).request(self.request)
+                send(self.authz, self.request, self.opener, resolve)
         with self.assertRaises(HTTPTransportError):
-            transport(reopen(*self.args), self.opener, resolve).request(self.request)
+            send(reopen(*self.args), self.request, self.opener, resolve)
         self.inspect("prepared", ["director_invalidated"])
         resolve.assert_not_called()
         self.assertFalse(self.opener.calls)
@@ -362,7 +396,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
         with self.legacy.tx() as cx:
             cx.execute("UPDATE v3_spend_reservations SET quote_json='{}' WHERE attempt_id=?", (self.attempt,))
         with self.assertRaises(HTTPTransportError):
-            transport(self.authz, self.opener).request(self.request)
+            send(self.authz, self.request, self.opener)
         self.inspect("prepared", [])
         self.assertFalse(self.opener.calls)
 
@@ -382,7 +416,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
         self.legacy.reserve_topic_suggestion(5)
         self.authz.reserve()
         with patch("cutline.db.DAILY_CAP", 25), self.assertRaises(HTTPTransportError):
-            transport(self.authz, self.opener).request(self.request)
+            send(self.authz, self.request, self.opener)
         self.inspect("prepared", [])
         self.assertFalse(self.opener.calls)
 
@@ -391,7 +425,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
         changed = self.service.view(self.job_id, include_evidence=True)
         changed["response_provenance"] = None
         with patch.object(self.service, "view", return_value=changed), self.assertRaises(HTTPTransportError):
-            transport(self.authz, self.opener).request(self.request)
+            send(self.authz, self.request, self.opener)
         self.inspect("prepared", ["director_invalidated"])
         self.assertFalse(self.opener.calls)
 
@@ -402,7 +436,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
                 cx.execute("UPDATE cutline_provider_settings SET key_version=NULL")
             return fake_pin(*args)
         with self.assertRaises(HTTPTransportError):
-            transport(self.authz, self.opener, rotate).request(self.request)
+            send(self.authz, self.request, self.opener, rotate)
         self.inspect("prepared", ["director_invalidated"])
         self.assertFalse(self.opener.calls)
 
@@ -414,10 +448,10 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
             return self.approval if state == "prepared" else None
         self.authz.current_approval = revoked
         with self.assertRaises(HTTPTransportError):
-            transport(self.authz, self.opener).request(self.request)
+            send(self.authz, self.request, self.opener)
         self.inspect("prepared", ["director_invalidated"])
         with self.assertRaises(HTTPTransportError):
-            transport(reopen(*self.args), self.opener).request(self.request)
+            send(reopen(*self.args), self.request, self.opener)
         self.assertFalse(self.opener.calls)
 
     def test_route_still_closed_and_missing_account_binding_refused(self):

@@ -1,7 +1,7 @@
 # One-use Director authority (#73/#77)
 
 This is an **unregistered application primitive**, not a live dispatcher.
-Neither the Studio route nor any worker constructs it. It has no opener,
+Neither the Studio route nor any worker constructs it. It has no configured opener,
 credential reader, approval issuer, settlement action or live flag. The
 negative route test still expects `409 DIRECTOR_LIVE_DISABLED`.
 
@@ -25,17 +25,23 @@ negative route test still expects `409 DIRECTOR_LIVE_DISABLED`.
   namespace. All generic mutation paths, including exact reservation replay,
   intent, outcome, release, corrections and other reconciliation, refuse it.
   No protected settlement path exists. Ordinary ledger behavior is unchanged.
-* The transport must use `issue` and `claim`, resolving the original Settings
-  override between the two. Invalidation before claim leaves a prepared
+* `exchange(request, transport=...)` requires an explicitly enabled, same-scope
+  `ControlledHTTPTransport` with an injected opener and pin resolver, but no
+  outside permit callbacks. The Director uses these two dependencies in a
+  fresh transport with private issue, claim and final-observation callbacks,
+  never a fallback opener. The shared HTTP library and historical checks
+  are unchanged. Resolve the original Settings override between issue and
+  claim. Invalidation before claim leaves a prepared
   hold and a permanent refusal. Temporary budget refusal rolls back.
   A race loser, restart or missing acknowledgement cannot resend.
-* After the dispatch intent commits, the permit requires a final local
+* After the dispatch intent commits, the Director-only opener requires a final local
   observation. A revocation or expiry observed here denies opening and
   records uncertainty. The irreversible **local cutoff** is this observation
   committing and releasing the locks. No network runs under these locks.
   A later change cannot atomically recall an HTTP request. The opening
-  marker is not evidence that bytes left: interruption or a subsequent
-  transport deadline may still leave a consumed dispatching hold.
+  marker is not evidence that bytes left. Time spent observing authority
+  reduces the remaining timeout. A post-claim error records uncertainty;
+  interruption or a failed write can leave a consumed dispatching hold.
 * `record()` accepts no evidence argument. Only a trusted adapter installed
   at construction may attest an independently retained, authenticated
   provider effect for this attempt, request and approval. Neither an intent

@@ -83,16 +83,12 @@ class NetworkPermit:
     provider_account_id: str
     issued_at: int
     expires_at: int
-    # An issuer may require a second, local observation after the durable
-    # claim. This travels with the permit, not a caller-controlled request.
-    before_open: Callable[[float], bool] | None = field(default=None, repr=False)
 
     def __post_init__(self):
         if (not isinstance(self.scope, TrustedScope) or not _id(self.permit_id)
                 or not _id(self.credential_version) or not _id(self.provider_account_id)
                 or not isinstance(self.request_digest, str) or not _SHA.fullmatch(self.request_digest)
                 or self.operation not in {r[2] for r in _ROUTES}
-                or (self.before_open is not None and not callable(self.before_open))
                 or type(self.issued_at) is not int or type(self.expires_at) is not int
                 or not 0 <= self.issued_at < self.expires_at <= self.issued_at + 600):
             raise HTTPTransportError("INVALID_PERMIT")
@@ -407,15 +403,13 @@ class ControlledHTTPTransport:
                 raise HTTPTransportError("PERMIT_CLAIM_UNAVAILABLE") from None
             if claimed is not True:
                 raise HTTPTransportError("PERMIT_CLAIM_REFUSED")
+            if not permit.issued_at <= self.clock() < permit.expires_at:
+                raise HTTPTransportError("PERMIT_MISMATCH_OR_EXPIRED")
+            remaining = self._deadline(deadline)
             headers = dict(request.headers)
             headers.update({"x-goog-api-key": credential.api_key, "Accept-Encoding": "identity"})
             wire = urlrequest.Request(request.url, data=request.body_json.encode("utf-8") if request.body_json is not None else None,
                                       headers=headers, method=request.method)
-            if permit.before_open is not None and permit.before_open(self.clock()) is not True:
-                raise HTTPTransportError("PERMIT_CLAIM_REFUSED")
-            if not permit.issued_at <= self.clock() < permit.expires_at:
-                raise HTTPTransportError("PERMIT_MISMATCH_OR_EXPIRED")
-            remaining = self._deadline(deadline)
             sent = True  # Once open begins, no error is proof that Google saw nothing.
             try:
                 response = opener.open(wire, timeout=min(request.timeout_seconds, remaining))
@@ -433,11 +427,12 @@ class ControlledHTTPTransport:
                 raise HTTPTransportError("PARTIAL_RESPONSE", may_have_been_sent=True)
             return TransportResponse(status, body, safe_headers, request.url)
         except Exception as exc:
-            # Keep only a fixed classification. Never re-raise an injected
-            # reader/opener error or retain it via __cause__ or __context__.
-            code = "HTTP_OUTCOME_UNKNOWN" if sent else "LOCAL_TRANSPORT_REFUSAL"
-            if type(exc) is HTTPTransportError and type(getattr(exc, "code", None)) is str:
-                code = exc.code
+            if isinstance(exc, HTTPTransportError):
+                if exc.may_have_been_sent != sent:
+                    raise HTTPTransportError(exc.code, may_have_been_sent=sent) from None
+                raise
+            raise HTTPTransportError("HTTP_OUTCOME_UNKNOWN" if sent else "LOCAL_TRANSPORT_REFUSAL",
+                                     may_have_been_sent=sent) from None
         finally:
             for handle in (response, spool):
                 if handle is not None:
@@ -446,4 +441,3 @@ class ControlledHTTPTransport:
                     except Exception:
                         pass
             self._lock.release()
-        raise HTTPTransportError(code, may_have_been_sent=sent)

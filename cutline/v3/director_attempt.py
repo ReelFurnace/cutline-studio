@@ -19,7 +19,7 @@ from .costing import BudgetLedger, DIRECTOR_NAMESPACE, Quote, QuoteInvalidated, 
 from .director_journal import DirectorJournal
 from .execution import digest_json
 from .provider_adapters import API_REVISION, INTERACTIONS, TransportRequest
-from .provider_http import NetworkPermit, request_fingerprint
+from .provider_http import ControlledHTTPTransport, HTTPTransportError, NetworkPermit, request_fingerprint
 
 
 # Independently reviewed first attempt only. A different prompt, schema,
@@ -92,7 +92,7 @@ class DirectorAttempt:
         self.attempt_id = DIRECTOR_NAMESPACE + approval.nonce_sha256
         self._permit = NetworkPermit(self.attempt_id, self.scope, q.request_digest, "create",
                                      request.credential_version, request.provider_account_id,
-                                     q.created_at, q.expires_at, before_open=self._before_open)
+                                     q.created_at, q.expires_at)
 
     def _approved(self, cx):
         current = self.current_approval(cx)
@@ -192,35 +192,77 @@ class DirectorAttempt:
                 cx.execute("RELEASE director_intent")
             return True
 
-    def issue(self, scope, fingerprint, operation):
+    def _issue(self, scope, fingerprint, operation):
         if (scope == self.scope and fingerprint == self.quote.request_digest
                 and operation == "create" and self._authorize(claim=False)):
             return self._permit
         return None
 
-    def claim(self, permit):
+    def _claim(self, permit):
         return permit is self._permit and self._authorize(claim=True)
 
-    def _before_open(self, observed_at):
+    def _before_open(self):
         """Last local cutoff, not atomic revocation of an in-flight HTTP request."""
+        with self._guard(), self.journal.store.tx() as cx:
+            row = self._held(cx, claimed=True)
+            self.store.check_budget(cx, row["run_id"], row["run_cap_cents"], 0)
+            held = self.ledger._public(row)
+            self.ledger._event(cx, self.attempt_id, "director_opening", "service",
+                               "Final local observation, not proof of network I/O",
+                               self.approval.fingerprint, held, held)
+            self._current(cx)
+        return True
+
+    def exchange(self, request, *, transport):
+        """Bind private callbacks and the last observation together for one call.
+
+        Only borrow an explicit opener and pin resolver. Never mutate a caller's
+        transport, delegate to its request method or allow a default opener.
+        """
+        if (type(transport) is not ControlledHTTPTransport or transport.enabled is not True
+                or transport.scope != self.scope or transport.permit_issuer is not None
+                or transport.claim_permit is not None or not callable(transport.credential_resolver)):
+            raise HTTPTransportError("DISPATCH_AUTHORITY_REQUIRED")
+        delegated_open = _observe(getattr, transport.opener, "open", None)
+        if not callable(delegated_open):
+            raise HTTPTransportError("INVALID_OPENER")
+        claimed = opened = False
+
+        def claim(permit):
+            nonlocal claimed
+            claimed = self._claim(permit)
+            return claimed
+
+        class GuardedOpener:
+            @staticmethod
+            def open(wire, *, timeout):
+                nonlocal opened
+                started = time.monotonic()
+                if not claimed or opened or _observe(self._before_open) is not True:
+                    raise HTTPTransportError("PERMIT_CLAIM_REFUSED")
+                if not self.quote.created_at <= time.time() < self.quote.expires_at:
+                    raise HTTPTransportError("PERMIT_MISMATCH_OR_EXPIRED")
+                remaining = timeout - (time.monotonic() - started)
+                if not 0 < remaining <= timeout:
+                    raise HTTPTransportError("TRANSPORT_DEADLINE")
+                opened = True
+                return delegated_open(wire, timeout=remaining)
+
+        bound = ControlledHTTPTransport(enabled=transport.enabled, scope=self.scope, permit_issuer=self._issue,
+                                        claim_permit=claim, credential_resolver=transport.credential_resolver,
+                                        opener=GuardedOpener())
         try:
-            with self._guard(), self.journal.store.tx() as cx:
-                row = self._held(cx, claimed=True)
-                if not self.quote.created_at <= observed_at < self.quote.expires_at:
-                    raise QuoteInvalidated("The claimed permit expired.")
-                self.store.check_budget(cx, row["run_id"], row["run_cap_cents"], 0)
-                held = self.ledger._public(row)
-                self.ledger._event(cx, self.attempt_id, "director_opening", "service",
-                                   "Final local observation, not proof of network I/O",
-                                   self.approval.fingerprint, held, held)
-                self._current(cx)
-            return True
-        except Exception:
-            # The intent was already committed. Any observation failure is
-            # fail-closed: no second permit and no inferred release.
-            pass
-        self._outcome(None)
-        return False
+            return bound.request(request)
+        except Exception as exc:
+            code = "HTTP_OUTCOME_UNKNOWN" if opened else "LOCAL_TRANSPORT_REFUSAL"
+            if type(exc) is HTTPTransportError and type(getattr(exc, "code", None)) is str:
+                code = exc.code
+        # Outside the handler: discard private exception chains. The shared
+        # transport counts entering our guard as a send; only the delegate
+        # can have actually sent. Either way a committed claim stays consumed.
+        if claimed:
+            self._outcome(None)
+        raise HTTPTransportError(code, may_have_been_sent=opened)
 
     def _outcome(self, receipt_ref):
         # Never retry an ambiguous write. A failed write leaves the durable
