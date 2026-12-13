@@ -11,8 +11,10 @@ import shutil
 import subprocess
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+from cutline.v3.execution import canonical
 from cutline.v3.store import V3Store
 import test_v3_director_execution as fixtures
 
@@ -106,6 +108,69 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
 
     def test_import_renders_real_variable_plan_source_and_narration_choices(self):
         self.dom("import_review")
+
+    def test_saved_prism_compare_narration_with_sources_without_granting_approval(self):
+        packet = json.loads((Path(__file__).parent / "fixtures/v3_director/prism-claims-v1.json").read_text())
+        self.assertEqual(packet["version"], "prism-claims-v1")
+        self.assertEqual(self.case["id"], packet["base_case"])
+        self.brief["brief"] = packet["brief"]
+        self.sources = packet["sources"]
+        context = self.context()
+        candidate = self.case["candidate"]
+        candidate["claims"] = packet["claims"]
+        candidate["manifest"]["shots"][2]["prompt"] = packet["comparison_shot"]
+        original = packet["narration"]
+        self.assertEqual(original.count(packet["control_line"]), 1)
+        reversed_line = original.replace(packet["control_line"], packet["contradiction"])
+        prompts, responses = [], []
+        for scenario, narration in (("prism_control", original), ("prism_reversed", reversed_line)):
+            with self.subTest(scenario=scenario):
+                candidate["manifest"]["audio"][0]["text"] = narration
+                raw = canonical(candidate)
+                job = self.job(context=context, request=scenario, responses=[raw])
+                self.assertEqual(self.service.execute(job)["state"], "valid_draft")
+                evidence = self.service.view(job, include_evidence=True)
+                self.assertEqual(len(evidence["attempts"]), 1)
+                attempt = evidence["attempts"][0]
+                prompt = attempt["intent"]["request"]
+                self.assertEqual(json.loads(prompt["user_message"])["brief"], {**self.brief, "sources": self.sources})
+                self.assertEqual(attempt["response"]["text"], raw)
+                prompts.append(prompt)
+                responses.append(attempt["response"]["sha256"])
+                self.assertIn("SOURCE_REVIEW_REQUIRED", evidence["result"]["holds"])
+                self.assertFalse(evidence["result"]["execution_binding"]["source_reviewed"])
+                self.assertFalse(evidence["provider_dispatch_authorized"])
+                self.assertFalse(evidence["production_qualified"])
+                self.assertEqual(evidence["provider_requests"], 0)
+                counts = self.counts()
+                requests = self.dom(scenario, initial_job=job)
+                self.assertTrue(all(r["method"] == "GET" for r in requests))
+                self.assertEqual(self.service.view(job, include_evidence=True), evidence)
+                self.assertEqual(self.counts(), counts)
+                self.assertEqual((counts["v3_runs"], counts["budget_records"]), (0, 0))
+        self.assertEqual(prompts[0], prompts[1])
+        self.assertEqual(prompts[0]["prompt_digest"], packet["director_prompt_sha256"])
+        self.assertEqual(responses, [packet["control_response_sha256"], packet["contradiction_response_sha256"]])
+        self.assertNotEqual(responses[0], responses[1])
+
+    def test_review_separates_adjacent_speech_silence_and_unlinked_inference(self):
+        candidate = self.case["candidate"]
+        candidate["claims"][0]["event_ids"] = ["event_1", "event_2"]
+        candidate["claims"].append({"id": "guess", "statement": "What might explain the final view?",
+                                    "basis": "inference", "event_ids": ["event_4"], "source_ids": []})
+        manifest = candidate["manifest"]
+        voice, silence = manifest["audio"]
+        first, last = manifest["timeline"]["audio"]
+        voice.update(text="First passage.", planned_duration_frames=420)
+        first.update(duration_frames=420)
+        manifest["audio"].insert(1, {**voice, "id": "other", "text": "Next passage.", "planned_duration_frames": 210})
+        manifest["timeline"]["audio"].insert(1, {**first, "id": "other_entry", "audio_id": "other",
+                                                 "start_frame": 420, "duration_frames": 210})
+        silence.update(planned_duration_frames=270)
+        last.update(start_frame=630, duration_frames=270)
+        self.sources[0]["text"] += " <script>fixture()</script>"
+        job = self.ready(responses=[json.dumps(candidate)])
+        self.assertTrue(all(r["method"] == "GET" for r in self.dom("adjacent_claims", initial_job=job)))
 
     def test_saved_rejected_plan_displays_corrective_action_without_another_attempt(self):
         # A normal nonfiction import without a claim map; only its original

@@ -68,3 +68,35 @@ Raw rejected responses are retained in memory only up to the response byte limit
 oversized output is explicitly not retained. Callers must persist bounded attempt
 records and upstream receipts when durable history is required. Public summaries
 omit brief text, source excerpts, raw responses and claim statements by default.
+
+## #73: compare what a draft says with what it cites
+
+[prism-claims-v1.json](prism-claims-v1.json) is a hand-authored overlay on
+`science_prism_30`, not an edit of the historical corpus. The two supplied
+source notes summarize the [recorded source check](https://github.com/ReelFurnace/cutline-studio/issues/73#issuecomment-7673409426);
+they are not verbatim quotations, externally fetched during tests or verified by
+Cutline. The control and the seeded contradiction have **identical** sources,
+claims, shots and Director v3.2 requests. Only one sentence in the voice changes.
+The packet pins the journal prompt (system, user, local response schema) and both
+canonical imported responses. These are not hashes of a Gemini wire request.
+
+| Supplied passage and scope | Claim, event and frame interval at 30 fps | Review decision for the scripted lines |
+| --- | --- | --- |
+| [NASA Science](https://science.nasa.gov/ems/09_visiblelight/), white light through a prism | `separation`, events 1–2, shots 1–2 [0,420) | “Each wavelength bends by a different amount” agrees with the supplied explanation for this demonstration. |
+| [NASA Goddard](https://cdaweb.gsfc.nasa.gov/pub/documents/archived_websites/pwg.gsfc.nasa.gov/stargaze/Lsun4spe.htm), relative deviation in ordinary glass | `direction`, event 3, shot 3 [420,630) | “Violet bends more than red” agrees with the note and planned shot. **Reject** “Red bends more than violet” even though the source ID and claim statement are correct. |
+
+The narration spans [0,720), including part of the final observation shot.
+Silence occupies [720,900). Coverage shows planned overlap, **not** forced
+alignment, scene evidence or word-level timing. Inspect all the speech; a
+sentence can cross shots or be missing from the claim map. Both imports pass
+structural validation but retain the source-review, price and actual-media
+holds. The decisions above are author notes, not an automatic fact checker,
+independent sign-off, accepted export or proof of model quality.
+
+Run from the repository root with Node on PATH:
+
+```sh
+PYTHONPATH=tests python3 -B -m unittest -v \
+  test_v3_director_ui.DirectorReviewUI.test_saved_prism_compare_narration_with_sources_without_granting_approval \
+  test_v3_director_ui.DirectorReviewUI.test_review_separates_adjacent_speech_silence_and_unlinked_inference
+```
