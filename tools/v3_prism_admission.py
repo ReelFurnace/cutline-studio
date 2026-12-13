@@ -6,6 +6,7 @@ No input, account path, application route, provider client or pluggable transpor
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 import hmac
+import json
 from pathlib import Path
 from secrets import token_bytes
 from tempfile import TemporaryDirectory
@@ -66,13 +67,30 @@ def _quote(terms, tariffs, registry):
                  charges, EXCLUDED, issued, terms.expires if terms else issued + 600)
 
 
+class _LabLedger(BudgetLedger):
+    """Keep the real reserve path. Revalidate inside its SQLite writer lock."""
+
+    def __init__(self, lab):
+        super().__init__(lab.store, SCOPE)
+        self.lab = lab
+
+    def _insert_reservation(self, cx, quote, attempt_id, run_cap_cents, credential_version,
+                            provider_model, now):
+        row = super()._insert_reservation(cx, quote, attempt_id, run_cap_cents,
+                                          credential_version, provider_model, now)
+        # Still before commit: failure rolls back BOTH tentative hold and audit.
+        terms, _ = self.lab._current(quote, cx)
+        if credential_version != terms.credential:
+            raise QuoteInvalidated("Credential pin changed before reservation.")
+        return row
+
+
 class Lab:
     """One throwaway workspace, one fixed purchase identity and a fake signer."""
 
     def __init__(self):
         self.tmp = TemporaryDirectory()
         self._secret = token_bytes(32)
-        self.source = None
         self.callbacks = 0
         self.request, _ = projection.evaluate(projection.canonical(projection.prism()[1]))
         self._open(False)
@@ -80,11 +98,13 @@ class Lab:
             # A denied pre-claim never becomes an intent. Keep a separate, lab-only
             # tombstone so a restored old offer or a clock rewind cannot revive it.
             cx.execute("CREATE TABLE fixture_refusal (attempt TEXT PRIMARY KEY)")
+            cx.execute("CREATE TABLE fixture_source (id INTEGER PRIMARY KEY CHECK(id=1), "
+                       "terms TEXT NOT NULL, signature BLOB NOT NULL)")
 
     def _open(self, existing):
         self.store = Store(Path(self.tmp.name) / "account", require_existing=existing)
         Workspaces(self.store)
-        self.ledger = BudgetLedger(self.store, SCOPE)
+        self.ledger = _LabLedger(self)
 
     def reopen(self):
         self._open(True)
@@ -92,16 +112,36 @@ class Lab:
     def _sign(self, purpose, value):
         return hmac.digest(self._secret, canonical([purpose, value]).encode(), "sha256")
 
+    @staticmethod
+    def _source(cx):
+        row = cx.execute("SELECT terms, signature FROM fixture_source WHERE id=1").fetchone()
+        return (Terms(**json.loads(row[0])), row[1]) if row else None
+
+    @property
+    def source(self):
+        with self.store.tx(False) as cx:
+            return self._source(cx)
+
+    @source.setter
+    def source(self, value):
+        with self.store.tx() as cx:
+            cx.execute("DELETE FROM fixture_source")
+            if value is not None:
+                terms, signature = value
+                cx.execute("INSERT INTO fixture_source VALUES (1, ?, ?)", (canonical(asdict(terms)), signature))
+
     def install_fiction(self, **changes):
         now = int(time.time())
-        previous = self.source[0] if self.source else Terms(now, now + 600)
+        source = self.source
+        previous = source[0] if source else Terms(now, now + 600)
         terms = replace(previous, **changes)
         self.source = terms, self._sign("terms", asdict(terms))
 
-    def _read(self):
-        if not self.source:
+    def _read(self, cx=None):
+        source = self._source(cx) if cx is not None else self.source
+        if not source:
             raise Conflict("Public prices are not account terms.")
-        terms, signature = self.source
+        terms, signature = source
         if not hmac.compare_digest(signature, self._sign("terms", asdict(terms))):
             raise Conflict("Unauthenticated fixture terms.")
         if (not all(isinstance(value, str) and value.startswith(prefix) and len(value) > len(prefix)
@@ -129,13 +169,16 @@ class Lab:
         # Even an authentic mock approval of public arithmetic is insufficient.
         return Approval(quote, cap, self._sign("once", [ATTEMPT, quote.digest, cap]))
 
-    def _check(self, approval):
+    def _check(self, approval, cx=None):
         quote = approval.quote
         expected = self._sign("once", [ATTEMPT, quote.digest, approval.cap])
         if not hmac.compare_digest(approval.signature, expected):
             raise Conflict("Unauthenticated fixture approval.")
+        return self._current(quote, cx)
+
+    def _current(self, quote, cx):
         body = _wire(self.request)
-        terms = self._read()
+        terms = self._read(cx)
         if (quote.digest != self._priced(terms).digest
                 or not terms.issued <= int(time.time()) < terms.expires):
             raise QuoteInvalidated("Obtain a fresh offer and approval.")
@@ -166,10 +209,12 @@ class Lab:
                 raise Conflict("The stored reservation does not match this approval.")
             cx.execute("SAVEPOINT authorize")
             try:
-                terms, _ = self._check(approval)
+                terms, _ = self._check(approval, cx)
                 if row["credential_version"] != terms.credential:
                     raise QuoteInvalidated("Credential pin changed.")
-                return self.ledger._commit_intent(cx, row)
+                won = self.ledger._commit_intent(cx, row)
+                self._check(approval, cx)
+                return won
             except QuoteInvalidated:
                 cx.execute("ROLLBACK TO authorize")
                 cx.execute("INSERT INTO fixture_refusal VALUES (?)", (ATTEMPT,))
@@ -182,17 +227,20 @@ class Lab:
     def simulate(self, approval):
         if not self._claim(approval):
             return "refused"
-        try:
-            _, body = self._check(approval)
-        except Conflict:
-            result = "withheld_after_intent"
-        else:
+        # This critical section only invokes a local counter. Never do network
+        # I/O under a SQLite lock. The earlier intent is already durable.
+        with self.store.tx() as cx:
             try:
-                self._timeout(body)
-            except TimeoutError:
-                result = "synthetic_timeout"
+                _, body = self._check(approval, cx)
+            except Conflict:
+                result = "withheld_after_intent"
             else:
-                raise AssertionError("Only a simulated timeout is supported")
+                try:
+                    self._timeout(body)
+                except TimeoutError:
+                    result = "synthetic_timeout"
+                else:
+                    raise AssertionError("Only a simulated timeout is supported")
         self.ledger.record_outcome(ATTEMPT, state="uncertain")
         return result
 

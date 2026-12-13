@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
 import json
+import subprocess
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -110,6 +112,41 @@ class PrismAdmissionTests(unittest.TestCase):
                 lab.reserve(consent)
         self.empty(lab)
 
+    def test_removal_between_initial_check_and_ledger_transaction_cannot_reserve(self):
+        lab = self.lab()
+        lab.install_fiction()
+        consent = lab.consent(lab.offer(), 107)
+        reserve = lab.ledger.reserve
+
+        def withdraw_then_reserve(*args, **kwargs):
+            lab.source = None
+            return reserve(*args, **kwargs)
+
+        with patch.object(lab.ledger, "reserve", withdraw_then_reserve):
+            with self.assertRaisesRegex(Conflict, "Public prices"):
+                lab.reserve(consent)
+        lab.reopen()
+        self.empty(lab)
+
+    def test_change_after_tentative_insert_rolls_back_hold_and_event(self):
+        lab = self.lab()
+        lab.install_fiction()
+        consent = lab.consent(lab.offer(), 107)
+        original = admission.BudgetLedger._insert_reservation
+
+        def revoke_after_insert(ledger, cx, *args):
+            row = original(ledger, cx, *args)
+            self.assertEqual(cx.execute("SELECT count(*) FROM all_exposure").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_spend_events").fetchone()[0], 1)
+            cx.execute("DELETE FROM fixture_source")
+            return row
+
+        with patch.object(admission.BudgetLedger, "_insert_reservation", revoke_after_insert):
+            with self.assertRaisesRegex(Conflict, "Public prices"):
+                lab.reserve(consent)
+        lab.reopen()
+        self.empty(lab)
+
     def test_changed_signed_terms_before_claim_latch_without_intent_or_callback(self):
         for change in REPLACEMENTS:
             with self.subTest(change=change):
@@ -174,6 +211,28 @@ class PrismAdmissionTests(unittest.TestCase):
                 lab.simulate(approval)
         self.held(lab, "prepared", 0)
         self.assertEqual(lab.simulate(approval), "synthetic_timeout")
+        self.held(lab, "uncertain", 1)
+
+    def test_fresh_interpreter_cannot_reclaim_the_uncertain_attempt(self):
+        lab, approval = self.reserved()
+        self.assertEqual(lab.simulate(approval), "synthetic_timeout")
+        # Independent ledger only, no signer or fabricated transport in the child.
+        program = """
+from pathlib import Path
+import sys
+from cutline.db import Store
+from cutline.workspaces import Workspaces
+from cutline.v3.costing import BudgetLedger
+from tools.v3_prism_admission import ATTEMPT, SCOPE
+store = Store(Path(sys.argv[1]), require_existing=True)
+Workspaces(store)
+ledger = BudgetLedger(store, SCOPE)
+row = ledger.inspect(ATTEMPT)
+print(row["state"], row["ceiling"], ledger.mark_dispatching(ATTEMPT))
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", program, str(lab.store.root)],
+                                check=True, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.strip(), "uncertain 107 False")
         self.held(lab, "uncertain", 1)
 
     def test_only_one_winner_gets_exact_wire_and_lost_ack_never_repeats(self):

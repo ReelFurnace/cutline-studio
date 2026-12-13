@@ -43,19 +43,27 @@ or an authenticated customer consent flow.
 ## What a failure leaves behind
 
 - The lab creates a new temporary Store with account-wide budget checks. It
-  uses BudgetLedger.reserve and, inside the account lock and writer transaction,
-  the ledger's standalone intent transition with an extra signed-terms check.
-  Graph/plan attempts are not supported. The lab-only refusal table is not an
-  application migration. A verified pre-claim mismatch leaves the original
+  uses BudgetLedger.reserve. The signed source lives in the **same** temporary
+  SQLite database. A lab-only ledger subclass rechecks the source, projection,
+  credential and expiry after the tentative hold and audit event, inside that
+  transaction. A previous revocation rolls both writes back; another writer
+  cannot change the terms while the transaction owns the SQLite writer lock.
+  The standalone intent transition rechecks terms under the account lock,
+  before and after its tentative write. This is not a graph/plan attempt.
+  The source and refusal tables are not application migrations. A verified pre-claim mismatch leaves the original
   prepared hold intact, with no intent. Restoring old terms or reversing time
   cannot revive that attempt through this lab. A transient account refusal
   rolls back without invalidating unchanged terms.
 - After a committed intent, the lab checks the same pins again immediately
-  before the stub. If a known pin changes, no stub runs. If not, at most one
+  before the stub. Only the local counter runs under that lock, never network
+  I/O. If a known pin changes, no stub runs. If not, at most one
   competing caller reaches the stub and simulates a lost acknowledgement.
   Both cases conservatively retain uncertain exposure. Reopening the Store
-  and ledger against the same SQLite file (same in-memory fixture authority)
-  cannot replay the attempt. No inference of actual provider receipt or charge.
+  and ledger against the same SQLite file (same process and signer) cannot
+  replay the attempt. A separate Python interpreter also opens the post-timeout
+  SQLite file **without the signer**, verifies the uncertain 107-cent hold
+  and observes ordinary BudgetLedger.mark_dispatching return False. That is
+  a ledger restart check, not recovery of a production authority or receipt.
 - This is not a production admission primitive. The fixture fence applies
   only inside this proof. Real account tariff coverage and cutover, isolated
   BYOK, actual consent, transport and reconciliation remain unqualified.
