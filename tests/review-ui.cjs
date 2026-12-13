@@ -95,6 +95,7 @@ function page(shared = new Map(), options = {}) {
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
       headers: {get: key => response.headers[key] || null}, json: async () => {
         const value = JSON.parse(response.body);
+        if (state.invalidHolds && value.fixture_holds) value.fixture_holds.groups[0].each_cents++;
         if (state.invalidCosts && path.endsWith("/cost-projection")) value.revision_id = "different-revision";
         if (scenario === "future_envelope") value.api_version = "cutline.api.future";
         else if (scenario === "absent_envelope") delete value.api_version;
@@ -145,13 +146,22 @@ async function run() {
     process.stderr.write("PASS version refusal\n"); return;
   }
   const p = page(); await loaded(p);
-  if (scenario === "costs") {
+  if (scenario === "costs" || scenario === "fixture_holds") {
     const button = p.n("review-cost-read"), note = p.n("review-cost-status"), amounts = p.n("review-costs");
     assert.equal(button.disabled, false); assert.equal(amounts.textContent, "");
     button.click(); button.click();
     await until(() => /Offline record/.test(note.textContent), "read costs");
     assert.equal(p.requests.filter(r => r.path.endsWith("/cost-projection")).length, 1);
     assert.match(amounts.textContent, /Settled.*\$0.00/); assert.match(amounts.textContent, /No paid quote/);
+    if (scenario === "fixture_holds") {
+      assert.match(amounts.textContent, /Still reserved.*\$4\.54/);
+      assert.match(amounts.textContent, /Motion · 6 × \$0\.64.*\$3\.90/);
+      assert.match(amounts.textContent, /Narration · \$0\.70.*acceptance, not a charge.*\$3\.84/);
+      assert.doesNotMatch(amounts.textContent, /private_synthetic_receipt|synthetic-pin/);
+      p.invalidHolds = true; button.click();
+      await until(() => /Costs unavailable/.test(note.textContent), "inconsistent forecast withheld");
+      assert.equal(amounts.textContent, ""); p.invalidHolds = false;
+    }
     for (const flag of ["failNextRead", "invalidCosts"]) {
       p[flag] = true; button.click(); assert.equal(amounts.textContent, "");
       await until(() => /Costs unavailable/.test(note.textContent), "invalid costs held");

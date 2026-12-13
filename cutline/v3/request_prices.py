@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from cutline.db import Conflict
-from .costing import Charge, Tariff, _integer
+from .costing import BudgetLedger, Charge, Tariff, _integer
 from .provider_adapters import AdapterError, ProviderIdentity, prepare_omni_request, pricing_inputs
 
 
@@ -147,6 +147,12 @@ def documented_projection(graph, run_id):
         graph._verified_graph_rows(cx, run_id)
         history = _exposure(cx, scope, run_id)
         held = graph._plan_barrier(cx, run_id) is not None
+        if BudgetLedger._has_plan(cx, run_id):
+            # The optional simulator must see exactly the aggregate's snapshot.
+            # No writer, admission lock or transport belongs on this path.
+            from .spending_preview import fixture_holds
+            cx.execute("PRAGMA query_only=ON")
+            history["fixture_holds"] = fixture_holds(graph, cx, run_id, history["unresolved_cents"])
     shots = []
     missing = {"input_token_bounds", "invoice_terms", "failed_or_cancelled_jobs", "polling",
                "video_text_output_bounds"}

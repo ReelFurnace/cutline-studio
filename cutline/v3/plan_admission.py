@@ -213,19 +213,23 @@ class PlanAdmission:
         Expired offers can recover original receipts, not extend spending.
         """
         with self.graph.tx(False) as cx:
-            saved = cx.execute("SELECT quote_json,run_cap_cents FROM v3_spend_reservations "
-                               "WHERE scope=? AND run_id=? LIMIT 1", (self.ledger.scope, run_id)).fetchone()
-            if not saved:
-                raise Conflict("There is no saved plan in this workspace.")
-            self.graph._verified_graph_rows(cx, run_id)
-            revision = self.graph._read_revision(cx, run_id)
-            try:
-                created = json.loads(saved["quote_json"])["created_at"]
-                offer = self._build(revision, run_id, saved["run_cap_cents"], created)
-            except (ValueError, TypeError, KeyError, RecursionError):
-                raise Conflict("The saved quote cannot be verified.") from None
-            self._existing(cx, offer)
+            offer, _, _ = self._saved_cohort(cx, run_id)
             return offer
+
+    def _saved_cohort(self, cx, run_id):
+        """Share a single read snapshot with the caller inspecting these holds."""
+        saved = cx.execute("SELECT quote_json,run_cap_cents FROM v3_spend_reservations "
+                           "WHERE scope=? AND run_id=? LIMIT 1", (self.ledger.scope, run_id)).fetchone()
+        if not saved:
+            raise Conflict("There is no saved plan in this workspace.")
+        nodes = self.graph._verified_graph_rows(cx, run_id)
+        revision = self.graph._read_revision(cx, run_id)
+        try:
+            created = json.loads(saved["quote_json"])["created_at"]
+            offer = self._build(revision, run_id, saved["run_cap_cents"], created)
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise Conflict("The saved quote cannot be verified.") from None
+        return offer, self._existing(cx, offer), nodes
 
     def _verify(self, cx, offer):
         self.graph._verified_graph_rows(cx, offer.run_id)

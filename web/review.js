@@ -160,6 +160,37 @@
     $("review-costs").replaceChildren();
     $("review-cost-status").textContent = "";
   }
+  function fixtureRows(result, dollars) {
+    const preview = result.fixture_holds;
+    if (preview === undefined) return []; // No whole-plan fixture on this run.
+    if (preview?.schema_version !== "cutline.fixture-holds.v1" || preview.basis !== "synthetic_fixture_only"
+        || preview.read_only !== true || !Array.isArray(preview.groups)) throw new Error("Unverified holds");
+    const reasons = {
+      prepared: "No send intent is recorded. A release needs proof of non-dispatch or no charge.",
+      dispatching: "Send intent recorded. The outcome is unknown.",
+      uncertain: "No reliable acknowledgement. A timeout is not proof of no charge.",
+      operation_receipt: "The receipt confirms acceptance, not a charge.",
+      local_marker: "The local handler returned. That is not a bill."
+    };
+    let total = 0;
+    const rows = preview.groups.map(group => {
+      const {kind, count, reason, each_cents: cents, run_held_after_one_resolved_cents: remaining} = group;
+      if (!["narration", "motion"].includes(kind) || typeof reason !== "string" || !Object.hasOwn(reasons, reason)
+          || !Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(cents) || cents < 1
+          || !Number.isSafeInteger(remaining) || remaining < 0 || remaining !== result.unresolved_cents - cents) {
+        throw new Error("Unverified hold amount");
+      }
+      total += count * cents;
+      const label = kind === "motion" ? "Motion" : "Narration";
+      const charge = reason === "prepared" ? "" : ` A full charge instead would move ${dollars(cents)} to settled.`;
+      return [`${label} · ${count > 1 ? count + " × " : ""}${dollars(cents)}`,
+        `${reasons[reason]} With proof of no charge for one request, ${dollars(remaining)} would stay reserved for this run.${charge}`];
+    });
+    if (total !== result.unresolved_cents) throw new Error("Hold totals do not match");
+    if (!rows.length) return [];
+    return [["Offline example", "Without evidence, holds carry over. This preview cannot change a balance or retry a request."],
+      ...rows];
+  }
   async function readCosts() {
     if (!checked || !costScopeChecked || halted || busy || costRequest || !run) return;
     resetCosts();
@@ -188,7 +219,8 @@
         ["Still reserved", dollars(result.unresolved_cents)],
         ["Past approvals", dollars(result.historical_authorizations_cents)],
         ["720p output only", lower === null ? "Not available" : "$" + (lower / 1_000_000).toFixed(6)],
-        ["Full estimate", "Unknown"], ["New spending limit", "No paid quote"]
+        ["Full estimate", "Unknown"], ["New spending limit", "No paid quote"],
+        ...fixtureRows(result, dollars)
       ]);
       note.textContent = (result.requote_required ? "On hold. Reconcile earlier requests before a new quote. " : "")
         + "Offline record. " + (lower === null ? "This source mix has no output estimate. "
