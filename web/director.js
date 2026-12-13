@@ -121,6 +121,52 @@
     return value;
   }
   function facts(target, rows) { target.replaceChildren(); for (const [key, value] of rows) target.append(el("dt", key), el("dd", value)); }
+  // Match only planned intervals, never words. One full voice take can
+  // straddle several shots, even if the claim mentions only one of them.
+  function renderClaimChecks(r, events, shots, audio) {
+    const sources = new Map(r.sources.map(s => [s.id, s]));
+    const chronological = track => [...track].sort((a, b) => a.start_frame - b.start_frame);
+    const video = chronological(r.manifest.timeline.video);
+    const voice = chronological(r.manifest.timeline.audio).filter(a => audio.get(a.audio_id).kind === "narration");
+    const end = p => p.start_frame + p.duration_frames;
+    const span = p => `${seconds(p.start_frame)} → ${seconds(end(p))}`;
+    const linked = new Set();
+    for (const claim of r.claims) {
+      const item = el("li"), details = el("details");
+      item.append(el("strong", claim.statement), el("p", `Draft label: ${claim.basis.replaceAll("_", " ")} · supplied source IDs: ${claim.source_ids.join(", ") || "none"} · events: ${claim.event_ids.join(", ")}`));
+      if (!claim.source_ids.length) item.append(el("p", "No supplied source. Check the inference before using it as a fact."));
+      const coverage = video.filter(v => shots.get(v.shot_id).event_ids.some(id => claim.event_ids.includes(id)));
+      const speech = voice.filter(a => coverage.some(v => a.start_frame < end(v) && v.start_frame < end(a)));
+      for (const a of speech) linked.add(a.id);
+      const summary = el("summary", `Compare sources, shots and speech · ${claim.id}`);
+      const body = el("div");
+      details.append(summary, body);
+      // Don't duplicate long source records in every collapsed claim.
+      details.addEventListener("toggle", () => {
+        body.replaceChildren();
+        if (!details.open) return;
+        for (const id of claim.source_ids) {
+          const source = sources.get(id);
+          body.append(el("strong", `Supplied source · ${source.title} · ${id}`), el("p", source.text));
+        }
+        for (const id of claim.event_ids) body.append(el("p", `${id}: ${events.get(id).description}`));
+        for (const placement of coverage) {
+          const shot = shots.get(placement.shot_id);
+          body.append(el("strong", `${shot.id} · ${span(placement)}`), el("p", shot.prompt));
+        }
+        if (!speech.length) body.append(el("p", "No planned speech overlaps these shots. Check the visual claim separately."));
+        for (const a of speech) {
+          const take = audio.get(a.audio_id);
+          body.append(el("strong", `Full narration text · ${take.id} · planned placement ${span(a)}`), el("p", take.text));
+        }
+      });
+      item.append(details); $("claims").append(item);
+    }
+    if (r.brief.factual_mode === "nonfiction") {
+      for (const a of voice) if (!linked.has(a.id)) $("claims").append(el("li",
+        `No claim links to a shot during ${a.audio_id} · ${span(a)}. Check this passage for unsupported facts: ${audio.get(a.audio_id).text}`));
+    }
+  }
   function renderReview(value) {
     checkScope(value.scope);
     if (value.job_id !== saved.selected.job) throw new Error("The returned plan does not match the selected saved job.");
@@ -139,6 +185,7 @@
     for (const id of ["scenes", "shots", "audio", "claims", "sources-view", "attempts", "plans"]) $(id).replaceChildren();
     if (m) {
       const events = new Map(m.events.map(e => [e.id, e])), shots = new Map(m.shots.map(s => [s.id, s])), audio = new Map(m.audio.map(a => [a.id, a]));
+      renderClaimChecks(r, events, shots, audio);
       for (const scene of m.scenes) { const item = el("li"); item.append(el("strong", scene.description), el("p", scene.event_ids.map(id => events.get(id)?.description || id).join(" → "))); $("scenes").append(item); }
       for (const placement of [...m.timeline.video].sort((a, b) => a.start_frame - b.start_frame)) {
         const shot = shots.get(placement.shot_id), item = el("li");
@@ -157,7 +204,6 @@
     } else $("scenes").append(el("li", "No valid structured manifest is available. The rejection is retained."));
     for (const source of r.sources) { const item = el("section"); item.append(el("h3", `${source.title} · ${source.id}`), el("p", source.text)); if (source.url) item.append(el("p", `Supplied URL, not fetched or verified: ${source.url}`)); $("sources-view").append(item); }
     if (!r.sources.length) $("sources-view").append(el("p", "No sources were supplied."));
-    for (const claim of r.claims) $("claims").append(el("li", `${claim.statement} · ${claim.basis} · supplied source IDs: ${claim.source_ids.join(", ") || "none"} · events: ${claim.event_ids.join(", ")}`));
     for (const attempt of r.attempts) $("attempts").append(el("li", `Attempt ${attempt.number}: ${attempt.response_recorded ? "original response retained" : "response uncertain"}; ${attempt.issues.map(i => i.code).join(", ") || "no structural finding"}.`));
     for (const item of value.plans) {
       if (!patterns.plan.test(item.plan_id)) throw new Error("A saved preview link is invalid.");

@@ -154,6 +154,46 @@ async function main() {
     p.n("refresh").click(); await ready(p); assert.equal(postCount(p), 2);
     assert.equal(p.doc.activeElement, p.n("state-title"));
     assert.equal(p.n("sources-view").querySelectorAll("script").length, 0);
+  } else if (["prism_control", "prism_reversed", "adjacent_claims"].includes(scenario)) {
+    const p = page(); await ready(p);
+    const [first, second] = p.n("claims").children;
+    const compare = row => {
+      const [details] = row.querySelectorAll("details");
+      const [summary] = details.querySelectorAll("summary");
+      assert.match(summary.textContent, /Compare sources, shots and speech/);
+      details.open = true; details.dispatch("toggle");
+      const text = details.textContent;
+      assert.equal(details.querySelectorAll("script").length, 0);
+      assert.equal(details.querySelectorAll("a").length, 0);
+      details.open = false; details.dispatch("toggle");
+      assert.equal(details.textContent, summary.textContent);
+      return text;
+    };
+    const a = compare(first), b = compare(second);
+    assert.equal((a.match(/Full narration text/g) || []).length, 1, "one take crossing two shots");
+    assert.match(a, /shot_1.*shot_2/);
+    assert.doesNotMatch(a, /shot_3/);
+    if (scenario === "adjacent_claims") {
+      assert.match(a, /<script>fixture/);
+      assert.match(a, /First passage/);
+      assert.doesNotMatch(a, /Next passage/);
+      assert.match(second.textContent, /No supplied source/);
+      assert.match(b, /No planned speech overlaps/);
+      assert.doesNotMatch(b, /Full narration text/);
+      assert.match(p.n("claims").textContent, /No claim links.*Next passage/);
+    } else {
+      assert.match(a, /different wavelengths refract by different amounts/);
+      assert.doesNotMatch(a, /prism_demo/);
+      assert.match(second.textContent, /Violet bends more than red in this prism/);
+      assert.match(b, /prism_demo.*violet ray deviates more than the red ray/);
+      assert.match(b, /event_3: Compare the outgoing paths.*shot_3.*violet bends farther than red/);
+      assert.doesNotMatch(b, /visible_light|shot_4|audio_silence/);
+      assert.match(b, /Full narration text.*audio_voice.*720 frames/);
+      assert.match(b, scenario === "prism_control" ? /Violet bends more than red\./ : /Red bends more than violet\./);
+      assert.match(p.n("state").textContent, /Unverified supplied material/);
+    }
+    assert.equal(postCount(p), 0);
+    assert.equal(p.n("prepare").disabled, true);
   } else if (scenario === "saved_rejection_action") {
     const p = page(); await ready(p);
     assert.match(p.n("state").textContent, /rejected/);

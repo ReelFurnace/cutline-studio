@@ -1,0 +1,42 @@
+{
+  "version": "prism-claims-v1",
+  "director_prompt_sha256": "38bd7f372ce3ae8a14d7c3127cd007e45d9e122b632a6b5702903fa8a4bad930",
+  "control_response_sha256": "899a6de7779133130190dd1ff5f1901cbed73417bdcf1fa652e26fbe09924a64",
+  "contradiction_response_sha256": "c33ca2ea7c57db44cb1be7c924030262c1c9d39e438be50be1a6a96bdc7f934d",
+  "base_case": "science_prism_30",
+  "brief": "Show white light separating in an ordinary glass prism. Compare violet with red for a first-time viewer, then give them a silent look at the projected spectrum.",
+  "sources": [
+    {
+      "id": "visible_light",
+      "title": "NASA Science · Visible Light (supplied summary)",
+      "text": "A prism separates white light into colours because different wavelengths refract by different amounts.",
+      "url": "https://science.nasa.gov/ems/09_visiblelight/"
+    },
+    {
+      "id": "prism_demo",
+      "title": "NASA Goddard · Prism demonstration (supplied summary)",
+      "text": "In the illustrated ordinary glass prism the violet ray deviates more than the red ray.",
+      "url": "https://cdaweb.gsfc.nasa.gov/pub/documents/archived_websites/pwg.gsfc.nasa.gov/stargaze/Lsun4spe.htm"
+    }
+  ],
+  "claims": [
+    {
+      "id": "separation",
+      "statement": "Different wavelengths refract differently in an ordinary glass prism.",
+      "basis": "supplied_fact",
+      "source_ids": ["visible_light"],
+      "event_ids": ["event_1", "event_2"]
+    },
+    {
+      "id": "direction",
+      "statement": "Violet bends more than red in this prism.",
+      "basis": "supported_claim",
+      "source_ids": ["prism_demo"],
+      "event_ids": ["event_3"]
+    }
+  ],
+  "comparison_shot": "Track the rays leaving the ordinary glass prism. Relative to the incoming beam, violet bends farther than red as both reach the screen.",
+  "narration": "What colours are hiding inside this beam? Watch it pass through an ordinary glass prism. Each wavelength bends by a different amount, spreading white light into a spectrum. Now look at the two ends. Violet bends more than red. Follow both paths to the screen.",
+  "control_line": "Violet bends more than red.",
+  "contradiction": "Red bends more than violet."
+}
