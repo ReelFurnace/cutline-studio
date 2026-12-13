@@ -24,6 +24,7 @@ CATEGORIES = frozenset(("planning", "narration", "references", "video",
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}\Z")
 _DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 _MAX = 10**12
+DIRECTOR_NAMESPACE = "director-prism-v1:"
 
 
 def _identity(value, label):
@@ -256,6 +257,8 @@ class BudgetLedger:
                 return self._public(row)
             if not quote.created_at <= now < quote.expires_at:
                 raise Conflict("The quote is stale. Review a new quote before dispatch.")
+            if attempt_id.startswith(DIRECTOR_NAMESPACE) or quote.run_id.startswith(DIRECTOR_NAMESPACE):
+                raise Conflict("A Director request requires its own admission.")
             if self._has_plan(cx, quote.run_id):
                 raise Conflict("A plan reservation cannot be extended by a standalone purchase.")
             previous_cap = cx.execute("SELECT run_cap_cents FROM v3_spend_reservations "
@@ -306,7 +309,17 @@ class BudgetLedger:
             raise GraphDispatchBlocked("This execution cannot start another provider request. "
                                        "The original spending reservation is retained.")
 
-    def _commit_intent(self, cx, row, *, upgrade=False):
+    @staticmethod
+    def _require_binding(cx, row, director_binding):
+        if (row["attempt_id"].startswith(DIRECTOR_NAMESPACE) or row["run_id"].startswith(DIRECTOR_NAMESPACE)
+                or director_binding is not None):
+            bindings = cx.execute("SELECT evidence_ref FROM v3_spend_events WHERE attempt_id=? "
+                                  "AND action='director_bound' LIMIT 2", (row["attempt_id"],)).fetchall()
+            if director_binding is None or [r[0] for r in bindings] != [director_binding]:
+                raise Conflict("A Director attempt requires the original one-use authority.")
+
+    def _commit_intent(self, cx, row, *, upgrade=False, director_binding=None):
+        self._require_binding(cx, row, director_binding)
         if int(time.time()) >= json.loads(row["quote_json"])["expires_at"]:
             raise QuoteInvalidated("The prepared quote expired before dispatch; reconcile its unsent reservation.")
         try:
@@ -364,6 +377,9 @@ class BudgetLedger:
                                       "attempt; do not buy a replacement.")
 
     def record_outcome(self, attempt_id, *, state, receipt_ref=None):
+        return self._record_outcome(attempt_id, state=state, receipt_ref=receipt_ref)
+
+    def _record_outcome(self, attempt_id, *, state, receipt_ref, director_binding=None):
         if state not in ("accepted", "uncertain"):
             raise ValueError("Only accepted or uncertain provider outcomes are supported here.")
         if receipt_ref is not None:
@@ -372,6 +388,7 @@ class BudgetLedger:
             raise ValueError("An accepted operation needs a durable receipt reference.")
         with self.store._budget_guard(), self.store.tx() as cx:
             row = self._row(cx, attempt_id)
+            self._require_binding(cx, row, director_binding)
             if row["state"] == state and row["receipt_ref"] == receipt_ref:
                 return self._public(row)
             if row["state"] not in ("dispatching", "uncertain"):
