@@ -24,6 +24,7 @@ def _unique_archive_keys(pairs):
 
 _SUBMISSION = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _RECEIPT = re.compile(r"[A-Za-z0-9_-]{1,200}\Z")
+_EXPIRED_PLAN = "The plan quote expired with unsent reservations."
 MAX_LOCAL_ATTEMPTS = 3
 # An acquired poll counts even if the process dies before the callback returns.
 # Only synthetic adapters use this policy. It authorizes no live reads.
@@ -464,7 +465,7 @@ class V3Store:
                     cx.execute("UPDATE v3_runs SET state='hold',public_error=? WHERE id=?", (message, run["id"]))
                     continue
                 states = {n["node_id"]: n["state"] for n in rows}
-                changed = bool(plan) and self._plan_barrier(cx, run["id"]) is not None
+                changed = bool(plan) and self._plan_barrier(cx, run["id"], latch_expiry=True) is not None
                 outstanding = any(state in ("accepted", "dispatching", "uncertain") for state in states.values())
                 for node in rows:
                     if node["state"] == "accepted" or (plan and node["state"] == "uncertain"):
@@ -563,20 +564,20 @@ class V3Store:
                           (run_id,)).fetchone() is not None
 
     @staticmethod
-    def _plan_barrier(cx, run_id):
+    def _plan_barrier(cx, run_id, *, latch_expiry=False):
         """One decision for durable worker claims, public actions and resume.
 
         Expiry and cancellation fence *new* purchases only. Recovery of an
         outstanding receipt or remaining local render steps must stay possible.
         """
-        events = {e[0] for e in cx.execute(
-            "SELECT kind FROM v3_events WHERE run_id=? AND kind IN "
-            "('plan_reserved','plan_requote','cancel_requested')", (run_id,))}
+        events = dict(cx.execute(
+            "SELECT kind,detail FROM v3_events WHERE run_id=? AND kind IN "
+            "('plan_reserved','plan_requote','cancel_requested')", (run_id,)))
         if "plan_reserved" not in events:
             return None
         reason = None
         if "plan_requote" in events:
-            reason = "The plan changed."
+            reason = _EXPIRED_PLAN if events["plan_requote"] == _EXPIRED_PLAN else "The plan changed."
         elif cx.execute("SELECT 1 FROM v3_spend_reservations WHERE run_id=? AND receipt_ref IS NULL "
                         "AND state IN ('released','settled','corrected') LIMIT 1", (run_id,)).fetchone():
             # A proven-unsent release is not the same as a delivered, free
@@ -597,7 +598,11 @@ class V3Store:
                     if type(expires) is not int:
                         raise ValueError()
                     if int(time.time()) >= expires:
-                        reason = "The plan quote expired with unsent reservations."
+                        reason = _EXPIRED_PLAN
+                        # A worker can observe expiry before it obtains a claim.
+                        # Latch only on write paths; status reads stay read-only.
+                        if latch_expiry:
+                            V3Store._event(cx, run_id, "plan_requote", reason)
                 except (KeyError, TypeError, ValueError):
                     reason = "The original quote cannot be verified."
         if reason:
@@ -610,7 +615,7 @@ class V3Store:
         if run is None:
             return
         states = [row[0] for row in cx.execute("SELECT state FROM v3_nodes WHERE run_id=?", (run_id,))]
-        message = V3Store._plan_barrier(cx, run_id)
+        message = V3Store._plan_barrier(cx, run_id, latch_expiry=True)
         if not run["cancel_requested"] and message:
             # A re-quote is a durable financial fence, not a transient worker
             # state. Polling/recovery may save receipts or artifacts, never

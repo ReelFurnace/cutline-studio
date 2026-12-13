@@ -54,9 +54,22 @@ not silently applied. Unknown terms prevent paid authorization.
   opaque receipt references or approval buttons are returned. Existing
   `/api/v3/spending` and saved run schemas are unchanged.
 * Internal `PlanAdmission.preview` recompiles the immutable revision using
-  service-owned profiles and matches the queue. Its ten-minute fingerprint
+  service-owned profiles and matches the queue. Its approval fingerprint
   binds account/workspace, run, execution, node requests, synthetic model,
   provider account, credential version, scope of tariffs, expiry and run cap.
+  The trusted fixture schedule requires an explicit `[valid_from, valid_until)`
+  window. All quotes expire at the earlier of ten minutes or that cutoff.
+  A new quote requires new approval even at the same amount. A service-owned,
+  local `read_schedule` must supply the current terms across workers (the
+  default reads only the static comparison fixture). Keep this independent
+  of the historical pin. Missing or changed terms block new purchases even
+  within the original TTL. Recheck at reservation, financial intent and
+  immediately before fake I/O. Worker-observed expiry or a refused financial
+  intent latches a re-quote hold across restarts and clock rollback. If
+  validity lapses after intent commits, skip the callback, keep the full
+  hold as uncertain and reconcile; never buy again. Expiry does not erase
+  accepted receipts: reopen with the original pinned fixture to poll them.
+  These synthetic boundaries do not establish a Gemini account's billing date.
   Each node's stable attempt identity survives a changed request, which must be
   rejected instead of minting a new attempt. A run cap is an explicit,
   independently approved envelope; neither an editable workspace default nor
