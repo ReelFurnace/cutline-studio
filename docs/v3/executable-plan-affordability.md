@@ -64,8 +64,10 @@ not silently applied. Unknown terms prevent paid authorization.
   default reads only the static comparison fixture). Keep this independent
   of the historical pin. Missing or changed terms block new purchases even
   within the original TTL. Recheck at reservation, financial intent and
-  immediately before fake I/O. Worker-observed expiry or a refused financial
-  intent latches a re-quote hold across restarts and clock rollback. If
+  immediately before fake I/O. Worker-observed expiry or confirmed tariff
+  replacement latches a re-quote hold across restarts and clock rollback.
+  A temporary inability to check rates or budget before intent blocks the
+  attempt without consuming the original, still-valid approval. If
   validity lapses after intent commits, skip the callback, keep the full
   hold as uncertain and reconcile; never buy again. Expiry does not erase
   accepted receipts: reopen with the original pinned fixture to poll them.

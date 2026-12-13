@@ -567,6 +567,29 @@ class PlanTests(unittest.TestCase):
             self.assertEqual((hold["state"], self.exposure()), ("prepared", 454))
             self.assertEqual([e["action"] for e in hold["audit"]], ["reserve"])
 
+    def test_tariff_or_budget_temporarily_unavailable_does_not_consume_consent(self):
+        prices = PRICES
+        service = PlanAdmission(self.graph, prices, read_schedule=lambda: prices)
+        self.reserve(service)
+        claim = self.claim()
+        before = service.ledger.inspect()
+        prices = None
+        with self.assertRaisesRegex(Conflict, "tariff"):
+            service.begin_fixture(self.offer, claim)
+        prices = PRICES
+        with patch.object(service.ledger.store, "check_account_budget", side_effect=Conflict("headroom")):
+            with self.assertRaisesRegex(Conflict, "headroom"):
+                service.begin_fixture(self.offer, claim)
+        self.assertEqual(service.ledger.inspect(), before)
+        self.assertEqual(self.exposure(), 454)
+        with self.graph.tx(False) as cx:
+            self.assertFalse(self.graph._requires_requote(cx, self.run))
+        self.assertTrue(service.begin_fixture(self.offer, claim))
+        self.assertFalse(service.begin_fixture(self.offer, claim))
+        self.assertEqual(self.exposure(), 454)
+        audit = service.ledger.inspect(self.speech.attempt)["audit"]
+        self.assertEqual([e["action"] for e in audit], ["reserve", "dispatch"])
+
     def test_tariff_changed_inside_intent_rolls_back_markers_and_latches_hold(self):
         prices = PRICES
         service = PlanAdmission(self.graph, prices, read_schedule=lambda: prices)

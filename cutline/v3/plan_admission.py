@@ -9,7 +9,7 @@ import json
 import time
 
 from cutline.db import Conflict, DAILY_CAP, MONTHLY_CAP
-from .costing import BudgetLedger, CATEGORIES, Quote, Tariff, _identity, _integer, digest
+from .costing import BudgetLedger, CATEGORIES, Quote, QuoteInvalidated, Tariff, _identity, _integer, digest
 from .execution import canonical, compile_execution, digest_json
 from .registry import offline_profiles
 from .request_prices import Units, purchased_seconds, request_charges
@@ -148,13 +148,15 @@ class PlanAdmission:
         try:
             current = COMPARISON_FIXTURE if self._read_schedule is None else self._read_schedule()
         except Exception:
-            raise Conflict("The current offline tariff cannot be verified.") from None
-        if type(current) is not FixtureSchedule or current != self.schedule:
-            raise Conflict("The offline tariff changed or is unavailable. Review a new quote.")
+            current = None  # A failed lookup cannot mask expiry or authorize I/O.
         now = int(time.time())
         # All purchases in the verified cohort share one half-open validity window.
         if not offer.created_at <= now < offer.purchases[0].quote.expires_at:
-            raise Conflict("The plan quote is stale or expired. Review a new quote before purchasing.")
+            raise QuoteInvalidated("The plan quote is stale or expired. Review a new quote before purchasing.")
+        if type(current) is not FixtureSchedule:
+            raise Conflict("The current offline tariff cannot be verified.")
+        if current != self.schedule:
+            raise QuoteInvalidated("The offline tariff changed. Review a new quote.")
         return now
 
     def _build(self, revision, run_id, cap, created):
@@ -458,16 +460,17 @@ class PlanAdmission:
                 raise Conflict("The materialized request changed.")
             if node["kind"] == "video":
                 self._require_measured_speech(cx, offer, existing)
-            # Roll back a tentative intent, not the refusal. Persist a re-quote
-            # fence under the same account lock: neither a clock rollback nor
-            # a restarted worker may resurrect this claim after a refusal.
+            # Only a proven invalidation consumes the approval. Roll back its
+            # tentative intent but latch a re-quote under the same account lock
+            # across restart/clock rollback. Other failures abort the entire
+            # transaction without consuming the original prepared reservation.
             cx.execute("SAVEPOINT plan_intent")
             try:
                 self._require_current(offer)
                 self.ledger._commit_intent(cx, row)
                 self.graph._record_fixture_dispatch(cx, claim)
                 self._require_current(offer)
-            except Conflict as error:
+            except QuoteInvalidated as error:
                 cx.execute("ROLLBACK TO plan_intent")
                 cx.execute("RELEASE plan_intent")
                 self.graph._hold_plan(cx, offer.run_id)
