@@ -52,11 +52,40 @@ body limit and nesting limit do not prove acceptance by Google.
   documents a signed `thought` step with an absent or empty summary even when
   `thinking_summaries: "none"`. This fixture deliberately rejects that shape
   before candidate validation, without printing the signature or response.
+  The separate comparison below does not change that rejection baseline.
   A live adapter must account for such steps and their billed usage separately;
   a rejected envelope does not authorize a retry or establish zero spend.
 - The reversed violet/red narration is structurally valid and still requires
   source review, just like the control. No automation verifies the actual
   science, storytelling or creative quality.
+
+## Signed-step comparison (separate, synthetic only)
+
+```sh
+PYTHONPATH=. python3 -B -m tools.v3_prism_signed_fixture
+PYTHONPATH=.:tests python3 -B -m unittest -v test_v3_prism_signed_fixture test_v3_prism_projection
+```
+
+The [Interactions reference](https://aistudio.google.com/api-reference/interactions-api/create-interaction)
+defines the signature as a string. The [thinking guide](https://aistudio.google.com/docs/thinking)
+distinguishes a missing or empty summary from a missing signature. For this
+single-turn experiment only, require exactly one signed `thought` (summary
+omitted or `[]`), then one final `model_output` with one text part. The signature
+is an opaque **synthetic marker**. Non-space printable ASCII up to 16,384 bytes
+and positive explicit thought usage are local fixture restrictions, not claims
+about Google's encoding, token counts or maximum signature size. Do not use
+this comparison for history or continuation: stateless follow-ups would need
+the original signed steps.
+
+Decode the entire envelope once under the original 524,288-byte limit. Reuse
+the fixed fixture identity, completed status and usage checks unchanged,
+including the combined 8,192-token cap. Only the final text goes through
+Director validation, once. The summary reports synthetic counters, text and
+request hashes and review status; it does not retain the marker or raw output.
+Unknown fields, tools, state, incomplete or ambiguous results stop the check
+before a candidate is evaluated. A held or rejected example proves neither
+an actual charge nor that retrying is safe. No actual receipt, service
+compatibility, invoice bound, source correctness or release is qualified here.
 
 ## One-request readiness
 
