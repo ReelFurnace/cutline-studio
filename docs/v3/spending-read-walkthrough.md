@@ -81,8 +81,11 @@ counts and amounts. It is read from the aggregate's SQLite snapshot after
 enabling query-only mode. The reader checks the recorded approval and pinned
 quote, held-event sequence, original request and worker state. A whole-plan
 marker with unverifiable or unsupported records yields `null`, not zero;
-Review withholds those costs. An empty verified group list means no remaining
-holds. Runs without a whole-plan marker retain their original response.
+Review keeps the independently validated historical totals visible but
+withholds the hypothetical breakdown and says the details are unavailable.
+An empty verified group list means no remaining holds. Runs without a
+whole-plan marker retain their original response without an error message.
+Invalid run, workspace or aggregate data still suppresses the entire display.
 
 No new role, export, attachment, settlement, retry, provider call or permission
 is added. The full API envelope still contains scoped run information; do not

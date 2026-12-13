@@ -146,21 +146,31 @@ async function run() {
     process.stderr.write("PASS version refusal\n"); return;
   }
   const p = page(); await loaded(p);
-  if (scenario === "costs" || scenario === "fixture_holds") {
+  if (["costs", "fixture_holds", "unavailable_holds"].includes(scenario)) {
     const button = p.n("review-cost-read"), note = p.n("review-cost-status"), amounts = p.n("review-costs");
     assert.equal(button.disabled, false); assert.equal(amounts.textContent, "");
     button.click(); button.click();
     await until(() => /Offline record/.test(note.textContent), "read costs");
     assert.equal(p.requests.filter(r => r.path.endsWith("/cost-projection")).length, 1);
     assert.match(amounts.textContent, /Settled.*\$0.00/); assert.match(amounts.textContent, /No paid quote/);
+    if (scenario === "costs") {
+      assert.doesNotMatch(note.textContent, /Hold details unavailable/);
+      assert.doesNotMatch(amounts.textContent, /Offline example/);
+    }
     if (scenario === "fixture_holds") {
       assert.match(amounts.textContent, /Still reserved.*\$4\.54/);
       assert.match(amounts.textContent, /Motion · 6 × \$0\.64.*\$3\.90/);
       assert.match(amounts.textContent, /Narration · \$0\.70.*acceptance, not a charge.*\$3\.84/);
       assert.doesNotMatch(amounts.textContent, /private_synthetic_receipt|synthetic-pin/);
       p.invalidHolds = true; button.click();
-      await until(() => /Costs unavailable/.test(note.textContent), "inconsistent forecast withheld");
-      assert.equal(amounts.textContent, ""); p.invalidHolds = false;
+      await until(() => /Hold details unavailable/.test(note.textContent), "inconsistent forecast withheld");
+      p.invalidHolds = false;
+    }
+    if (scenario !== "costs") {
+      assert.match(note.textContent, /Hold details unavailable for this run/);
+      assert.doesNotMatch(note.textContent, /Costs unavailable/);
+      assert.match(amounts.textContent, /Settled.*\$0\.00.*Still reserved.*\$4\.54.*Past approvals.*\$4\.54/);
+      assert.doesNotMatch(amounts.textContent, /Offline example|Motion ·|Narration ·|\$3\.84|\$3\.90/);
     }
     for (const flag of ["failNextRead", "invalidCosts"]) {
       p[flag] = true; button.click(); assert.equal(amounts.textContent, "");

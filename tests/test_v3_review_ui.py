@@ -108,6 +108,29 @@ class HumanReviewUI(unittest.TestCase):
         self.assertTrue(all(r["method"] == "GET" for r in self.dom("fixture_holds")))
         self.assertEqual(before, preview.snapshot(self.store))
 
+    def test_unsupported_plan_keeps_the_historical_totals_without_a_forecast(self):
+        from dataclasses import replace
+        import test_v3_spending_preview as preview
+        from test_v3_plan_admission import example
+        from cutline.v3.execution import TrustedScope
+        from cutline.v3.plan_admission import COMPARISON_FIXTURE, PlanAdmission
+        from cutline.v3.store import V3Store
+
+        plan = self.post("/api/v3/plans", {"mode": "offline", "manifest": example()})
+        self.run_id = self.post("/api/v3/runs", {
+            "plan_id": plan["plan_id"], "request_id": "other-pin", "confirmed_offline": True})["id"]
+        schedule = replace(COMPARISON_FIXTURE, credential_version="synthetic-other")
+        service = PlanAdmission(V3Store(self.store, TrustedScope("owner", "default")), schedule,
+                                read_schedule=lambda: schedule)
+        offer = service.preview(self.run_id, run_cap_cents=454)
+        service.reserve(offer, approved_digest=offer.fingerprint, approved_cents=454)
+        endpoint = f"/api/v3/runs/{self.run_id}"
+        self.assertIsNone(json.loads(self.call(endpoint + "/cost-projection")["body"])["fixture_holds"])
+        self.assertEqual(self.call(endpoint + "/reviews")["status"], 200)
+        before = preview.snapshot(self.store)
+        self.assertTrue(all(r["method"] == "GET" for r in self.dom("unavailable_holds")))
+        self.assertEqual(before, preview.snapshot(self.store))
+
     def test_held_run_shows_saved_reason_named_steps_and_audio(self):
         with self.store.tx() as cx:
             cx.execute("UPDATE v3_runs SET state='hold',public_error=? WHERE id=?",
