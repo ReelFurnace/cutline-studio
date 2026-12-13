@@ -1,7 +1,9 @@
 """Fixed #73 Interactions example. All replies and counters are hand-authored."""
+from contextlib import redirect_stderr, redirect_stdout
 import copy
 from dataclasses import asdict, replace
 from hashlib import sha256
+import io
 import json
 import unittest
 from unittest.mock import patch
@@ -132,6 +134,24 @@ class PrismProjectionTests(BridgeFixture, unittest.TestCase):
         usage.update(total_thought_tokens=5693, total_tokens=13193)
         with self.assertRaises(ValueError):
             prism.evaluate_fixture_interaction(canonical(reply).encode())
+
+    def test_signed_thought_without_summary_is_held_without_disclosure_or_authority(self):
+        # "none" suppresses summaries, not necessarily the signed thought step.
+        # The signature is a dummy marker, not a claim about provider encoding.
+        reply = synthetic(canonical(self.control))
+        before = self.counts()
+        for extra in ({}, {"summary": []}):
+            with self.subTest(summary_present=bool(extra)):
+                thought = {"type": "thought", "signature": "synthetic_marker", **extra}
+                raw = canonical({**reply, "steps": [thought, *reply["steps"]]}).encode()
+                captured = io.StringIO()
+                with (patch.object(prism, "evaluate", side_effect=AssertionError("unexpected candidate")),
+                      redirect_stdout(captured), redirect_stderr(captured), self.assertNoLogs(level="DEBUG"),
+                      self.assertRaises(ValueError) as held):
+                    prism.evaluate_fixture_interaction(raw)
+                self.assertEqual(str(held.exception), "Expected one synthetic text response")
+                self.assertEqual(captured.getvalue(), "")
+                self.assertEqual(self.counts(), before)
 
     def test_ambiguous_or_unpriced_envelopes_never_reach_the_local_candidate(self):
         reply = synthetic(canonical(self.control))

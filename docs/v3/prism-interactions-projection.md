@@ -48,6 +48,12 @@ body limit and nesting limit do not prove acceptance by Google.
   extra output, nonstandard tier, inconsistent totals, cache/tool usage or
   incomplete status require review. Invalid candidate text goes through
   Director validation exactly once. The inner limit remains 262,144 bytes.
+- **Not a live response parser.** [Google's thinking guide](https://aistudio.google.com/docs/thinking)
+  documents a signed `thought` step with an absent or empty summary even when
+  `thinking_summaries: "none"`. This fixture deliberately rejects that shape
+  before candidate validation, without printing the signature or response.
+  A live adapter must account for such steps and their billed usage separately;
+  a rejected envelope does not authorize a retry or establish zero spend.
 - The reversed violet/red narration is structurally valid and still requires
   source review, just like the control. No automation verifies the actual
   science, storytelling or creative quality.
