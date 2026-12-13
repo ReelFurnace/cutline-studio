@@ -19,6 +19,7 @@ from cutline.db import Store
 from cutline.v3.costing import BudgetLedger, CATEGORIES, Charge, Quote, Tariff, canonical
 from cutline.v3.execution import TrustedScope
 from cutline.workspaces import Workspaces
+from tools.v3_planner_process_fixture import CASES as PROCESS_CASES, supervise_fixture
 
 VERSION = "prism-custody-fixture-v2"
 MODEL = "fixture-planning-text-v2"
@@ -124,10 +125,10 @@ def _prepare_fixture(ledger, *, raw, terms, consent, now):
     return reservation["state"]
 
 
-def _exercise(outcome):
+def _exercise(case):
     # Never takes a data directory argument. The only writes are in a new private
     # temp directory, cleaned on exit. A committed transition is tested before
-    # recording a fabricated result; no callable transport exists here.
+    # recording a fabricated result; no network transport exists here.
     _, _, raw = _fixture()
     quote = _quote(raw)
     consent = FixtureConsent(quote.request_digest, quote.digest, quote.ceiling_cents)
@@ -137,7 +138,12 @@ def _exercise(outcome):
         ledger = BudgetLedger(store, "owner/default")
         prepared = _prepare_fixture(ledger, raw=raw, terms=TERMS, consent=consent, now=TEST_TIME)
         granted = ledger.mark_dispatching(ATTEMPT)
+        process = None
         if granted:
+            outcome = case
+            if case in PROCESS_CASES:
+                process = supervise_fixture(case)
+                outcome = process["outcome"]
             ledger.record_outcome(ATTEMPT, state=outcome,
                                   receipt_ref="fixture:accepted" if outcome == "accepted" else None)
         restarted = BudgetLedger(Store(store.root, require_existing=True), ledger.scope)
@@ -149,12 +155,13 @@ def _exercise(outcome):
             "fixture_state": record["state"], "fixture_disposition": record["disposition"],
             "fixture_reserved_cents": record["ceiling"],
             "fixture_audit": [event["action"] for event in record["audit"]],
+            **({"process_fixture": process} if process is not None else {}),
         }
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--exercise-fixture", choices=("accepted", "uncertain"))
+    p.add_argument("--exercise-fixture", choices=("accepted", "uncertain", *PROCESS_CASES))
     args = p.parse_args(argv)
     corpus_hash, evidence_hash, raw = _fixture()
     report = {
