@@ -1,0 +1,12 @@
+{
+  "fixture_version": "cutline.director.listening-calibration.v2",
+  "base_sha256": "5de8892e007cb4548d7f0328213cd24851166efe318551403b50707a3a8372c8",
+  "provenance": "Hand-authored contrast on the original fictional brief. Synthetic Flite slt, 16000 Hz, 30 fps; not a model response, automatic repair or independent creative review.",
+  "rationale": "Introduce a sound near the floor to foreshadow the cat and end on the open door. Keep the same shots, timing and intentional listening gap. Neither take is retimed; sample counts are test expectations, never input to the worker.",
+  "original_samples": [144240, 123200],
+  "calibrated_samples": [191600, 192000],
+  "revision_id": "revision_2",
+  "voice_anticipation_prefix": "Someone was scratching at the bottom of the door. ",
+  "voice_reveal_suffix": " She had learned to open doors. Closing them was still our job.",
+  "calibrated_manifest_digest": "4166685e601c3027c96cbb3a952dcaf89a0790b10593e86c9d388c0dc7e46cff"
+}
