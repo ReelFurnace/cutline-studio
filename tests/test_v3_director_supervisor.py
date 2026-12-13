@@ -33,6 +33,9 @@ def execute(root, scenario, limit, *, probe=False):
     pid = os.fork()
     if not pid:
         try:
+            if scenario == "presession" and not probe:
+                (root / "before-setsid").touch(exist_ok=False)
+                time.sleep(120)
             os.setsid()
             os.chdir(root)
             fd = os.open(os.devnull, os.O_RDWR)
@@ -101,17 +104,28 @@ class SupervisorTests(unittest.TestCase):
         case = self.case
         recovery = fixture.reopen(*case.args)
         row = recovery.ledger.inspect(case.attempt)
-        if row["state"] == "dispatching":
-            recovery.record()  # no independent receipt in this parent
-        elif row["state"] == "prepared":
+        if scenario in {"before_custody", "after_custody", "wrong_binding"}:
+            case.inspect("dispatching", ["dispatch", "director_opening"])
+            custody = self.root / "private-effect"
+            self.assertEqual(custody.exists(), scenario != "before_custody")
+            if custody.exists():
+                self.assertEqual(custody.stat().st_mode & 0o777, 0o600)
+                self.assertFalse((self.root / "private-effect.pending").exists())
+        if row["state"] == "prepared":
             recovery.current_approval = lambda cx: None
             self.assertIsNone(recovery._issue(case.store.scope, case.quote.request_digest, "create"))
+        # Recovery has no credential/opener; only this fresh exec may read the
+        # private fixture effect and record an interrupted dispatch outcome.
+        self.assertEqual(execute(self.root, scenario, 15, probe=True)[1], 0)
+        self.assertEqual(hits.read_bytes() if hits.exists() else b"", b"1" if opened else b"")
         actions = ["director_invalidated"] if expected == "prepared" else ["dispatch"]
         if opened:
             actions.append("director_opening")
         if expected != "prepared":
             actions.append(expected)
         entry = case.inspect(expected, actions)
+        for marker in ("fixture_prism_1", fixture.MARKER, "version-test", "project-test"):
+            self.assertNotIn(marker, fixture.canonical(entry))
         if expected == "accepted":
             self.assertRegex(entry["audit"][-1]["evidence_ref"], r"^sha256:[a-f0-9]{64}$")
         # A fresh supervisor and reconstructed authority cannot reopen the
@@ -124,6 +138,9 @@ class SupervisorTests(unittest.TestCase):
             restored.reserve()
         case.refuse_generic_mutation()
         self.assertEqual(restored.ledger.inspect(case.attempt), entry)
+
+    def test_pre_session_stall_uses_direct_child_kill_and_reap(self):
+        self.witness("presession", "prepared", stall="before-setsid", opened=False)
 
     def test_interpreter_stall_consumes_launch_before_claim(self):
         self.witness("startup", "prepared", stall="boot", opened=False)
@@ -148,6 +165,15 @@ class SupervisorTests(unittest.TestCase):
 
     def test_accepted_only_under_manual_review(self):
         self.witness("completed", "accepted")
+
+    def test_received_before_custody_cannot_prove_acceptance_on_restart(self):
+        self.witness("before_custody", "uncertain", stall="received")
+
+    def test_private_effect_survives_kill_before_ledger_and_recovers_once(self):
+        self.witness("after_custody", "accepted", stall="stored")
+
+    def test_different_approval_never_attests_matching_response_bytes(self):
+        self.witness("wrong_binding", "uncertain", stall="stored")
 
     def test_lost_ack_does_not_downgrade_durably_accepted_to_uncertain(self):
         self.witness("lost_ack", "accepted", stall="accepted")

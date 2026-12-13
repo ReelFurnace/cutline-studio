@@ -26,7 +26,8 @@ def exercise():
     require(root.name.startswith("tmp") and root.stat().st_mode & 0o077 == 0)
     require((root / "FIXTURE_ONLY").read_bytes() == b"Director disposable child v1")
     scenario = (root / "launch").read_text("ascii")
-    require(scenario in {"startup", "dns", "read", "redirect", "status", "receipt",
+    require(scenario in {"presession", "startup", "dns", "read", "redirect", "status", "receipt",
+                         "before_custody", "after_custody", "wrong_binding",
                          "revoked", "completed", "lost_ack"})
     if scenario == "startup" and not probe:
         Path("boot").touch(exist_ok=False)
@@ -41,6 +42,7 @@ def exercise():
     import secrets
     import socket
     import ssl
+    import stat
     import urllib.request
     from email.message import Message
     from hashlib import sha256
@@ -78,10 +80,41 @@ def exercise():
                   "fixture", (Charge("text", "planning", tariff, 1, 1, 1),),
                   tuple((c, "Not in fixture") for c in sorted(CATEGORIES - {"planning"})), created, created+300)
     approved = DirectorApproval("a"*40, "b"*40, "c"*64, "d"*64, 21, quote)
+    control = wire(envelope(canonical(prism.prism()[1])))
+
+    def packet(body, approval):
+        # Fixed synthetic HTTPS-200 evidence only. No request, resolver data
+        # or credential here. Compare exact canonical bytes on recovery.
+        binding = {"version": "synthetic-v1", "scope": scope.to_dict(), "attempt": auth.attempt_id,
+                   "approval": approval, "request_digest": quote.request_digest, "status": 200,
+                   "response_sha256": sha256(body).hexdigest()}
+        return canonical(binding).encode() + b"\n" + body
+
+    custody = Path("private-effect")
+
+    def attest():
+        expected = packet(control, approved.fingerprint)
+        try:
+            fd = os.open(custody, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "rb") as f:
+            entry = os.fstat(fd)
+            if (not stat.S_ISREG(entry.st_mode) or stat.S_IMODE(entry.st_mode) != 0o600
+                    or entry.st_uid != os.geteuid() or entry.st_nlink != 1
+                    or f.read(len(expected) + 1) != expected):
+                return None
+        return RetainedReceipt(auth.attempt_id, quote.request_digest, approved.fingerprint,
+                               sha256(control).hexdigest())
+
     if probe:
-        # New interpreter, same journal, no grant file or parent memory.
-        # Even re-presenting the original approval cannot mint a new permit.
+        # A new interpreter has no live lease, pin, opener or in-memory body.
+        # Inspect an interrupted attempt before trying the original approval.
         require(not Path("lease").exists())
+        auth = DirectorAttempt(journal, job, request, approved, current_approval=lambda cx: None,
+                               retained_receipt=attest)
+        if auth.ledger.inspect(auth.attempt_id)["state"] == "dispatching":
+            auth.record()
         restarted = DirectorAttempt(journal, job, request, approved, current_approval=lambda cx: approved)
         try:
             restarted._issue(scope, quote.request_digest, "create")
@@ -106,16 +139,22 @@ def exercise():
         require((bound_scope, version, project) == (scope, "version-test", "project-test"))
         return PinnedCredential(scope, version, project, secret)
 
-    control = wire(envelope(canonical(prism.prism()[1])))
-    retained = None
-
-    def attest():
-        # This deliberately recognizes only the exact hand-authored control.
-        # It is not a real receipt store or a rule for accepting model outputs.
-        if retained == control:
-            return RetainedReceipt(auth.attempt_id, quote.request_digest, approved.fingerprint,
-                                   sha256(retained).hexdigest())
-        return None
+    def retain(body):
+        # Publish the fully synced private record without replacing an earlier
+        # record. A crash leaving only the staging file cannot prove acceptance.
+        temp = Path("private-effect.pending")
+        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(packet(body, "0"*64 if scenario == "wrong_binding" else approved.fingerprint))
+            f.flush()
+            os.fsync(fd)
+        os.link(temp, custody)
+        temp.unlink()
+        directory = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
     auth = DirectorAttempt(journal, job, request, approved, current_approval=current, retained_receipt=attest)
 
@@ -196,7 +235,13 @@ def exercise():
             require(exc.may_have_been_sent == (scenario != "revoked"))
             return 10
         require(response.status == 200 and response.final_url == INTERACTIONS)
-        retained = response.body
+        if scenario == "before_custody":
+            Path("received").touch(exist_ok=False)
+            time.sleep(120)
+        retain(response.body)
+        if scenario in {"after_custody", "wrong_binding"}:
+            Path("stored").touch(exist_ok=False)
+            time.sleep(120)
         state = auth.record()["state"]
         if scenario == "receipt":
             require(state == "uncertain")
@@ -205,7 +250,7 @@ def exercise():
         if scenario == "lost_ack":
             Path("accepted").touch(exist_ok=False)
             time.sleep(120)
-        review = assess_signed_fixture(retained)
+        review = assess_signed_fixture(response.body)
         require(review["outcome"] == "valid_draft" and "SOURCE_REVIEW_REQUIRED" in review["review"]
                 and review["dispatch_authorized"] is False and review["provider_requests"] == 0
                 and review["invoice_ceiling"] is None)

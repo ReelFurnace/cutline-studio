@@ -16,13 +16,27 @@ by a test audit hook. No live HTTPS, DNS, Settings decrypt or provider callback.
 The checks concern the exact POST route, proxy exclusion, no second request
 on redirect and TLS context policy, **not** a negotiated TLS session.
 
-The parent kills the process group on a stall, reaps the child, then reads
-the ledger. Exit status and files marking test progress never approve a plan
-or a charge. A pre-claim interruption latches invalidation; a consumed claim
-without retained evidence becomes uncertain. A lost acknowledgement cannot
-downgrade a durably accepted receipt. All hold the entire fictional amount.
-A second launch is refused. A new isolated interpreter reconstructing the
-same job with the original approval cannot mint another permit.
+The parent reaps the direct child on every stall. The launch fault is a
+sleep **after fork, before setsid or exec**: there is no new group yet, so
+the supervisor signals the unreaped PID. The startup fault is **post-exec**,
+before application imports. It and the simulated resolver/read stalls use
+process-group termination. This is not a bound on the OS creation call.
+
+Additional crashes bracket the private mock receipt:
+
+* Before custody, even receiving a complete response leaves uncertainty.
+* Before ledger acknowledgement, a fresh interpreter can recover the exact
+  synthetic effect. Only the test owner can read the 0600 file, synced before
+  no-replace publication, then directory-synced. The reader compares all
+  bytes: hand-authored control, status, scope, attempt, approval, request and
+  response digests. A different approval cannot attest the same response.
+* After ledger acknowledgement, another recovery preserves the accepted
+  marker. The ledger contains only a redacted reference, not the response.
+
+Recovery runs without a grant, credential or opener. Neither status codes
+nor test progress markers prove a bill, a usable plan or creative quality.
+Pre-claim failure latches invalidation. All outcomes keep the full fictional
+hold. A second launch and another permit are refused after restart.
 
 ## No-go for live use
 
