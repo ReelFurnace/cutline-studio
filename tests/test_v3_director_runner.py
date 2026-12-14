@@ -107,6 +107,14 @@ class PrivateRunnerTests(unittest.TestCase):
         self.case.inspect("prepared", ["director_invalidated"])
         self.assertFalse(self.count("transport"))
 
+    def test_public_token_quotes_cannot_renew_a_prepared_private_attempt(self):
+        self.assertEqual(self.invoke("public-prices"), "held")
+        self.assertEqual(self.count("incomplete"), 2)
+        self.assertEqual(self.count("resolved"), 0)
+        self.expect("prepared", 0)
+        self.case.inspect("prepared", ["director_invalidated"])
+        self.assertEqual(len(self.case.ledger.inspect()), 1)  # only the original fictional hold
+
     def test_epoch_revoked_during_pin_resolution_cannot_pass_claim(self):
         self.assertEqual(self.invoke("revoke"), "held")
         self.expect("prepared", 0)
