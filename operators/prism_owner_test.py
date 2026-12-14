@@ -18,12 +18,20 @@ import time
 RUNTIME = Path(__file__).resolve().parents[1]
 INSTALL = RUNTIME.parent
 ACTIVE = INSTALL / "owner-test-authority"
+ESTIMATE_ACTIVE = INSTALL / "owner-test-estimate-authority"
 ENROLL = INSTALL / "owner-test-enrollment"
 MAX_TEST_CENTS = 100
 _HOST = ("candidate tree runtime operator instance workspace controls settings receipt "
          "owner settings_sha256 receipt_sha256")
-_OFFER = ("job project version nonce issued expires terms_sha256 invoice_max_microusd "
-          "approved_cents project_available_cents")
+_SHARED_OFFER = "job project version nonce issued expires terms_sha256 approved_cents project_available_cents"
+_OFFER = _SHARED_OFFER + " invoice_max_microusd"
+_ESTIMATE_OFFER = _SHARED_OFFER + " estimate_microusd risk_ack"
+_RISK_ACK = "One test POST; actual provider charge may exceed the estimate and local reserve."
+
+
+def _authority(estimate):
+    return ((ESTIMATE_ACTIVE, _ESTIMATE_OFFER, "estimate-evidence.json") if estimate
+            else (ACTIVE, _OFFER, "verified-terms.json"))
 
 
 def runtime_init():
@@ -53,11 +61,12 @@ def _boot():
     return Path("/proc/sys/kernel/random/boot_id").read_text("ascii").strip()
 
 
-def _snapshot(*, read_only):
+def _snapshot(*, read_only, estimate=False):
     from tools.private_prism_launch import binary, bundle, check, private, read, record, reconstruct
     from cutline.v3.director_runner import instance_digest
     private(INSTALL)
-    check(RUNTIME.name == "runtime" and not os.path.lexists(ACTIVE / "REVOKED"))
+    active, fields, evidence = _authority(estimate)
+    check(RUNTIME.name == "runtime" and not os.path.lexists(active / "REVOKED"))
     config = record(ENROLL, "host", _HOST)
     for field, size in (("candidate", 20), ("tree", 20), ("runtime", 32), ("operator", 32),
                         ("owner", 32), ("settings_sha256", 32), ("receipt_sha256", 32), ("instance", 32)):
@@ -68,29 +77,35 @@ def _snapshot(*, read_only):
         check(not p.is_relative_to(INSTALL) and not INSTALL.is_relative_to(p))
     check(all(not a.is_relative_to(b) for i, a in enumerate(paths) for j, b in enumerate(paths) if i != j))
     check(instance_digest(*paths[:2]) == config["instance"])
-    offer = record(ACTIVE, "offer", _OFFER)
+    offer = record(active, "offer", fields)
     check(isinstance(offer["project"], str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{5,62}", offer["project"]))
-    for key in ("issued", "expires", "invoice_max_microusd", "approved_cents", "project_available_cents"):
+    for key in ("issued", "expires", "approved_cents", "project_available_cents"):
         check(type(offer[key]) is int)
-    check(0 < offer["invoice_max_microusd"]
-          and offer["approved_cents"] == (offer["invoice_max_microusd"] + 9999) // 10000
-          and 0 < offer["approved_cents"] <= MAX_TEST_CENTS
+    if estimate:
+        check(type(offer["estimate_microusd"]) is int
+              and 0 < offer["estimate_microusd"] <= MAX_TEST_CENTS * 10000
+              and offer["approved_cents"] == MAX_TEST_CENTS
+              and offer["risk_ack"] == _RISK_ACK)
+    else:
+        check(type(offer["invoice_max_microusd"]) is int and 0 < offer["invoice_max_microusd"]
+              and offer["approved_cents"] == (offer["invoice_max_microusd"] + 9999) // 10000)
+    check(0 < offer["approved_cents"] <= MAX_TEST_CENTS
           and offer["approved_cents"] <= offer["project_available_cents"] <= 10**12
           and 0 < offer["expires"] - offer["issued"] <= 600
           and offer["issued"] <= time.time() < offer["expires"])
-    check(sha256(read(ACTIVE, "verified-terms.json")).hexdigest() == offer["terms_sha256"])
+    check(sha256(read(active, evidence)).hexdigest() == offer["terms_sha256"])
     check(bundle() == config["runtime"] and sha256(Path(__file__).read_bytes()).hexdigest() == config["operator"])
-    window = record(ACTIVE, "window", "deadline_ns")
+    window = record(active, "window", "deadline_ns")
     deadline = window["deadline_ns"]
     check(type(deadline) is int and 0 < deadline - time.monotonic_ns() <= 60_000_000_000
           and deadline - time.monotonic_ns() < (offer["expires"] - time.time()) * 1_000_000_000)
-    pin, service, request, approval = reconstruct(config, offer, read_only=read_only)
+    pin, service, request, approval = reconstruct(config, offer, read_only=read_only, estimate_exception=estimate)
     return config, offer, pin, service, request, approval, deadline
 
 
 def _signed(config, offer, pin, request, approval, deadline, sealed):
     from cutline.v3.costing import canonical
-    return canonical({
+    packet = {
         "schema": "cutline.director.owner-only-supervised-s1.v1",
         "purpose": "S1 test only: one text POST, no retry, no production grant",
         "candidate": config["candidate"], "tree": config["tree"],
@@ -99,10 +114,17 @@ def _signed(config, offer, pin, request, approval, deadline, sealed):
         "pin": sha256(pin.binding()).hexdigest(), "job": offer["job"],
         "project": offer["project"], "settings_version": request.credential_version,
         "sealed_row_sha256": sha256(sealed).hexdigest(), "quote": approval.quote.digest,
-        "terms_sha256": offer["terms_sha256"], "all_in_microusd": offer["invoice_max_microusd"],
+        "terms_sha256": offer["terms_sha256"],
         "authorized_cents": offer["approved_cents"], "available_cents": offer["project_available_cents"],
         "expires": offer["expires"], "request_limit": 1,
-    }).encode("ascii")
+    }
+    if "estimate_microusd" in offer:
+        packet.update(schema="cutline.director.owner-only-estimate-exception.v1",
+                      estimate_microusd=offer["estimate_microusd"], invoice_max_verified=False,
+                      risk_ack=offer["risk_ack"])
+    else:
+        packet["all_in_microusd"] = offer["invoice_max_microusd"]
+    return canonical(packet).encode("ascii")
 
 
 def _sealed(cx, version):
@@ -121,13 +143,14 @@ def _decision(snapshot):
 
 def _authority_current(config, offer, deadline, signature):
     from tools.private_prism_launch import binary, check, read, record
+    active, fields, evidence = _authority("estimate_microusd" in offer)
     check(time.monotonic_ns() < deadline and offer["issued"] <= time.time() < offer["expires"]
-          and not os.path.lexists(ACTIVE / "REVOKED")
-          and record(ACTIVE, "window", "deadline_ns") == {"deadline_ns": deadline}
+          and not os.path.lexists(active / "REVOKED")
+          and record(active, "window", "deadline_ns") == {"deadline_ns": deadline}
           and record(ENROLL, "host", _HOST) == config
-          and record(ACTIVE, "offer", _OFFER) == offer
-          and binary(record(ACTIVE, "approval", "signature")["signature"], 64) == signature
-          and sha256(read(ACTIVE, "verified-terms.json")).hexdigest() == offer["terms_sha256"])
+          and record(active, "offer", fields) == offer
+          and binary(record(active, "approval", "signature")["signature"], 64) == signature
+          and sha256(read(active, evidence)).hexdigest() == offer["terms_sha256"])
 
 
 def _preflight(snapshot):
@@ -135,7 +158,8 @@ def _preflight(snapshot):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     from tools.private_prism_launch import binary, record
     config, offer, _, _, _, _, deadline = snapshot
-    signature = binary(record(ACTIVE, "approval", "signature")["signature"], 64)
+    active, _, _ = _authority("estimate_microusd" in offer)
+    signature = binary(record(active, "approval", "signature")["signature"], 64)
     decision = _decision(snapshot)
     Ed25519PublicKey.from_public_bytes(binary(config["owner"], 32)).verify(signature, decision)
     _authority_current(config, offer, deadline, signature)
@@ -156,6 +180,7 @@ def _send(lease, snapshot, parent, proof):
     config, offer, pin, service, request, approval, deadline = snapshot
     directory, _, validate = lease
     signature, expected_decision = proof
+    active, _, _ = _authority("estimate_microusd" in offer)
     _authority_current(config, offer, deadline, signature)
     verifier = Ed25519PublicKey.from_public_bytes(binary(config["owner"], 32))
     intent = "owner-test-intent-" + pin.nonce_sha256
@@ -219,7 +244,7 @@ def _send(lease, snapshot, parent, proof):
             validate()
             remaining = min(timeout, (deadline - time.monotonic_ns()) / 1_000_000_000)
             check(remaining > 0 and time.time() < offer["expires"]
-                  and not os.path.lexists(ACTIVE / "REVOKED"))
+                  and not os.path.lexists(active / "REVOKED"))
             return secure_opener().open(wire, timeout=remaining)
 
     attempt.reserve()
@@ -243,13 +268,15 @@ def _send(lease, snapshot, parent, proof):
 def main():
     from cutline.v3.director_runner import _lease, _RETAINED, _wait
     from tools.private_prism_launch import check
-    snapshot = _snapshot(read_only=True)
+    args = sys.argv[1:]
+    check(len(args) == 1 and args[0] in {"describe", "send", "describe-estimate", "send-estimate"})
+    estimate = args[0].endswith("-estimate")
+    snapshot = _snapshot(read_only=True, estimate=estimate)
     deadline = snapshot[-1]
     pin = snapshot[2]
-    if sys.argv[1:] == ["describe"]:
+    if args[0].startswith("describe"):
         sys.stdout.buffer.write(_decision(snapshot))
         return None
-    check(sys.argv[1:] == ["send"])
     proof = _preflight(snapshot)
     route_check()
     _authority_current(snapshot[0], snapshot[1], deadline, proof[0])
@@ -271,7 +298,7 @@ def main():
                         except OSError:
                             pass
                 # Reopen trust and journal in the child; never reuse parent workspace objects.
-                child = _snapshot(read_only=False)
+                child = _snapshot(read_only=False, estimate=estimate)
                 check(child[:3] == snapshot[:3] and child[4:] == snapshot[4:])
                 os._exit(_RETAINED if _send(lease, child, parent, proof) else 1)
             finally:

@@ -40,7 +40,7 @@ class OwnerTest(unittest.TestCase):
         fixture.private(self.auth / "window.json", {"deadline_ns":time.monotonic_ns()+50_000_000_000})
 
     def invoke(self, mode, *, signature_drift=False):
-        if mode == "describe":
+        if mode.startswith("describe"):
             arg=[str(self.operator),mode]
         else:
             before=fixture._FAKE[:fixture._FAKE.index("runpy.run_path")]
@@ -59,10 +59,10 @@ def break_signature(runner):
             yield lease
     runner._lease = with_drift
 """
-            arg=["-c", before + """
+            arg=["-c", "MODE = " + repr(mode) + "\n" + before + """
 m=runpy.run_path('../host/runtime/operators/prism_owner_test.py',run_name='fixture_owner')
 m['main'].__globals__['route_check']=lambda: None
-sys.argv=['fixture_owner','send']
+sys.argv=['fixture_owner',MODE]
 m['runtime_init']()
 if 'break_signature' in globals():
     from cutline.v3 import director_runner
@@ -87,6 +87,53 @@ sys.exit(0 if result=='receipt-held' else 1)
         self.assertEqual(signed["request_limit"],1)
         fixture.private(self.auth / "approval.json",{"signature":self.owner.sign(challenge).hex()})
         return challenge
+
+    def estimate_offer(self):
+        location = self.home / "owner-test-estimate-authority"
+        location.mkdir(0o700)
+        evidence = canonical({"basis": "synthetic estimate, not invoice maximum"}).encode("ascii")
+        offer = {k: v for k, v in self.offer.items() if k != "invoice_max_microusd"}
+        offer.update(estimate_microusd=964240, approved_cents=100, project_available_cents=200,
+                     risk_ack="One test POST; actual provider charge may exceed the estimate and local reserve.",
+                     terms_sha256=sha256(evidence).hexdigest())
+        fixture.private(location / "estimate-evidence.json", evidence)
+        fixture.private(location / "offer.json", offer)
+        fixture.private(location / "window.json", {"deadline_ns":time.monotonic_ns()+50_000_000_000})
+        return location, offer
+
+    def test_estimate_packet_is_explicit_and_standard_approval_cannot_authorize_it(self):
+        controls = {p.name for p in self.controls.iterdir()}
+        ordinary = self.sign()
+        location, offer = self.estimate_offer()
+        fixture.private(location / "approval.json", {"signature":self.owner.sign(ordinary).hex()})
+        self.assertEqual(self.invoke("send-estimate"), (1,b"refused\n"))
+        self.assert_no_launch(controls)
+        status, packet = self.invoke("describe-estimate")
+        self.assertEqual(status, 0, packet)
+        decision = json.loads(packet)
+        self.assertEqual(decision["schema"], "cutline.director.owner-only-estimate-exception.v1")
+        self.assertEqual(decision["estimate_microusd"], 964240)
+        self.assertEqual(decision["authorized_cents"], 100)
+        self.assertEqual(decision["risk_ack"], offer["risk_ack"])
+        self.assertIs(decision["invoice_max_verified"], False)
+        self.assertNotIn("all_in_microusd", decision)
+        fixture.private(location / "approval.json", {"signature":self.owner.sign(packet).hex()})
+        self.assertEqual(self.invoke("send-estimate"), (0,b"receipt-held\n"))
+        self.assertEqual(self.invoke("send-estimate"), (1,b"refused\n"))
+        self.assertEqual(self.invoke("send"), (1,b"refused\n"))
+        self.assertEqual((self.root / "observations").read_bytes(), b"1")
+        self.assertEqual(self.states(), [("uncertain","reserved",100)])
+
+    def test_estimate_requires_exact_risk_ack_and_full_local_reserve(self):
+        controls = {p.name for p in self.controls.iterdir()}
+        location, offer = self.estimate_offer()
+        for values in ({"risk_ack":"yes"}, {"approved_cents":97}, {"estimate_microusd":1000001},
+                       {"project_available_cents":99}, {"invoice_max_microusd":964240}):
+            with self.subTest(values=values):
+                fixture.private(location / "offer.json", {**offer, **values})
+                self.assertEqual(self.invoke("describe-estimate"), (1,b"refused\n"))
+                self.assertEqual(self.invoke("send-estimate"), (1,b"refused\n"))
+                self.assert_no_launch(controls)
 
     def states(self):
         with self.store.tx(False) as cx:
