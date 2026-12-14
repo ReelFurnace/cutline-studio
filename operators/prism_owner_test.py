@@ -53,7 +53,7 @@ def _boot():
     return Path("/proc/sys/kernel/random/boot_id").read_text("ascii").strip()
 
 
-def _snapshot():
+def _snapshot(*, read_only):
     from tools.private_prism_launch import binary, bundle, check, private, read, record, reconstruct
     from cutline.v3.director_runner import instance_digest
     private(INSTALL)
@@ -84,7 +84,7 @@ def _snapshot():
     deadline = window["deadline_ns"]
     check(type(deadline) is int and 0 < deadline - time.monotonic_ns() <= 60_000_000_000
           and deadline - time.monotonic_ns() < (offer["expires"] - time.time()) * 1_000_000_000)
-    pin, service, request, approval = reconstruct(config, offer)
+    pin, service, request, approval = reconstruct(config, offer, read_only=read_only)
     return config, offer, pin, service, request, approval, deadline
 
 
@@ -112,14 +112,37 @@ def _sealed(cx, version):
     return row[0].encode("ascii")
 
 
-def _emit(config, offer, pin, service, request, approval, deadline):
-    # No vault read, reservation, socket or signature in challenge mode.
+def _decision(snapshot):
+    config, offer, pin, service, request, approval, deadline = snapshot
     with service.store.tx(False) as cx:
-        sys.stdout.buffer.write(_signed(config, offer, pin, request, approval, deadline,
-                                         _sealed(cx, request.credential_version)))
+        return _signed(config, offer, pin, request, approval, deadline,
+                       _sealed(cx, request.credential_version))
 
 
-def _send(lease, snapshot, parent):
+def _authority_current(config, offer, deadline, signature):
+    from tools.private_prism_launch import binary, check, read, record
+    check(time.monotonic_ns() < deadline and offer["issued"] <= time.time() < offer["expires"]
+          and not os.path.lexists(ACTIVE / "REVOKED")
+          and record(ACTIVE, "window", "deadline_ns") == {"deadline_ns": deadline}
+          and record(ENROLL, "host", _HOST) == config
+          and record(ACTIVE, "offer", _OFFER) == offer
+          and binary(record(ACTIVE, "approval", "signature")["signature"], 64) == signature
+          and sha256(read(ACTIVE, "verified-terms.json")).hexdigest() == offer["terms_sha256"])
+
+
+def _preflight(snapshot):
+    """Reject unsigned/stale challenges before consuming the one-use launch slot."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from tools.private_prism_launch import binary, record
+    config, offer, _, _, _, _, deadline = snapshot
+    signature = binary(record(ACTIVE, "approval", "signature")["signature"], 64)
+    decision = _decision(snapshot)
+    Ed25519PublicKey.from_public_bytes(binary(config["owner"], 32)).verify(signature, decision)
+    _authority_current(config, offer, deadline, signature)
+    return signature, decision
+
+
+def _send(lease, snapshot, parent, proof):
     from cryptography.fernet import Fernet
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -129,10 +152,11 @@ def _send(lease, snapshot, parent):
     from cutline.v3.director_sender import _absent, _check_slots
     from cutline.v3.provider_adapters import INTERACTIONS
     from cutline.v3.provider_http import ControlledHTTPTransport, PinnedCredential, secure_opener
-    from tools.private_prism_launch import binary, check, read, record
+    from tools.private_prism_launch import binary, check, read
     config, offer, pin, service, request, approval, deadline = snapshot
     directory, _, validate = lease
-    signature = binary(record(ACTIVE, "approval", "signature")["signature"], 64)
+    signature, expected_decision = proof
+    _authority_current(config, offer, deadline, signature)
     verifier = Ed25519PublicKey.from_public_bytes(binary(config["owner"], 32))
     intent = "owner-test-intent-" + pin.nonce_sha256
     receipt = "owner-test-reply-" + pin.nonce_sha256
@@ -152,13 +176,8 @@ def _send(lease, snapshot, parent):
         nonlocal verified
         validate()
         _check_slots(directory, pin)
-        check(os.getppid() == parent and time.monotonic_ns() < deadline
-              and not os.path.lexists(ACTIVE / "REVOKED")
-              and record(ACTIVE, "window", "deadline_ns") == {"deadline_ns": deadline}
-              and record(ENROLL, "host", _HOST) == config
-              and record(ACTIVE, "offer", _OFFER) == offer
-              and binary(record(ACTIVE, "approval", "signature")["signature"], 64) == signature
-              and sha256(read(ACTIVE, "verified-terms.json")).hexdigest() == offer["terms_sha256"])
+        check(os.getppid() == parent)
+        _authority_current(config, offer, deadline, signature)
         for table in ("runs", "v3_runs", "budget_records", "cutline_account_provider_versions"):
             check(not cx.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone())
         check(cx.execute("SELECT count(*) FROM cutline_provider_versions").fetchone()[0] == 1
@@ -169,7 +188,7 @@ def _send(lease, snapshot, parent):
         sealed = _sealed(cx, request.credential_version)
         decision = _signed(config, offer, pin, request, approval, deadline, sealed)
         verifier.verify(signature, decision)
-        check(verified is None or verified == decision)
+        check(decision == expected_decision and (verified is None or verified == decision))
         verified = decision
         return sealed
 
@@ -224,14 +243,16 @@ def _send(lease, snapshot, parent):
 def main():
     from cutline.v3.director_runner import _lease, _RETAINED, _wait
     from tools.private_prism_launch import check
-    snapshot = _snapshot()
+    snapshot = _snapshot(read_only=True)
     deadline = snapshot[-1]
     pin = snapshot[2]
     if sys.argv[1:] == ["describe"]:
-        _emit(*snapshot)
+        sys.stdout.buffer.write(_decision(snapshot))
         return None
     check(sys.argv[1:] == ["send"])
+    proof = _preflight(snapshot)
     route_check()
+    _authority_current(snapshot[0], snapshot[1], deadline, proof[0])
     parent = os.getpid()
     with _lease(pin, False) as lease:
         check(time.monotonic_ns() < deadline)
@@ -250,9 +271,9 @@ def main():
                         except OSError:
                             pass
                 # Reopen trust and journal in the child; never reuse parent workspace objects.
-                child = _snapshot()
+                child = _snapshot(read_only=False)
                 check(child[:3] == snapshot[:3] and child[4:] == snapshot[4:])
-                os._exit(_RETAINED if _send(lease, child, parent) else 1)
+                os._exit(_RETAINED if _send(lease, child, parent, proof) else 1)
             finally:
                 os._exit(1)
         return "receipt-held" if _wait(pid, deadline) == "retained" else "held"

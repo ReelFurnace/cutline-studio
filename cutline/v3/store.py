@@ -102,7 +102,8 @@ class Claim:
 
 
 class V3Store:
-    def __init__(self, legacy_store, scope: TrustedScope, *, fixture_plan_digest=None, fixture_receipt=None):
+    def __init__(self, legacy_store, scope: TrustedScope, *, fixture_plan_digest=None, fixture_receipt=None,
+                 initialize=True):
         if not isinstance(scope, TrustedScope):
             raise ValueError("A trusted workspace scope is required.")
         self.legacy, self.scope, self.root = legacy_store, scope, legacy_store.root
@@ -117,12 +118,14 @@ class V3Store:
         # Existing graphs are checked before any constructor DDL. A missing or
         # altered asset guard is an explicit offline-upgrade hold, never a hint
         # to silently recreate immutable history protection.
-        with self.legacy.tx() as cx:
+        with self.legacy.tx(initialize) as cx:
             existing_graph = asset_history.existing_graph(cx)
             if existing_graph:
                 asset_history.validate(cx)
                 asset_history.validate_constructor(cx, scope)
                 return
+            if not initialize:
+                raise Conflict("The saved execution schema needs to be restored.")
             for statement in _DDL:
                 cx.execute(statement)
             existing = cx.execute("SELECT account_id,workspace_id,schema_version FROM v3_workspace WHERE singleton=1").fetchone()

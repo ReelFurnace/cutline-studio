@@ -63,15 +63,25 @@ the dual-signature directory. Do not overwrite the dual-signature controls.
   atomic. Abandon an expired, interrupted, or revoked launch; no restart.
 - `env -i /absolute/python3 -I -B -S .../prism_owner_test.py describe`
   writes the exact ASCII bytes for the owner to review and sign in a
-  separate trusted process. It does not open a socket or read vault keys.
+  separate trusted process. It opens the existing SQLite journal in read-only
+  mode, verifies the existing ledger, execution, and Director schemas, and
+  refuses missing or mismatched schemas without initializing or migrating them.
+  SQLite may manage WAL read-side files; use only the dedicated private
+  workspace, not a live application database. It does not open a socket or
+  read vault keys.
   An authenticated owner decision for those exact bytes must precede
   creating private `approval.json` with only `signature`, the raw Ed25519
   signature in lower-case hex. Do not use an automatic arbitrary-sign
   callback. Cancellation writes `REVOKED`, including after signing.
 - Invoke `env -i /absolute/python3 -I -B -S .../prism_owner_test.py send`
-  **once**, inside the approved isolated route. The launcher obtains the
-  stock one-use lease, which refuses replays by request and nonce, and the
-  stock ledger stores spending authorization before opening.
+  **once**, inside the approved isolated route. The launcher reconstructs
+  the decision read-only and verifies the detached owner signature and
+  expiry before acquiring the stock one-use lease. The child rechecks the
+  decision and exact authority on every spending check. Invalid preflight
+  does not consume a slot; a crash, expiry or authority change after
+  acquisition can consume the slot without a POST. The lease refuses
+  replays by request and nonce, and the stock ledger stores spending
+  authorization before opening.
 - `receipt-held` means HTTP 200 with an encrypted quarantined response
   under the original request, intent and receipt key. The packet's AAD
   is the original lease binding, LF, the signed owner intent, then

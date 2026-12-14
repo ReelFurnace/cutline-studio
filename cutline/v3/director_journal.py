@@ -217,12 +217,12 @@ class OfflineImportedResponses:
 
 
 class DirectorJournal:
-    def __init__(self, store: V3Store, *, clock=time.time):
+    def __init__(self, store: V3Store, *, clock=time.time, initialize=True):
         if type(store) is not V3Store:
             raise TypeError("A trusted authenticated V3Store is required.")
         self.store, self.scope, self.clock = store, store.scope.to_dict(), clock
-        with self.store.tx() as cx:
-            self._schema(cx, initialize=True)
+        with self.store.tx(initialize) as cx:
+            self._schema(cx, initialize=initialize)
 
     def _schema(self, cx, *, initialize=False):
         found = _schema_objects(cx)
