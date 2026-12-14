@@ -1,10 +1,12 @@
 """Private owner launcher. No signer, defaults, web registration, retries or settlement."""
+from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 import resource
+import sqlite3
 import sys
 import sysconfig
 import time
@@ -96,18 +98,42 @@ def host():
     return config
 
 
-def journal(workspace):
+class _JournalReader:
+    """Read existing state without running the application's installation or migration paths."""
+    account_budget = None
+
+    def __init__(self, workspace):
+        self.root = workspace
+
+    @contextmanager
+    def tx(self, write):
+        from cutline import budget_contract
+        check(write is False)
+        db = self.root / "studio.sqlite3"
+        check(db.is_file() and db.resolve(strict=True) == db)
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)) as cx:
+            cx.row_factory = sqlite3.Row
+            cx.execute("PRAGMA query_only=ON")
+            cx.execute("BEGIN")
+            budget_contract.validate(cx, self.root)
+            yield cx
+
+
+def journal(workspace, *, read_only=False):
     from cutline.db import Store
     from cutline.workspaces import Workspaces
     from cutline.v3.store import V3Store
     from cutline.v3.execution import TrustedScope
     from cutline.v3.director_journal import DirectorJournal
+    scope = TrustedScope("owner", "default")
+    if read_only:
+        return DirectorJournal(V3Store(_JournalReader(workspace), scope, initialize=False), initialize=False)
     store = Store(workspace, require_existing=True, allow_legacy_key=False)
     Workspaces(store)
-    return DirectorJournal(V3Store(store, TrustedScope("owner", "default")))
+    return DirectorJournal(V3Store(store, scope))
 
 
-def reconstruct(config, offer):
+def reconstruct(config, offer, *, read_only=False):
     """Derive authority inputs; no authority issued here. No plaintext or vault access."""
     from cutline.v3.costing import Charge, Tariff, Quote, DIRECTOR_NAMESPACE, digest
     from cutline.v3.director import ModelRequest
@@ -118,7 +144,7 @@ def reconstruct(config, offer):
     from tools.v3_prism_quote import _EXCLUDED, _wire, prism
 
     binary(offer["terms_sha256"], 32)
-    service = journal(Path(config["workspace"]))
+    service = journal(Path(config["workspace"]), read_only=read_only)
     saved = service.view(offer["job"], include_evidence=True)["attempts"][0]
     body = _wire(ModelRequest(**saved["intent"]["request"]))
     request = TransportRequest("POST", INTERACTIONS, prism.HEADERS, body.decode(),
