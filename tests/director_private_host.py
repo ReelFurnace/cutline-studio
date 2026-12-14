@@ -126,6 +126,30 @@ def main():
                     return Response(status=302)
                 if case == "malformed":
                     return Response(b"{}")
+                if case in {"peer", "peer-drift"}:
+                    # This mailbox is synthetic IPC only. No URL, request bytes
+                    # or credential can be forwarded by the fake peer.
+                    from hashlib import sha256
+                    from director_fake_peer import publish
+                    pin_hash = sha256(pin.binding()).hexdigest()
+                    digest = sha256(request.data).hexdigest() if case == "peer" else "0" * 64
+                    publish(root, "peer-request", json.dumps({
+                        "launch": pin_hash, "method": request.get_method(),
+                        "url": request.full_url, "length": len(request.data),
+                        "body_sha256": digest,
+                    }, sort_keys=True).encode("ascii"))
+                    deadline = time.monotonic() + min(timeout, 2.0)
+                    proof = root / "peer-response-proof"
+                    while not proof.exists():
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError()
+                        time.sleep(0.01)
+                    with (root / "peer-response").open("rb") as stream:
+                        body = stream.read(524289)
+                    if not 0 < len(body) <= 524288 or proof.read_bytes() != (
+                            pin_hash + "\n" + sha256(body).hexdigest()).encode("ascii"):
+                        raise ValueError("fixture response mismatch")
+                    return Response(body)
                 return Response(wire(envelope(canonical(prism.prism()[1]))))
 
         return ControlledHTTPTransport(enabled=True, scope=TrustedScope("owner", "default"),

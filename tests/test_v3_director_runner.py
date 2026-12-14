@@ -66,6 +66,50 @@ class PrivateRunnerTests(unittest.TestCase):
             "api_version": API_VERSION, **self.case.payload_data, "mode": "live"})
         self.assertEqual((result["status"], json.loads(result["body"])["code"]), (409, "DIRECTOR_LIVE_DISABLED"))
 
+    def peer(self, scenario, mode):
+        from hashlib import sha256
+        from cutline.v3.execution import canonical
+        from test_v3_prism_signed_fixture import envelope, wire
+        pin = runner.LaunchPin(self.root / "workspace", self.controls, *self.pin)
+        (self.root / "peer-launch").write_text(sha256(pin.binding()).hexdigest(), encoding="ascii")
+        (self.root / "peer-fixture-response").write_bytes(wire(envelope(canonical(self.case.control))))
+        helper = Path(__file__).resolve().with_name("director_fake_peer.py")
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-S", str(helper), mode],
+                                 cwd=self.root, env={}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            outcome = self.invoke(scenario)
+            stdout, stderr = child.communicate(timeout=6)
+            self.assertEqual((stdout, stderr), (b"", b""))
+            return outcome, child.returncode
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=3)
+
+    def test_fake_peer_one_exact_handoff_then_recovery_does_not_send(self):
+        self.assertEqual(self.peer("peer", "reply"), ("retained", 0))
+        self.assertEqual((self.root / "peer-observed").read_bytes(), b"one exact synthetic request")
+        handoff = (self.root / "peer-request").read_bytes()
+        self.assertNotIn(b"only_injected_offline_token", handoff)
+        self.expect("accepted")
+        self.assertEqual(self.invoke(recover=True), "retained")
+        self.assertEqual((self.root / "peer-request").read_bytes(), handoff)
+        self.assertEqual(self.count("opens"), 1)
+
+    def test_fake_peer_drop_keeps_exposure_and_refuses_replay(self):
+        self.assertEqual(self.peer("peer", "drop"), ("held", 0))
+        self.assertTrue((self.root / "peer-observed").exists())
+        self.assertFalse((self.root / "peer-response").exists())
+        self.expect("uncertain")
+        self.assertEqual(self.invoke(recover=True), "held")
+        self.assertEqual(self.count("opens"), 1)
+
+    def test_fake_peer_refuses_changed_handoff(self):
+        self.assertEqual(self.peer("peer-drift", "reply"), ("held", 3))
+        self.assertFalse((self.root / "peer-observed").exists())
+        self.assertFalse((self.root / "peer-response").exists())
+        self.expect("uncertain")
+
     def test_crash_before_effect_leaves_a_consumed_full_hold(self):
         self.assertEqual(self.invoke("prectrl"), "held")
         self.expect("dispatching")
