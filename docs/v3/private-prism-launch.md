@@ -69,7 +69,7 @@ replaced receipt vault before any reservation.
    public keys, lowercase hex). A configuration file alone is not enrollment.
 2. `authority/offer.json`: `job`, `project`, `version`, `nonce` (one-time
    SHA-256), `issued`, `expires` (UTC epoch seconds, within qualified tariff
-   window, no more than a day apart), `terms_sha256` (digest of the independently
+   window, no more than 600 seconds apart), `terms_sha256` (digest of the independently
    reviewed evidence bundle), `invoice_max_microusd` (positive, tax-inclusive
    **upper bound**, not an estimate), `approved_cents` (ceiling of that number
    divided by 10,000), `project_available_cents` (independently supported).
@@ -108,3 +108,6 @@ never clear markers, release the hold, replace the attempt or resend.
 This adapter does not create an external trust service, issue authority, prove
 actual tariffs or provide a provider-receipt verifier. See
 [the sender contract](director-https.md) for residual host assumptions.
+
+See [external one-shot coordination](prism-issuance.md) for the separate
+offline role primitive. It is not an enrolled service or a launch grant.
