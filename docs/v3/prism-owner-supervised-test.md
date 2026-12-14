@@ -73,6 +73,13 @@ the dual-signature directory. Do not overwrite the dual-signature controls.
   creating private `approval.json` with only `signature`, the raw Ed25519
   signature in lower-case hex. Do not use an automatic arbitrary-sign
   callback. Cancellation writes `REVOKED`, including after signing.
+- Prepare the offline Prism draft using the exact same reviewed runtime
+  that will describe and launch the request. If the saved draft is on
+  `policy_hold`, describe and send refuse before requesting a signature or
+  consuming a slot, even if the POST bytes are unchanged. Do not modify the
+  old draft's pins, clear any admission markers, or repurpose a used
+  workspace. A later test requires a separately approved fresh enrollment,
+  a valid offline draft under the exact runtime, and a new owner signature.
 - Invoke `env -i /absolute/python3 -I -B -S .../prism_owner_test.py send`
   **once**, inside the approved isolated route. The launcher reconstructs
   the decision read-only and verifies the detached owner signature and

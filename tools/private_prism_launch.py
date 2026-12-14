@@ -145,7 +145,17 @@ def reconstruct(config, offer, *, read_only=False, estimate_exception=False):
 
     binary(offer["terms_sha256"], 32)
     service = journal(Path(config["workspace"]), read_only=read_only)
-    saved = service.view(offer["job"], include_evidence=True)["attempts"][0]
+    view = service.view(offer["job"], include_evidence=True)
+    # A prior build's offline draft may still have identical request bytes.
+    # Do not authorize it unless the current Director policy accepts the draft.
+    # This runs in the read-only describe/preflight path, before the launch lease.
+    check(view["scope"] == service.store.scope.to_dict()
+          and view["state"] == "valid_draft"
+          and view["response_source"] == "offline_import"
+          and view["response_provenance"] == "caller_supplied"
+          and view["provider_dispatch_authorized"] is False
+          and len(view["attempts"]) == 1)
+    saved = view["attempts"][0]
     body = _wire(ModelRequest(**saved["intent"]["request"]))
     request = TransportRequest("POST", INTERACTIONS, prism.HEADERS, body.decode(),
                                offer["version"], offer["project"], 60, 524288)
