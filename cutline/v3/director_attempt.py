@@ -150,7 +150,7 @@ class DirectorAttempt:
             self._current(cx)  # A late revocation rolls back both the reservation and its audit.
             return row
 
-    def _held(self, cx, *, claimed=False):
+    def _held(self, cx, *, claimed=False, opened=False):
         row = self.ledger._row(cx, self.attempt_id)
         q, cap = self.quote, self.approval.approved_cents
         expected = dict(run_id=q.run_id, revision_id=q.revision_id, request_digest=q.request_digest,
@@ -162,11 +162,16 @@ class DirectorAttempt:
                 or self.ledger._has_plan(cx, row["run_id"])):
             raise Conflict("Director reservation is not available for this permit.")
         events = cx.execute("SELECT action,evidence_ref,before_json,after_json FROM v3_spend_events "
-                            "WHERE attempt_id=? ORDER BY id LIMIT 4", (self.attempt_id,))
+                            "WHERE attempt_id=? ORDER BY id LIMIT 5", (self.attempt_id,))
         held = canonical({**self.ledger._public(row), "state": "prepared"})
         expected_events = [("reserve", None, "{}", held), ("director_bound", self.approval.fingerprint, held, held)]
         if claimed:
             expected_events.append(("dispatch", None, held, canonical(self.ledger._public(row))))
+        if opened:
+            if not claimed:
+                raise Conflict("An opening requires a committed Director claim.")
+            dispatching = canonical(self.ledger._public(row))
+            expected_events.append(("director_opening", self.approval.fingerprint, dispatching, dispatching))
         if [tuple(e) for e in events] != expected_events:
             raise Conflict("Director permit is unavailable or already consumed.")
         return row
