@@ -92,3 +92,31 @@ the dual-signature directory. Do not overwrite the dual-signature controls.
 
 Offline rehearsal (dummy keys; socket audit deny; fake HTTPS boundary):
 `unshare -Urn env -i PATH="$PATH" PYTHONPATH=.:tests python3 -m unittest -v test_prism_owner_test`.
+
+## One-time estimate exception, separate approval and authority
+
+The standard `describe` and `send` commands above still require an attested
+all-in bound. This exception applies only to the existing isolated Prism
+fixture and authorizes no application route or follow-up purchase. It is not
+evidence of #77 billing acceptance.
+
+- Use `owner-test-estimate-authority/` separately. Its canonical `offer.json`
+  uses the standard fields except `invoice_max_microusd`: replace that field
+  with integer `estimate_microusd` and exact `risk_ack`:
+  `One test POST; actual provider charge may exceed the estimate and local reserve.`
+  `approved_cents` must be exactly 100 and evidenced available headroom must
+  cover it. Put dated source pricing, taxes, account headroom and uncertainties
+  in private `estimate-evidence.json`. Hash it in `terms_sha256`. The 100¢
+  reserve enforces local admission only; it cannot cap or settle the invoice.
+- Use `describe-estimate` to read the exact packet. The distinct schema
+  labels the figure as an estimate and includes `invoice_max_verified: false`.
+  A standard approval never authorizes exception mode. The owner must sign
+  the exact new packet; permission to prepare this mode does not sign it.
+- Only after reviewing and authorizing the exact cost risk, invoke
+  `send-estimate` once on the same confined route. It uses the **same**
+  workspace, request and nonce admission markers, checked before reserve and
+  rechecked at egress. A standard or exception invocation cannot be used as
+  a second attempt. Do not create an alternate workspace to work around a
+  held or used slot. Preserve encrypted evidence and the full local reserve
+  as uncertain until actual usage and billing reconcile. No public deploy,
+  automatic acceptance, or additional requests.

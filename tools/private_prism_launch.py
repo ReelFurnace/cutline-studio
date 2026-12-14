@@ -133,7 +133,7 @@ def journal(workspace, *, read_only=False):
     return DirectorJournal(V3Store(store, scope))
 
 
-def reconstruct(config, offer, *, read_only=False):
+def reconstruct(config, offer, *, read_only=False, estimate_exception=False):
     """Derive authority inputs; no authority issued here. No plaintext or vault access."""
     from cutline.v3.costing import Charge, Tariff, Quote, DIRECTOR_NAMESPACE, digest
     from cutline.v3.director import ModelRequest
@@ -151,11 +151,20 @@ def reconstruct(config, offer, *, read_only=False):
                                offer["version"], offer["project"], 60, 524288)
     # The attested maximum is not an expected cost or a public tariff.
     # Pin the evidence pack, absolute vault locations and runtime into the signed terms.
-    terms = digest({"schema": "cutline.private.prism.v1", "host": config, "offer": offer})
-    tariff = Tariff("qualified-all-in", terms, "planning_text", offer["invoice_max_microusd"],
+    if estimate_exception:
+        # This amount is the local accounting hold, never an invoice bound.
+        kind = "owner-test-estimated-cost-local-reserve"
+        microusd = offer["approved_cents"] * 10000
+        schema = "cutline.private.prism.estimate-exception.v1"
+    else:
+        kind = "qualified-all-in"
+        microusd = offer["invoice_max_microusd"]
+        schema = "cutline.private.prism.v1"
+    terms = digest({"schema": schema, "host": config, "offer": offer})
+    tariff = Tariff(kind, terms, "planning_text", microusd,
                     evidence_ref="sha256:" + offer["terms_sha256"])
     quote = Quote("owner/default", DIRECTOR_NAMESPACE + offer["job"], saved["intent_sha256"],
-                  request_fingerprint(request, service.store.scope), "qualified-all-in:" + terms,
+                  request_fingerprint(request, service.store.scope), kind + ":" + terms,
                   (Charge("planning-bound", "planning", tariff, 0, None, 1),), _EXCLUDED,
                   offer["issued"], offer["expires"])
     approval = DirectorApproval(config["candidate"], config["tree"], offer["nonce"],
