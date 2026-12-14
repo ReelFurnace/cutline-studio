@@ -131,6 +131,9 @@ def main():
         return ControlledHTTPTransport(enabled=True, scope=TrustedScope("owner", "default"),
                                        credential_resolver=resolve, opener=Local())
 
+    if mode == "launch" and case.startswith("https-"):
+        from director_https_fixture import run
+        return run(pin, load, mark, case, limit)
     if mode == "recover":
         return runner.recover_only(pin, load=load, limit=limit)
     return runner.run_once(pin, load=load, transport=transport, limit=limit)
