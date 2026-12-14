@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -79,11 +80,14 @@ class PrivateLaunch(unittest.TestCase):
             folder.mkdir(mode=0o700)
         for section in ("cutline", "tools", "tests/fixtures/v3_director"):
             shutil.copytree(Path(__file__).resolve().parents[1] / section, runtime / section,
-                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"))
         self.script = runtime / "tools/private_prism_launch.py"
         spec = importlib.util.spec_from_file_location("fixture_host", self.script)
         operator = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(operator)
+        # CI imports this copy without -B. Do not let the fixture loader
+        # write fresh bytecode into the immutable installation under test.
+        with patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(operator)
         private(controls / "epoch", b"f"*64)
         private(controls / "admission.lock", b"")
         self.receipt = receipt / "receipt.aes"
@@ -103,7 +107,6 @@ class PrivateLaunch(unittest.TestCase):
             # CI often lacks user namespaces. The actual prep CLI must refuse here.
             # Exercise its journal-only function on our inert fixture instead.
             self.assertEqual(code, 1)
-            from unittest.mock import patch
             from tools import private_prism_prepare
             with patch.dict(sys.modules, {"private_prism_launch": operator}):
                 job, instance = private_prism_prepare.initialize(root)
