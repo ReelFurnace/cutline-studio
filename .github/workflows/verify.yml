@@ -82,7 +82,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      # Scope both commands to signed Noble archives, not unrelated runner repositories.
+      - &update-media-indexes
+        name: Update media package indexes
+        run: |
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+      - &install-media-packages
+        name: Install media packages
+        run: sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
       - run: python -m pip install -r requirements.txt
       - run: python -m compileall -q cutline && node --check web/studio.js && node --check web/settings.js && node --check web/publishing.js && node --check web/home.js && node --check web/review.js && node --check web/director.js
       - name: Require actual V3 media tools before tests
@@ -149,7 +157,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - *update-media-indexes
+      - *install-media-packages
       - run: python -m pip install -r requirements.txt
       - name: Preserve all existing syntax checks
         run: python -m compileall -q cutline && node --check web/studio.js && node --check web/settings.js && node --check web/publishing.js && node --check web/home.js && node --check web/review.js && node --check web/director.js
@@ -186,10 +195,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Update media package indexes
-        run: sudo apt-get update
-      - name: Install media packages
-        run: sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - *update-media-indexes
+      - *install-media-packages
       - name: Report media package provenance
         continue-on-error: true
         timeout-minutes: 1
@@ -246,7 +253,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - *update-media-indexes
+      - *install-media-packages
       - run: python -m pip install -r requirements.txt
       - run: python -m cutline.v3.preflight
       - run: python tests/run-create-recovery.py
@@ -320,7 +328,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - *update-media-indexes
+      - *install-media-packages
       - run: python -m pip install -r requirements.txt
       - uses: actions/download-artifact@v4
         with:
