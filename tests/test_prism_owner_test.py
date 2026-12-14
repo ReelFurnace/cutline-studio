@@ -209,6 +209,31 @@ sys.exit(0 if result=='receipt-held' else 1)
         with self.store.tx(False) as cx:
             return list(cx.iterdump())
 
+    def test_policy_drift_is_refused_before_signature_or_launch_slot(self):
+        import importlib.util
+
+        self.estimate_offer()
+        self.assertEqual(self.invoke("describe")[0], 0)
+        self.assertEqual(self.invoke("describe-estimate")[0], 0)
+        controls_before = {p.name for p in self.controls.iterdir()}
+        runtime = self.home / "runtime"
+        # A new reviewed runtime can change a policy implementation byte
+        # without changing the saved model wire. Preserve the old draft.
+        policy = runtime / "cutline/v3/director_journal.py"
+        with policy.open("ab") as f:
+            f.write(b"\n# represent a new reviewed policy build\n")
+        launcher_path = runtime / "tools/private_prism_launch.py"
+        spec = importlib.util.spec_from_file_location("new_fixture_host", launcher_path)
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+        self.host["runtime"] = launcher.bundle()
+        fixture.private(self.enroll / "host.json", self.host)
+
+        for mode in ("describe", "describe-estimate", "send", "send-estimate"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(mode), (1, b"refused\n"))
+                self.assert_no_launch(controls_before)
+
     def test_describe_is_read_only_with_existing_schema(self):
         controls = {p.name for p in self.controls.iterdir()}
         before = self.workspace_data()
