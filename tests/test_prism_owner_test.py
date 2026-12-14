@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -225,7 +226,8 @@ sys.exit(0 if result=='receipt-held' else 1)
         launcher_path = runtime / "tools/private_prism_launch.py"
         spec = importlib.util.spec_from_file_location("new_fixture_host", launcher_path)
         launcher = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(launcher)
+        with patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(launcher)
         self.host["runtime"] = launcher.bundle()
         fixture.private(self.enroll / "host.json", self.host)
 
