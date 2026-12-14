@@ -10,7 +10,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import resource
 import secrets
 import stat
@@ -31,12 +30,42 @@ def private(path):
             and stat.S_IMODE(info.st_mode) == 0o700 and info.st_uid == os.geteuid())
 
 
+# Match web/settings.js: String.prototype.trim() removes ECMAScript
+# WhiteSpace and LineTerminator characters, not all of Python's str.strip().
+_UI_TRIM = ("\t\v\f \u00a0\ufeff\n\r\u2028\u2029\u1680\u2000\u2001\u2002"
+            "\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000")
+_STOP = " Stop; keep both folders private. Do not retry in place."
+
+
+def _read_override():
+    from cutline.provider_settings import ProviderSettingsError, _validated_key
+
+    # Fixed diagnostics only: never interpolate input or exception text.
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            secret = getpass.getpass("Isolated Cutline Settings > Workspace override (hidden): ")
+    except getpass.GetPassWarning:
+        raise SystemExit("Hidden input unavailable. No key saved." + _STOP) from None
+    except (EOFError, KeyboardInterrupt):
+        raise SystemExit("Entry cancelled. No key saved." + _STOP) from None
+    secret = secret.strip(_UI_TRIM)
+    if not secret:
+        raise SystemExit("Empty input. No key saved." + _STOP)
+    try:
+        _validated_key(secret)
+    except ProviderSettingsError:
+        raise SystemExit("Settings rejected the key format. No key saved." + _STOP) from None
+    return secret
+
+
 def enroll():
     require(sys.platform == "linux" and sys.flags.isolated and sys.flags.no_site
             and sys.flags.dont_write_bytecode and len(sys.argv) == 2
             and dict(os.environ) in ({}, {"LC_CTYPE": "C.UTF-8"})
             and len(os.listdir("/proc/self/task")) == 1)
-    require(all(os.isatty(i) for i in range(3)))
+    if not all(os.isatty(i) for i in range(3)):
+        raise SystemExit("Hidden input unavailable. No key saved." + _STOP)
     require([line.split(":")[0].strip() for line in Path("/proc/net/dev").read_text().splitlines()[2:]] == ["lo"])
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)
@@ -84,10 +113,7 @@ def enroll():
     state = request("/api/providers")
     require(state["workspace_scope"] == "default" and state["key"]["editable"] is True
             and not state["key"]["configured"] and not state["account_key"]["configured"])
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        secret = getpass.getpass("Isolated Cutline Settings > Workspace override (hidden): ")
-    require(re.fullmatch("[A-Za-z0-9_-]{20,256}", secret))
+    secret = _read_override()
     directory = os.open(vault, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
     try:
         fd = os.open("settings.fernet", os.O_EXCL | os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=directory)

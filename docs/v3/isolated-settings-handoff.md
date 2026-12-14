@@ -40,6 +40,11 @@ under the owner's exclusive control.
    ```
 
 3. Only after the **hidden** prompt appears, paste the Gemini key privately.
+   As in the browser, leading and trailing whitespace is trimmed; internal
+   characters are never removed. The helper uses the application's own key
+   format check. Empty input, cancellation, unavailable hidden input and
+   invalid format have distinct fixed messages before any vault write. Do
+   not share the input, and do not repeat enrollment in the same folders.
    The app uses the same `POST /api/providers/key` action as Settings →
    Gemini and spending → Workspace override → Save override. It uses no
    listener and no worker. The helper sets only an ephemeral storage
