@@ -212,7 +212,7 @@ class MeasuredEditTests(unittest.TestCase):
         cursor = 0
         for definition, n in zip(manifest["audio"], lengths, strict=True):
             name = definition["id"]
-            manifest["timeline"]["audio"].append({"id": name, "audio_id": name, "start_frame": cursor,
+            manifest["timeline"]["audio"].append({"id": f"{name}_placement", "audio_id": name, "start_frame": cursor,
                                                    "duration_frames": n, "source_in_frame": 0})
             cursor += n
         # First produce the exact contract's raw narration with local Flite,
@@ -245,8 +245,9 @@ class MeasuredEditTests(unittest.TestCase):
         Worker(self.store, handlers=handlers).run_until_idle(run)
         req = self.request()
         req["sources"]["voice"] = _pin(v)
-        req["audio"] = [_audio("before", 0, 200), _audio("voice", 200, 200 + frames, "voice"),
-                        _audio("after", 200 + frames, 450)]
+        req["audio"] = [_audio("before_placement", 0, 200),
+                        _audio("voice_placement", 200, 200 + frames, "voice"),
+                        _audio("after_placement", 200 + frames, 450)]
         req["caption_run_id"] = run
         original = self.compile(req)
         edit = original.to_dict()
@@ -280,7 +281,7 @@ class MeasuredEditTests(unittest.TestCase):
         changed_cues = affected_placements(original, reproofed)
         self.assertTrue(changed_cues["caption_proof_invalidated"])
         self.assertEqual(changed_cues["captions"], [cue["id"] for cue in edit["captions"]["cues"]])
-        self.assertEqual(changed_cues["audio"], ["voice"])
+        self.assertEqual(changed_cues["audio"], ["voice_placement"])
         # Removing proof changes caption coverage even when the take itself
         # stays the same; invalidate previous cues, rather than retaining them.
         req["caption_run_id"] = None
