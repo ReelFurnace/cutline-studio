@@ -17,18 +17,22 @@ from cutline.v3.offline_settlement import OfflineSettlement, FixtureEvidence, Fi
 from cutline.workspaces import Workspaces
 
 
-def send_then_wait(store_root, fence_root, connection, fake_post):
+def send_then_wait(store_root, fence_root, announce_read, announce_write,
+                   control_read, control_write, fake_post):
+    # fork inherits every endpoint. The child only writes its boundary and
+    # reads control, so it must close the parent's two inherited endpoints.
+    announce_read.close()
+    control_write.close()
     catalog=Workspaces(Store(store_root, require_existing=True))
     fence=FixtureSenderAuthority(fence_root, trusted_synthetic=True)
     spend=SuggestionSpend(catalog.store("default"), "default", fixture_sender_authority=fence)
     attempt=spend.reserve(10, model="fixture-motion", pin="fixture-pin", prompt="synthetic fragment",
                          config={}, instruction="synthetic style")
     with spend.sending():
-        if fake_post:
-            connection.send((attempt,"fake-post"))
-        else:
-            connection.send((attempt,"before-post"))
-        connection.recv()
+        with announce_write, control_read:
+            announce_write.send((attempt, "fake-post" if fake_post else "before-post"))
+            announce_write.close()
+            control_read.recv()
 
 
 class SenderFenceTests(unittest.TestCase):
@@ -53,14 +57,19 @@ class SenderFenceTests(unittest.TestCase):
         for fake_post in (False,True):
             with self.subTest(fake_post=fake_post):
                 ctx=get_context("fork")
-                parent,child=ctx.Pipe()
-                self.addCleanup(parent.close)
-                self.addCleanup(child.close)
-                worker=ctx.Process(target=send_then_wait,args=(self.data,self.authority_path,child,fake_post))
-                worker.start()
+                # A duplex Pipe is a socketpair; keep the no-network guard and
+                # use two OS pipes for independent announce/control channels.
+                announce_read, announce_write = ctx.Pipe(duplex=False)
+                control_read, control_write = ctx.Pipe(duplex=False)
+                endpoints = (announce_read, announce_write, control_read, control_write)
+                worker = ctx.Process(target=send_then_wait,
+                    args=(self.data, self.authority_path, *endpoints, fake_post))
                 try:
-                    self.assertTrue(parent.poll(8),"fixture sender never reached its controlled boundary")
-                    attempt,label=parent.recv()
+                    worker.start()
+                    announce_write.close()
+                    control_read.close()
+                    self.assertTrue(announce_read.poll(8),"fixture sender never reached its controlled boundary")
+                    attempt, label = announce_read.recv()
                     self.assertEqual(label,"fake-post" if fake_post else "before-post")
                     from cutline.v3.costing import BudgetLedger
                     ledger=BudgetLedger(self.store,"owner/default")
@@ -68,11 +77,18 @@ class SenderFenceTests(unittest.TestCase):
                     with self.assertRaisesRegex(Conflict,"active"):
                         self.fence.recover(ledger,attempt)
                 finally:
-                    worker.terminate()
-                    worker.join(timeout=8)
-                    if worker.is_alive():
-                        worker.kill()
-                        worker.join(timeout=8)
+                    try:
+                        if worker.pid is not None:
+                            if worker.is_alive():
+                                worker.terminate()
+                            worker.join(timeout=8)
+                            if worker.is_alive():
+                                worker.kill()
+                                worker.join(timeout=8)
+                            self.assertFalse(worker.is_alive(), "fixture sender could not be stopped")
+                    finally:
+                        for endpoint in endpoints:
+                            endpoint.close()
                 restarted=Workspaces(Store(self.data,require_existing=True))
                 ledger=BudgetLedger(restarted.store("default"),"owner/default")
                 current=self.fence.recover(ledger,attempt)
