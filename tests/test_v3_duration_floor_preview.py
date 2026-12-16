@@ -279,9 +279,9 @@ class FloorPreviewWSGITests(unittest.TestCase):
         opens = []
         real_connect = sqlite3.connect
 
-        def traced(uri, *args, **kwargs):
-            opens.append(uri)
-            return real_connect(uri, *args, **kwargs)
+        def traced(database, *args, **kwargs):
+            opens.append(database)
+            return real_connect(database, *args, **kwargs)
 
         with patch("sqlite3.connect", side_effect=traced):
             self.assertEqual(self.call(member=self.cold, workspace="default")[0], 404)
@@ -314,16 +314,18 @@ class FloorPreviewWSGITests(unittest.TestCase):
             self.assertTrue(Path(str(self.named.db) + "-shm").exists())
             real_connect = sqlite3.connect
             calls = []
+            allowed = [self.root_store.db.as_uri() + "?mode=ro", self.catalog.root.db.as_uri() + "?mode=ro"]
 
-            def guard(uri, *args, **kwargs):
-                calls.append(uri)
-                self.assertNotIn(uri, (self.named.db.as_uri() + "?mode=ro", self.preview_db.as_uri() + "?mode=rw",
-                                       self.preview_db.as_uri() + "?mode=ro"))
-                return real_connect(uri, *args, **kwargs)
+            def guard(database, *args, **kwargs):
+                calls.append(database)
+                self.assertIn(database, allowed, "The WAL workspace and preview database must not be opened.")
+                self.assertIs(kwargs.get("uri"), True)
+                return real_connect(database, *args, **kwargs)
 
             with patch("sqlite3.connect", side_effect=guard):
-                self.assertEqual(self.call()[1]["code"], "FLOOR_PREVIEW_STORAGE_UNQUALIFIED")
-            self.assertEqual(calls, [self.root_store.db.as_uri() + "?mode=ro", self.catalog.root.db.as_uri() + "?mode=ro"])
+                status, response, _ = self.call()
+                self.assertEqual((status, response["code"]), (503, "FLOOR_PREVIEW_STORAGE_UNQUALIFIED"))
+            self.assertEqual(calls, allowed)
             self.assertEqual(footprint(self.home), before)
 
     def test_bad_placements_and_client_authority_fail_without_saving(self):

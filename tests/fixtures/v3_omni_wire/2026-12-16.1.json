@@ -1,0 +1,470 @@
+{
+  "schema": "cutline.omni-wire-fixtures.v1",
+  "revision": "2026-12-16.1",
+  "checked_date": "2026-12-16",
+  "profile": {
+    "provider": "google",
+    "model": "gemini-omni-1.2-flash",
+    "api_revision": "2026-05-20",
+    "capability_revision": "cutline.motion.2026-12-16.1",
+    "enabled_mode": "text_to_video",
+    "endpoint": "https://generativelanguage.googleapis.com/v1beta/interactions",
+    "all_in_price": null,
+    "live_account": "unverified",
+    "creative_quality": "inconclusive"
+  },
+  "source_registry": {
+    "create": "https://aistudio.google.com/api-reference/interactions-api/create-interaction",
+    "background": "https://aistudio.google.com/docs/background-execution#cancellation-and-deletion",
+    "omni": "https://aistudio.google.com/docs/omni#retrieving-videos-with-an-uri",
+    "files": "https://aistudio.google.com/api-reference/files",
+    "model": "https://aistudio.google.com/docs/models/gemini-omni-flash#gemini-omni-1.2-flash",
+    "pricing": "https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash",
+    "research": "https://github.com/ReelFurnace/cutline-studio/issues/63",
+    "cutline_fault_model": "https://github.com/ReelFurnace/cutline-studio/issues/88"
+  },
+  "approved_live_captures": [],
+  "request": {
+    "provenance": "documentation_shape",
+    "source": [
+      "create",
+      "omni",
+      "model"
+    ],
+    "redaction": "public_synthetic_no_credentials",
+    "spec": {
+      "mode": "text_to_video",
+      "prompt": "A bird lands on a branch.",
+      "duration_seconds": 3,
+      "width": 720,
+      "height": 1280
+    },
+    "body": {
+      "model": "gemini-omni-1.2-flash",
+      "input": "A bird lands on a branch.",
+      "background": true,
+      "store": true,
+      "response_format": {
+        "type": "video",
+        "duration": "3s",
+        "aspect_ratio": "9:16",
+        "resolution": "720p",
+        "delivery": "uri"
+      }
+    },
+    "documented_durations_seconds": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "rejected_changes": [
+      [
+        {
+          "duration_seconds": 2
+        },
+        "UNSUPPORTED_DURATION"
+      ],
+      [
+        {
+          "duration_seconds": 16
+        },
+        "UNSUPPORTED_DURATION"
+      ],
+      [
+        {
+          "duration_seconds": "3s"
+        },
+        "UNSUPPORTED_DURATION"
+      ],
+      [
+        {
+          "mode": "first_last_frame"
+        },
+        "MODE_UNIMPLEMENTED"
+      ],
+      [
+        {
+          "mode": "extend"
+        },
+        "MODE_UNIMPLEMENTED"
+      ],
+      [
+        {
+          "seed": 1
+        },
+        "REQUEST_FIELDS"
+      ],
+      [
+        {
+          "width": 1280,
+          "height": 720
+        },
+        "UNSUPPORTED_SIZE"
+      ]
+    ]
+  },
+  "cases": {
+    "accepted": {
+      "phase": "submit",
+      "provenance": "documentation_shape",
+      "source": "create",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":\"job-original\",\"model\":\"gemini-omni-1.2-flash\",\"status\":\"in_progress\",\"steps\":[],\"updated\":\"2026-12-16T00:00:00Z\"}"
+      },
+      "expected_normalized": "in_progress",
+      "expected_adapter_state": "accepted",
+      "expected_error": null
+    },
+    "processing": {
+      "phase": "poll",
+      "provenance": "documentation_shape",
+      "source": "background",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":\"job-original\",\"model\":\"gemini-omni-1.2-flash\",\"status\":\"in_progress\",\"steps\":[],\"updated\":\"2026-12-16T00:00:10Z\"}"
+      },
+      "expected_normalized": "in_progress",
+      "expected_adapter_state": "accepted",
+      "expected_error": null
+    },
+    "completed_uri": {
+      "phase": "poll",
+      "provenance": "documentation_shape",
+      "source": "omni",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":\"job-original\",\"model\":\"gemini-omni-1.2-flash\",\"status\":\"completed\",\"steps\":[{\"content\":[{\"mime_type\":\"video/mp4\",\"type\":\"video\",\"uri\":\"files/fixture-video\"}],\"type\":\"model_output\"}],\"updated\":\"2026-12-16T00:00:20Z\"}"
+      },
+      "expected_normalized": "completed",
+      "expected_adapter_state": "completed",
+      "expected_error": null
+    },
+    "cancelled": {
+      "phase": "cancel",
+      "provenance": "documentation_shape",
+      "source": "background",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":\"job-original\",\"model\":\"gemini-omni-1.2-flash\",\"status\":\"cancelled\",\"steps\":[]}"
+      },
+      "expected_normalized": "cancelled",
+      "expected_adapter_state": "cancelled",
+      "expected_error": null
+    },
+    "file_processing": {
+      "phase": "file",
+      "provenance": "documentation_shape",
+      "source": "files",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"name\":\"files/fixture-video\",\"state\":\"PROCESSING\"}"
+      },
+      "expected_normalized": "PROCESSING",
+      "expected_adapter_state": null,
+      "expected_error": null
+    },
+    "file_active": {
+      "phase": "file",
+      "provenance": "documentation_shape",
+      "source": "files",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"mimeType\":\"video/mp4\",\"name\":\"files/fixture-video\",\"state\":\"ACTIVE\"}"
+      },
+      "expected_normalized": "ACTIVE",
+      "expected_adapter_state": null,
+      "expected_error": null
+    },
+    "refusal_fault": {
+      "phase": "poll",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"errors\":[{\"code\":\"FIXTURE_POLICY_REFUSAL\",\"message\":\"Fixture-only policy fault.\"}],\"id\":\"job-original\",\"model\":\"gemini-omni-1.2-flash\",\"status\":\"failed\",\"steps\":[]}"
+      },
+      "expected_normalized": "failed",
+      "expected_adapter_state": "failed",
+      "expected_error": null
+    },
+    "indeterminate": {
+      "phase": "submit",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": null
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "uncertain",
+      "expected_error": "TRANSPORT_OUTCOME_UNKNOWN"
+    },
+    "malformed_json": {
+      "phase": "submit",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "uncertain",
+      "expected_error": "INVALID_RESPONSE_JSON"
+    },
+    "duplicate_json_keys": {
+      "phase": "submit",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":\"job-original\",\"id\":\"fixture-other\",\"status\":\"in_progress\"}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "uncertain",
+      "expected_error": "INVALID_RESPONSE_JSON"
+    },
+    "missing_receipt": {
+      "phase": "submit",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"model\":\"gemini-omni-1.2-flash\",\"status\":\"in_progress\"}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "uncertain",
+      "expected_error": "MISSING_RECEIPT"
+    },
+    "unknown_response_field": {
+      "phase": "poll",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"fixtureFutureField\":true,\"id\":\"job-original\",\"model\":\"gemini-omni-1.2-flash\",\"status\":\"in_progress\",\"steps\":[]}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "hold",
+      "expected_error": "UNKNOWN_RESPONSE_FIELD"
+    },
+    "unknown_response_enum": {
+      "phase": "poll",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":\"job-original\",\"model\":\"gemini-omni-1.2-flash\",\"status\":\"fixture_future_state\",\"steps\":[]}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "hold",
+      "expected_error": "UNKNOWN_PROVIDER_STATUS"
+    },
+    "mismatched_receipt": {
+      "phase": "poll",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":\"fixture-other\",\"model\":\"gemini-omni-1.2-flash\",\"status\":\"in_progress\",\"steps\":[]}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "hold",
+      "expected_error": "RECEIPT_MISMATCH"
+    },
+    "unsupported_result_shape": {
+      "phase": "poll",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":\"job-original\",\"model\":\"gemini-omni-1.2-flash\",\"output_video\":{\"uri\":\"files/fixture-video\"},\"status\":\"completed\",\"steps\":[]}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "hold",
+      "expected_error": "UNKNOWN_RESPONSE_FIELD"
+    },
+    "empty_assets": {
+      "phase": "poll",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":\"job-original\",\"model\":\"gemini-omni-1.2-flash\",\"status\":\"completed\",\"steps\":[]}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "hold",
+      "expected_error": "MEDIA_RESULT_MISSING"
+    },
+    "rate_limit": {
+      "phase": "poll",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 429,
+        "headers": {
+          "Retry-After": "60"
+        },
+        "body": "{\"error\":{\"code\":429,\"message\":\"Fixture-only throttle.\"}}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "hold",
+      "expected_error": "HTTP_RATE_LIMIT"
+    },
+    "billing_rejection": {
+      "phase": "submit",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 402,
+        "headers": {},
+        "body": "{\"error\":{\"code\":402,\"message\":\"Fixture-only billing fault. Not an invoice.\"}}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "rejected",
+      "expected_error": "BILLING_REJECTED"
+    },
+    "expired_file": {
+      "phase": "file",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 410,
+        "headers": {},
+        "body": "{\"error\":{\"code\":410,\"message\":\"Fixture-only expired file.\"}}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "hold",
+      "expected_error": "FILE_EXPIRED"
+    },
+    "expired_download": {
+      "phase": "download",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 410,
+        "headers": {},
+        "body": "{\"error\":{\"code\":410,\"message\":\"Fixture-only expired media.\"}}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "hold",
+      "expected_error": "FILE_EXPIRED"
+    },
+    "oversized_download": {
+      "phase": "download",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "0000000000000000000000000000000000000000000000000"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "hold",
+      "expected_error": "RESPONSE_TOO_LARGE"
+    },
+    "invalid_file_enum": {
+      "phase": "file",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"name\":\"files/fixture-video\",\"state\":\"FIXTURE_FUTURE\"}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "hold",
+      "expected_error": "UNKNOWN_FILE_STATE"
+    },
+    "oversized_file_metadata": {
+      "phase": "file",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"mimeType\":\"video/mp4\",\"name\":\"files/fixture-video\",\"sizeBytes\":\"999999999999\",\"state\":\"ACTIVE\"}"
+      },
+      "expected_normalized": null,
+      "expected_adapter_state": "hold",
+      "expected_error": "MEDIA_TOO_LARGE"
+    },
+    "older_processing_after_success": {
+      "phase": "poll",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":\"job-original\",\"model\":\"gemini-omni-1.2-flash\",\"status\":\"in_progress\",\"steps\":[],\"updated\":\"2026-12-16T00:00:10Z\"}"
+      },
+      "expected_normalized": "in_progress",
+      "expected_adapter_state": "completed",
+      "expected_error": null
+    },
+    "delayed_duplicate_success": {
+      "phase": "poll",
+      "provenance": "synthetic_fault",
+      "source": "cutline_fault_model",
+      "redaction": "public_synthetic_no_credentials",
+      "transport": {
+        "status": 200,
+        "headers": {},
+        "body": "{\"id\":\"job-original\",\"model\":\"gemini-omni-1.2-flash\",\"status\":\"completed\",\"steps\":[{\"content\":[{\"mime_type\":\"video/mp4\",\"type\":\"video\",\"uri\":\"files/fixture-video\"}],\"type\":\"model_output\"}],\"updated\":\"2026-12-16T00:00:20Z\"}"
+      },
+      "expected_normalized": "completed",
+      "expected_adapter_state": "completed",
+      "expected_error": null
+    }
+  }
+}
