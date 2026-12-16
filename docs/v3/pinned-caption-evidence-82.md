@@ -159,9 +159,13 @@ whole-phrase agreement.
   stored cue clocks, checks the exported VTT bytes, and confirms that Review
   opened the proof-selected sidecar from the technically verified export.
 - Before rendering that packet, a separate same-workspace edit places the
-  last phrase in a slot one frame short. The normal Worker must persist the
-  visible measured shortfall, preserve original WAVs and produce no timeline
-  or MP4. A second explicitly constructed **offline fixture** moves one frame
+  last phrase in a slot one frame short. The planning measurement is never
+  bound as the final phrase: the held Worker's genuine same-run Flite producer
+  must save the original WAV and persist the visible measured shortfall without
+  creating a timeline or MP4. The corrected edit always reuses that produced
+  take, not the independent calibration take. A failed witness logs bounded
+  frame counts, known state/code and artifact presence, never raw diagnostics.
+  A second explicitly constructed **offline fixture** moves one frame
   from the adjacent declared ending silence back to the phrase; it reuses the
   original same-scope shot and WAV revisions, restarts before timeline
   compilation, and never mutates or resumes the held run. The clean MP4 must

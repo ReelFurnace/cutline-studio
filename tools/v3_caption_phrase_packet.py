@@ -78,6 +78,41 @@ def require(condition, code):
         raise EvidenceError(code)
 
 
+class FixtureShortHoldMismatch(EvidenceError):
+    """Only fixed-vocabulary state and bounded fixture frame counts may leave CI."""
+    def __init__(self, state, planned, expected_frames, actual_frames, *, timeline, export):
+        super().__init__("PHRASE_FIXTURE_SHORT_DID_NOT_HOLD")
+        message = state.get("public_error") or ""
+        prefix = message[:80].partition(":")[0] if isinstance(message, str) else ""
+        observed = state.get("state")
+        self.diagnostic = {
+            "phase": "short_slot",
+            "expected_state": "hold",
+            "observed_state": observed if observed in {"queued", "running", "hold", "review", "cancelled"} else "other",
+            "observed_code": prefix if prefix in {
+                "SPEECH_WINDOW_SHORT", "SPEECH_WINDOW_EXTRA_SILENCE", "SPEECH_TIMING_HOLD", "SPEECH_SIGNAL",
+                "MEDIA_TOOL_FAILED", "MEDIA_TIMEOUT", "LOCAL_PROCESSING_FAILED", "VIDEO_SHORT", "CONFLICT",
+            } else "other" if prefix else None,
+            "planned_frames": _fixture_frame_count(planned),
+            "expected_required_frames": _fixture_frame_count(expected_frames),
+            "observed_required_frames": _fixture_frame_count(actual_frames),
+            "measured_shortfall_visible": (isinstance(message, str) and prefix == "SPEECH_WINDOW_SHORT"
+                and f"The {planned}-frame narration slot is " in message
+                and "ms too short." in message
+                and f"The saved audio needs {expected_frames} frames at 30 fps." in message),
+            "timeline_created": bool(timeline),
+            "export_created": bool(export),
+        }
+
+
+def _fixture_frame_count(value):
+    return value if type(value) is int and 1 <= value <= 450 else None
+
+
+def _measured_frame_count(meta):
+    return -(-meta["sample_count"] * 30 // meta["sample_rate"])
+
+
 def _small_json(path):
     require(path.is_file() and not path.is_symlink(), "PHRASE_REVIEW_FILE_MISSING")
     with path.open("rb") as stream:
@@ -131,8 +166,7 @@ def record_review(packet_directory, observations_path, output):
 
 def _scene(measured):
     duration, opening = 450, 60
-    frames = {key: -(-value["sample_count"] * 30 // value["sample_rate"])
-              for key, value in measured.items()}
+    frames = {key: _measured_frame_count(value) for key, value in measured.items()}
     first_source = measured["crossing"]
     first_utterance, = first_source["speech"]["utterances"]
     first_end = Fraction(first_utterance["end_sample"] * 30, first_source["sample_rate"])
@@ -230,8 +264,13 @@ def build(expected_commit, output):
         for key, phrase in PHRASES:
             wav = private / f"{key}.wav"
             measured[key] = synthesize_pinned_fixture(compile_speech(key, phrase), wav, audio_id=key, text=phrase)
-            raw[key] = assets.ingest(wav, asset_id=key, kind="audio", metadata=measured[key],
-                                     provenance="synthetic_offline")
+            # The #239 numeric hold intentionally requires a durable original
+            # producer attempt in the same run. Calibrate the final slot here
+            # but never bind its calibration take: its held Worker will
+            # produce the actual number WAV and own its provenance.
+            if key != "number":
+                raw[key] = assets.ingest(wav, asset_id=key, kind="audio", metadata=measured[key],
+                                         provenance="synthetic_offline")
         bindings = {key: asset.revision_id for key, asset in raw.items()}
         corrected, cuts = _scene(measured)
         held_manifest = _held_edit(corrected)
@@ -239,11 +278,18 @@ def build(expected_commit, output):
         held_id = store.create(held, request_id="phrase-packet-short-slot")
         Worker(store, handlers=offline_handlers()).run_until_idle(held_id)
         held_view = store.get_run(held_id)
-        error = held_view.get("public_error") or ""
-        require(held_view["state"] == "hold" and error.startswith("SPEECH_WINDOW_SHORT:")
-                and "too short" in error and "The saved audio needs" in error
-                and not any(store.artifact_for_run(held_id, name) for name in ("_timeline", "_render")),
-                "PHRASE_FIXTURE_SHORT_DID_NOT_HOLD")
+        required_frames = _measured_frame_count(measured["number"])
+        number_id = store.artifact_for_run(held_id, "number")
+        number = assets.get(number_id) if number_id else None
+        diagnostic = FixtureShortHoldMismatch(held_view, held_manifest["timeline"]["audio"][-2]["duration_frames"],
+            required_frames, _measured_frame_count(number.metadata) if number else None,
+            timeline=store.artifact_for_run(held_id, "_timeline"), export=store.artifact_for_run(held_id, "_render"))
+        short = diagnostic.diagnostic
+        if (short["observed_state"] != "hold" or not short["measured_shortfall_visible"]
+                or short["observed_required_frames"] != required_frames or short["timeline_created"]
+                or short["export_created"] or number is None or number.producer_node_id != "audio:number"):
+            raise diagnostic
+        raw["number"], measured["number"], bindings["number"] = number, number.metadata, number.revision_id
         for shot in corrected["shots"]:
             key = shot["id"]
             bindings[key] = store.artifact_for_run(held_id, key)
@@ -304,7 +350,8 @@ def build(expected_commit, output):
         _json_new(output / "placement-witness.json", {"short_manifest": held_manifest,
             "held_revision": held.digest, "corrected_revision": revision.digest, "held_code": "SPEECH_WINDOW_SHORT",
             "donor": "ending", "recipient": "number", "frames_moved": 1, "reused_asset_revisions": bindings,
-            "hold_has_no_export": True, "old_run_still_held": True, "resynthesis": False})
+            "hold_has_no_export": True, "old_run_still_held": True, "resynthesis": False,
+            "calibration_take_not_used": True, "hold_witness": short})
         _json_new(output / "listen-first.json", {"instructions": "Listen to the originals, then the same export "
             "intervals with captions off; write only what you hear. Transcribe the separate control WAV as well. "
             "Open reference.json and the VTT only after recording observations.", "windows": listening,
@@ -351,6 +398,8 @@ def main():
                   else str(error) if isinstance(error, EvidenceError) else "PHRASE_FIXTURE_UNAVAILABLE"}
         if isinstance(error, FixtureRenderHold) and error.cause:
             report["fixture_cause"] = error.cause
+        if isinstance(error, FixtureShortHoldMismatch):
+            report["short_slot"] = error.diagnostic
         print(json.dumps(report))
         return 2
     print(json.dumps({"outcome": "retained", "commit": source["commit"], "tree": source["tree"],
