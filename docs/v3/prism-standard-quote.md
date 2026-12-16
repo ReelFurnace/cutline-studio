@@ -11,8 +11,8 @@ PYTHONPATH=.:tests python -B -m unittest -q test_v3_prism_quote test_v3_director
 
 The command rebuilds the local [#210 first POST](prism-interactions-projection.md)
 for the sourced `science_prism_30` control: Interactions, `gemini-3.8-flash`,
-18,521 bytes, SHA-256
-`e1a01b6cf9edc7d83039554ba0882c550007710592cac5b470e1d424266ba591`.
+17,676 bytes, SHA-256
+`481909f1014f99777453314738b09f0a4a9bf3589856a0f4ff2e0395f3839b4a`.
 Different bytes or projection require review. No database, account key,
 token-count request, provider client or real response is needed.
 

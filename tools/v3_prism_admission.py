@@ -19,8 +19,8 @@ from cutline.v3.request_prices import DOCUMENT, DOCUMENTED, Units, request_charg
 from tools import v3_prism_projection as projection
 
 
-BODY = "e1a01b6cf9edc7d83039554ba0882c550007710592cac5b470e1d424266ba591"
-WIRE = "a931dd7ada5ebdbb84fe35265a7fedc272b5408506db2ea8f782fa7c3a17fdd3"
+BODY = "481909f1014f99777453314738b09f0a4a9bf3589856a0f4ff2e0395f3839b4a"
+WIRE = "3fb07de0e97aca17020fe02ddf941179560ec1649e3e685280832d9ae1c47bef"
 ATTEMPT = "fixture:prism:1"
 SCOPE = "owner/default"
 RUN = "fixture-prism"
@@ -53,7 +53,7 @@ def _wire(request):
         fingerprint = digest(projection.fingerprint(request))
     except ValueError as error:
         raise QuoteInvalidated("Not the reviewed first attempt.") from error
-    if len(body) != 18_521 or sha256(body).hexdigest() != BODY or fingerprint != WIRE:
+    if len(body) != 17_676 or sha256(body).hexdigest() != BODY or fingerprint != WIRE:
         raise QuoteInvalidated("The reviewed #210 wire identity changed.")
     return body
 

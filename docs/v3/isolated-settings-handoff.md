@@ -41,8 +41,10 @@ under the owner's exclusive control.
 
 3. Only after the **hidden** prompt appears, paste the Gemini key privately.
    As in the browser, leading and trailing whitespace is trimmed; internal
-   characters are never removed. The helper uses the application's own key
-   format check. Empty input, cancellation, unavailable hidden input and
+   characters are never removed. The helper checks both the application's
+   own key format and the isolated HTTPS sender's supported syntax. This
+   includes Google's `AQ.` authorization API keys, but not OAuth bearer
+   tokens, arbitrary dotted strings, or shell assignments. Empty input, cancellation, unavailable hidden input and
    invalid format have distinct fixed messages before any vault write. Do
    not share the input, and do not repeat enrollment in the same folders.
    The app uses the same `POST /api/providers/key` action as Settings →

@@ -40,11 +40,51 @@ class OwnerTest(unittest.TestCase):
         fixture.private(self.auth / "offer.json", self.offer)
         fixture.private(self.auth / "window.json", {"deadline_ns":time.monotonic_ns()+50_000_000_000})
 
-    def invoke(self, mode, *, signature_drift=False):
+    def invoke(self, mode, *, signature_drift=False, reply_behavior=None, http_fixture=None):
         if mode.startswith("describe"):
             arg=[str(self.operator),mode]
         else:
             before=fixture._FAKE[:fixture._FAKE.index("runpy.run_path")]
+            if http_fixture is not None:
+                before += "REPLY=" + repr(http_fixture) + "\n" + """
+import http.client
+stock_fake = urllib.request.HTTPSHandler.https_open
+class MemoryInput:
+    def makefile(self, mode):
+        return io.BytesIO(REPLY)
+def parsed(self, req):
+    stock_fake(self, req).close()  # Exact request assertion and one opening.
+    response = http.client.HTTPResponse(MemoryInput())
+    response.begin()
+    response.url = req.full_url
+    response.msg = response.reason  # urllib's AbstractHTTPHandler.do_open shape.
+    return response
+urllib.request.HTTPSHandler.https_open = parsed
+"""
+            if reply_behavior:
+                before += "BEHAVIOR=" + repr(reply_behavior) + "\n" + """
+from urllib.error import HTTPError
+stock_fake = urllib.request.HTTPSHandler.https_open
+def reject(self, req):
+    stock_fake(self, req).close()  # Checks exact payload and accounts for one opening.
+    if BEHAVIOR == 'timeout':
+        raise TimeoutError('private-transport-error-marker')
+    body = b'private-error-body-marker AQ.synthetic_offline_key_only'
+    headers = Message()
+    headers['Content-Type'] = 'application/json'
+    headers['Content-Length'] = str({
+        'truncated': len(body)+1, 'oversized': 524289,
+        'empty200': 0,
+    }.get(BEHAVIOR, len(body)))
+    if BEHAVIOR == 'invalid_headers':
+        headers['Content-Length'] = str(len(body))
+    if BEHAVIOR == 'empty200':
+        result = urllib.response.addinfourl(io.BytesIO(b''),headers,req.full_url,200)
+        result.msg = 'synthetic'
+        return result
+    raise HTTPError(req.full_url, 400, 'private-error-reason-marker', headers, io.BytesIO(body))
+urllib.request.HTTPSHandler.https_open = reject
+"""
             if signature_drift:
                 before += """
 from contextlib import contextmanager
@@ -125,6 +165,40 @@ sys.exit(0 if result=='receipt-held' else 1)
         self.assertEqual((self.root / "observations").read_bytes(), b"1")
         self.assertEqual(self.states(), [("uncertain","reserved",100)])
 
+    def test_google_authorization_key_reaches_exact_mock_once(self):
+        from cryptography.fernet import Fernet
+        location, _ = self.estimate_offer()
+        keyfile = Path(self.host["settings"]) / "settings.fernet"
+        sealed = Fernet(keyfile.read_bytes()).encrypt(b"AQ.synthetic_offline_key_only")
+        with self.store.tx() as cx:
+            cx.execute("UPDATE cutline_provider_versions SET ciphertext=? WHERE id='v1'", (sealed.decode(),))
+        status, challenge = self.invoke("describe-estimate")
+        self.assertEqual(status, 0)
+        fixture.private(location / "approval.json", {"signature": self.owner.sign(challenge).hex()})
+        self.assertEqual(self.invoke("send-estimate"), (0, b"receipt-held\n"))
+        self.assertEqual(self.invoke("send-estimate"), (1, b"refused\n"))
+        self.assertEqual((self.root / "observations").read_bytes(), b"1")
+        self.assertEqual(self.states(), [("uncertain", "reserved", 100)])
+
+    def test_legacy_settings_format_refused_before_local_reserve(self):
+        from cryptography.fernet import Fernet
+        location, _ = self.estimate_offer()
+        keyfile = Path(self.host["settings"]) / "settings.fernet"
+        # Older isolated Settings accepted a dot; stock transport never did.
+        sealed = Fernet(keyfile.read_bytes()).encrypt(b"synthetic.legacy.key.only")
+        with self.store.tx() as cx:
+            cx.execute("UPDATE cutline_provider_versions SET ciphertext=? WHERE id='v1'", (sealed.decode(),))
+        status, challenge = self.invoke("describe-estimate")
+        self.assertEqual(status, 0)
+        fixture.private(location / "approval.json", {"signature": self.owner.sign(challenge).hex()})
+        self.assertEqual(self.invoke("send-estimate"), (1, b"held\n"))
+        self.assertFalse((self.root / "observations").exists())
+        self.assertEqual(self.states(), [])
+        records = list(self.controls.glob("owner-test-local-refusal-*"))
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].read_bytes(), b"CREDENTIAL_PREFLIGHT_REFUSED")
+        self.assertEqual(self.invoke("send-estimate"), (1, b"refused\n"))
+
     def test_estimate_requires_exact_risk_ack_and_full_local_reserve(self):
         controls = {p.name for p in self.controls.iterdir()}
         location, offer = self.estimate_offer()
@@ -135,6 +209,104 @@ sys.exit(0 if result=='receipt-held' else 1)
                 self.assertEqual(self.invoke("describe-estimate"), (1,b"refused\n"))
                 self.assertEqual(self.invoke("send-estimate"), (1,b"refused\n"))
                 self.assert_no_launch(controls)
+
+    def observed_failure(self, behavior, category, status, code=None, *, http_fixture=None):
+        location, offer = self.estimate_offer()
+        exit_code, packet = self.invoke("describe-estimate")
+        self.assertEqual(exit_code, 0)
+        fixture.private(location / "approval.json", {"signature": self.owner.sign(packet).hex()})
+        fixture_args = {"reply_behavior": behavior, "http_fixture": http_fixture}
+        self.assertEqual(self.invoke("send-estimate", **fixture_args), (1, b"held\n"))
+        self.assertEqual(self.invoke("send-estimate", **fixture_args), (1, b"refused\n"))
+        self.assertEqual((self.root / "observations").read_bytes(), b"1")
+        self.assertEqual(self.states(), [("uncertain", "reserved", 100)])
+        outcome = self.controls / ("owner-test-outcome-" + offer["nonce"])
+        self.assertEqual(outcome.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(outcome.read_bytes()), {"category": category, "http_status": status,
+                                                           "transport_code": code})
+        self.assertEqual(list(self.controls.glob("owner-test-local-refusal-*")), [])
+        self.assertEqual(list(self.controls.glob("owner-test-reply-*")), [])
+        for file in self.controls.iterdir():
+            data = file.read_bytes()
+            for marker in (b"private-error-body-marker", b"private-error-reason-marker",
+                           b"private-transport-error-marker", b"synthetic_offline_key_only"):
+                self.assertNotIn(marker, data)
+
+    def test_http_400_keeps_only_redacted_status_and_refuses_replay(self):
+        self.observed_failure("400", "HTTP_NON_200", 400)
+
+    def test_truncated_http_400_keeps_observed_status(self):
+        self.observed_failure("truncated", "RESPONSE_UNUSABLE", 400, "PARTIAL_RESPONSE")
+
+    def test_oversized_http_400_keeps_observed_status(self):
+        self.observed_failure("oversized", "RESPONSE_UNUSABLE", 400, "RESPONSE_TOO_LARGE")
+
+    def test_invalid_http_400_headers_keep_observed_status(self):
+        self.observed_failure("invalid_headers", "RESPONSE_UNUSABLE", 400, "RESPONSE_HEADERS")
+
+    def test_timeout_records_no_http_status(self):
+        self.observed_failure("timeout", "NO_HTTP_STATUS", None, "HTTP_OUTCOME_UNKNOWN")
+
+    def test_empty_http_200_is_not_a_receipt(self):
+        self.observed_failure("empty200", "EMPTY_HTTP_200", 200)
+
+    @staticmethod
+    def memory_http(body, *, declared=None, buffer_mode="length"):
+        lines = (b"HTTP/1.1 200 OK", b"Content-Type: application/json; charset=UTF-8",
+                 b"Vary: Origin", b"Vary: X-Origin", b"Vary: Referer")
+        if buffer_mode == "chunked":
+            lines += (b"Transfer-Encoding: chunked",)
+            body = f"{len(body):x}".encode() + b"\r\n" + body + b"\r\n0\r\n\r\n"
+        elif buffer_mode == "length":
+            size = len(body) if declared is None else declared
+            lines += (b"Content-Length: " + str(size).encode(),)
+        else:
+            lines += (b"Connection: close",)
+        return b"\r\n".join(lines + (b"", b"")) + body
+
+    def retained_synthetic_body(self, body, *, buffer_mode="length"):
+        self.sign()
+        raw = self.memory_http(body, buffer_mode=buffer_mode)
+        self.assertEqual(self.invoke("send", http_fixture=raw), (0, b"receipt-held\n"))
+        self.assertEqual(self.invoke("send", http_fixture=raw), (1, b"refused\n"))
+        self.assertEqual((self.root/"observations").read_bytes(), b"1")
+        self.assertEqual(self.states(), [("uncertain", "reserved", 21)])
+        packet = (self.controls/("owner-test-reply-"+self.offer["nonce"])).read_bytes()
+        intent = (self.controls/("owner-test-intent-"+self.offer["nonce"])).read_bytes()
+        binding = (self.controls/("nonce-"+self.offer["nonce"])).read_bytes()
+        self.assertNotIn(body, packet)
+        self.assertFalse(list(self.controls.glob("owner-test-outcome-*")))
+        return AESGCM(b"x"*32).decrypt(packet[:12],packet[12:],binding+b"\n"+intent+
+                                        b"\nowner-test-quarantine-http-200-json")
+
+    def test_realistic_200_vary_chunked_quarantine_then_strict_synthetic_director(self):
+        from test_v3_prism_signed_fixture import MARKER, envelope, wire
+        from tools import v3_prism_projection as prism
+        from tools.v3_prism_signed_fixture import assess_signed_fixture
+        body = wire(envelope(canonical(prism.prism()[1])))
+        retained = self.retained_synthetic_body(body, buffer_mode="chunked")
+        self.assertEqual(retained, body)
+        report = assess_signed_fixture(retained)
+        self.assertEqual(report["outcome"], "valid_draft")
+        self.assertIn("SOURCE_REVIEW_REQUIRED", report["review"])
+        self.assertIs(report["dispatch_authorized"], False)
+        self.assertNotIn(MARKER, canonical(report))
+
+    def test_malformed_json_can_be_quarantined_but_not_validated_as_director_result(self):
+        from tools.v3_prism_signed_fixture import assess_signed_fixture
+        body = b'{"fixture":"intentionally incomplete"'
+        retained = self.retained_synthetic_body(body, buffer_mode="close")
+        self.assertEqual(retained, body)
+        with self.assertRaises(ValueError):
+            assess_signed_fixture(retained)
+
+    def test_http_200_truncated_body_is_held_with_exact_transport_code(self):
+        self.observed_failure(None, "RESPONSE_UNUSABLE", 200, "PARTIAL_RESPONSE",
+                              http_fixture=self.memory_http(b"{}", declared=55))
+
+    def test_http_200_declared_body_limit_is_held_with_exact_transport_code(self):
+        self.observed_failure(None, "RESPONSE_UNUSABLE", 200, "RESPONSE_TOO_LARGE",
+                              http_fixture=self.memory_http(b"{}", declared=524289))
 
     def states(self):
         with self.store.tx(False) as cx:

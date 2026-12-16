@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import time
 
-REQUEST = "e1a01b6cf9edc7d83039554ba0882c550007710592cac5b470e1d424266ba591"
+REQUEST = "481909f1014f99777453314738b09f0a4a9bf3589856a0f4ff2e0395f3839b4a"
 DESTINATION = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 
@@ -33,7 +33,7 @@ def main():
             return 4
         time.sleep(0.01)
     envelope = json.loads((root / "peer-request").read_bytes())
-    if envelope != dict(launch=launch, method="POST", url=DESTINATION, length=18521, body_sha256=REQUEST):
+    if envelope != dict(launch=launch, method="POST", url=DESTINATION, length=17676, body_sha256=REQUEST):
         return 3
     publish(root, "peer-observed", b"one exact synthetic request")
     if sys.argv[1] == "drop":

@@ -5,15 +5,18 @@ trusted local operator with a verified tariff can prepare the exact challenge.
 """
 import base64
 import ctypes
+import json
 from hashlib import sha256
 import os
 from pathlib import Path
 import re
 import resource
 import signal
+import stat
 import sys
 import sysconfig
 import time
+from urllib.error import HTTPError
 
 RUNTIME = Path(__file__).resolve().parents[1]
 INSTALL = RUNTIME.parent
@@ -27,6 +30,97 @@ _SHARED_OFFER = "job project version nonce issued expires terms_sha256 approved_
 _OFFER = _SHARED_OFFER + " invoice_max_microusd"
 _ESTIMATE_OFFER = _SHARED_OFFER + " estimate_microusd risk_ack"
 _RISK_ACK = "One test POST; actual provider charge may exceed the estimate and local reserve."
+_OBSERVED_TRANSPORT_CODES = frozenset({
+    "INVALID_HTTP_STATUS", "REDIRECT_DENIED", "RESPONSE_HEADERS", "RESPONSE_TYPE",
+    "RESPONSE_TOO_LARGE", "UNBOUNDED_RESPONSE_READER", "INVALID_RESPONSE_CHUNK",
+    "PARTIAL_RESPONSE", "SPOOL_READ_MISMATCH", "TRANSPORT_DEADLINE",
+    "HTTP_OUTCOME_UNKNOWN", "LOCAL_TRANSPORT_REFUSAL", "PERMIT_CLAIM_REFUSED",
+    "PERMIT_MISMATCH_OR_EXPIRED", "TRANSPORT_CONTRACT_ERROR",
+})
+
+
+_TRACE_FIELDS = {
+    "signature_verified": frozenset(),
+    "reservation_committed": frozenset(),
+    "permit_opening": frozenset(),
+    "http_opening": frozenset(),
+    "http_status_observed": frozenset({"http_status"}),
+    "response_validated": frozenset({"http_status", "response_bytes"}),
+    "response_refused": frozenset({"http_status", "transport_code"}),
+    "receipt_sealed": frozenset(),
+    "outcome": frozenset({"disposition"}),
+}
+
+
+class _AttemptTrace:
+    """Best-effort timing metadata; not authority or receipt evidence."""
+
+    def __init__(self, directory, nonce):
+        self.directory, self.name = directory, "owner-test-trace-" + nonce + ".jsonl"
+        self.start = time.monotonic_ns()
+        self.fd, self.disabled = None, False
+        self.seen, self.pending = set(), []
+
+    def _append(self, data):
+        if self.fd is None:
+            self.fd = os.open(self.name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL
+                              | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=self.directory)
+            info = os.fstat(self.fd)
+            if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                    or info.st_uid != os.geteuid() or info.st_nlink != 1):
+                raise OSError("Not a private trace")
+        if os.write(self.fd, data) != len(data):
+            raise OSError("Partial trace line")
+
+    def record(self, phase, *, later=False, **fields):
+        if self.disabled or phase in self.seen or (
+                phase != "signature_verified" and "signature_verified" not in self.seen):
+            return
+        try:
+            if phase not in _TRACE_FIELDS or fields.keys() != _TRACE_FIELDS[phase]:
+                return
+            status = fields.get("http_status")
+            if "http_status" in fields and not (
+                    (status is None and phase == "response_refused") or
+                    (type(status) is int and 100 <= status <= 599)):
+                return
+            count = fields.get("response_bytes", 0)
+            if type(count) is not int or not 0 <= count <= 524288:
+                return
+            code = fields.get("transport_code")
+            if code is not None and (type(code) is not str or code not in _OBSERVED_TRANSPORT_CODES):
+                return
+            if "disposition" in fields and fields["disposition"] not in {"held", "receipt_held"}:
+                return
+            elapsed = max(0, min(600000, (time.monotonic_ns() - self.start) // 1000000))
+            row = {"phase": phase, "elapsed_ms": elapsed, **fields}
+            data = json.dumps(row, separators=(",", ":"), sort_keys=True).encode("ascii") + b"\n"
+            if len(data) > 256:
+                return
+            self.seen.add(phase)
+            if later:
+                self.pending.append(data)
+            else:
+                self._append(data)
+        except Exception:
+            # Missing or partial metadata cannot justify another dispatch.
+            self.disabled = True
+
+    def finish(self):
+        try:
+            if not self.disabled:
+                for data in self.pending:
+                    self._append(data)
+        except Exception:
+            self.disabled = True
+        finally:
+            self.pending.clear()
+            if self.fd is not None:
+                try:
+                    os.close(self.fd)
+                except OSError:
+                    pass
+                self.fd = None
 
 
 def _authority(estimate):
@@ -167,15 +261,27 @@ def _preflight(snapshot):
 
 
 def _send(lease, snapshot, parent, proof):
-    from cryptography.fernet import Fernet
+    trace = _AttemptTrace(lease[0], snapshot[2].nonce_sha256)
+    retained = False
+    try:
+        retained = _send_attempt(lease, snapshot, parent, proof, trace)
+        return retained
+    finally:
+        trace.record("outcome", later=True, disposition="receipt_held" if retained else "held")
+        trace.finish()
+
+
+def _send_attempt(lease, snapshot, parent, proof, trace):
+    from cryptography.fernet import Fernet, InvalidToken
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    from cutline.provider_settings import _validated_key
+    from cutline.provider_settings import ProviderSettingsError, _validated_key
+    from cutline.v3.costing import canonical
     from cutline.v3.director_attempt import DirectorAttempt
     from cutline.v3.director_runner import _publish, _read
     from cutline.v3.director_sender import _absent, _check_slots
     from cutline.v3.provider_adapters import INTERACTIONS
-    from cutline.v3.provider_http import ControlledHTTPTransport, PinnedCredential, secure_opener
+    from cutline.v3.provider_http import ControlledHTTPTransport, HTTPTransportError, PinnedCredential, secure_opener
     from tools.private_prism_launch import binary, check, read
     config, offer, pin, service, request, approval, deadline = snapshot
     directory, _, validate = lease
@@ -183,9 +289,12 @@ def _send(lease, snapshot, parent, proof):
     active, _, _ = _authority("estimate_microusd" in offer)
     _authority_current(config, offer, deadline, signature)
     verifier = Ed25519PublicKey.from_public_bytes(binary(config["owner"], 32))
+    verifier.verify(signature, expected_decision)
+    trace.record("signature_verified")
     intent = "owner-test-intent-" + pin.nonce_sha256
     receipt = "owner-test-reply-" + pin.nonce_sha256
-    for file in (intent, receipt):
+    diagnostic = "owner-test-outcome-" + pin.nonce_sha256
+    for file in (intent, receipt, diagnostic):
         _absent(directory, file)
         _absent(directory, file + ".pending")
     settings = read(Path(config["settings"]), "settings.fernet", 44)
@@ -196,6 +305,29 @@ def _send(lease, snapshot, parent, proof):
     vault = Fernet(settings)
     cipher = AESGCM(aes)
     verified = None
+    http_status = None
+    reached_https = False
+
+    def note_status(response):
+        # Only transport metadata from the exact request destination. Do not inspect
+        # the body, headers, reason, exception text, or any provider-issued IDs.
+        nonlocal http_status
+        status = getattr(response, "status", None)
+        if type(status) is int and 100 <= status <= 599 and response.geturl() == INTERACTIONS:
+            http_status = status
+            trace.record("http_status_observed", later=True, http_status=status)
+
+    def failure_outcome(category, transport_code=None):
+        check(category in {"NO_HTTP_STATUS", "RESPONSE_UNUSABLE", "HTTP_NON_200",
+                           "EMPTY_HTTP_200", "RECEIPT_NOT_VERIFIED", "OPEN_NOT_REACHED"})
+        if transport_code is not None and (type(transport_code) is not str
+                                           or transport_code not in _OBSERVED_TRANSPORT_CODES):
+            transport_code = "TRANSPORT_CONTRACT_ERROR"
+        # Only fixed local codes and an observed numeric HTTP status. This
+        # observation is not a receipt, settlement or new grant.
+        payload = canonical({"category": category, "http_status": http_status,
+                             "transport_code": transport_code}).encode("ascii")
+        _publish(directory, diagnostic, payload)
 
     def observe(cx):
         nonlocal verified
@@ -223,17 +355,26 @@ def _send(lease, snapshot, parent, proof):
 
     attempt = DirectorAttempt(service, offer["job"], request, approval, current_approval=current)
 
+    def checked_credential(cx):
+        secret = vault.decrypt(observe(cx)).decode("ascii")
+        _validated_key(secret)
+        return PinnedCredential(attempt.scope, request.credential_version, request.provider_account_id, secret)
+
+    def local_failure(code):
+        # Do not log exception text, credential, provider response, or billing data.
+        # Only an owner-signed one-shot invocation can leave this private record.
+        _publish(directory, "owner-test-local-refusal-" + pin.nonce_sha256, code.encode("ascii"))
+
     def resolve(scope, version, project):
         check((scope, version, project) == (attempt.scope, request.credential_version, request.provider_account_id))
         with attempt._guard(), service.store.tx() as cx:
             attempt._held(cx)
-            secret = vault.decrypt(observe(cx)).decode("ascii")
-            _validated_key(secret)
-            return PinnedCredential(scope, version, project, secret)
+            return checked_credential(cx)
 
     class OnePost:
         @staticmethod
         def open(wire, *, timeout):
+            nonlocal reached_https
             with attempt._guard(), service.store.tx() as cx:
                 row = attempt._held(cx, claimed=True, opened=True)
                 attempt.store.check_budget(cx, row["run_id"], row["run_cap_cents"], 0)
@@ -242,24 +383,67 @@ def _send(lease, snapshot, parent, proof):
                 check(_read(directory, intent, len(verified)) == verified)
                 observe(cx)
             validate()
+            trace.record("permit_opening")
             remaining = min(timeout, (deadline - time.monotonic_ns()) / 1_000_000_000)
             check(remaining > 0 and time.time() < offer["expires"]
                   and not os.path.lexists(active / "REVOKED"))
-            return secure_opener().open(wire, timeout=remaining)
+            opener = secure_opener()
+            reached_https = True
+            # Buffer post-open timings until quarantine and ledger handling.
+            trace.record("http_opening", later=True)
+            try:
+                reply = opener.open(wire, timeout=remaining)
+            except HTTPError as rejected:
+                note_status(rejected)
+                raise
+            note_status(reply)
+            return reply
+
+    try:
+        # Same credential guard as the actual opener, but no reservation or I/O.
+        # Recheck under the live scope at resolve; do not cache the raw key.
+        with attempt._guard(), service.store.tx(False) as cx:
+            checked_credential(cx)
+    except (InvalidToken, UnicodeError, ProviderSettingsError, HTTPTransportError):
+        local_failure("CREDENTIAL_PREFLIGHT_REFUSED")
+        return False
 
     attempt.reserve()
-    response = attempt.exchange(request, transport=ControlledHTTPTransport(
-        enabled=True, scope=attempt.scope, credential_resolver=resolve, opener=OnePost()))
+    trace.record("reservation_committed")
+    try:
+        response = attempt.exchange(request, transport=ControlledHTTPTransport(
+            enabled=True, scope=attempt.scope, credential_resolver=resolve, opener=OnePost()))
+    except HTTPTransportError as exc:
+        trace.record("response_refused", later=True, http_status=http_status,
+                     transport_code=exc.code if exc.code in _OBSERVED_TRANSPORT_CODES
+                     else "TRANSPORT_CONTRACT_ERROR")
+        if not exc.may_have_been_sent:
+            local_failure(exc.code)
+        elif http_status is not None:
+            failure_outcome("RESPONSE_UNUSABLE", exc.code)
+        elif reached_https:
+            failure_outcome("NO_HTTP_STATUS", exc.code)
+        else:
+            failure_outcome("OPEN_NOT_REACHED", exc.code)
+        raise
+    trace.record("response_validated", later=True, http_status=response.status, response_bytes=len(response.body))
     held = False
     try:
         validate()
         if response.status == 200 and response.final_url == INTERACTIONS and response.body:
             aad = pin.binding() + b"\n" + verified + b"\nowner-test-quarantine-http-200-json"
             iv = os.urandom(12)
-            _publish(directory, receipt, iv + cipher.encrypt(iv, response.body, aad))
-            packet = _read(directory, receipt, request.maximum_bytes + 28)
-            check(cipher.decrypt(packet[:12], packet[12:], aad) == response.body)
+            try:
+                _publish(directory, receipt, iv + cipher.encrypt(iv, response.body, aad))
+                packet = _read(directory, receipt, request.maximum_bytes + 28)
+                check(cipher.decrypt(packet[:12], packet[12:], aad) == response.body)
+            except Exception:
+                failure_outcome("RECEIPT_NOT_VERIFIED")
+                raise
             held = True
+            trace.record("receipt_sealed", later=True)
+        else:
+            failure_outcome("EMPTY_HTTP_200" if response.status == 200 else "HTTP_NON_200")
     finally:
         check(attempt.record()["state"] == "uncertain")
     return held

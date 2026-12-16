@@ -33,8 +33,8 @@ def deny(event, args):
 sys.addaudithook(deny)
 def fake(self, req):
     if (req.get_method() != 'POST' or req.full_url != 'https://generativelanguage.googleapis.com/v1beta/interactions'
-        or req.get_header('X-goog-api-key') != 'synthetic_offline_key_only'
-        or sha256(req.data).hexdigest() != 'e1a01b6cf9edc7d83039554ba0882c550007710592cac5b470e1d424266ba591'):
+        or req.get_header('X-goog-api-key') not in {'synthetic_offline_key_only','AQ.synthetic_offline_key_only'}
+        or sha256(req.data).hexdigest() != '481909f1014f99777453314738b09f0a4a9bf3589856a0f4ff2e0395f3839b4a'):
         raise AssertionError()
     with open('observations','ab') as f:
         f.write(b'1')

@@ -111,7 +111,7 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
             with (self.legacy.root / "account-budget.lock").open("rb") as lock, self.legacy.tx(timeout=0):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.inspect("dispatching", ["dispatch", "director_opening"])
-                self.assertEqual((len(wire.data), sha256(wire.data).hexdigest()), (18521, self.pin["body_sha256"]))
+                self.assertEqual((len(wire.data), sha256(wire.data).hexdigest()), (17676, self.pin["body_sha256"]))
             return original(wire, timeout=timeout)
         self.opener.open = observe
         response = send(self.authz, self.request, self.opener)
@@ -373,6 +373,32 @@ class DirectorAttemptTests(BridgeFixture, unittest.TestCase):
             self.current = invalid
             with self.assertRaises(Conflict):
                 self.authz.reserve()
+        self.assertEqual(self.ledger.inspect(), [])
+
+    def test_old_v1_wire_and_matching_fixture_quote_cannot_reserve_in_v2(self):
+        # Reconstitute the original constrained grammar independently, using the
+        # untouched Director schema and the preserved historical pin.
+        req, _ = prism.evaluate(canonical(self.control))
+        body = json.loads(self.request.body_json)
+        def restore_range_bounds(prior, slim):
+            for key in ("minimum", "maximum", "minItems", "maxItems"):
+                if key in prior:
+                    slim[key] = prior[key]
+            for name, schema in prior.get("properties", {}).items():
+                restore_range_bounds(schema, slim["properties"][name])
+            if "items" in prior:
+                restore_range_bounds(prior["items"], slim["items"])
+        restore_range_bounds(req.response_schema, body["response_format"]["schema"])
+        old_body = canonical(body)
+        previous = json.loads((prism.FIXTURES / "prism-interactions-projection-v1.json").read_bytes())
+        self.assertEqual((len(old_body.encode()), sha256(old_body.encode()).hexdigest()),
+                         (previous["body_bytes"], previous["body_sha256"]))
+        old = replace(self.request, body_json=old_body)
+        previous_quote = replace(self.quote, request_digest=request_fingerprint(old, self.store.scope))
+        prior = replace(self.approval, quote=previous_quote)
+        self.current = prior
+        with self.assertRaises(Conflict):
+            self.bind(prior, old)
         self.assertEqual(self.ledger.inspect(), [])
 
     def test_expired_before_issue_is_latched_even_after_clock_rollback(self):

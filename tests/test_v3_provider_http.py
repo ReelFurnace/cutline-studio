@@ -365,6 +365,27 @@ class HTTPTests(unittest.TestCase):
             transport = self.transport(Response(headers=(("Content-Type", "application/json"), *pairs)))
             self.rejected(transport, code="RESPONSE_HEADERS", sent=True)
 
+    def test_repeated_vary_is_ignored_but_every_line_has_original_limits(self):
+        fixed = (("Content-Type", "application/json"), ("Content-Length", "2"))
+        lines = (("Vary", "Origin"), ("vary", "X-Origin"), ("Vary", "Referer"))
+        result = self.transport(Response(b"{}", headers=fixed + lines)).request(request())
+        self.assertEqual(result.body, b"{}")
+        self.assertEqual(result.headers, fixed)  # No cache metadata surfaced.
+        for excess in ((("Vary", "a" * 2049),), (("Vary", "a\x01b"),),
+                       (("Vary", "Origin"),) * 31):
+            with self.subTest(count=len(excess)):
+                self.claimed.clear()
+                response = Response(b"{}", headers=fixed + lines + excess)
+                self.rejected(self.transport(response), code="RESPONSE_HEADERS", sent=True)
+                self.assertEqual(response.read_sizes, [])
+        for extra in (("Content-Type", "application/json"), ("Content-Length", "2"),
+                      ("Content-Encoding", "identity"), ("Retry-After", "2"),
+                      ("Transfer-Encoding", "chunked"), ("X-Other", "fixture")):
+            with self.subTest(duplicate=extra[0]):
+                self.claimed.clear()
+                self.rejected(self.transport(Response(b"{}", headers=fixed + lines + (extra, extra))),
+                              code="RESPONSE_HEADERS", sent=True)
+
     def test_server_secret_echo_and_cookies_are_not_forwarded_in_headers(self):
         response = Response(headers=(("Content-Type", "application/json"), ("Set-Cookie", SECRET),
                                      ("X-Debug-Secret", SECRET), ("Retry-After", "12")))
