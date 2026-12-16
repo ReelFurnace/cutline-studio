@@ -15,9 +15,10 @@ from cutline.db import Conflict, Store
 from cutline.v3.api import APIError, V3API
 from cutline.v3.assets import AssetStore
 from cutline.v3.audio import mix_audio, synthesize_offline, utterances
-from cutline.v3.execution import TrustedScope, compile_execution
+from cutline.v3.execution import TrustedScope, compile_execution, digest_json
 from cutline.v3.media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, probe_audio, probe_video, sha256_file
 from cutline.v3.registry import offline_profiles
+from cutline.v3.mix_evidence import inspect_scoped_offline_mix
 from cutline.v3.render import generate_motion_fixture, offline_handlers, render_timeline, validate_export
 from cutline.v3.store import V3Store
 from cutline.v3.timeline import compile_timeline, read_timeline, validate_timeline, webvtt
@@ -124,6 +125,48 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(fixture["evidence"]["audio"]["peak_sample"], 0)
         self.assertFalse(any(node["kind"] == "audio" for node in fixture["store"].get_run(fixture["summary"]["run_id"])["nodes"]))
         self.assertTrue(all(fixture["assets"][entry["asset_id"]].metadata["native_audio_streams"] == 1 for entry in fixture["timeline"]["video"]))
+
+    def test_snapshot_mix_evidence_from_completed_offline_worker_without_rewriting_history(self):
+        for count, sound in ((2, "fully_silent"), (7, "external_narration")):
+            fixture = self.fixtures[count]
+            store = fixture["store"]
+            assets = fixture["asset_store"]
+            run_id = fixture["summary"]["run_id"]
+            prior = store.completed_assets(run_id)
+            graph = store.get_run(run_id)
+            verification = assets.get(prior["_verification"])
+            with patch("socket.socket", side_effect=AssertionError("Offline mix must not use a network")):
+                report = inspect_scoped_offline_mix(run_id, asset_store=assets)
+            self.assertEqual(report["report_sha256"],
+                             digest_json({k: v for k, v in report.items() if k != "report_sha256"}))
+            self.assertEqual(report["audio_policy"], sound)
+            self.assertEqual(report["native_audio_policy"], "mute_all")
+            self.assertEqual(report["artifacts"]["_verification"]["sha256"], verification.sha256)
+            self.assertEqual(report["artifacts"]["_render"]["sha256"], fixture["evidence"]["artifact_sha256"])
+            with store.tx(False) as cx:
+                for pinned in report["artifacts"].values():
+                    witness = cx.execute(
+                        "SELECT t.run_id,t.request_digest,t.state FROM v3_assets a "
+                        "JOIN v3_attempts t ON t.id=a.producer_attempt_id WHERE a.revision_id=?",
+                        (pinned["revision_id"],)).fetchone()
+                    self.assertEqual(tuple(witness), (run_id, pinned["producer_request_sha256"], "completed"))
+            self.assertEqual(report["mix"]["program_samples_per_channel"], 720 * 1600)
+            if count == 2:
+                self.assertEqual(report["mix"]["loudness"]["status"], "not_assessed_digital_silence")
+                self.assertEqual(report["mix"]["sample_peaks_s16"], [0, 0])
+                self.assertEqual(report["mix"]["placements"][0]["status"], "quiet_within_full_silence_tolerance")
+            else:
+                self.assertEqual(report["mix"]["loudness"]["status"], "measured")
+                self.assertTrue(all(v > 0 for v in report["mix"]["sample_peaks_s16"]))
+                self.assertEqual([p["status"] for p in report["mix"]["placements"]],
+                    ["signal_present_not_transcribed", "quiet_within_interior_tolerance"])
+            self.assertFalse(report["provider_dispatch_authorized"])
+            self.assertEqual(report["creative_quality"], "not_assessed")
+            self.assertEqual(store.completed_assets(run_id), prior)
+            self.assertEqual(store.get_run(run_id), graph)
+            self.assertEqual(assets.get(verification.revision_id), verification)
+            with store.legacy.tx(False) as cx:
+                self.assertEqual(cx.execute("SELECT count(*) FROM budget_records").fetchone()[0], 0)
 
     def test_measured_narration_crosses_cuts_and_ends_before_explicit_silence(self):
         for count in (4, 7):

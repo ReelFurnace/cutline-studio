@@ -1,6 +1,8 @@
 """Hosted offline compiler and legacy-render bridge contracts for #84."""
 from array import array
 from copy import deepcopy
+from fractions import Fraction
+import hashlib
 import math
 from pathlib import Path
 import shutil
@@ -12,7 +14,8 @@ import wave
 
 from cutline.db import Store
 from cutline.v3.assets import AssetStore
-from cutline.v3.caption_audio_evidence import verify_rendered_speech
+from cutline.v3.caption_alignment import pinned_webvtt
+from cutline.v3.caption_audio_evidence import verify_rendered_speech, verify_saved_audio_timing
 from cutline.v3.execution import TrustedScope, canonical
 from cutline.v3.measured_edit import (REQUEST_SCHEMA, affected_placements, compile_measured_edit,
     legacy_cut_projection, persist_measured_edit, reopen_measured_edit)
@@ -21,6 +24,7 @@ from cutline.v3.registry import offline_profiles
 from cutline.v3.render import offline_handlers, render_timeline, validate_export
 from cutline.v3.speech_execution import compile_pinned_speech
 from cutline.v3.store import V3Store
+from cutline.v3.timeline import read_timeline
 from cutline.v3.worker import Worker
 from tools.v3_render_fixture import fixture_manifest
 
@@ -193,7 +197,7 @@ class MeasuredEditTests(unittest.TestCase):
         self.rejects(req, "EDIT_SOURCE_UNAVAILABLE")
         self.assertEqual(self.store.list_runs(), [])
 
-    def test_pinned_measured_caption_proof_preserves_original_source_and_refuses_offset(self):
+    def _caption_fixture(self, voice_text):
         # Produce a normal #82 timeline via the actual local pinned worker. No
         # provider, external speech API or forged lexical witness.
         manifest = fixture_manifest(2)
@@ -203,7 +207,6 @@ class MeasuredEditTests(unittest.TestCase):
         for p, n in zip(manifest["timeline"]["video"], (220, 230), strict=True):
             p.update(start_frame=cursor, duration_frames=n)
             cursor += n
-        voice_text = "The morning light is here."
         lengths = (200, 100, 150)
         manifest["audio"] = [{"id": k, "kind": "narration" if i == 1 else "silence", "text": voice_text if i == 1 else "",
                               "planned_duration_frames": n, "measured_duration_frames": None, "depends_on": []}
@@ -232,22 +235,33 @@ class MeasuredEditTests(unittest.TestCase):
         v = self.assets.ingest(source, asset_id="voice", kind="audio", provenance="synthetic_offline", metadata=pcm)
         bindings = {s["id"]: self.motion.revision_id for s in manifest["shots"]}
         bindings["voice"] = v.revision_id
-        compiled = compile_pinned_speech(canonical(manifest), capabilities=offline_profiles(), scope=self.scope,
-                                          caption_evidence=True, asset_bindings=bindings)
-        self.assertTrue(compiled.valid, compiled.issues)
-        run = self.store.create(compiled.revision, request_id="measured-edit-caption")
-        handlers = offline_handlers()
-        # Stop only after the normal timeline has been saved; this case needs
-        # its proof, not an extra full renderer run.
-        def stop_after_proof(_context, _destination):
-            raise MediaError("FIXTURE_RENDER_DEFERRED", "This fixture stops after storing its caption proof.")
-        handlers["render"] = stop_after_proof
-        Worker(self.store, handlers=handlers).run_until_idle(run)
         req = self.request()
         req["sources"]["voice"] = _pin(v)
         req["audio"] = [_audio("before_placement", 0, 200),
                         _audio("voice_placement", 200, 200 + frames, "voice"),
                         _audio("after_placement", 200 + frames, 450)]
+        return manifest, bindings, source, pcm, req
+
+    def _start_caption_fixture(self, manifest, bindings, request_id, handlers):
+        compiled = compile_pinned_speech(canonical(manifest), capabilities=offline_profiles(), scope=self.scope,
+                                          caption_evidence=True, asset_bindings=bindings)
+        self.assertTrue(compiled.valid, compiled.issues)
+        run = self.store.create(compiled.revision, request_id=request_id)
+        Worker(self.store, handlers=handlers).run_until_idle(run)
+        return run
+
+    def test_pinned_measured_caption_proof_preserves_original_source_and_refuses_offset(self):
+        voice_text = "The morning light is here."
+        manifest, bindings, source, pcm, req = self._caption_fixture(voice_text)
+        v = self.assets.get(bindings["voice"])
+        handlers = offline_handlers()
+
+        # Stop only after the normal timeline has been saved; this case needs
+        # its proof, not an extra full renderer run.
+        def stop_after_proof(_context, _destination):
+            raise MediaError("FIXTURE_RENDER_DEFERRED", "This fixture stops after storing its caption proof.")
+        handlers["render"] = stop_after_proof
+        run = self._start_caption_fixture(manifest, bindings, "measured-edit-caption", handlers)
         req["caption_run_id"] = run
         original = self.compile(req)
         edit = original.to_dict()
@@ -290,6 +304,128 @@ class MeasuredEditTests(unittest.TestCase):
         removed = affected_placements(original, unassessed)
         self.assertTrue(removed["caption_proof_invalidated"])
         self.assertEqual(removed["audio"], [])
+
+    def test_captioned_measured_edit_reopens_and_renders_same_timed_cues(self):
+        # Reuse #82's hosted native phrase and this suite's real Flite setup.
+        # The original worker owns the immutable source timeline and VTT.
+        from tools.v3_caption_phrase_packet import PHRASES
+        _, phrase = PHRASES[0]
+        manifest, source_bindings, _, pcm, req = self._caption_fixture(phrase)
+        run = self._start_caption_fixture(manifest, source_bindings, "measured-edit-bridge", offline_handlers())
+        view = self.store.get_run(run)
+        self.assertEqual(view["state"], "review", view["public_error"])
+        source_timeline = self.assets.get(self.store.artifact_for_run(run, "_timeline"))
+        source_sidecar = self.assets.get(self.store.artifact_for_run(run, "_captions"))
+        timeline_path = self.assets.path(source_timeline, verify=True)
+        original_timeline = read_timeline(timeline_path)
+        original_vtt = self.assets.path(source_sidecar, verify=True).read_bytes()
+        self.assertEqual(sha256_file(timeline_path), source_timeline.sha256)
+        self.assertEqual(hashlib.sha256(original_vtt).hexdigest(), source_sidecar.sha256)
+        # Move the visual cut through the same take; speech and cue clock stay fixed.
+        cut = 224
+        self.assertEqual(original_timeline["caption_status"], "measured_utterance_windows")
+        self.assertEqual(len(original_timeline["captions"]), 1)
+        cue, = original_timeline["captions"]
+        self.assertEqual((cue["asset_id"], cue["precision"]), ("voice", "utterance_window"))
+        # Only the known presentation line break may differ from the exact phrase.
+        self.assertEqual(cue["text"].replace("\n", " "), phrase)
+        self.assertEqual(original_vtt.count(b" --> "), 1)
+        self.assertIn(cue["text"].encode("utf-8"), original_vtt)
+        origin_ms = Fraction(req["audio"][1]["start_frame"] * 1000, 30)
+        end_ms = origin_ms + Fraction(pcm["sample_count"] * 1000, pcm["sample_rate"])
+        self.assertEqual((cue["start_ms"], cue["end_ms"]), (math.ceil(origin_ms), math.floor(end_ms)))
+        cut_ms = Fraction(cut * 1000, 30)
+        self.assertLess(cue["start_ms"], cut_ms)
+        self.assertLess(cut_ms, cue["end_ms"])
+        req["video"] = _track((cut, 450 - cut))
+        req["duration"]["minimum_frames"] = 450
+        req["caption_run_id"] = run
+        saved, edit = persist_measured_edit(req, asset_store=self.assets)
+        projected = legacy_cut_projection(edit)
+        timeline_hash = hashlib.sha256(canonical(projected).encode()).hexdigest()
+        self.assertNotEqual(timeline_hash, source_timeline.sha256)
+        self.assertEqual(projected["video"][1]["start_frame"], cut)
+        self.assertEqual(projected["captions"], original_timeline["captions"])
+        captions = edit.to_dict()["captions"]
+        self.assertEqual((captions["status"], captions["auditory_transcript"]), ("complete", "not_assessed"))
+        self.assertEqual(captions["cues"], [cue])
+        proof = captions["proof"]
+        self.assertEqual((proof["timeline_revision_id"], proof["timeline_sha256"]),
+                         (source_timeline.revision_id, source_timeline.sha256))
+        delivery = source_sidecar.metadata["caption_delivery"]
+        self.assertIs(delivery["complete"], True)
+        self.assertEqual((delivery["coverage"], delivery["cue_count"]), ("complete", 1))
+        self.assertEqual((delivery["timeline_sha256"], delivery["caption_sha256"]),
+                         (source_timeline.sha256, source_sidecar.sha256))
+        self.assertEqual(proof["report_sha256"], delivery["caption_report_sha256"])
+        self.assertEqual(pinned_webvtt(projected).encode(), original_vtt)
+        self.assertEqual(saved.sha256, edit.digest)
+
+        restarted = AssetStore(V3Store(Store(self.workspace.root, require_existing=True), self.scope, initialize=False))
+        resumed = reopen_measured_edit(saved.revision_id, edit.digest, asset_store=restarted)
+        self.assertEqual(resumed, edit)
+        projection = legacy_cut_projection(resumed)
+        self.assertEqual(canonical(projection), canonical(projected))
+        self.assertEqual(pinned_webvtt(projection).encode(), original_vtt)
+        assets = {key: restarted.get(pin["revision_id"]) for key, pin in req["sources"].items()}
+        export = self.dir / "captioned-measured-edit.mp4"
+        runner = ToolRunner()
+        render_timeline(projection, assets=assets, asset_store=restarted, destination=export, runner=runner)
+        measured = validate_export(export, projection, runner=runner,
+            verify_decoded_audio=lambda path, meta: verify_rendered_speech(
+                path, meta, projection, assets, restarted, limits=DEFAULT_LIMITS, cancelled=runner.cancelled))
+        verify_saved_audio_timing(measured, projection)
+        self.assertEqual(measured["technical_status"], "pass")
+        self.assertEqual(measured["timeline_digest"], timeline_hash)
+        self.assertEqual(measured["artifact_sha256"], sha256_file(export))
+        self.assertEqual(measured["video"]["frame_count"], 450)
+        self.assertEqual((measured["captions"]["status"], measured["captions"]["cue_count"]),
+                         ("measured_utterance_windows", 1))
+        self.assertIs(measured["captions"]["word_alignment"], False)
+        self.assertEqual(measured["pinned_audio_timing"]["segments"][0]["asset_revision_id"],
+                         source_bindings["voice"])
+        self.assertFalse(measured["pinned_audio_timing"]["word_alignment"])
+
+        stale = deepcopy(req)
+        stale["audio"][0]["end_frame"] += 1
+        stale["audio"][1]["start_frame"] += 1
+        stale["audio"][1]["end_frame"] += 1
+        stale["audio"][2]["start_frame"] += 1
+        with self.assertRaises(MediaError) as e:
+            persist_measured_edit(stale, asset_store=restarted)
+        self.assertEqual(e.exception.code, "EDIT_CAPTION_PIN")
+        self.assertEqual(reopen_measured_edit(saved.revision_id, edit.digest, asset_store=restarted), resumed)
+        for key, asset in (("_timeline", source_timeline), ("_captions", source_sidecar)):
+            self.assertEqual(restarted.store.artifact_for_run(run, key), asset.revision_id)
+            self.assertEqual(sha256_file(restarted.path(asset, verify=True)), asset.sha256)
+        self.assertEqual([row["id"] for row in restarted.store.list_runs()], [run])
+        with restarted.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM budget_records").fetchone()[0], 0)
+
+    def test_minimum_only_over_sixty_reopens_exact_edit_but_cannot_render(self):
+        voice = self.speech()  # 39,600 at 16 kHz in a 75-frame placement.
+        req = self.request((450, 450, 450, 450, 1), minimum=1801, voice=voice)
+        saved, edit = persist_measured_edit(req, asset_store=self.assets)
+        restarted = AssetStore(V3Store(Store(self.workspace.root, require_existing=True), self.scope, initialize=False))
+        restored = reopen_measured_edit(saved.revision_id, saved.sha256, asset_store=restarted)
+        self.assertEqual(edit, restored)
+        data = restored.to_dict()
+        self.assertEqual(data["request"]["duration"], {"minimum_frames": 1801, "maximum_frames": None, "target_frames": None})
+        self.assertIsNone(data["target_delta_frames"])
+        clock = Fraction(*data["timebase"]["video"])
+        self.assertEqual(data["duration_frames"] * clock, 60 + Fraction(1, 30))
+        self.assertEqual(data["video"][-1]["end_frame"] * clock, 60 + Fraction(1, 30))
+        self.assertEqual(data["audio"][-1]["end_frame"] * clock, 60 + Fraction(1, 30))
+        voice_placement = data["audio"][1]
+        rounding = ((voice_placement["end_frame"] - voice_placement["start_frame"]) * clock
+                    - Fraction(voice_placement["sample_count"], voice_placement["sample_rate"]))
+        self.assertEqual(rounding, Fraction(1, 40))
+        self.assertIn({"placement_id": "speech", "code": "FRAME_ROUNDING", "seconds": [1, 40]},
+                      data["diagnostics"])
+        with self.assertRaises(MediaError) as e:
+            legacy_cut_projection(restored)
+        self.assertEqual(e.exception.code, "EDIT_RENDERER_UNSUPPORTED")
+        self.assertEqual(restarted.store.list_runs(), [])
 
     def test_decoder_uses_verified_private_snapshot_not_changed_retained_path(self):
         original = self.assets.path(self.motion)

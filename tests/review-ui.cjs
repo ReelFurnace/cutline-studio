@@ -219,6 +219,23 @@ async function run() {
     assert.equal(button.disabled, false);
     assert.equal(postCount(p), 0); process.stderr.write("PASS read-only costs\n"); return;
   }
+  if (scenario === "speech_timing_hold") {
+    const hold = p.n("review-run-hold");
+    assert.equal(hold.hidden, false); assert.equal(hold.getAttribute("role"), "status");
+    assert.match(hold.textContent, /Narration timing hold: 8\.333 ms too short/);
+    assert.match(hold.textContent, /Planned 74 frames; the original take needs 75 frames at 30 fps/);
+    assert.match(hold.textContent, /original audio was kept/);
+    assert.doesNotMatch(hold.textContent, /asset_|SPEECH_WINDOW_SHORT|\/tmp/);
+    assert.equal(p.n("review-start").disabled, true); assert.equal(postCount(p), 0);
+    assert.equal(p.n("review-video").src, "");
+    p.failNextRead = true;
+    p.n("review-refresh").click();
+    await until(() => /could not be checked/.test(p.n("review-status").textContent) && settled(p), "failed refresh");
+    assert.equal(hold.hidden, true); assert.equal(hold.textContent, "");
+    p.n("review-refresh").click(); await loaded(p);
+    assert.match(hold.textContent, /Narration timing hold/);
+    assert.equal(postCount(p), 0); process.stderr.write("PASS real pinned hold details\n"); return;
+  }
   if (scenario === "held_details") {
     assert.match(p.n("review-run-hold").textContent, /Saved audio needs attention/);
     assert.match(p.n("review-steps").textContent, /failed · Missing local inputs/);
@@ -233,6 +250,14 @@ async function run() {
   p.n("review-video").dispatch("play"); p.n("review-video").dispatch("timeupdate"); p.n("review-video").dispatch("ended");
   assert.equal(postCount(p), 0, "playback cannot fabricate an attestation");
   await started(p);
+  if (scenario === "pinned_caption_copy") {
+    const text = p.n("review-state").textContent;
+    assert.match(text, /Caption timingMeasured utterance windows/);
+    assert.match(text, /Spoken wordsNot automatically verified/);
+    assert.match(text, /Creative reviewNot submitted/);
+    assert.equal(postCount(p), 1, "only the explicit session creation wrote a record");
+    process.stderr.write("PASS pinned window evidence is not a lexical approval\n"); return;
+  }
   if (scenario === "complete") {
     assert.equal(p.n("review-evidence-attest").checked, false);
     p.n("review-evidence-form").dispatch("submit"); assert.equal(postCount(p), 1);
