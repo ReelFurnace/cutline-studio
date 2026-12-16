@@ -190,6 +190,31 @@ async function req(url,data) {
   }
   return response;
 }
+// A read-only check; never submit, retry, or settle a provider operation here.
+$("suggest-spend-check")?.addEventListener("click", async () => {
+  const button=$("suggest-spend-check"), status=$("suggest-spend-status"), scope=pageScope;
+  if (!scope || workspaceChanged || button.disabled) return;
+  button.disabled=true; status.textContent="Checking saved spending…";
+  try {
+    const response=await fetch("/api/v3/spending",{
+      cache:"no-store", headers:{"X-Cutline-Workspace":scope}
+    });
+    if (!response.ok || response.headers.get("X-Cutline-Workspace")!==scope)
+      throw Error("Unavailable");
+    const data=await response.json();
+    requireSuggestionScope(await req("/api/workspaces"),scope);
+    if (pageScope!==scope || !Array.isArray(data.attempts)) throw Error("Unavailable");
+    const held=data.attempts.filter(item=> typeof item?.attempt_id==="string" &&
+      item.attempt_id.startsWith("suggestion:") && item.disposition==="reserved");
+    status.textContent=held.length
+      ? `${held.length} saved suggestion reservation${held.length===1?"":"s"} in this workspace. A reservation is not a bill. Ask your studio operator to review it; do not share your key.`
+      : "No managed suggestion reservations shown here. Older account holds or provider bills may still exist.";
+  } catch (_) {
+    status.textContent="Saved spending is unavailable here. Check with your studio operator. This check did not call Gemini.";
+  } finally {
+    button.disabled=false;
+  }
+});
 function acknowledged(id) {
   if (!validId.test(id)) throw Error("The studio did not return a valid run ID.");
   rememberSubmission(null);

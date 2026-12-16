@@ -10,7 +10,7 @@ const drafts=new Map(), storage={
   setItem:(k,v)=>drafts.set(k,v),
   removeItem:k=>drafts.delete(k)
 };
-function page(base,{drop=false,failStorage=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false, waitForSuggestion=null,workspaceChecks=null,createReply=null,lookupReply=null}={}) {
+function page(base,{drop=false,failStorage=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false, waitForSuggestion=null,workspaceChecks=null,createReply=null,lookupReply=null,spendingReply=null}={}) {
   const nodes=new Map(), sent=[], visited=[];
   const dom={body:{},getElementById:id=>nodes.get(id),createElement:element};
   function element() {
@@ -19,7 +19,7 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
       setAttribute(k,v){this.attributes[k]=v},
       append(){},focus(){if (!this.disabled) dom.activeElement=this},querySelector(){return null}};
   }
-  for(const id of ["confirm","new","queue","connection","approval","cap","generation-warning","generation-warning-text","topic","voice","error","submission-recovery","submission-status","check-submission","topic-suggestions","suggest-topic","suggest-note","suggest-status","suggest-preview","apply-suggestion","suggest-evidence","suggest-source","suggest-signal"]) nodes.set(id,element());
+  for(const id of ["confirm","new","queue","connection","approval","cap","generation-warning","generation-warning-text","topic","voice","error","submission-recovery","submission-status","check-submission","topic-suggestions","suggest-topic","suggest-note","suggest-status","suggest-preview","apply-suggestion","suggest-evidence","suggest-source","suggest-signal","suggest-spend-check","suggest-spend-status"]) nodes.set(id,element());
   nodes.get("confirm").checked=true;
   nodes.get("cap").value="5.50";
   nodes.get("queue").disabled=true;
@@ -32,6 +32,7 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
     fetch:async(path,options)=>{
       if(options.method==="POST") sent.push(JSON.parse(options.body));
       if(path==="/api/runs"&&options.method==="POST"&&createReply) return createReply(JSON.parse(options.body));
+      if(path==="/api/v3/spending"&&spendingReply) return spendingReply(options);
       if(path.startsWith("/api/submissions/")&&lookupReply) return lookupReply(path.split("/").pop());
       if (suggestion && path==="/api/topic-suggestion") {
         if (waitForSuggestion) await waitForSuggestion;
@@ -346,6 +347,28 @@ async function checkOnboarding() {
   await switchedAccount.nodes.get("suggest-topic").handlers.click();
   assert.equal(switchedAccount.nodes.get("topic").value,"");
   assert.match(switchedAccount.nodes.get("suggest-status").textContent,/workspace changed/i);
+  const spendingPage=page(base,{suggestion:idea,spendingReply:opts=>{
+    assert.notEqual(opts.method,"POST");
+    assert.equal(opts.headers["X-Cutline-Workspace"],"default");
+    return Response.json({attempts:[
+      {attempt_id:"suggestion:one",disposition:"reserved"},
+      {attempt_id:"suggestion:already-exposed",disposition:"exposure"},
+      {attempt_id:"fixture:other",disposition:"reserved"}
+    ]},{headers:{"X-Cutline-Workspace":"default"}});
+  }});
+  await spendingPage.ready();
+  await spendingPage.nodes.get("suggest-spend-check").handlers.click();
+  assert.match(spendingPage.nodes.get("suggest-spend-status").textContent,/^1 saved suggestion reservation /);
+  assert.deepEqual(spendingPage.sent,[]);
+  const staleSpending=page(base,{suggestion:idea,activeScope:"someone-else",spendingReply:()=>Response.json(
+    {attempts:[{attempt_id:"suggestion:private",disposition:"reserved"}]},
+    {headers:{"X-Cutline-Workspace":"default"}})});
+  await staleSpending.ready();
+  await staleSpending.nodes.get("suggest-spend-check").handlers.click();
+  assert.match(staleSpending.nodes.get("suggest-spend-status").textContent,/unavailable/i);
+  assert.doesNotMatch(staleSpending.nodes.get("suggest-spend-status").textContent,/1 saved/i);
+  assert.deepEqual(staleSpending.sent,[]);
+  console.log("PASS: suggestion hold check is read-only and hides stale-account results");
   console.log("PASS: trend-based and original topic suggestions fill an empty field, preserve concurrent edits, reject stale workspace, and never queue a Short");
   console.log("PASS: lost acknowledgement + reload, canonical retry, changed-settings fence, intentional repeat, read-only recovery, storage fail-closed, input correction");
 })().catch(error=>{console.error(error); process.exitCode=1});
