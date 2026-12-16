@@ -28,7 +28,7 @@ from tools.v3_render_fixture import fixture_manifest
 
 RECEIPT = "fixture_original_job"
 FILE = ORIGIN + "/v1beta/files/fixture-video"
-EXIT_LOST, EXIT_SAVED, EXIT_CANCEL = 81, 82, 83
+EXIT_LOST, EXIT_SAVED, EXIT_CANCEL, EXIT_DELIVERY = 81, 82, 83, 84
 
 
 def reply(**value):
@@ -188,6 +188,41 @@ def cancel_crash(root, rid, media_path, now):
     raise AssertionError("Did not reach the fake cancellation crash boundary")
 
 
+def revision_for_receipt_fixture(graph):
+    manifest = fixture_manifest(2)
+    manifest["shots"] = manifest["shots"][:1]
+    manifest["events"] = manifest["events"][:1]
+    manifest["scenes"][0]["event_ids"] = [manifest["events"][0]["id"]]
+    manifest["shots"][0]["generation"]["duration_frames"] = 450
+    manifest["timeline"]["video"] = manifest["timeline"]["video"][:1]
+    manifest["timeline"]["video"][0]["duration_frames"] = 450
+    manifest["audio"][0]["planned_duration_frames"] = 450
+    manifest["timeline"]["audio"][0]["duration_frames"] = 450
+    manifest["timeline"]["duration_frames"] = 450
+    manifest["duration_policy"]["target_frames"] = 450
+    result = compile_execution(canonical(manifest), scope=graph.scope, capabilities=offline_profiles())
+    if not result.valid:
+        raise AssertionError(result.issues)
+    return result.revision
+
+
+def delivery_crash(root, rid, media_path, now):
+    graph, service = reopen(root)
+    fixture = service.worker(rid, transport=FixtureTransport(root, media_path),
+        credential_version=COMPARISON_FIXTURE.credential_version, clock=lambda: now)
+    original_ingest = fixture.adapter.assets.ingest
+
+    def exit_after_original_file(*args, **kwargs):
+        asset = original_ingest(*args, **kwargs)
+        if asset.kind != "video":
+            raise AssertionError("The fault must follow the original provider video commit.")
+        os._exit(EXIT_DELIVERY)
+
+    fixture.adapter.assets.ingest = exit_after_original_file
+    offline_tick(workspace(graph, fixture))
+    raise AssertionError("Did not reach the durable graph-owned delivery boundary")
+
+
 class WorkspaceReceiptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -205,20 +240,7 @@ class WorkspaceReceiptTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         graph, service = reopen(root)
-        manifest = fixture_manifest(2)
-        manifest["shots"] = manifest["shots"][:1]
-        manifest["events"] = manifest["events"][:1]
-        manifest["scenes"][0]["event_ids"] = [manifest["events"][0]["id"]]
-        manifest["shots"][0]["generation"]["duration_frames"] = 450
-        manifest["timeline"]["video"] = manifest["timeline"]["video"][:1]
-        manifest["timeline"]["video"][0]["duration_frames"] = 450
-        manifest["audio"][0]["planned_duration_frames"] = 450
-        manifest["timeline"]["audio"][0]["duration_frames"] = 450
-        manifest["timeline"]["duration_frames"] = 450
-        manifest["duration_policy"]["target_frames"] = 450
-        result = compile_execution(canonical(manifest), scope=graph.scope, capabilities=offline_profiles())
-        self.assertTrue(result.valid, result.issues)
-        rid = graph.create(result.revision, request_id="provider_receipt_fixture")
+        rid = graph.create(revision_for_receipt_fixture(graph), request_id="provider_receipt_fixture")
         if legacy_offer:
             service = PlanAdmission(graph, COMPARISON_FIXTURE)
         offer = service.preview(rid, run_cap_cents=500)
@@ -561,7 +583,7 @@ class WorkspaceReceiptTests(unittest.TestCase):
         self.assertEqual(before, snapshot())
         self.assertEqual(guards, [(rid, "v3", 1)])
         self.assertEqual([call["method"] for call in self.calls(root)], ["POST"])
-        self.assertEqual(fixture.journal.public(fixture.aid)["cancel_count"], 0)
+        self.assertEqual(fixture.journal._row(fixture.aid)["cancel_count"], 0)
         self.assertEqual(fixture.journal.public(fixture.aid)["poll_count"], 0)
 
         worker.set_dispatch_guard(lambda run_id, *, kind, version: self.assertEqual(
@@ -582,7 +604,7 @@ class WorkspaceReceiptTests(unittest.TestCase):
             credential_version="different-fixture-credential", clock=lambda: now+10, allow_fixture_cancel=True)
         self.assertFalse(offline_tick(workspace(graph, fixture)))
         self.assertEqual([call["method"] for call in self.calls(root)], ["POST"])
-        self.assertEqual(fixture.journal.public(fixture.aid)["cancel_count"], 0)
+        self.assertEqual(fixture.journal._row(fixture.aid)["cancel_count"], 0)
         self.assert_original_charge_hold(service, offer, accepted=True)
 
     def test_lost_fake_cancellation_only_checks_original_status_and_never_releases_exposure(self):
@@ -619,8 +641,10 @@ class WorkspaceReceiptTests(unittest.TestCase):
         self.assertEqual([(call["method"], call["url"]) for call in self.calls(root)], [
             ("POST", INTERACTIONS), ("POST", INTERACTIONS + "/" + RECEIPT + "/cancel"),
             ("GET", INTERACTIONS + "/" + RECEIPT)])
-        self.assertEqual((fixture.journal.public(aid)["cancel_count"], fixture.journal.public(aid)["dispatch_count"]),
-                         (1, 1))
+        status = fixture.journal.public(aid)
+        self.assertNotIn("cancel_count", status)
+        self.assertEqual((status["provider_status"], status["poll_count"]), ("cancelled", 1))
+        self.assertEqual((fixture.journal._row(aid)["cancel_count"], status["dispatch_count"]), (1, 1))
         events = service.ledger.inspect(aid)["audit"]
         self.assertEqual([event["action"] for event in events if event["action"].startswith("worker_cancel_")],
                          ["worker_cancel_started", "worker_cancel_closed"])
@@ -725,6 +749,48 @@ class WorkspaceReceiptTests(unittest.TestCase):
         self.assertFalse(graph.get_run(rid)["actions"]["resume"])
         self.assertEqual([call["method"] for call in self.calls(root)], ["POST"])
         self.assert_original_charge_hold(service, offer, accepted=False)
+
+    def test_worker_recovers_graph_owned_video_after_asset_commit_without_current_key(self):
+        root, rid, offer = self.prepare()
+        now = time.time()
+        self.run_crash(root, rid, now, "receipt")
+        child = multiprocessing.get_context("spawn").Process(target=delivery_crash,
+            args=(root, rid, self.media, now+10))
+        child.start()
+        try:
+            child.join(40)
+            self.assertEqual(child.exitcode, EXIT_DELIVERY)
+        finally:
+            if child.is_alive():
+                child.kill()
+                child.join(10)
+            child.close()
+        graph, service, fixture, worker = self.recovery_worker(root, rid, now+20, pin=None)
+        self.assertEqual(self.node(graph, rid, "video")["state"], "accepted")
+        self.assertIsNone(fixture.journal.public(fixture.aid)["asset_revision_id"])
+        with graph.tx(False) as cx:
+            saved, = cx.execute("SELECT revision_id,sha256,producer_attempt_id FROM v3_assets WHERE kind='video'").fetchall()
+        self.assertEqual(saved["sha256"], self.media_sha)
+        before = self.calls(root)
+        self.assertEqual([row["method"] for row in before], ["POST", "GET", "GET", "GET"])
+        for _ in range(6):
+            if self.node(graph, rid, "timeline")["state"] == "done":
+                break
+            self.assertTrue(offline_tick(worker))
+        compiled = self.node(graph, rid, "timeline")
+        self.assertEqual(compiled["state"], "done")
+        self.assertEqual(self.node(graph, rid, "video")["asset_revision_id"], saved["revision_id"])
+        self.assertEqual(fixture.journal.public(fixture.aid)["asset_revision_id"], saved["revision_id"])
+        assets = AssetStore(graph)
+        data = json.loads(assets.path(assets.get(compiled["asset_revision_id"]), verify=True).read_bytes())
+        self.assertEqual(data["video"][0]["asset_revision_id"], saved["revision_id"])
+        with graph.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_assets WHERE kind='video'").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT asset_revision_id FROM v3_attempts WHERE id=?",
+                                       (saved["producer_attempt_id"],)).fetchone()[0], saved["revision_id"])
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_provider_events WHERE kind='asset_saved'").fetchone()[0], 1)
+        self.assertEqual(self.calls(root), before)
+        self.assert_original_charge_hold(service, offer, accepted=True)
 
     def test_old_quote_cannot_silently_open_the_receipt_lane(self):
         root, rid, _ = self.prepare(legacy_offer=True)

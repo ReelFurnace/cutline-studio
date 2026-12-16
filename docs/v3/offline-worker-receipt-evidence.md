@@ -70,3 +70,59 @@ raw responses for provider access. Real eligibility, read/cancel costs and
 account-specific charge reconciliation remain gated behind explicit #113/#114
 authorization. An expired locator is a typed held result, not permission to
 refresh unverified URLs, replace a receipt or generate again.
+
+## Scoped inspection and closure evidence
+
+The existing authenticated `GET /api/v3/spending` supplies the original
+run's scoped ledger attempts (including disposition, ceiling and accounting
+version). The existing scoped `GET /api/v3/runs/{run_id}` supplies the safe
+hold reason and action availability. Neither endpoint needs a new selector,
+authority, export, or writer for this walkthrough. The rounded-cost
+projection's optional `fixture_holds` is intentionally not a compatible
+simulator for the distinct `omni-worker:v1` cohort: unavailable is not empty
+and must not become a zero estimate. `OfflineSettlement` still rejects this
+namespace. In particular, an internal synthetic race against its ledger is
+not an operator's evidence-authorized release.
+
+The private evidence chain is scoped before resolving the attempt:
+
+| Evidence to check privately | Redacted workshop meaning |
+| --- | --- |
+| Original graph claim + materialized request, plan approval fingerprint, quote, exact prepared wire digest, original credential version | Exact fixture attempt matched; no other run, revision, workspace or credential used. |
+| Graph opening, ledger dispatch and one-use send fence, first immutable receipt proof and response hash | The original operation was observed, or it was not; no raw receipt, opening token or response exposed. |
+| Journal read intents and normalized statuses with durable counts and deadlines; optional targeted cancel intent | Bounded reads/cancel were requested, not proof of successful delivery or charge. |
+| Owned producer attempt, media digests and immutable asset revision linked through graph and journal | The retained output was verified and safely reused, or delivery is still unavailable; no file paths/URLs. |
+| Ledger disposition, dates and versions, original authorized maximum, audited settlement evidence if one exists | Reserved is an estimate. No receipt, timeout, rejected response, cancellation acknowledgement and a corrupt/missing asset are not verified zero-cost outcomes. |
+
+A reader should never create a journal or recover a claim during an
+inspection. An unsupported or inconsistent record remains unavailable with
+its original ledger exposure retained. A public message or redacted report
+must not include audit actors, evidence references, request bodies, secret or
+signed URLs, key references, actual provider receipt IDs, or another account's
+records. Preserve those fields privately for authorized investigation.
+
+### Layer distinctions
+
+- #233's worker fixtures cover one opening, receipt-first and no-receipt
+  crashes, credential pinning, processing and two 429 backoff periods, one
+  validated delivery, failure, fake billing rejection, file/download expiry,
+  local/fake cancellation, interrupted cancellation and revoked authority.
+  Exact hosted completion is necessary for any claim about the final tree.
+- The follow-on tests exercise a real worker process exiting immediately
+  after immutable video ingest but before linking it to the original journal
+  and graph, and a corrupt-bytes hold that is visible through current
+  authenticated #78 reads to only the correct tenant. These do not define new
+  provider response formats or a settlement operator.
+- Standalone adapter and HTTP fixtures cover malformed/duplicate-key data,
+  constraint violations, file hash/size failures, private detail and redirect
+  handling, stale observations, repeated/contradictory terminal results and
+  foreign scope/pins. These are valuable layer checks, not evidence that
+  every raw shape was re-run end-to-end through the graph.
+- The [Interactions API status reference](https://aistudio.google.com/api-reference/interactions-api/create-interaction)
+  documents statuses such as `failed`, `incomplete` and `requires_action`,
+  not a general guarantee of a separate universal safety-refusal or
+  billable/no-charge status for Omni. #88 must catalog any supported refusal,
+  real billing-rejection shape, stale/mismatched response, missing/oversized
+  asset and delayed duplicate success with their actual provenance. A mock
+  HTTP 402 is a labeled fault case, not a demonstrated Gemini billing rule.
+  No live fixture is implicitly required or approved.

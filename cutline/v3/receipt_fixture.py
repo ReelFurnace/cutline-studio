@@ -525,9 +525,13 @@ class _ReceiptWorker(Worker):
                 raise AdapterError("CONTRACT_REVIEW_REQUIRED")
             if context.cancelled():
                 financial = status["financial"]
-                if (not self.allow_fixture_cancel or not status["cancel_requested"] or status["cancel_count"] != 1
+                # This decision uses private, scoped intent evidence, not the
+                # redacted display DTO. The per-read writer checks it again
+                # before a status GET can be recorded.
+                if (not self.allow_fixture_cancel or not status["cancel_requested"]
                         or status["provider_status"] == "completed" or financial["state"] != "accepted"
-                        or financial["disposition"] != "reserved"):
+                        or financial["disposition"] != "reserved"
+                        or self.journal._row(self.aid)["cancel_count"] != 1):
                     raise OperationPending()
             if status["provider_status"] != "completed":
                 status = self.adapter.poll(self.aid)
