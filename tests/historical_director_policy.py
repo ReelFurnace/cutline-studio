@@ -28,6 +28,13 @@ PLAN_PREDECESSOR = {
     "cutline/v3/costing.py": "533aa82d8d47282f7f55958c16e5f5185ec210ce367b65b97c0e7db54898866b",
 }
 
+SUGGESTION_PREDECESSOR = {
+    "cutline/provider_settings.py": "c61cbb7ce79e800ebbdf4c232e65371bb971e7bbbb584ccdb0e44368df2f3e7e",
+    "cutline/providers.py": "1cb07d1ad8ed6be45dfa5281cbb6ff245af443740a992dd82164bdf583b828d0",
+    "cutline/suggestions.py": "192dcaa6e090db4299d6e7a0fc0e6f88de54c394b388c34be6b336ada1d8868e",
+    "cutline/v3/integration.py": "da597679f3db3b791561422c871ab8c8092835f8c84c615cf48edc134b23fb0b"
+}
+
 
 def retained_source(root, name, digest):
     # Both native inventories and their recorded hashes stay byte-for-byte intact.
@@ -37,6 +44,8 @@ def retained_source(root, name, digest):
     if (name == "cutline/v3/provider_http.py"
             and digest == "149b4575e600f2f2016ed03ce000eb9854aeac6f699547bf8370c25425aa01ff"):
         return root / "tests/fixtures/native_predecessor_08938497/provider_http.py"
+    if SUGGESTION_PREDECESSOR.get(name) == digest:
+        return root / "tests/fixtures/suggestion_predecessor_9d3fcd44" / Path(name).name
     if PLAN_PREDECESSOR.get(name) == digest:
         return root / "tests/fixtures/plan_predecessor_95c34ba3" / Path(name).name
     if PREVIEW_POLICY_SOURCES.get(name) == digest:

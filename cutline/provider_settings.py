@@ -209,6 +209,12 @@ def resolve_for_request(cx, *, inherited_key=None, allow_legacy=True):
     return _effective_secret(cx,source,value),models
 
 
+def resolve_suggestion_request(cx, *, inherited_key=None, allow_legacy=True):
+    """Return the precise managed reference with the same credential snapshot."""
+    source, value, models = _eligible(cx, inherited_key, allow_legacy)
+    pin = value if source == "workspace" else value.version if source == "account" else None
+    return _effective_secret(cx, source, value), models, pin
+
 def _fingerprint(key):
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 

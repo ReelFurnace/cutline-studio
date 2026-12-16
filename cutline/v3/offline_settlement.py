@@ -2,6 +2,7 @@ from dataclasses import asdict, dataclass
 import hmac
 import json
 import re
+import time
 from types import MappingProxyType
 
 from cutline.db import Conflict
@@ -17,6 +18,16 @@ class FixtureObservation:
     digest: str
 
 @dataclass(frozen=True)
+class FixtureLateEvidence:
+    scope: str
+    attempt_id: str
+    request_digest: str
+    credential_version: str
+    kind: str
+    digest: str
+    expires_at: int
+
+@dataclass(frozen=True)
 class FixtureEvidence:
     evidence_id: str
     binding: tuple
@@ -26,6 +37,7 @@ class FixtureEvidence:
     reason: str
     minimum_version: int = 0  # trusted external fixture checkpoint, never inferred
     observation: FixtureObservation | None = None
+    late_evidence: FixtureLateEvidence | None = None
 
 class OfflineSettlement:
     """Explicitly injected into a disposable, authenticated operator surface.
@@ -49,15 +61,32 @@ class OfflineSettlement:
     def binding(row):
         return tuple(row[key] for key in _BINDING)
 
+    @staticmethod
+    def _fixture_attempt(row):
+        return row["attempt_id"].startswith(("fixture:", "suggestion:")) and row["provider_model"].startswith("fixture-")
+
     def _match(self, row, item):
         self.ledger._check_namespace(row["attempt_id"], row["run_id"])
-        if (not row["attempt_id"].startswith("fixture:")
-                or not row["provider_model"].startswith("fixture-")
+        if (not self._fixture_attempt(row)
                 or row["scope"] != self.ledger.scope
                 or self.binding(row) != item.binding):
             raise Conflict("Verified fixture evidence is unavailable for this attempt.")
-        if item.kind in ("confirmed_charge", "confirmed_no_charge", "correction") and not row["receipt_ref"]:
-            raise Conflict("Provider evidence must identify a retained original operation.")
+        settlement = item.kind in ("confirmed_charge", "confirmed_no_charge", "correction")
+        if settlement and not row["receipt_ref"]:
+            late = item.late_evidence
+            # Only a trusted synthetic proof can attribute a receipt-less
+            # suggestion; an absent result is not evidence. Do not manufacture
+            # a receipt or change the immutable original request identity.
+            if (not row["attempt_id"].startswith("suggestion:")
+                    or row["state"] not in ("uncertain", "settled", "released", "corrected")
+                    or type(late) is not FixtureLateEvidence
+                    or (late.scope, late.attempt_id, late.request_digest, late.credential_version, late.kind)
+                    != (row["scope"], row["attempt_id"], row["request_digest"], row["credential_version"], item.kind)
+                    or type(late.digest) is not str or not re.fullmatch(r"[0-9a-f]{64}", late.digest)
+                    or type(late.expires_at) is not int or late.expires_at <= int(time.time())):
+                raise Conflict("Verified unexpired evidence must identify the exact original attempt.")
+        elif item.late_evidence is not None:
+            raise Conflict("Receipt-less proof is not applicable to this spending decision.")
         if item.kind not in ("confirmed_charge", "confirmed_no_charge", "correction",
                             "proven_not_dispatched", "continued_hold", "discrepancy_hold"):
             raise Conflict("Unsupported verified evidence.")
@@ -129,6 +158,8 @@ class OfflineSettlement:
         reference = "verified:" + digest((asdict(item), before, token))
         if item.observation is not None:
             reference += ":" + item.observation.digest
+        if item.late_evidence is not None:
+            reference += ":" + item.late_evidence.digest
         return self.ledger._reconcile(attempt, evidence_id=evidence_id, kind=item.kind,
             amount_cents=item.amount_cents, actor=self.actor, reason=item.reason,
             evidence_ref=reference, billing_at=item.billing_at, expected_version=version,
@@ -137,12 +168,12 @@ class OfflineSettlement:
     def audit(self, attempt):
         with self.ledger.store.tx(False) as cx:
             row = self.ledger._row(cx, attempt)
-            if not row["attempt_id"].startswith("fixture:") or not row["provider_model"].startswith("fixture-"):
+            if not self._fixture_attempt(row):
                 raise Conflict("Fixture attempt unavailable.")
             self.ledger._check_namespace(row["attempt_id"], row["run_id"])
             events = cx.execute("SELECT action,actor,reason,created,before_json,after_json,evidence_ref FROM "
                                 "v3_spend_events WHERE attempt_id=? ORDER BY id", (attempt,))
-            actions = {"reserve","dispatch","accepted","uncertain","confirmed_charge","correction",
+            actions = {"reserve","dispatch","accepted","uncertain","response_observed","sender_interrupted","confirmed_charge","correction",
                        "confirmed_no_charge","proven_not_dispatched","continued_hold","discrepancy_hold"}
             states = {"prepared","dispatching","accepted","uncertain","settled","released","corrected"}
             def financial(raw):
@@ -159,7 +190,7 @@ class OfflineSettlement:
             return {"attempt_id": attempt, "state": row["state"], "billing_at": row["billing_at"],
                     "events": [{"action": e[0] if e[0] in actions else "historical",
                                 "actor": "fixture-operator" if e[1] == self.actor else "service",
-                                "reason": "Verified synthetic evidence recorded." if e[0] in actions - {"reserve","dispatch","accepted","uncertain"} else "Historical spending event.",
+                                "reason": "Verified synthetic evidence recorded." if e[0] in actions - {"reserve","dispatch","accepted","uncertain","response_observed","sender_interrupted"} else "Historical spending event.",
                                 "created": e[3] if type(e[3]) is int and 0<=e[3]<=10**12 else None,
                                 "before": financial(e[4]), "after": financial(e[5]),
                                 "evidence": e[6] if type(e[6]) is str and re.fullmatch(r"verified:[0-9a-f]{64}(?::[0-9a-f]{64})?",e[6]) else None} for e in events]}

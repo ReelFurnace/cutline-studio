@@ -459,6 +459,8 @@ class BudgetLedger:
             # No protected settlement capability exists yet. Never admit a
             # release or correction via generic evidence, even on replay.
             self._check_namespace(row["attempt_id"], row["run_id"])
+            if row["attempt_id"].startswith("suggestion:") and locked_verify is None:
+                raise Conflict("Suggestion accounting requires verified evidence.")
             if locked_verify is not None:
                 locked_verify(row)
             old_evidence = cx.execute("SELECT * FROM v3_spend_evidence WHERE evidence_id=? AND attempt_id=?",
