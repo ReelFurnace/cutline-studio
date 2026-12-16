@@ -15,6 +15,7 @@ from ..db import Conflict
 from ..admission import ConfirmedNonAdmission
 from .assets import AssetStore
 from .bound_timing import bound_timing_issues
+from .caption_hold import public_timing_hold
 from .costing import BudgetLedger
 from .director_journal import DirectorJournal, JournalError
 from .director_execution import DirectorExecution, LineageError
@@ -23,6 +24,7 @@ from .manifest import parse_and_validate_manifest
 from .plan_assessment import ENVELOPE, assess, assess_offline_revision, policy_pin
 from .registry import REGISTRY_VERSION, documented_profiles, offline_profiles, public_registry
 from .review_service import ReviewError, ReviewService
+from .speech import CAPTION_COMPILER_VERSION
 from .timing_revisions import TimingError, TimingService
 from .store import UnsupportedSavedRevision, V3Store
 
@@ -349,6 +351,10 @@ class V3API:
                                 for shot in manifest["shots"]]
         result["timeline"] = manifest["timeline"]
         result["exports"] = []
+        if revision.compiler_version == CAPTION_COMPILER_VERSION:
+            hold = public_timing_hold(result)
+            if hold is not None:
+                result["speech_timing_hold"] = hold
         if result["state"] == "review":
             for logical, label in (("_render", "Clean video"), ("_captions", "Captions"), ("_verification", "Technical evidence")):
                 asset = self.store.artifact_for_run(run_id, logical)
