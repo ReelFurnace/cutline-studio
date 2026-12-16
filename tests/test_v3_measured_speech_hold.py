@@ -15,6 +15,8 @@ from cutline.v3.api import APIError, API_VERSION, V3API
 from cutline.v3.assets import AssetStore
 from cutline.v3.caption_hold import PinnedSpeechWindowMismatch, SpeechWindowEvidence
 from cutline.v3.execution import TrustedScope, canonical
+from cutline.v3.media_probe import probe_video
+from cutline.v3.motion_preview import MotionPreviewAPI
 from cutline.v3.registry import offline_profiles
 from cutline.v3.render import offline_handlers
 from cutline.v3.speech import CAPTION_COMPILER_VERSION
@@ -46,14 +48,16 @@ class MeasuredSpeechHoldTests(unittest.TestCase):
             self.enterContext(patch("cutline.v3.speech_media." + target))
         self.enterContext(patch("cutline.v3.timeline.probe_video", side_effect=fixture.fake_motion_read))
 
-    def prepare(self, request, *, frames=74, opt_in=True):
+    def prepare(self, request, *, frames=74, opt_in=True, real_motion=False):
         audio = (fixture.CASE[0], (*fixture.CASE[1][:3], frames), (*fixture.CASE[2][:3], 150 - frames))
         compiled = compile_pinned_speech(canonical(fixture.scene(audio, four=False)), capabilities=offline_profiles(),
                                          scope=self.scope, caption_evidence=opt_in)
         self.assertTrue(compiled.valid, [i.to_dict() for i in compiled.issues])
         revision = compiled.revision
         run_id = self.store.create(revision, request_id=request)
-        handlers = {**offline_handlers(), "video": fixture.fake_motion}
+        handlers = offline_handlers()
+        if not real_motion:
+            handlers["video"] = fixture.fake_motion
         worker = Worker(self.store, handlers=handlers)
         for _ in range(sum(n.kind in ("video", "audio", "silence") for n in revision.nodes)):
             self.assertTrue(worker.tick(run_id), self.store.get_run(run_id)["public_error"])
@@ -64,7 +68,7 @@ class MeasuredSpeechHoldTests(unittest.TestCase):
         return run_id, native, witness, handlers
 
     def public(self, run_id):
-        return V3API(self.workspace, self.scope, enabled=True).run(run_id)
+        return MotionPreviewAPI(self.workspace, self.scope, enabled=True).run(run_id)
 
     def assert_redacted_history(self, public, witness, code):
         self.assertEqual(public["exports"], [])
@@ -92,6 +96,8 @@ class MeasuredSpeechHoldTests(unittest.TestCase):
                 self.assertEqual(view["public_error"],
                     f"{code}: The {detail}. The saved audio needs 75 frames at 30 fps. Review the edit; the original audio was kept.")
                 self.assert_redacted_history(view, witness, code)
+                historical_api = V3API(self.workspace, self.scope, enabled=True).run(run_id)
+                self.assertNotIn("speech_timing_hold", historical_api)
                 self.assertEqual(view["speech_timing_hold"], {
                     "schema_version": "cutline.speech-timing-hold.v1", "code": code,
                     "planned_frames": frames, "required_frames": 75, "fps": 30,
@@ -120,17 +126,21 @@ class MeasuredSpeechHoldTests(unittest.TestCase):
         self.assertEqual(self.take.call_count, 2)
         self.network.assert_not_called()
 
-    @unittest.skipUnless(shutil.which("node"), "Node required for the real WSGI DOM harness")
+    @unittest.skipUnless(all(shutil.which(tool) for tool in ("node", "ffmpeg", "ffprobe", "prlimit")),
+                         "Node and local media tools required for this scoped WSGI fixture")
     def test_review_shows_current_hold_and_explicit_editorial_api_keeps_pinned_source(self):
         from test_v3_review_ui import HumanReviewUI
 
         self.enterContext(patch.dict(os.environ, {"PATH": os.environ.get("PATH", os.defpath),
             "CUTLINE_V3_OFFLINE": "1", "CUTLINE_V3_REVIEW_UI": "1", "CUTLINE_ENABLE_LIVE": "0"}, clear=True))
-        self.enterContext(patch("cutline.v3.timing_revisions.probe_video", side_effect=fixture.fake_motion_read))
+        # This entry point measures eligibility before compiling an edit. Use
+        # the same-run, fully decoded native calibration shot, not fake bytes
+        # or hand-authored codec metadata that bypass the eligibility contract.
+        self.enterContext(patch("cutline.v3.timeline.probe_video", probe_video))
         self.studio = Studio(self.workspace, "timing-hold-fixture")
         self.auth = "Basic " + base64.b64encode(b"owner:timing-hold-fixture").decode()
         self.cookie = ""
-        self.run_id, native, _, handlers = self.prepare("editorial-hold")
+        self.run_id, native, _, handlers = self.prepare("editorial-hold", real_motion=True)
         self.call = HumanReviewUI.call.__get__(self)
         self.assertTrue(Worker(self.store, handlers=handlers).tick(self.run_id))
         parent = self.store.load_revision(self.run_id)
@@ -141,6 +151,12 @@ class MeasuredSpeechHoldTests(unittest.TestCase):
         self.assertEqual(inputs["status"], 200, inputs)
         view = json.loads(inputs["body"])
         self.assertEqual(view["parent_execution_digest"], parent.digest)
+        motion, = view["video"]
+        saved_video = self.assets.get(view["sources"][motion["shot_id"]]["revision_id"])
+        actual_video = probe_video(self.assets.path(saved_video, verify=True))
+        self.assertTrue(actual_video["decode_complete"])
+        self.assertEqual(actual_video["codec"], "h264")
+        self.assertEqual(saved_video.revision_id, self.store.artifact_for_run(self.run_id, motion["shot_id"]))
         speech = next(e for e in view["audio"] if e["kind"] == "narration")
         self.assertEqual((speech["original_placement"]["duration_frames"], speech["window_frames"]), (74, 75))
         self.assertTrue(all(r["method"] == "GET" for r in HumanReviewUI.dom(self, "speech_timing_hold")))

@@ -23,3 +23,9 @@ retained-source correction. Existing hosted media evidence covers the rendered
 caption proof. The hosted saved-reader Chrome harness includes the synthesized
 hold at 320 and 390 CSS pixels with no HTTP writes. Other viewports, actual
 assistive technology and human verbatim transcript quality remain separate.
+
+The Studio projection is additive; the audited historical API remains
+byte-identical. The native predecessor test resolves its original timing
+service source from a retained snapshot with its original SHA-256 and original
+inventory unchanged. The active timing service is evaluated separately through
+the scoped WSGI edit test, using a same-run decoded H.264 calibration shot.
