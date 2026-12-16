@@ -1,0 +1,160 @@
+"""Visible, strictly scoped #82 window holds via the real local graph worker."""
+from dataclasses import replace
+from pathlib import Path
+import json
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from cutline.db import Conflict, Store
+from cutline.v3.api import APIError, V3API
+from cutline.v3.assets import AssetStore
+from cutline.v3.caption_hold import PinnedSpeechWindowMismatch, SpeechWindowEvidence
+from cutline.v3.execution import TrustedScope, canonical
+from cutline.v3.registry import offline_profiles
+from cutline.v3.render import offline_handlers
+from cutline.v3.speech_execution import compile_pinned_speech
+from cutline.v3.store import V3Store
+from cutline.v3.worker import Worker
+import test_v3_pinned_caption_alignment as fixture
+
+
+_SHORT = "SPEECH_WINDOW_SHORT"
+_EXCESS = "SPEECH_WINDOW_EXTRA_SILENCE"
+_PRIVATE = "untrusted /home/secret path, supplied transcript and credential"
+_GENERIC = "A local node stopped. Saved inputs were kept; review the issue before resuming."
+
+
+class MeasuredSpeechHoldTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.workspace = Store(self.root / "workspace")
+        self.scope = TrustedScope("owner", "default")
+        self.store = V3Store(self.workspace, self.scope)
+        self.assets = AssetStore(self.store)
+        self.network = self.enterContext(patch("socket.socket", side_effect=AssertionError("No network in fixture.")))
+        self.take = self.enterContext(patch("cutline.v3.speech_media._fixture_take", side_effect=fixture.fake_take(39600)))
+        for target in ("disk_preflight", "preflight_tools"):
+            self.enterContext(patch("cutline.v3.speech_media." + target))
+        self.enterContext(patch("cutline.v3.timeline.probe_video", side_effect=fixture.fake_motion_read))
+
+    def prepare(self, request, *, frames=74, opt_in=True):
+        audio = (fixture.CASE[0], (*fixture.CASE[1][:3], frames), (*fixture.CASE[2][:3], 150 - frames))
+        compiled = compile_pinned_speech(canonical(fixture.scene(audio, four=False)), capabilities=offline_profiles(),
+                                         scope=self.scope, caption_evidence=opt_in)
+        self.assertTrue(compiled.valid, [i.to_dict() for i in compiled.issues])
+        revision = compiled.revision
+        run_id = self.store.create(revision, request_id=request)
+        handlers = {**offline_handlers(), "video": fixture.fake_motion}
+        worker = Worker(self.store, handlers=handlers)
+        for _ in range(sum(n.kind in ("video", "audio", "silence") for n in revision.nodes)):
+            self.assertTrue(worker.tick(run_id), self.store.get_run(run_id)["public_error"])
+        self.assertIsNone(self.store.artifact_for_run(run_id, "_timeline"))
+        native = self.assets.get(self.store.artifact_for_run(run_id, "voice"))
+        witness = SpeechWindowEvidence("voice_placement", "voice", native.revision_id, native.sha256,
+            native.metadata["speech"]["request_sha256"], frames, 39600, 16000)
+        return run_id, native, witness, handlers
+
+    def public(self, run_id):
+        return V3API(self.workspace, self.scope, enabled=True).run(run_id)
+
+    def assert_redacted_history(self, public, witness, code):
+        self.assertEqual(public["exports"], [])
+        failures = [e for e in public["events"] if e["kind"] == "failed"]
+        self.assertTrue(failures)
+        for row in failures:
+            self.assertEqual((row["node_id"], row["detail"]), ("compile:timeline", f"{code}: {_GENERIC}"))
+        node, = [n for n in public["nodes"] if n["node_id"] == "compile:timeline"]
+        self.assertEqual(node["reason"], f"{code}: {_GENERIC}")
+        diagnostics = " ".join([public["public_error"], node["reason"], *(row["detail"] for row in failures)])
+        for secret in (witness.asset_revision_id, witness.asset_sha256, witness.speech_request_sha256,
+                       _PRIVATE, "39600", self.workspace.root.as_posix(), fixture.TEXT):
+            self.assertNotIn(secret, diagnostics)
+
+    def test_worker_reports_shortfall_and_excess_only_on_current_scoped_run(self):
+        cases = ((74, _SHORT, "74-frame narration slot is 8.333 ms too short"),
+                 (76, _EXCESS, "76-frame narration slot leaves 58.333 ms of unexplained silence"))
+        for frames, code, detail in cases:
+            with self.subTest(frames=frames):
+                run_id, original, witness, handlers = self.prepare(f"actual-{frames}", frames=frames)
+                raw = self.assets.path(original, verify=True).read_bytes()
+                self.assertTrue(Worker(self.store, handlers=handlers).tick(run_id))
+                view = self.public(run_id)
+                self.assertEqual(view["state"], "hold")
+                self.assertEqual(view["public_error"],
+                    f"{code}: The {detail}. The saved audio needs 75 frames at 30 fps. Review the edit; the original audio was kept.")
+                self.assert_redacted_history(view, witness, code)
+                self.assertEqual(self.assets.path(original, verify=True).read_bytes(), raw)
+                self.assertIsNone(self.store.artifact_for_run(run_id, "_timeline"))
+                self.assertIsNone(self.store.artifact_for_run(run_id, "_render"))
+
+                reopened = V3Store(Store(self.workspace.root, require_existing=True), self.scope, initialize=False)
+                self.assertEqual(V3API(reopened.legacy, self.scope, enabled=True).run(run_id)["public_error"], view["public_error"])
+                self.store.cancel(run_id)
+                self.assertEqual(self.public(run_id)["public_error"], f"{code}: {_GENERIC}")
+                self.store.resume(run_id)
+                resumed = self.public(run_id)
+                self.assertIsNone(resumed["public_error"])
+                self.assertNotIn(" ms", json.dumps(resumed["events"]))
+
+        other_scope = TrustedScope("b" * 32, "default")
+        other = V3Store(Store(self.root / "other"), other_scope)
+        with self.assertRaises(APIError) as unavailable:
+            V3API(other.legacy, other_scope, enabled=True).run(run_id)
+        self.assertEqual(unavailable.exception.status, 404)
+        self.assertEqual(self.take.call_count, 2)
+        self.network.assert_not_called()
+
+    def test_typed_mismatch_cannot_publish_if_the_original_wav_changes(self):
+        run_id, asset, witness, handlers = self.prepare("changed-wav")
+        genuine = handlers["timeline"]
+        path = self.assets.path(asset, verify=True)
+        raw_before = path.read_bytes()
+
+        def change_after_compile(context, destination):
+            try:
+                genuine(context, destination)
+            except PinnedSpeechWindowMismatch as error:
+                self.assertEqual(error.window, witness)
+                # Change a PCM byte without changing the file size or header.
+                path.write_bytes(raw_before[:-1] + bytes([raw_before[-1] ^ 1]))
+                raise PinnedSpeechWindowMismatch(error.window, error.code, _PRIVATE, _PRIVATE) from None
+
+        self.assertTrue(Worker(self.store, handlers={**handlers, "timeline": change_after_compile}).tick(run_id))
+        view = self.public(run_id)
+        self.assertEqual(view["public_error"], f"{_SHORT}: {_GENERIC}")
+        self.assert_redacted_history(view, witness, _SHORT)
+        self.assertNotEqual(path.read_bytes(), raw_before)
+        self.assertEqual(self.store.artifact_for_run(run_id, "voice"), asset.revision_id)
+        self.assertEqual(self.take.call_count, 1)
+        self.network.assert_not_called()
+
+    def test_bad_legacy_foreign_cancelled_and_stale_witnesses_stay_generic(self):
+        _, _, foreign, _ = self.prepare("foreign-source")
+        for case in ("bool", "wrong-length", "wrong-source", "foreign", "legacy", "cancelled", "stale"):
+            with self.subTest(case=case):
+                run_id, _, original, _ = self.prepare("bad-" + case, opt_in=case != "legacy")
+                claim = self.store.claim_next(run_id)
+                self.assertEqual(claim.node_id, "compile:timeline")
+                witness = (replace(original, sample_count=True) if case == "bool" else
+                           replace(original, sample_count=39601) if case == "wrong-length" else
+                           replace(original, speech_request_sha256="a" * 64) if case == "wrong-source" else
+                           foreign if case == "foreign" else original)
+                if case == "cancelled":
+                    self.store.cancel(run_id)
+                if case == "stale":
+                    self.store.fail(claim, code=_SHORT)
+                    prior = self.public(run_id)
+                    with self.assertRaises(Conflict):
+                        self.store.fail(claim, code=_SHORT, speech_window=witness)
+                    self.assertEqual(self.public(run_id), prior)
+                else:
+                    self.store.fail(claim, code=_SHORT, speech_window=witness)
+                view = self.public(run_id)
+                self.assertEqual(view["public_error"], f"{_SHORT}: {_GENERIC}")
+                self.assert_redacted_history(view, witness, _SHORT)
+                self.assertIsNone(self.store.artifact_for_run(run_id, "_timeline"))
+        self.assertEqual(self.take.call_count, 8)
+        self.network.assert_not_called()

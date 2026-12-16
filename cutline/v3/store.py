@@ -287,6 +287,10 @@ class V3Store:
             result["public_error"] = barrier
             if not result["cancel_requested"] and result["state"] != "review":
                 result["state"] = "hold"
+        elif isinstance(result["public_error"], str) and result["public_error"].startswith(
+                ("SPEECH_WINDOW_SHORT: The ", "SPEECH_WINDOW_EXTRA_SILENCE: The ")):
+            from .caption_hold import current_public_hold
+            result["public_error"] = current_public_hold(result)
         blocked = bool(barrier) or any(
             n["state"] in ("dispatching", "accepted", "uncertain")
             or (n["reason"] or "").startswith("ATTEMPT_LIMIT_REACHED") for n in result["nodes"])
@@ -714,7 +718,7 @@ class V3Store:
             self._event(cx, run_id, "plan_requote", "Preserve receipts and review a new quote for the changed plan.")
         self._finish(cx, run_id)
 
-    def fail(self, claim, *, code="LOCAL_PROCESSING_FAILED"):
+    def fail(self, claim, *, code="LOCAL_PROCESSING_FAILED", speech_window=None):
         if not isinstance(code, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", code):
             code = "LOCAL_PROCESSING_FAILED"
         with self.tx() as cx:
@@ -724,12 +728,16 @@ class V3Store:
             message = ("A submission outcome is unknown; reconcile the saved attempt before retrying." if unknown else
                        "The accepted operation is retained; resume may only poll that receipt." if state == "accepted" else
                        f"{code}: A local node stopped. Saved inputs were kept; review the issue before resuming.")
+            status_message = message
+            if speech_window is not None and row["state"] == "running" and not row["cancel_requested"]:
+                from .caption_hold import checked_public_hold
+                status_message = checked_public_hold(self, cx, claim, code, speech_window) or message
             token = ("parked:" if state == "accepted" else "") + uuid.uuid4().hex
             cx.execute("UPDATE v3_nodes SET state=?,reason=?,claim_token=? WHERE run_id=? AND node_id=?",
                        (state, message, token, claim.run_id, claim.node_id))
             cx.execute("UPDATE v3_attempts SET state=?,claim_token=?,updated=unixepoch() WHERE id=?",
                        (state, token, claim.attempt_id))
-            cx.execute("UPDATE v3_runs SET state='hold',public_error=?,updated=unixepoch() WHERE id=?", (message, claim.run_id))
+            cx.execute("UPDATE v3_runs SET state='hold',public_error=?,updated=unixepoch() WHERE id=?", (status_message, claim.run_id))
             self._event(cx, claim.run_id, state, message, claim.node_id)
             self._finish(cx, claim.run_id)
 

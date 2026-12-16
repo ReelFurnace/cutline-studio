@@ -15,6 +15,7 @@ from typing import Mapping
 
 from ..db import Conflict
 from .assets import AssetRevision, AssetStore
+from .caption_hold import PinnedSpeechWindowMismatch
 from .execution import ExecutionRevision, NodeSpec, canonical, digest_json
 from .store import Claim, V3Store
 
@@ -173,7 +174,10 @@ class Worker:
                 raise
             except Exception as error:
                 try:
-                    self.store.fail(claim, code=getattr(error, "code", "LOCAL_PROCESSING_FAILED"))
+                    if type(error) is PinnedSpeechWindowMismatch:
+                        self.store.fail(claim, code=error.code, speech_window=error.window)
+                    else:
+                        self.store.fail(claim, code=getattr(error, "code", "LOCAL_PROCESSING_FAILED"))
                 except Conflict:
                     # A fenced late worker must not change a newer claim even
                     # when reporting its own processing failure.
