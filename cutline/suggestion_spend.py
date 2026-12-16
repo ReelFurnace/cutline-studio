@@ -1,4 +1,5 @@
 """Bind a managed Topic Suggestion to the existing account-wide spend ledger."""
+from contextlib import nullcontext
 import re
 import time
 from uuid import uuid4
@@ -11,7 +12,7 @@ REVISION = "suggestion-generate-content.v1"
 
 
 class SuggestionSpend:
-    def __init__(self, store, rate_scope):
+    def __init__(self, store, rate_scope, *, fixture_sender_authority=None):
         ws = getattr(store, "workspace_id", None)
         if not ws:
             raise Conflict("Open the authenticated workspace before starting a suggestion.")
@@ -22,9 +23,12 @@ class SuggestionSpend:
             account = "owner"
         else:
             raise Conflict("Suggestion audience scope does not match the workspace.")
+        self.fixture_sender_authority = fixture_sender_authority
         self.ledger = BudgetLedger(store, f"{account}/{ws}")
 
     def reserve(self, estimate, *, model, pin, prompt, config, instruction):
+        if self.fixture_sender_authority is not None and not model.startswith("fixture-"):
+            raise Conflict("The isolated sender fixture cannot use a real provider model.")
         self.attempt = PREFIX + uuid4().hex
         now = int(time.time())
         request = {"model": model, "route": "v1beta/models:generateContent",
@@ -38,9 +42,14 @@ class SuggestionSpend:
                       now, now+60)
         self.ledger.reserve(quote, attempt_id=self.attempt, approved_cents=estimate,
                             run_cap_cents=estimate, credential_version=pin, provider_model=model)
-        if not self.ledger.mark_dispatching(self.attempt):
+        if self.fixture_sender_authority is None and not self.ledger.mark_dispatching(self.attempt):
             raise Conflict("The suggestion request was not started again.")
         return self.attempt
+
+    def sending(self):
+        if self.fixture_sender_authority is None:
+            return nullcontext()
+        return self.fixture_sender_authority.sending(self.ledger, self.attempt)
 
     def outcome(self, observed, receipt=None):
         # The synchronous API provides at most a response correlation ID,

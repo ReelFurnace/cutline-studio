@@ -51,3 +51,31 @@ redacted source digest are bound to the signed versioned preview and committed
 under the budget guard. The original receipt remains absent. Missing, stale,
 foreign, malformed, expired or unbound proof does not release a hold. If
 competing corrections use the same before-state, only one can append it.
+
+## Interrupted-send ownership exercise
+
+Only the direct, disposable fixture can install a synthetic authority and an attempt-local
+file lock before writing dispatch intent. It remains held across the simulated
+POST and outcome write; no request-time Studio integration accepts this authority,
+chooses the fixture model, or routes its work to a provider. The account budget guard is not held during transport.
+The private, separately provisioned, same-UID authority directory must sit
+outside the account ledger directory. The file binds the immutable attempt,
+scope, request, model, original pin, and SQLite device/inode. A matching inode is not proof against an in-place
+restore; versions restored without changing the inode must be independently
+attested or left held. On recovery the
+operator must take the exact original nonblocking lock and match the original
+dispatch-tail audit event under the account guard. A verified interrupted
+sender changes only the local state to uncertain and records an audit; the
+original reserved amount, absent receipt, credential, and request stay intact.
+A separate verified late proof may then settle; the recovery never sends.
+
+There is no automatic lease expiry, cleanup, replacement, retry, production
+startup wiring, or normal Studio write endpoint. Active sender, missing or
+corrupt authority, copied/replaced ledger, and ambiguous outcomes remain held.
+The fixture does not attest a production storage generation or detect a
+privileged replacement of both local state and independent authority. Until
+ordinary Studio has an approved durable authority and a verified restore
+ancestry contract, its crash-stranded dispatches remain held and are not
+released through this fixture. The synthetic cross-process tests exercise
+terminated senders before/after simulated transport, active-lock refusal,
+and failed final bookkeeping without contacting a provider.

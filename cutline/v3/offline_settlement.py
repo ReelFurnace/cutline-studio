@@ -173,7 +173,7 @@ class OfflineSettlement:
             self.ledger._check_namespace(row["attempt_id"], row["run_id"])
             events = cx.execute("SELECT action,actor,reason,created,before_json,after_json,evidence_ref FROM "
                                 "v3_spend_events WHERE attempt_id=? ORDER BY id", (attempt,))
-            actions = {"reserve","dispatch","accepted","uncertain","response_observed","confirmed_charge","correction",
+            actions = {"reserve","dispatch","accepted","uncertain","response_observed","sender_interrupted","confirmed_charge","correction",
                        "confirmed_no_charge","proven_not_dispatched","continued_hold","discrepancy_hold"}
             states = {"prepared","dispatching","accepted","uncertain","settled","released","corrected"}
             def financial(raw):
@@ -190,7 +190,7 @@ class OfflineSettlement:
             return {"attempt_id": attempt, "state": row["state"], "billing_at": row["billing_at"],
                     "events": [{"action": e[0] if e[0] in actions else "historical",
                                 "actor": "fixture-operator" if e[1] == self.actor else "service",
-                                "reason": "Verified synthetic evidence recorded." if e[0] in actions - {"reserve","dispatch","accepted","uncertain","response_observed"} else "Historical spending event.",
+                                "reason": "Verified synthetic evidence recorded." if e[0] in actions - {"reserve","dispatch","accepted","uncertain","response_observed","sender_interrupted"} else "Historical spending event.",
                                 "created": e[3] if type(e[3]) is int and 0<=e[3]<=10**12 else None,
                                 "before": financial(e[4]), "after": financial(e[5]),
                                 "evidence": e[6] if type(e[6]) is str and re.fullmatch(r"verified:[0-9a-f]{64}(?::[0-9a-f]{64})?",e[6]) else None} for e in events]}
