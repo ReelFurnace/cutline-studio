@@ -1,0 +1,31 @@
+{
+  "schema": "cutline.fixture.omni-subject-reference-input.v1",
+  "provenance": "documented_request_shape_synthetic_input_only",
+  "documentation": [
+    "https://aistudio.google.com/docs/omni#subject-reference",
+    "https://aistudio.google.com/docs/omni#tasks-parameter"
+  ],
+  "model": "gemini-omni-1.2-flash",
+  "mode": "reference_to_video",
+  "mime_type": "image/png",
+  "conditioning_dispatch_authorized": false,
+  "character_image_limits": {
+    "maximum_characters": 2,
+    "maximum_images_per_character": 3
+  },
+  "maximum_reference_images": 6,
+  "excluded_approval_names": ["both_characters"],
+  "relevant_reference_names": {
+    "shot_0": ["alice_and_cup"],
+    "shot_1": [],
+    "shot_2": ["bob_portrait"],
+    "shot_3": ["alice_and_cup", "bob_portrait"],
+    "shot_4": [],
+    "shot_5": ["bob_and_cup"],
+    "shot_6": ["alice_elder"]
+  },
+  "expected_service_hold": "CONDITIONING_ADAPTER_UNIMPLEMENTED",
+  "expected_compiler_hold": "OFFLINE_CONDITIONING_UNSUPPORTED",
+  "expected_adapter_hold": "MODE_UNIMPLEMENTED",
+  "expected_withdrawn_hold": "REFERENCE_APPROVAL_SUPERSEDED"
+}
