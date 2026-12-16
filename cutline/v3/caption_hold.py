@@ -22,10 +22,10 @@ _EXCESS = "SPEECH_WINDOW_EXTRA_SILENCE"
 _IDS = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 _REVISION = re.compile(r"asset_[0-9a-f]{32}\Z")
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
-_DISPLAY = re.compile(r"The [1-9][0-9]{0,3}-frame narration slot "
-                      r"(?:is [0-9]{1,5}(?:\.[0-9]{1,3})? ms too short|"
-                      r"leaves [0-9]{1,5}(?:\.[0-9]{1,3})? ms of unexplained silence)\. "
-                      r"The saved audio needs [1-9][0-9]{0,3} frames at 30 fps\. "
+_DISPLAY = re.compile(r"The (?P<planned>[1-9][0-9]{0,3})-frame narration slot "
+                      r"(?:(?P<short>is) (?P<short_ms>[0-9]{1,5}(?:\.[0-9]{1,3})?) ms too short|"
+                      r"leaves (?P<excess_ms>[0-9]{1,5}(?:\.[0-9]{1,3})?) ms of unexplained silence)\. "
+                      r"The saved audio needs (?P<required>[1-9][0-9]{0,3}) frames at 30 fps\. "
                       r"Review the edit; the original audio was kept\.\Z")
 _FPS = 30
 # The current pinned local fixture, not a new product or provider duration limit.
@@ -75,19 +75,56 @@ class PinnedSpeechWindowMismatch(MediaError):
         super().__init__(code, message, action)
 
 
+def _window_code(message):
+    if not isinstance(message, str):
+        return None
+    return next((code for code in (_SHORT, _EXCESS) if message.startswith(code + ": The ")), None)
+
+
+def public_timing_hold(result):
+    """Read-only presentation of a previously validated, still-current hold.
+
+    The stored message was generated from checked PCM/placement evidence by
+    this module. Recognize only that bounded format and the current failed
+    timeline node. Historical events remain generic and no source IDs leak.
+    """
+    message = result["public_error"]
+    code = _window_code(message)
+    if code is None or result["state"] != "hold" or result["cancel_requested"]:
+        return None
+    match = _DISPLAY.fullmatch(message.split(": ", 1)[1])
+    if match is None or bool(match["short"]) != (code == _SHORT):
+        return None
+    node = next((node for node in result["nodes"] if node["node_id"] == "compile:timeline"), None)
+    generic = f"{code}: A local node stopped. Saved inputs were kept; review the issue before resuming."
+    if node is None or node["kind"] != "timeline" or node["state"] != "failed" or node["reason"] != generic:
+        return None
+    planned, required = int(match["planned"]), int(match["required"])
+    if not (1 <= planned <= _MAX_FRAMES and 1 <= required <= _MAX_FRAMES
+            and (planned < required if code == _SHORT else planned > required)):
+        return None
+    millis = match["short_ms"] if code == _SHORT else match["excess_ms"]
+    whole, _, fractional = millis.partition(".")
+    micros = int(whole) * 1000 + int(fractional.ljust(3, "0"))
+    # Reconcile rounded display magnitude with the frame counts. Original PCM
+    # is not opened again during status polling; it is rechecked before edits.
+    frames = abs(planned - required)
+    if (code == _SHORT and not (frames - 1) * 1_000_000 < micros * _FPS <= frames * 1_000_000 + _FPS // 2
+            or code == _EXCESS and not frames * 1_000_000 - _FPS // 2 <= micros * _FPS < (frames + 1) * 1_000_000):
+        return None
+    return {"schema_version": "cutline.speech-timing-hold.v1", "code": code,
+            "planned_frames": planned, "required_frames": required, "fps": _FPS,
+            "difference_microseconds": micros, "original_audio_retained": True,
+            "automatic_correction": False}
+
+
 def current_public_hold(result):
     """Do not expose a formerly current numeric hold after its state changes."""
     message = result["public_error"]
-    code = next((code for code in (_SHORT, _EXCESS) if (message or "").startswith(code + ": The ")), None)
-    if code is None:
+    code = _window_code(message)
+    if code is None or public_timing_hold(result) is not None:
         return message
-    node = next((node for node in result["nodes"] if node["node_id"] == "compile:timeline"), None)
-    generic = f"{code}: A local node stopped. Saved inputs were kept; review the issue before resuming."
-    if (_DISPLAY.fullmatch(message.split(": ", 1)[1]) and result["state"] == "hold"
-            and not result["cancel_requested"] and node is not None
-            and node["kind"] == "timeline" and node["state"] == "failed" and node["reason"] == generic):
-        return message
-    return generic
+    return f"{code}: A local node stopped. Saved inputs were kept; review the issue before resuming."
 
 
 def _verified_wav(root, asset, evidence):

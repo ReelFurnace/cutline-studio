@@ -15,10 +15,13 @@ import uuid
 
 from ..db import Conflict
 from .assets import AssetRevision, AssetStore
+from .caption_alignment import compile_pinned_caption_timeline
 from .execution import ExecutionRevision, canonical, compile_execution, digest_json
 from .media_probe import MediaError, probe_audio, probe_video
 from .plan_assessment import ENVELOPE, assess_offline_revision, policy_pin
 from .registry import REGISTRY_VERSION, offline_profiles
+from .speech import CAPTION_COMPILER_VERSION, matches_raw_speech
+from .speech_execution import compile_pinned_speech, read_supported_revision
 from .store import V3Store
 from .timeline import compile_timeline
 
@@ -162,6 +165,14 @@ class TimingService:
                 seen.add(key)
         return data
 
+    @staticmethod
+    def _read_edit_revision(document):
+        # Add only the versioned offline caption fixture family. The ordinary
+        # compiler remains the authority for earlier retained edit documents.
+        if type(document) is dict and document.get("compiler_version") == CAPTION_COMPILER_VERSION:
+            return read_supported_revision(document)
+        return ExecutionRevision.from_dict(document)
+
     def _parent(self, cx, run_id, expected_digest=None):
         if not isinstance(run_id, str) or not _RUN.fullmatch(run_id):
             raise TimingError(404, "TIMING_PARENT_UNAVAILABLE", "The parent run is unavailable in this workspace.")
@@ -170,7 +181,7 @@ class TimingService:
             raise TimingError(404, "TIMING_PARENT_UNAVAILABLE", "The parent run is unavailable in this workspace.")
         saved = cx.execute("SELECT document,digest FROM v3_execution_revisions WHERE id=?", (row["revision_id"],)).fetchone()
         try:
-            revision = ExecutionRevision.from_dict(_load(saved["document"]))
+            revision = self._read_edit_revision(_load(saved["document"]))
             expected_digest = revision.digest if expected_digest is None else expected_digest
             if (revision.scope != self.scope or revision.digest != expected_digest
                     or row["request_digest"] != expected_digest or saved["digest"] != expected_digest):
@@ -205,6 +216,13 @@ class TimingService:
                     (producer is None or tuple(producer) != (run_id, node.node_id, revision.revision_id)
                      or asset.asset_id != node.asset_id or asset.producer_node_id != node.node_id))):
                 raise TimingError(409, "TIMING_SOURCE_BINDING", "An original source does not belong to the selected parent execution.")
+            if revision.compiler_version == CAPTION_COMPILER_VERSION and node.kind == "audio":
+                try:
+                    verified = matches_raw_speech(asset, node.request["speech"])
+                except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                    verified = False
+                if not verified:
+                    raise TimingError(409, "TIMING_SPEECH_BINDING", "The saved narration does not match its original pinned speech request.")
             assets[node.asset_id] = asset
         return revision, assets
 
@@ -334,12 +352,17 @@ class TimingService:
         manifest["revision_id"] = "timing_" + digest_json({"parent": parent.digest, "request": data,
                                                          "sources": self._inventory(assets)})[:32]
         bindings = {name: asset.revision_id for name, asset in assets.items()}
-        compilation = compile_execution(canonical(manifest), capabilities=offline_profiles(), scope=self.scope,
-                                        asset_bindings=bindings)
+        pinned_captions = parent.compiler_version == CAPTION_COMPILER_VERSION
+        compile_kwargs = {"capabilities": offline_profiles(), "scope": self.scope, "asset_bindings": bindings}
+        compilation = (compile_pinned_speech(canonical(manifest), caption_evidence=True, **compile_kwargs)
+                       if pinned_captions else compile_execution(canonical(manifest), **compile_kwargs))
         if not compilation.valid:
             raise TimingError(422, "TIMING_PLAN_INVALID", "The editorial revision is not feasible under the original sources and supported offline contract.",
                               details=[issue.to_dict() for issue in compilation.issues])
-        compiled = compile_timeline(manifest, assets=assets, asset_store=self.assets)
+        if pinned_captions:
+            compiled, _ = compile_pinned_caption_timeline(compilation.revision, assets=assets, asset_store=self.assets)
+        else:
+            compiled = compile_timeline(manifest, assets=assets, asset_store=self.assets)
         # Original source generation requests and transcript text remain unchanged.
         if (before["shots"] != manifest["shots"] or before["duration_policy"] != manifest["duration_policy"]
                 or any({k: a[k] for k in ("id", "kind", "text", "depends_on")} !=
@@ -376,7 +399,7 @@ class TimingService:
                     or digest_json(self._request(document["request"])) != row["request_digest"]
                     or document["provider_dispatch_authorized"] is not False or document["production_qualified"] is not False):
                 raise ValueError()
-            revision = ExecutionRevision.from_dict(document["execution"])
+            revision = self._read_edit_revision(document["execution"])
             if revision.scope != self.scope:
                 raise ValueError()
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, TimingError):
@@ -485,7 +508,7 @@ class TimingService:
             raise TimingError(409, "TIMING_OFFLINE_CONSENT", "Explicitly confirm this local edit over retained sources.")
         with self._tx() as cx:
             row, document = self._record(cx, plan_id)
-        revision = ExecutionRevision.from_dict(document["execution"])
+        revision = self._read_edit_revision(document["execution"])
         previous = self.store.lookup_request(data["request_id"])
         if previous:
             if previous["request_digest"] != revision.digest:

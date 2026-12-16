@@ -54,6 +54,9 @@ def retained_source(root, name, digest):
     if MOTION_CAPABILITY_PREDECESSOR.get(name) == digest:
         return root / "tests/fixtures/capability_predecessor_01dfea1c" / Path(name).name
     # Both native inventories and their recorded hashes stay byte-for-byte intact.
+    if (name == "cutline/v3/timing_revisions.py"
+            and digest == "471741f88b57f129f7a6b2df99dc748a06efdced6fa63ea8db85ebe693f96430"):
+        return root / "tests/fixtures/native_predecessor_b7dcab67/cutline/v3/timing_revisions.py"
     if (name == "deploy/node404/deploy-cutline"
             and digest == "8c9bc3b8f116ffa02d4ddb7d7066a32948790c549fd7355d4bdda58ccdafdd9d"):
         return root / "tests/fixtures/native_predecessor_0bbfdb90/deploy-cutline"

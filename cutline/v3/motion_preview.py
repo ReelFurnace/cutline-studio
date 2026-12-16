@@ -1,12 +1,15 @@
-"""Scoped capability and live-refusal projections; no new route or admission.
+"""Scoped Studio projections without changing the historical API.
 
-Keep the historical API and offline Director assessment byte-pinned. This
-wrapper enriches only a proved live-disabled response in the actual Studio.
+The wrapper keeps the earlier API and offline Director assessment byte-pinned.
+It adds bounded capability, live-refusal and retained caption timing reads,
+not a new route or admission action.
 """
 from .api import APIError, V3API
+from .caption_hold import public_timing_hold
 from .motion_capabilities import (
     PROFILE_ID, REVISION, offline_rejection, prompt_rejection, snapshot, source_seconds,
 )
+from .speech import CAPTION_COMPILER_VERSION
 
 
 class MotionPreviewAPI(V3API):
@@ -15,6 +18,13 @@ class MotionPreviewAPI(V3API):
         if path == "/api/v3/capabilities":
             return {**result, "motion_contract": snapshot()}
         return result
+
+    def run(self, run_id):
+        value = super().run(run_id)
+        hold = public_timing_hold(value)
+        if hold is not None and self._saved_revision(run_id).compiler_version == CAPTION_COMPILER_VERSION:
+            return {**value, "speech_timing_hold": hold}
+        return value
 
     def preview(self, data):
         try:
