@@ -30,7 +30,7 @@ from .registry import documented_profiles, offline_profiles
 from .store import V3Store
 
 POLICY = "cutline.continuity.2"
-SCHEMAS = {kind: "cutline.continuity." + kind + ".v1" for kind in ("bible", "reference", "binding")}
+SCHEMAS = {kind: "cutline.continuity." + kind + ".v1" for kind in ("bible", "reference", "binding", "lineage", "repair")}
 MAX_RECORD = 262144
 MAX_REFERENCE_BYTES = 8 * 1024 * 1024
 MAX_IMAGE_PIXELS = 4 * 1024 * 1024
@@ -524,21 +524,24 @@ class ContinuityService:
 
     def revalidate(self, binding_revision):
         with self._review_lock():
-            asset, saved = self._load(binding_revision, "binding")
-            _require(saved.get("policy") == POLICY, "CONTINUITY_POLICY_CHANGED")
-            expected = self._compute(saved["draft"], saved["bible"]["revision_id"], tuple(saved["approvals"]))
-            expected = {"schema_version": SCHEMAS["binding"], "scope": self.scope.to_dict(), **expected}
-            # Omission explanations are historical review evidence, not media
-            # dependencies. A withdrawn unused candidate cannot invalidate an
-            # unrelated shot. Every included approval/context/asset and the
-            # exact bound manifest must still match current verified authority.
-            def authority(document):
-                value = copy.deepcopy(document)
-                for shot in value["shots"]:
-                    shot["references"] = [item for item in shot["references"] if item["included"]]
-                return value
-            _require(authority(saved) == authority(expected), "BINDING_CHANGED")
-            return ReferenceBinding(asset, canonical(saved))
+            return self._revalidate_locked(binding_revision)
+
+    def _revalidate_locked(self, binding_revision):
+        asset, saved = self._load(binding_revision, "binding")
+        _require(saved.get("policy") == POLICY, "CONTINUITY_POLICY_CHANGED")
+        expected = self._compute(saved["draft"], saved["bible"]["revision_id"], tuple(saved["approvals"]))
+        expected = {"schema_version": SCHEMAS["binding"], "scope": self.scope.to_dict(), **expected}
+        # Omission explanations are historical review evidence, not media
+        # dependencies. A withdrawn unused candidate cannot invalidate an
+        # unrelated shot. Every included approval/context/asset and the
+        # exact bound manifest must still match current verified authority.
+        def authority(document):
+            value = copy.deepcopy(document)
+            for shot in value["shots"]:
+                shot["references"] = [item for item in shot["references"] if item["included"]]
+            return value
+        _require(authority(saved) == authority(expected), "BINDING_CHANGED")
+        return ReferenceBinding(asset, canonical(saved))
 
     def prepare_provider_request(self, binding_revision, *, shot_id, identity):
         """Use the existing text preparation contract; conditioning stays held."""
