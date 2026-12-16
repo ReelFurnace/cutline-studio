@@ -3,7 +3,11 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from cutline.db import Conflict
-from .costing import BudgetLedger, Charge, Tariff, _integer
+from .costing import BudgetLedger, Charge, Tariff
+from .motion_capabilities import (
+    MODEL as OMNI_MODEL, PURCHASED_UNIT, REVISION as MOTION_REVISION, TEXT_OUTPUT_MICROUSD_PER_MILLION,
+    VIDEO_INPUT_MICROUSD_PER_MILLION, VIDEO_OUTPUT_MICROUSD_PER_MILLION, offline_rejection, source_seconds,
+)
 from .provider_adapters import AdapterError, ProviderIdentity, prepare_omni_request, pricing_inputs
 
 
@@ -24,9 +28,9 @@ DOCUMENTED = MappingProxyType({
              _per_million("gemini-3.8-flash", "output-thinking", 3_750_000)),
     "speech": (_per_million("gemini-3.8-flash-tts", "input", 500_000),
                _per_million("gemini-3.8-flash-tts", "audio", 9_000_000)),
-    "video": (_per_million("gemini-omni-1.2-flash", "input", 1_500_000),
-              _per_million("gemini-omni-1.2-flash", "video", 12_000_000)),
-    "video_text": _per_million("gemini-omni-1.2-flash", "text", 9_000_000),
+    "video": (_per_million(OMNI_MODEL, "input", VIDEO_INPUT_MICROUSD_PER_MILLION),
+              _per_million(OMNI_MODEL, "video", VIDEO_OUTPUT_MICROUSD_PER_MILLION)),
+    "video_text": _per_million(OMNI_MODEL, "text", TEXT_OUTPUT_MICROUSD_PER_MILLION),
 })
 # Each pair is input and output, respectively. Reference generation and
 # conditioning input are distinct purchases; neither is inferred as free.
@@ -73,12 +77,13 @@ def purchased_seconds(node):
     if request.get("source_revision_id"):
         raise Conflict("Bound footage requires verified reuse evidence before pricing.")
     generation = request["shot"]["generation"]
-    frames = _integer(generation["duration_frames"], "purchased video frames", minimum=90, maximum=450)
-    if ((generation["width"], generation["height"]) != (720, 1280)
-            or generation["mode"] != "text_to_video" or generation["reference_asset_ids"]
-            or frames % 30):
+    seconds = source_seconds(generation["duration_frames"])
+    error = offline_rejection(mode=generation["mode"], duration_seconds=seconds,
+                              width=generation["width"], height=generation["height"],
+                              references=len(generation["reference_asset_ids"]))
+    if error is not None:
         raise Conflict("This motion request has no supported concrete price.")
-    return frames // 30  # generation duration, never the edited placement
+    return seconds  # generation duration, never the edited placement
 
 
 def _exposure(cx, scope, run_id):
@@ -180,6 +185,7 @@ def documented_projection(graph, run_id):
     return {"schema_version": "cutline.cost-projection.v1", "registry_revision": DOCUMENT,
             "run_id": run_id, "revision_id": revision.revision_id, "mode": "offline",
             "basis": "dated_720p_video_output_only", "shots": shots,
+            "motion_contract_revision": MOTION_REVISION, "purchase_unit": PURCHASED_UNIT,
             "minimum_frames": revision.manifest["duration_policy"]["minimum_frames"],
             "lower_bound_microusd": subtotal if "unsupported_motion_or_reuse" not in missing else None,
             "estimated_microusd": None, "maximum_microusd": None,

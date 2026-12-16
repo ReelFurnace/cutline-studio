@@ -10,7 +10,7 @@ import uuid
 from ..admission import AuthorityUnavailable, ConfirmedNonAdmission
 from ..db import Conflict
 from ..engine import Engine
-from .api import V3API
+from .motion_preview import MotionPreviewAPI
 from .execution import TrustedScope
 from .render import offline_handlers
 from .store import V3Store
@@ -81,7 +81,7 @@ def api_for(studio, member, workspace_id, store):
                         raise AuthorityUnavailable("The rejected request conflicts with retained work. Preserve the original request.")
                     rejection_check(cx)
                 raise ConfirmedNonAdmission(request_id, member or "owner", workspace_id) from None
-    return V3API(store, TrustedScope(member or "owner", workspace_id),
+    return MotionPreviewAPI(store, TrustedScope(member or "owner", workspace_id),
                  enabled=studio.v3_offline_enabled, admission=admission,
                  director_enabled=studio.v3_director_journal_enabled)
 

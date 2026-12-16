@@ -27,13 +27,12 @@ from .assets import AssetStore
 from .costing import BudgetLedger
 from .execution import TrustedScope, canonical, digest_json
 from .media_probe import probe_video
+from .motion_capabilities import (
+    ADAPTER_REVISION, API_REVISION, INTERACTIONS, REVISION as MOTION_REVISION,
+    MODEL, ORIGIN, UNPRICED, VIDEO_OUTPUT_MICROUSD_PER_SECOND,
+    WIRE_CAPABILITY_REVISION as CAPABILITY_REVISION, offline_rejection, prompt_rejection, snapshot as motion_snapshot,
+)
 
-API_REVISION = "2026-05-20"
-ADAPTER_REVISION = "cutline.omni-rest.2026-12-09.1"
-CAPABILITY_REVISION = "google-public-docs-2026-12-09"
-MODEL = "gemini-omni-1.2-flash"
-ORIGIN = "https://generativelanguage.googleapis.com"
-INTERACTIONS = ORIGIN + "/v1beta/interactions"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}\Z")
 _RECEIPT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,199}\Z")
 _FILE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z")
@@ -93,23 +92,28 @@ class PreparedRequest:
     identity: ProviderIdentity
     body_json: str = field(repr=False)
     digest: str
+    motion_contract_revision: str | None = None
 
     @property
     def body(self):
         return json.loads(self.body_json)
 
     def content(self):
-        return {"schema_version": "cutline.omni-request.v1", "identity": asdict(self.identity),
+        return {"schema_version": "cutline.omni-request.v1" if self.motion_contract_revision is None
+                else "cutline.omni-request.v2", "identity": asdict(self.identity),
                 "method": "POST", "endpoint": INTERACTIONS,
                 "headers": {"Api-Revision": API_REVISION, "Content-Type": "application/json"},
-                "body": self.body}
+                "body": self.body, **({"motion_contract_revision": self.motion_contract_revision}
+                                      if self.motion_contract_revision is not None else {})}
 
     def to_dict(self):
         """Private persistence contract; contains the user's prompt, never keys."""
         return {**self.content(), "digest": self.digest}
 
     def public(self):
-        return {"schema_version": "cutline.omni-request.v1", "request_digest": self.digest,
+        return {"schema_version": self.content()["schema_version"], "request_digest": self.digest,
+                **({"motion_contract_revision": self.motion_contract_revision}
+                   if self.motion_contract_revision is not None else {}),
                 "model": self.identity.model, "api_revision": self.identity.api_revision,
                 "capability_revision": self.identity.capability_revision,
                 "adapter_revision": self.identity.adapter_revision,
@@ -117,6 +121,8 @@ class PreparedRequest:
                 "dispatch_authorized": False, "production_qualified": False}
 
     def verify(self):
+        if self.motion_contract_revision not in (None, MOTION_REVISION):
+            raise AdapterError("UNSUPPORTED_PIN", "Restore compatible capability evidence for this saved request.")
         body = self.body
         if (body.keys() != {"model", "input", "response_format", "background", "store"}
                 or body["model"] != MODEL or body["background"] is not True or body["store"] is not True):
@@ -135,14 +141,27 @@ class PreparedRequest:
     @classmethod
     def from_dict(cls, data):
         try:
-            if not isinstance(data, dict) or data.keys() != {"schema_version", "identity", "method", "endpoint", "headers", "body", "digest"}:
+            if not isinstance(data, dict):
                 raise ValueError()
-            if (data["schema_version"] != "cutline.omni-request.v1" or data["method"] != "POST"
+            version = data.get("schema_version")
+            fields = {"schema_version", "identity", "method", "endpoint", "headers", "body", "digest"}
+            if version == "cutline.omni-request.v2":
+                fields.add("motion_contract_revision")
+            if version not in ("cutline.omni-request.v1", "cutline.omni-request.v2") or data.keys() != fields:
+                raise ValueError()
+            if version == "cutline.omni-request.v2" and data["motion_contract_revision"] != MOTION_REVISION:
+                raise AdapterError("UNSUPPORTED_PIN", "Restore compatible capability evidence for this saved request.")
+            if (data["method"] != "POST"
                     or data["endpoint"] != INTERACTIONS or data["headers"] != {"Api-Revision": API_REVISION, "Content-Type": "application/json"}):
                 raise ValueError()
             pins = dict(data["identity"])
             pins["scope"] = TrustedScope(**pins["scope"])
-            return cls(ProviderIdentity(**pins), canonical(data["body"]), data["digest"]).verify()
+            return cls(ProviderIdentity(**pins), canonical(data["body"]), data["digest"],
+                       data.get("motion_contract_revision")).verify()
+        except AdapterError as error:
+            if error.code == "UNSUPPORTED_PIN":
+                raise
+            raise AdapterError("REQUEST_RECORD_INVALID") from None
         except (TypeError, ValueError, KeyError, AttributeError):
             raise AdapterError("REQUEST_RECORD_INVALID") from None
 
@@ -163,17 +182,20 @@ def prepare_omni_request(spec, *, identity: ProviderIdentity) -> PreparedRequest
     if not isinstance(spec, dict) or spec.keys() != {"mode", "prompt", "duration_seconds", "width", "height"}:
         raise AdapterError("REQUEST_FIELDS", "Use only the supported generation parameters.")
     if spec["mode"] != "text_to_video":
-        raise AdapterError("MODE_UNIMPLEMENTED", "Conditioning, frame control, extension and editing need their own tested adapters.")
-    _prompt(spec["prompt"])
-    if type(spec["duration_seconds"]) is not int or not 3 <= spec["duration_seconds"] <= 15:
-        raise AdapterError("UNSUPPORTED_DURATION", "New generation requires whole seconds from 3 through 15.")
-    if type(spec["width"]) is not int or type(spec["height"]) is not int or (spec["width"], spec["height"]) != (720, 1280):
-        raise AdapterError("UNSUPPORTED_SIZE", "This adapter contract is limited to portrait 720p.")
+        error = offline_rejection(mode=spec["mode"], duration_seconds=None, width=None, height=None)
+        raise AdapterError(error.code, error.message)
+    error = prompt_rejection(spec["prompt"])
+    if error is not None:
+        raise AdapterError(error.code, error.message)
+    error = offline_rejection(mode=spec["mode"], duration_seconds=spec["duration_seconds"],
+                              width=spec["width"], height=spec["height"])
+    if error is not None:
+        raise AdapterError(error.code, error.message)
     body = {"model": identity.model, "input": spec["prompt"], "background": True, "store": True,
             "response_format": {"type": "video", "duration": f"{spec['duration_seconds']}s",
                                 "aspect_ratio": "9:16", "resolution": "720p", "delivery": "uri"}}
-    candidate = PreparedRequest(identity, canonical(body), "")
-    return PreparedRequest(identity, candidate.body_json, digest_json(candidate.content())).verify()
+    candidate = PreparedRequest(identity, canonical(body), "", MOTION_REVISION)
+    return PreparedRequest(identity, candidate.body_json, digest_json(candidate.content()), MOTION_REVISION).verify()
 
 
 def capability_report():
@@ -186,16 +208,16 @@ def capability_report():
                          for mode in ("reference_to_video", "first_last_frame", "edit", "extend")}},
             "account_access": "inconclusive", "api_revision_account_check": "inconclusive",
             "live_quality": "inconclusive", "complete_pricing": "inconclusive",
-            "dispatch_authorized": False, "production_qualified": False}
+            "dispatch_authorized": False, "production_qualified": False,
+            "motion_contract": motion_snapshot()}
 
 
 def pricing_inputs(request):
     request.verify()
     seconds = int(request.body["response_format"]["duration"][:-1])
     return {"request_digest": request.digest, "requested_seconds": seconds, "final_trim_is_billing_basis": False,
-            "known_video_output_microusd": seconds * 69504, "maximum_microusd": None, "complete": False,
-            "missing": ["input_token_bound", "output_text_bound", "invoice_rounding", "interaction_read_charges",
-                        "async_failure_billing", "cancellation_billing"], "authorizes_dispatch": False}
+            "known_video_output_microusd": seconds * VIDEO_OUTPUT_MICROUSD_PER_SECOND, "maximum_microusd": None, "complete": False,
+            "missing": list(UNPRICED), "authorizes_dispatch": False}
 
 
 @dataclass(frozen=True)

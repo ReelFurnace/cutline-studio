@@ -36,7 +36,14 @@ SUGGESTION_PREDECESSOR = {
 }
 
 
+MOTION_CAPABILITY_PREDECESSOR = {
+    "cutline/v3/provider_adapters.py": "e7095361e5554f862be187c284ccc671900d00243a54e4671afb08459878b246",
+}
+
+
 def retained_source(root, name, digest):
+    if MOTION_CAPABILITY_PREDECESSOR.get(name) == digest:
+        return root / "tests/fixtures/capability_predecessor_01dfea1c" / Path(name).name
     # Both native inventories and their recorded hashes stay byte-for-byte intact.
     if (name == "deploy/node404/deploy-cutline"
             and digest == "8c9bc3b8f116ffa02d4ddb7d7066a32948790c549fd7355d4bdda58ccdafdd9d"):

@@ -86,6 +86,7 @@ function page(shared = new Map(), options = {}) {
     state.requests.push(message); allRequests.push(message);
     assert.equal(opts.credentials, "same-origin"); assert.equal(opts.cache, "no-store");
     assert.equal(opts.headers["X-Cutline-Review-Scope"], "owner/default");
+    if (state.unavailableMotion && path === "/api/v3/capabilities") throw new Error("No capability response");
     if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
     const hold = state.delayNextRead && message.method === "GET" && (path === api || path.endsWith("/cost-projection"));
     if (hold) state.delayNextRead = false;
@@ -96,6 +97,10 @@ function page(shared = new Map(), options = {}) {
       headers: {get: key => response.headers[key] || null}, json: async () => {
         const value = JSON.parse(response.body);
         if (state.invalidHolds && value.fixture_holds) value.fixture_holds.groups[0].each_cents++;
+        if (state.staleMotion && path === "/api/v3/capabilities" && value.motion_contract) {
+          value.motion_contract.revision = "stale-motion-fixture";
+          value.motion_contract.modes.text_to_video.size = [360, 640];
+        }
         if (state.invalidCosts && path.endsWith("/cost-projection")) value.revision_id = "different-revision";
         if (scenario === "future_envelope") value.api_version = "cutline.api.future";
         else if (scenario === "absent_envelope") delete value.api_version;
@@ -156,6 +161,15 @@ async function run() {
     if (scenario === "costs") {
       assert.doesNotMatch(note.textContent, /Hold details unavailable/);
       assert.doesNotMatch(amounts.textContent, /Offline example/);
+      assert.match(amounts.textContent, /Motion profile.*Text-only, 720 × 1280, 3–15 seconds/);
+      assert.match(amounts.textContent, /Paid generation.*Account access and a complete spending quote are not verified/);
+      for (const flag of ["unavailableMotion", "staleMotion"]) {
+        p[flag] = true; button.click();
+        await until(() => /Offline record/.test(note.textContent), "read numeric costs without matching motion metadata");
+        assert.match(amounts.textContent, /Settled.*\$0.00/);
+        assert.doesNotMatch(amounts.textContent, /Motion profile|Paid generation|360 × 640/);
+        p[flag] = false;
+      }
     }
     if (scenario === "fixture_holds") {
       assert.match(amounts.textContent, /Still reserved.*\$4\.54/);

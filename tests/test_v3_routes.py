@@ -510,6 +510,51 @@ class V3Routes(unittest.TestCase):
                 self.assertEqual((replay[2]["replayed"], replay[2]["id"]), (True, first[2]["id"]))
         self.assertEqual(before, self.root.db.read_bytes())
 
+    def test_capability_endpoint_is_additive_readonly_and_does_not_admit_motion(self):
+        from cutline.v3.motion_capabilities import REVISION
+        self.plan()
+        before = self.root.db.read_bytes()
+        with (patch("cutline.v3.costing.BudgetLedger.reserve", side_effect=AssertionError("no reservation")),
+              patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("no dispatch")),
+              patch("socket.socket", side_effect=AssertionError("no network"))):
+            status, _, report = self.call("/api/v3/capabilities")
+            self.assertEqual(status, 200)
+            self.assertEqual(report["schema_version"], "cutline.capabilities.v1")
+            motion = report["motion_contract"]
+            self.assertEqual(motion["revision"], REVISION)
+            self.assertEqual(motion["modes"]["reference_to_video"]["reference_images_max"], 6)
+            self.assertFalse(motion["modes"]["reference_to_video"]["offline_adapter"])
+            self.assertFalse(motion["dispatch_authorized"])
+            self.assertIsNone(motion["pricing"]["maximum_microusd"])
+        self.assertEqual(self.root.db.read_bytes(), before)
+
+    def test_live_motion_refusal_reports_exact_hold_and_no_forecast_for_invalid_inputs(self):
+        self.plan()
+        before = self.root.db.read_bytes()
+        with (patch("cutline.v3.costing.BudgetLedger.reserve", side_effect=AssertionError("no reserve")),
+              patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("no dispatch")),
+              patch("socket.socket", side_effect=AssertionError("no network"))):
+            for change, code in (({"mode": "extend"}, "MODE_UNIMPLEMENTED"),
+                                 ({"width": 1280, "height": 720}, "UNSUPPORTED_SIZE"),
+                                 ({"reference_asset_ids": ["reference"]}, "UNSUPPORTED_REFERENCES"),
+                                 ({}, "INVALID_PROMPT")):
+                with self.subTest(change=change):
+                    draft = fixture_manifest(2)
+                    for shot in draft["shots"]:
+                        shot["generation"]["capability_id"] = "google-omni-720p"
+                    draft["shots"][0]["generation"].update(change)
+                    if not change:
+                        draft["shots"][0]["prompt"] = "Hidden\x00control"
+                    status, _, body = self.call("/api/v3/plans", data={"api_version": API_VERSION,
+                        "mode": "live", "manifest": draft})
+                    self.assertEqual((status, body["code"]), (409, "LIVE_EXECUTION_DISABLED"), body)
+                    details = body["details"]
+                    self.assertNotIn("assessment", details)
+                    self.assertFalse(details["provider_dispatch_authorized"])
+                    self.assertEqual(details["motion_issues"][0]["code"], code)
+                    self.assertNotIn("Hidden", json.dumps(details))
+        self.assertEqual(self.root.db.read_bytes(), before)
+
     def test_existing_live_refusal_reports_output_component_not_a_quote(self):
         self.plan()
         manifest = fixture_manifest(2)
