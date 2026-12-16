@@ -12,7 +12,9 @@ import re
 from tempfile import TemporaryDirectory
 
 from ..db import Conflict
-from .continuity import ContinuityError, ContinuityService, MAX_IMAGE_PIXELS, MAX_REFERENCE_BYTES, POLICY, ReferenceBinding, _identifier, _require
+from .api import APIError, read_json
+from .continuity import (ContinuityError, ContinuityService, MAX_IMAGE_PIXELS, MAX_RECORD,
+                         MAX_REFERENCE_BYTES, POLICY, ReferenceBinding, SCHEMAS, _identifier, _require)
 from .execution import canonical, digest_json
 from .media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, disk_preflight, probe_video
 from .measured_edit import _read_verified
@@ -20,6 +22,7 @@ from .measured_edit import _read_verified
 FRAME_SCHEMA = "cutline.continuity.extracted-frame.v1"
 FRAME_PRODUCER = "continuity:extracted-frame"
 REPAIR_POLICY = "cutline.continuity-repair.1"
+_RECORD_SCHEMAS = {kind: "cutline.continuity." + kind + ".v1" for kind in ("lineage", "repair")}
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _RUN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 _MOV = ["-v", "error", "-threads", "1", "-protocol_whitelist", "file",
@@ -39,6 +42,58 @@ class ContinuityRepairService:
     def __init__(self, continuity: ContinuityService):
         _require(type(continuity) is ContinuityService, "TRUSTED_SCOPE_REQUIRED")
         self.continuity, self.store, self.assets = continuity, continuity.store, continuity.assets
+
+    def _save_record(self, kind, data):
+        """Save only the new repair-layer evidence; do not extend the pinned binder."""
+        schema = _RECORD_SCHEMAS[kind]
+        document = {"schema_version": schema, "scope": self.continuity.scope.to_dict(), **data}
+        raw = canonical(document).encode("utf-8")
+        _require(len(raw) <= MAX_RECORD, "CONTINUITY_RESOURCE_LIMIT",
+                 "Reduce the bounded repair record before saving it.")
+        with TemporaryDirectory(prefix="continuity-repair-", dir=self.assets.private_directory("work")) as scratch:
+            path = Path(scratch) / "record.json"
+            path.write_bytes(raw)
+            return self.assets.ingest(path, asset_id="_continuity_" + kind, kind="json",
+                metadata={"schema_version": schema}, provenance="derived_offline",
+                producer_node_id="continuity:" + kind)
+
+    def _load_record(self, revision, kind):
+        schema = _RECORD_SCHEMAS[kind]
+        try:
+            asset = self.assets.get(revision)
+            _require(asset.kind == "json" and asset.asset_id == "_continuity_" + kind
+                and asset.provenance == "derived_offline" and asset.metadata == {"schema_version": schema}
+                and asset.producer_node_id == "continuity:" + kind
+                and 0 < asset.size_bytes <= MAX_RECORD, "UNTRUSTED_CONTINUITY_RECORD")
+            document = read_json(self.continuity._asset_bytes(asset, MAX_RECORD))
+            _require(document.get("schema_version") == schema and document.get("scope") == self.continuity.scope.to_dict(),
+                     "CONTINUITY_SCOPE")
+            return asset, document
+        except (Conflict, APIError, OSError):
+            raise ContinuityError("CONTINUITY_RECORD_UNAVAILABLE") from None
+
+    def read_impact(self, repair_revision):
+        """Read historical repair evidence without claiming current rights or consent."""
+        return self._load_record(repair_revision, "repair")[1]
+
+    def _verify_current_binding_locked(self, binding_revision):
+        """Use original binder computation inside the already-held review lock.
+
+        Calling ContinuityService.revalidate() would acquire the same file
+        lock again. Keep the original pinned module and bind policy unchanged.
+        Only omitted-reference explanations may differ from the saved record.
+        """
+        asset, saved = self.continuity._load(binding_revision, "binding")
+        _require(saved.get("policy") == POLICY, "CONTINUITY_POLICY_CHANGED")
+        expected = self.continuity._compute(saved["draft"], saved["bible"]["revision_id"], tuple(saved["approvals"]))
+        expected = {"schema_version": SCHEMAS["binding"], "scope": self.continuity.scope.to_dict(), **expected}
+
+        def authority(document):
+            return {**document, "shots": [{**shot, "references": [r for r in shot["references"] if r["included"]]}
+                                           for shot in document["shots"]]}
+
+        _require(authority(saved) == authority(expected), "BINDING_CHANGED")
+        return ReferenceBinding(asset, canonical(saved))
 
     def _completed_shot(self, run_id, shot_id):
         _require(type(run_id) is str and bool(_RUN.fullmatch(run_id)), "FRAME_SOURCE_UNAVAILABLE")
@@ -160,15 +215,15 @@ class ContinuityRepairService:
         """
         authority = self.continuity._principal(principal)
         with self.continuity._review_lock():
-            target = self.continuity._revalidate_locked(target_binding)
+            target = self._verify_current_binding_locked(target_binding)
             predecessor = self._predecessor(source_binding, source_run)
-            return self.continuity._save("lineage", "_continuity_lineage", {"predecessor": predecessor,
+            return self._save_record("lineage", {"predecessor": predecessor,
                 "target_binding": _pin(target.asset), "principal": authority})
 
     def _lineage(self, revision, binding):
         if revision is None:
             return None
-        record, document = self.continuity._load(revision, "lineage")
+        record, document = self._load_record(revision, "lineage")
         _require(document.get("target_binding") == _pin(binding.asset), "LINEAGE_TARGET_MISMATCH",
                  "Select continuation evidence for the exact target binding.")
         predecessor = document["predecessor"]
@@ -233,7 +288,7 @@ class ContinuityRepairService:
         # Old approvals can be revoked; historical proof must not be rewritten
         # to match current rights. Revalidate the proposed binding for action.
         before = ReferenceBinding(asset, canonical(saved))
-        after = self.continuity._revalidate_locked(current_binding)
+        after = self._verify_current_binding_locked(current_binding)
         try:
             old_lineage = self._lineage(previous_lineage, before)
             new_lineage = self._lineage(proposed_lineage, after)
@@ -264,12 +319,12 @@ class ContinuityRepairService:
         """Publish a single immutable impact record without changing run/ledger rows."""
         with self.continuity._review_lock():
             report = self._report(previous_binding, proposed_binding, previous_lineage, proposed_lineage)
-            return self.continuity._save("repair", "_continuity_repair", report)
+            return self._save_record("repair", report)
 
     def verify_impact(self, repair_revision, *, expected_digest, proposed_binding, proposed_lineage=None):
         """Reject stale plans/rights; this is not approval, a cost quote, or admission."""
         with self.continuity._review_lock():
-            _, saved = self.continuity._load(repair_revision, "repair")
+            saved = self.read_impact(repair_revision)
             old, new = saved["previous_lineage"], saved["proposed_lineage"]
             _require(type(expected_digest) is str and bool(_SHA.fullmatch(expected_digest))
                 and saved.get("repair_set_digest") == expected_digest

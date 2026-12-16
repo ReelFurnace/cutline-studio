@@ -120,7 +120,7 @@ class ContinuityRepairTests(unittest.TestCase):
             proposed_lineage=proposed_lineage.revision_id)
         reopened = ContinuityRepairService(ContinuityService(
             V3Store(Store(self.legacy.root, require_existing=True), self.scope, initialize=False)))
-        _, snapshot = reopened.continuity._load(impact.revision_id, "repair")
+        snapshot = reopened.read_impact(impact.revision_id)
         report = reopened.verify_impact(impact.revision_id, expected_digest=snapshot["repair_set_digest"],
             proposed_binding=proposed.asset.revision_id, proposed_lineage=proposed_lineage.revision_id)
         self.assertEqual(report, snapshot)
@@ -160,7 +160,7 @@ class ContinuityRepairTests(unittest.TestCase):
         detached_evidence = self.repair.save_impact(previous_binding=detached.asset.revision_id,
             proposed_binding=detached.asset.revision_id, previous_lineage=detached_lineage.revision_id,
             proposed_lineage=detached_lineage.revision_id)
-        _, detached_report = self.service._load(detached_evidence.revision_id, "repair")
+        detached_report = self.repair.read_impact(detached_evidence.revision_id)
         self.assertEqual(detached_report["after"]["shot_2"]["conditioning_parents"], [])
         self.assertEqual(detached_report["after"]["shot_2"]["references"][0]["source_frame"]["run_id"], other_run)
         self.assert_uncharged()
@@ -173,7 +173,7 @@ class ContinuityRepairTests(unittest.TestCase):
         draft["shots"][0]["prompt"] += " Maintain continuous motion."
         second = self.bind(draft, approvals)
         d = self.repair.save_impact(previous_binding=first.asset.revision_id, proposed_binding=second.asset.revision_id)
-        _, record = self.service._load(d.revision_id, "repair")
+        record = self.repair.read_impact(d.revision_id)
         expected = record["repair_set_digest"]
         fresh_args = (d.revision_id,)
         self.parse_hold("REPAIR_PLAN_CHANGED", lambda: self.repair.verify_impact(*fresh_args,
@@ -188,7 +188,7 @@ class ContinuityRepairTests(unittest.TestCase):
         self.service.withdraw_reference(approval, principal=self.principal, statement="No longer approved.")
         self.parse_hold("REFERENCE_APPROVAL_SUPERSEDED", lambda: self.repair.verify_impact(*fresh_args,
             expected_digest=expected, proposed_binding=second.asset.revision_id))
-        self.assertEqual(self.service._load(d.revision_id, "repair")[1], record)
+        self.assertEqual(self.repair.read_impact(d.revision_id), record)
         self.assertFalse(self.store.list_runs())
         self.assert_uncharged()
 
@@ -201,6 +201,12 @@ class ContinuityRepairTests(unittest.TestCase):
         draft["shots"][2]["depends_on"] = ["shot_0"]
         self.parse_hold("INVALID_DRAFT_MANIFEST", lambda: self.bind(draft, approvals))
         second = ContinuityRepairService(ContinuityService(self.store))
+        self.service.withdraw_reference(self.approvals["alice_adult"].revision_id, principal=self.principal,
+                                        statement="An omitted reference was withdrawn.")
+        historical_rule = self.service.revalidate(good.asset.revision_id)
+        with second.continuity._review_lock():
+            self.assertEqual(second._verify_current_binding_locked(good.asset.revision_id), historical_rule)
+
         def save():
             return second.save_impact(previous_binding=good.asset.revision_id, proposed_binding=good.asset.revision_id)
         with self.service._review_lock():
@@ -210,7 +216,7 @@ class ContinuityRepairTests(unittest.TestCase):
         with self.store.tx(False) as cx:
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_assets WHERE asset_id='_continuity_repair'").fetchone()[0], 0)
         saved = save()
-        _, data = self.service._load(saved.revision_id, "repair")
+        data = self.repair.read_impact(saved.revision_id)
         self.assertEqual(data["affected_shots"], [])
         self.assertIs(data["export_reassessment_required"], False)
         self.assert_uncharged()

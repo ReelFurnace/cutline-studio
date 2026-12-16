@@ -3,6 +3,8 @@
 `ContinuityRepairService` is a scoped service over the existing continuity
 binding, asset history and execution store. It has no HTTP route, provider
 transport, price authority, spending, admission, or deployment capability.
+Its lineage and impact records have their own bounded reader and writer;
+existing immutable binder source and schemas are unchanged.
 
 1. To reference an earlier locally rendered shot, capture its exact decoded
    frame. The service requires the original completed same-scope producer
