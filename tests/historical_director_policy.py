@@ -42,6 +42,9 @@ MOTION_CAPABILITY_PREDECESSOR = {
 
 
 def retained_source(root, name, digest):
+    if (name == "cutline/v3/worker.py"
+            and digest == "24193c049f09fbf15678d68fb3e8d905f123c035bb0363a644b752d3b263eeca"):
+        return root / "tests/fixtures/receipt_predecessor_8fbcd1a/worker.py"
     if MOTION_CAPABILITY_PREDECESSOR.get(name) == digest:
         return root / "tests/fixtures/capability_predecessor_01dfea1c" / Path(name).name
     # Both native inventories and their recorded hashes stay byte-for-byte intact.

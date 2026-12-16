@@ -601,14 +601,18 @@ class ProviderJournal:
     def prepare(self, request):
         self._budget(request)
         with self.store.tx() as cx:
-            existing = cx.execute("SELECT request_digest FROM v3_provider_attempts WHERE attempt_id=?", (request.identity.attempt_id,)).fetchone()
-            if existing and existing[0] != request.digest:
-                raise Conflict("The provider attempt already identifies another request.")
-            if not existing:
-                cx.execute("INSERT INTO v3_provider_attempts(attempt_id,request_digest,request_json,phase) VALUES (?,?,?,'prepared')",
-                           (request.identity.attempt_id, request.digest, canonical(request.to_dict())))
-                self._event(cx, request.identity.attempt_id, "prepared", {"request_digest": request.digest, "transport": "offline_fixture"})
+            self._prepare(cx, request)
         return self.public(request.identity.attempt_id)
+
+    def _prepare(self, cx, request):
+        aid = request.identity.attempt_id
+        existing = cx.execute("SELECT request_digest FROM v3_provider_attempts WHERE attempt_id=?", (aid,)).fetchone()
+        if existing and existing[0] != request.digest:
+            raise Conflict("The provider attempt already identifies another request.")
+        if not existing:
+            cx.execute("INSERT INTO v3_provider_attempts(attempt_id,request_digest,request_json,phase) VALUES (?,?,?,'prepared')",
+                       (aid, request.digest, canonical(request.to_dict())))
+            self._event(cx, aid, "prepared", {"request_digest": request.digest, "transport": "offline_fixture"})
 
     def _row(self, attempt_id):
         _identity(attempt_id)
@@ -642,23 +646,31 @@ class ProviderJournal:
 
     def dispatching(self, attempt_id, now, policy):
         with self.store.tx() as cx:
-            changed = cx.execute("UPDATE v3_provider_attempts SET phase='dispatching',dispatch_count=1,deadline_at=?,"
-                                 "error_code=NULL,updated=unixepoch() WHERE attempt_id=? AND dispatch_count=0 AND cancel_requested=0",
-                                 (now + policy.deadline_seconds, attempt_id)).rowcount
-            if changed != 1:
-                raise Conflict("This attempt cannot acquire a second submission.")
-            self._event(cx, attempt_id, "dispatching", {"transport": "offline_fixture", "request_creates": 1})
+            self._dispatching(cx, attempt_id, now, policy)
+
+    def _dispatching(self, cx, attempt_id, now, policy):
+        changed = cx.execute("UPDATE v3_provider_attempts SET phase='dispatching',dispatch_count=1,deadline_at=?,"
+                             "error_code=NULL,updated=unixepoch() WHERE attempt_id=? AND dispatch_count=0 AND cancel_requested=0",
+                             (now + policy.deadline_seconds, attempt_id)).rowcount
+        if changed != 1:
+            raise Conflict("This attempt cannot acquire a second submission.")
+        self._event(cx, attempt_id, "dispatching", {"transport": "offline_fixture", "request_creates": 1})
+
+    def _record_receipt(self, cx, attempt_id, receipt, response_digest, *, first):
+        self._event(cx, attempt_id, "receipt", {"response_digest": response_digest,
+                    "receipt_digest": hashlib.sha256(receipt.encode()).hexdigest()})
 
     def acknowledge(self, attempt_id, receipt, response_digest):
         if not isinstance(receipt, str) or not _RECEIPT.fullmatch(receipt):
             raise AdapterError("MISSING_RECEIPT")
-        row = self._row(attempt_id)
-        if row["receipt"] is not None and row["receipt"] != receipt:
-            raise AdapterError("RECEIPT_MISMATCH")
+        self._row(attempt_id)  # verify the workspace before entering the writer
         with self.store.tx() as cx:
+            previous = cx.execute("SELECT receipt FROM v3_provider_attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+            if previous is None or (previous[0] is not None and previous[0] != receipt):
+                raise AdapterError("RECEIPT_MISMATCH")
             cx.execute("UPDATE v3_provider_attempts SET receipt=coalesce(receipt,?),phase=CASE WHEN phase='dispatching' THEN 'accepted' ELSE phase END,"
                        "updated=unixepoch() WHERE attempt_id=?", (receipt, attempt_id))
-            self._event(cx, attempt_id, "receipt", {"response_digest": response_digest, "receipt_digest": hashlib.sha256(receipt.encode()).hexdigest()})
+            self._record_receipt(cx, attempt_id, receipt, response_digest, first=previous[0] is None)
         budget = self._budget(self.request(attempt_id))
         if budget["state"] in ("dispatching", "uncertain"):
             self.ledger.record_outcome(attempt_id, state="accepted", receipt_ref=receipt)
@@ -734,6 +746,9 @@ class ProviderJournal:
         with self.store.tx() as cx:
             cx.execute(f"UPDATE v3_provider_attempts SET {column}=max({column},?) WHERE attempt_id=?", (next_at, attempt_id))
 
+    def _matches_producer(self, asset, attempt_id):
+        return asset.producer_node_id == "provider:" + attempt_id
+
     def complete_asset(self, attempt_id, asset_revision_id):
         row = self._row(attempt_id)
         if row["contract_hold"]:
@@ -744,18 +759,28 @@ class ProviderJournal:
         AssetStore(self.store).path(asset, verify=True)
         request = self.request(attempt_id)
         if (asset.kind != "video" or asset.provenance != "synthetic_offline"
-                or asset.producer_node_id != "provider:" + attempt_id
+                or not self._matches_producer(asset, attempt_id)
                 or asset.metadata.get("provider_request_digest") != row["request_digest"]
                 or asset.metadata.get("provider_attempt_id") != attempt_id
                 or asset.metadata.get("provider_model") != request.identity.model
                 or asset.metadata.get("adapter_revision") != ADAPTER_REVISION
                 or (row["media_sha256"] is not None and asset.sha256 != row["media_sha256"])):
             raise AdapterError("ARTIFACT_REQUEST_MISMATCH")
-        if row["asset_revision_id"] is not None and row["asset_revision_id"] != asset_revision_id:
-            raise AdapterError("IMMUTABLE_RESULT_CONFLICT")
+        if row["asset_revision_id"] is not None:
+            if row["asset_revision_id"] != asset_revision_id:
+                raise AdapterError("IMMUTABLE_RESULT_CONFLICT")
+            return
         with self.store.tx() as cx:
-            cx.execute("UPDATE v3_provider_attempts SET phase='downloaded',asset_revision_id=?,media_sha256=coalesce(media_sha256,?),error_code=NULL,updated=unixepoch() WHERE attempt_id=?",
-                       (asset_revision_id, asset.sha256, attempt_id))
+            changed = cx.execute("UPDATE v3_provider_attempts SET phase='downloaded',asset_revision_id=?,"
+                                 "media_sha256=coalesce(media_sha256,?),error_code=NULL,updated=unixepoch() "
+                                 "WHERE attempt_id=? AND asset_revision_id IS NULL",
+                                 (asset_revision_id, asset.sha256, attempt_id)).rowcount
+            if not changed:
+                saved = cx.execute("SELECT asset_revision_id FROM v3_provider_attempts WHERE attempt_id=?",
+                                   (attempt_id,)).fetchone()
+                if saved is None or saved[0] != asset_revision_id:
+                    raise AdapterError("IMMUTABLE_RESULT_CONFLICT")
+                return
             self._event(cx, attempt_id, "asset_saved", {"asset_revision_id": asset_revision_id, "sha256": asset.sha256,
                                                        "size_bytes": asset.size_bytes, "creative_quality": "inconclusive"})
 
@@ -780,7 +805,7 @@ class OmniAdapter:
     def prepare(self, request):
         return self.journal.prepare(request)
 
-    def _pins(self, request):
+    def _check_pin(self, request):
         request.verify()
         if self.credential_version is None:
             raise AdapterError("ORIGINAL_CREDENTIAL_UNAVAILABLE")
@@ -788,6 +813,9 @@ class OmniAdapter:
             raise AdapterError("CREDENTIAL_PIN_MISMATCH")
         if self.provider_account_id != request.identity.provider_account_id:
             raise AdapterError("PROVIDER_ACCOUNT_MISMATCH")
+
+    def _pins(self, request):
+        self._check_pin(request)
         self.journal._budget(request)
 
     def _call(self, request, method, url, *, body=None, media=False):
@@ -893,14 +921,20 @@ class OmniAdapter:
                     self.journal.problem(attempt_id, "DISPATCH_UNCERTAIN", uncertain=True)
                     return self.journal.public(attempt_id)
                 self.journal.dispatching(attempt_id, self.clock(), self.policy)
-                response = self._call(request, "POST", INTERACTIONS, body=request.body)
-                if self._http(attempt_id, response, operation="submit", create=True):
-                    self._consume(attempt_id, request, response)
-                self.journal.schedule(attempt_id, "poll", self.clock() + self.policy.initial_delay_seconds)
+                self._send_opened(request)
             except (AdapterError, Conflict) as error:
                 self.journal.problem(attempt_id, getattr(error, "code", "RESERVATION_UNAVAILABLE"),
                                      uncertain=self.journal._row(attempt_id)["dispatch_count"] > 0)
             return self.journal.public(attempt_id)
+
+    def _send_opened(self, request):
+        # Private continuation: only the caller that JUST committed a new
+        # intent may enter. Saved intent/receipt rows never grant this call.
+        attempt_id = request.identity.attempt_id
+        response = self._call(request, "POST", INTERACTIONS, body=request.body)
+        if self._http(attempt_id, response, operation="submit", create=True):
+            self._consume(attempt_id, request, response)
+        self.journal.schedule(attempt_id, "poll", self.clock() + self.policy.initial_delay_seconds)
 
     def _poll(self, attempt_id, request):
         row = self.journal._row(attempt_id)
@@ -927,15 +961,21 @@ class OmniAdapter:
                     self.journal.problem(attempt_id, getattr(error, "code", "ARTIFACT_UNAVAILABLE"))
             return self.journal.public(attempt_id)
 
+    def _asset_binding(self, attempt_id):
+        return ("provider_" + hashlib.sha256(attempt_id.encode()).hexdigest()[:24],
+                "provider:" + attempt_id, None)
+
     def _saved_result(self, attempt_id, request):
         row = self.journal._row(attempt_id)
         if row["asset_revision_id"]:
             return self.assets.get(row["asset_revision_id"])
         # Recover a fully ingested result when a crash interrupted the following
         # journal commit. No second GET or create is required.
+        _, producer, graph_attempt = self._asset_binding(attempt_id)
         with self.journal.store.tx(False) as cx:
-            found = cx.execute("SELECT revision_id,metadata_json FROM v3_assets WHERE producer_node_id=? AND kind='video' ORDER BY rowid",
-                               ("provider:" + attempt_id,)).fetchall()
+            found = cx.execute("SELECT revision_id,metadata_json FROM v3_assets WHERE producer_node_id=? "
+                               "AND producer_attempt_id IS ? AND kind='video' ORDER BY rowid",
+                               (producer, graph_attempt)).fetchall()
         for item in found:
             metadata = json.loads(item["metadata_json"])
             if metadata.get("provider_request_digest") == request.digest:
@@ -969,8 +1009,9 @@ class OmniAdapter:
             metadata.update(provider_request_digest=request.digest, provider_attempt_id=attempt_id,
                             provider_model=request.identity.model, adapter_revision=ADAPTER_REVISION,
                             fixture_provenance="synthetic_offline", creative_quality="inconclusive")
-            asset = self.assets.ingest(path, asset_id="provider_" + hashlib.sha256(attempt_id.encode()).hexdigest()[:24],
-                kind="video", metadata=metadata, provenance="synthetic_offline", producer_node_id="provider:" + attempt_id)
+            asset_id, producer, graph_attempt = self._asset_binding(attempt_id)
+            asset = self.assets.ingest(path, asset_id=asset_id, kind="video", metadata=metadata,
+                provenance="synthetic_offline", producer_node_id=producer, producer_attempt_id=graph_attempt)
         self.journal.complete_asset(attempt_id, asset.revision_id)
 
     def download(self, attempt_id):

@@ -11,6 +11,8 @@ from pathlib import Path
 import sys
 from unittest.mock import patch
 
+from historical_director_policy import retained_source
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = ROOT / "tests/fixtures/director_predecessor_cf460ca"
@@ -24,7 +26,8 @@ def predecessor_modules(case):
         case.assertEqual(hashlib.sha256((PREDECESSOR / name).read_bytes()).hexdigest(), entry["sha256"])
     retained_engine = ROOT / "tests/fixtures/native_predecessor_b7dcab67/cutline/engine.py"
     for name, expected in record["unchanged"].items():
-        case.assertEqual(hashlib.sha256((retained_engine if name == "cutline/engine.py" else ROOT / name).read_bytes()).hexdigest(), expected,
+        source = retained_engine if name == "cutline/engine.py" else retained_source(ROOT, name, expected)
+        case.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), expected,
                          "Preserve the actual predecessor dependency before extending compatibility: " + name)
 
     with ExitStack() as stack:
@@ -51,7 +54,8 @@ def predecessor_modules(case):
         # import time. Reload them before constructing the historical bridge.
         load("cutline.v3._predecessor_render", ROOT / "cutline/v3/render.py", "cutline.v3.render")
         load("cutline.v3._predecessor_review", ROOT / "cutline/v3/review_service.py", "cutline.v3.review_service")
-        load("cutline.v3._predecessor_worker", ROOT / "cutline/v3/worker.py", "cutline.v3.worker")
+        worker = retained_source(ROOT, "cutline/v3/worker.py", record["unchanged"]["cutline/v3/worker.py"])
+        load("cutline.v3._predecessor_worker", worker, "cutline.v3.worker")
         api = load("cutline.v3._predecessor_api", PREDECESSOR / "api.py", "cutline.v3.api")
         integration = load("cutline.v3._predecessor_integration", PREDECESSOR / "integration.py")
         case.assertIs(api.BudgetLedger, old_costing.BudgetLedger)
