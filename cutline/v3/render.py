@@ -13,7 +13,9 @@ import time
 import wave
 
 from .audio import mix_audio, synthesize_offline
-from .speech import SPEECH_COMPILER_VERSION
+from .caption_alignment import caption_delivery, compile_pinned_caption_timeline, pinned_webvtt, verify_pinned_caption_report
+from .caption_audio_evidence import verify_rendered_speech
+from .speech import CAPTION_COMPILER_VERSION, SPEECH_COMPILERS
 from .speech_media import synthesize_pinned_fixture
 from .media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, canonical, disk_preflight, preflight_tools, probe_audio, probe_video, publish_new, sha256_file
 from .timeline import CompiledTimeline, compile_timeline, read_timeline, validate_timeline, webvtt
@@ -81,7 +83,7 @@ def _sources(timeline, assets, asset_store, *, runner, limits):
     return paths
 
 
-def validate_export(path, timeline, *, runner=None, limits=DEFAULT_LIMITS):
+def validate_export(path, timeline, *, runner=None, limits=DEFAULT_LIMITS, verify_decoded_audio=None):
     """Technical evidence only; sampled motion is not a creative-quality verdict."""
     validate_timeline(timeline)
     runner = runner or ToolRunner(limits=limits)
@@ -117,7 +119,8 @@ def validate_export(path, timeline, *, runner=None, limits=DEFAULT_LIMITS):
             raise MediaError("MISSING_NARRATION", "The export is silent despite planned narration.")
         if audio["clipped_samples"]:
             raise MediaError("EXPORT_CLIPPING", "Decoded export audio contains clipped samples.")
-    return {"schema_version": "cutline.media-verification.v1", "technical_status": "pass",
+        timing = None if verify_decoded_audio is None else verify_decoded_audio(decoded, audio)
+    report = {"schema_version": "cutline.media-verification.v1", "technical_status": "pass",
         "creative_status": "not_reviewed", "video": measured, "audio": audio,
         "timeline_digest": hashlib.sha256(canonical(timeline).encode()).hexdigest(),
         "artifact_sha256": sha256_file(path), "source_revisions": timeline["source_revisions"],
@@ -128,6 +131,9 @@ def validate_export(path, timeline, *, runner=None, limits=DEFAULT_LIMITS):
                      "cue_count": len(timeline["captions"]), "delivery": "sidecar_webvtt"},
         "tolerances": {"video_frames": 0, "aac_decode_tail_samples": 1024, "caption_rounding_ms": 1},
         "native_audio_policy": "mute_all"}
+    if timing is not None:
+        report["pinned_audio_timing"] = timing
+    return report
 
 
 def render_timeline(compiled, *, assets, asset_store, destination, runner=None, limits=DEFAULT_LIMITS):
@@ -211,34 +217,69 @@ def offline_handlers(*, limits=DEFAULT_LIMITS):
         request = context.node.request
         if request["audio"]["kind"] != "narration":
             raise MediaError("SILENCE_SYNTHESIS", "Explicit silence must not invoke speech synthesis.")
-        if context.revision.compiler_version == SPEECH_COMPILER_VERSION:
+        if context.revision.compiler_version in SPEECH_COMPILERS:
             return synthesize_pinned_fixture(request["speech"], destination, audio_id=request["audio"]["id"],
                 text=request["audio"]["text"], runner=runner(context), limits=limits)
         return synthesize_offline(request["audio"]["text"], destination, voice=request["voice"], runner=runner(context), limits=limits)
 
     def timeline(context, destination):
-        compiled = compile_timeline(context.revision.manifest, assets=context.inputs, asset_store=context.assets, runner=runner(context), limits=limits)
+        media = {"assets": context.inputs, "asset_store": context.assets, "runner": runner(context), "limits": limits}
+        evidence = None
+        if context.revision.compiler_version == CAPTION_COMPILER_VERSION:
+            compiled, evidence = compile_pinned_caption_timeline(context.revision, **media)
+        else:
+            compiled = compile_timeline(context.revision.manifest, **media)
         _write(destination, canonical(compiled.to_dict()).encode())
-        return {"schema_version": "cutline.timeline.v1", "timeline_digest": compiled.digest}
+        metadata = {"schema_version": "cutline.timeline.v1", "timeline_digest": compiled.digest}
+        if evidence is not None:
+            metadata["pinned_caption_evidence"] = evidence
+        return metadata
 
     def load(context):
-        return read_timeline(context.assets.path(context.inputs["_timeline"], verify=True))
+        asset = context.inputs["_timeline"]
+        data = read_timeline(context.assets.path(asset, verify=True))
+        evidence = None
+        if context.revision.compiler_version == CAPTION_COMPILER_VERSION:
+            evidence = verify_pinned_caption_report(data, asset.metadata.get("pinned_caption_evidence"), context.revision)
+        elif "pinned_caption_evidence" in asset.metadata:
+            raise MediaError("CAPTION_EVIDENCE_CHANGED", "This execution did not authorize the saved caption method.")
+        return data, evidence
 
     def render(context, destination):
-        return render_timeline(load(context), assets=context.inputs, asset_store=context.assets, destination=destination, runner=runner(context), limits=limits)
+        data, _ = load(context)
+        return render_timeline(data, assets=context.inputs, asset_store=context.assets, destination=destination, runner=runner(context), limits=limits)
 
     def captions(context, destination):
-        data = load(context)
-        _write(destination, webvtt(data).encode("utf-8"))
-        return {"schema_version": "cutline.captions.v1", "format": "webvtt", "status": data["caption_status"], "precision": "utterance_window"}
+        data, evidence = load(context)
+        sidecar = (pinned_webvtt(data) if evidence is not None else webvtt(data)).encode("utf-8")
+        _write(destination, sidecar)
+        metadata = {"schema_version": "cutline.captions.v1", "format": "webvtt",
+                    "status": data["caption_status"], "precision": "utterance_window"}
+        if evidence is not None:
+            metadata["caption_delivery"] = caption_delivery(data, evidence, sidecar)
+        return metadata
 
     def verify(context, destination):
-        data = load(context)
+        data, evidence = load(context)
         _sources(data, context.inputs, context.assets, runner=runner(context), limits=limits)
-        caption_path = context.assets.path(context.inputs["_captions"], verify=True)
-        if caption_path.read_bytes() != webvtt(data).encode("utf-8"):
+        caption_asset = context.inputs["_captions"]
+        caption_path = context.assets.path(caption_asset, verify=True)
+        sidecar = (pinned_webvtt(data) if evidence is not None else webvtt(data)).encode("utf-8")
+        if caption_path.read_bytes() != sidecar:
             raise MediaError("CAPTION_REVISION", "The caption artifact does not match the pinned timeline.")
-        report = validate_export(context.assets.path(context.inputs["_render"], verify=True), data, runner=runner(context), limits=limits)
+        tools = runner(context)
+        options = {"runner": tools, "limits": limits}
+        if evidence is not None:
+            options["verify_decoded_audio"] = lambda path, meta: verify_rendered_speech(
+                path, meta, data, context.inputs, context.assets, limits=limits, cancelled=tools.cancelled)
+        report = validate_export(context.assets.path(context.inputs["_render"], verify=True), data, **options)
+        if evidence is not None:
+            delivery = caption_delivery(data, evidence, sidecar)
+            if (caption_asset.sha256 != delivery["caption_sha256"]
+                    or canonical(caption_asset.metadata.get("caption_delivery")) != canonical(delivery)):
+                raise MediaError("CAPTION_REVISION", "Caption completeness does not match the pinned sidecar revision.")
+            report["pinned_caption_evidence_sha256"] = evidence["report_sha256"]
+            report["caption_delivery"] = {**delivery, "caption_revision_id": caption_asset.revision_id}
         _write(destination, canonical(report).encode())
         return {"schema_version": report["schema_version"], "technical_status": report["technical_status"], "creative_status": "not_reviewed"}
 
