@@ -1,0 +1,389 @@
+"""Hosted offline compiler and legacy-render bridge contracts for #84."""
+from array import array
+from copy import deepcopy
+import math
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import wave
+
+from cutline.db import Store
+from cutline.v3.assets import AssetStore
+from cutline.v3.caption_audio_evidence import verify_rendered_speech
+from cutline.v3.execution import TrustedScope, canonical
+from cutline.v3.measured_edit import (REQUEST_SCHEMA, affected_placements, compile_measured_edit,
+    legacy_cut_projection, persist_measured_edit, reopen_measured_edit)
+from cutline.v3.media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, probe_audio, probe_video, sha256_file
+from cutline.v3.registry import offline_profiles
+from cutline.v3.render import offline_handlers, render_timeline, validate_export
+from cutline.v3.speech_execution import compile_pinned_speech
+from cutline.v3.store import V3Store
+from cutline.v3.worker import Worker
+from tools.v3_render_fixture import fixture_manifest
+
+
+def _pin(a):
+    return {"revision_id": a.revision_id, "sha256": a.sha256}
+
+
+def _track(lengths, overlap=0):
+    out, end = [], 0
+    for i, length in enumerate(lengths):
+        n = overlap if i else 0
+        start = end - n
+        end = start + length
+        out.append({"id": f"cut_{i}", "source_id": "moving", "start_frame": start, "end_frame": end,
+                    "transition": {"kind": "crossfade" if n else "cut", "frames": n},
+                    "purpose": f"Authored visual beat {i}", "source_in_frame": 0,
+                    "repeat_of": "cut_0" if i else None})
+    return out
+
+
+def _audio(i, start, end, logical=None, *, repeat_of=None):
+    return {"id": i, "kind": "narration" if logical else "silence", "source_id": logical,
+            "start_frame": start, "end_frame": end, "repeat_of": repeat_of,
+            "purpose": "Measured whole take" if logical else "Intentional silence"}
+
+
+@unittest.skipUnless(all(shutil.which(x) for x in ("ffmpeg", "ffprobe", "prlimit")), "requires local media tools in hosted CI")
+class MeasuredEditTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.template = Path(directory.name)
+        cls.motion_path = cls.template / "moving.mp4"
+        with patch("socket.socket", side_effect=AssertionError("offline fixture must not make network requests")):
+            ToolRunner().run("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                "testsrc2=size=160x240:rate=24:duration=15", "-an", "-c:v", "libx264", "-threads", "1",
+                "-preset", "ultrafast", "-movflags", "+faststart", str(cls.motion_path)], cwd=cls.template)
+            cls.video_meta = probe_video(cls.motion_path)
+
+    def setUp(self):
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        self.dir = Path(d)
+        self.workspace = Store(self.dir / "workspace")
+        self.scope = TrustedScope("owner", "default")
+        self.store = V3Store(self.workspace, self.scope)
+        self.assets = AssetStore(self.store)
+        self.enterContext(patch("socket.socket", side_effect=AssertionError("offline fixture must not make network requests")))
+        self.motion = self.assets.ingest(self.motion_path, asset_id="moving", kind="video", metadata=self.video_meta,
+                                         provenance="synthetic_offline")
+
+    def speech(self, sample_count=39600, *, signal=3500):
+        path = self.dir / "speech.wav"
+        pcm = array("h", (int(signal * math.sin(2 * math.pi * (160*t + 40*t*t)))
+                          for t in (i / 16000 for i in range(sample_count))))
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        with wave.open(str(path), "wb") as f:
+            f.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            f.writeframes(pcm.tobytes())
+        return self.assets.ingest(path, asset_id="voice", kind="audio", metadata=probe_audio(path),
+                                 provenance="synthetic_offline")
+
+    def request(self, lengths=(125, 325), *, overlap=0, minimum=None, maximum=None, target=None, voice=None):
+        video = _track(lengths, overlap)
+        end = video[-1]["end_frame"]
+        audio = [_audio("quiet", 0, end)]
+        sources = {"moving": _pin(self.motion)}
+        if voice is not None:
+            sources["voice"] = _pin(voice)
+            audio = [_audio("open", 0, 100), _audio("speech", 100, 175, "voice"), _audio("close", 175, end)]
+        return {"schema_version": REQUEST_SCHEMA, "duration": {"minimum_frames": minimum, "maximum_frames": maximum,
+                "target_frames": target}, "video": video, "audio": audio, "sources": sources, "caption_run_id": None}
+
+    def compile(self, req):
+        return compile_measured_edit(req, asset_store=self.assets)
+
+    def rejects(self, req, code, *, no_probe=False):
+        if no_probe:
+            cm = patch("cutline.v3.measured_edit.probe_video", side_effect=AssertionError("must reject before reading media"))
+        else:
+            from contextlib import nullcontext
+            cm = nullcontext()
+        with cm, self.assertRaises(MediaError) as caught:
+            self.compile(req)
+        self.assertEqual(caught.exception.code, code)
+        self.assertTrue(caught.exception.action)
+
+    def test_unequal_two_and_five_shots_with_identical_target_and_original_rate_voice(self):
+        voice = self.speech()
+        for lengths, cuts_inside in [((128, 322), 1), ((111, 20, 25, 143, 151), 3)]:
+            with self.subTest(lengths=lengths):
+                result = self.compile(self.request(lengths, target=450, voice=voice)).to_dict()
+                self.assertEqual(result["duration_frames"], 450)
+                self.assertEqual(result["target_delta_frames"], 0)
+                speech = result["audio"][1]
+                self.assertEqual((speech["source_out_sample"], speech["sample_rate"]), (39600, 16000))
+                self.assertEqual(sum(100 < p["start_frame"] < 175 for p in result["video"]), cuts_inside)
+                self.assertEqual(result["captions"]["status"], "not_assessed")
+                self.assertIsNone(result["audio"][0]["source_out_sample"])
+                self.assertFalse(result["provider_dispatch_authorized"])
+
+    def test_two_whole_takes_in_one_long_visual_and_silent_gap(self):
+        voice = self.speech(40000)
+        req = self.request((420, 30), voice=voice)
+        req["audio"] = [_audio("open", 0, 30), _audio("first", 30, 105, "voice"), _audio("pause", 105, 150),
+                        _audio("second", 150, 225, "voice", repeat_of="first"), _audio("close", 225, 450)]
+        d = self.compile(req).to_dict()
+        self.assertEqual([p["source_out_sample"] for p in d["audio"]], [None, 40000, None, 40000, None])
+        self.assertTrue(all(p["end_frame"] <= 420 for p in d["audio"] if p["kind"] == "narration"))
+
+    def test_transition_arithmetic_and_audio_cannot_pad_a_short_visual(self):
+        req = self.request((230, 230), overlap=10, minimum=450, maximum=450)
+        d = self.compile(req)
+        self.assertEqual(d.to_dict()["duration_frames"], 450)
+        with self.assertRaisesRegex(MediaError, "does not support"):
+            legacy_cut_projection(d)
+        req["audio"][-1]["end_frame"] += 10
+        self.rejects(req, "EDIT_AUDIO_COVERAGE", no_probe=True)
+        req["audio"][-1]["end_frame"] -= 10
+        req["video"][-1]["transition"] = {"kind": "cut", "frames": 0}
+        self.rejects(req, "EDIT_VIDEO_COVERAGE", no_probe=True)
+
+    def test_optional_policy_floor_is_not_target_or_default_maximum(self):
+        self.rejects(self.request((125, 324), minimum=450), "EDIT_DURATION_FLOOR", no_probe=True)
+        self.rejects(self.request((125, 325), minimum=450, maximum=449), "EDIT_POLICY", no_probe=True)
+        self.rejects(self.request((125, 326), maximum=450), "EDIT_DURATION_MAXIMUM", no_probe=True)
+        self.assertEqual(self.compile(self.request((125, 326), minimum=450, target=450)).to_dict()["target_delta_frames"], 1)
+        edit = self.compile(self.request((450, 450, 450, 450, 30), minimum=1830))
+        self.assertEqual(edit.to_dict()["duration_frames"], 1830)
+        with self.assertRaises(MediaError) as caught:
+            legacy_cut_projection(edit)
+        self.assertEqual(caught.exception.code, "EDIT_RENDERER_UNSUPPORTED")
+
+    def test_exact_source_limit_and_bounded_track(self):
+        request = self.request((450, 450))
+        self.compile(request)
+        request["video"][0]["source_in_frame"] = 1
+        self.rejects(request, "EDIT_VIDEO_SHORT")
+        self.assertEqual(self.compile(self.request((450,) * 8)).to_dict()["duration_frames"], 3600)
+        self.rejects(self.request((450,) * 8 + (1,)), "EDIT_PLACEMENT", no_probe=True)
+        self.rejects(self.request((15,) * 25), "EDIT_COUNT", no_probe=True)
+
+    def test_reject_missing_pins_repetition_gap_and_undeclared_silence(self):
+        req = self.request()
+        req["video"][1]["repeat_of"] = None
+        self.rejects(req, "EDIT_REPETITION", no_probe=True)
+        req = self.request()
+        req["video"][1]["start_frame"] += 1
+        self.rejects(req, "EDIT_VIDEO_COVERAGE", no_probe=True)
+        req = self.request()
+        req["video"][0]["source_in_frame"] = -1
+        self.rejects(req, "EDIT_TRIM", no_probe=True)
+        req = self.request()
+        req["audio"][0]["source_id"] = "moving"
+        self.rejects(req, "EDIT_AUDIO_KIND", no_probe=True)
+        req = self.request()
+        req["sources"] = {"other": _pin(self.motion)}
+        self.rejects(req, "EDIT_SOURCE_PIN", no_probe=True)
+
+    def test_bad_pcm_shortfall_and_invalid_revision_fail_closed(self):
+        self.rejects(self.request(voice=self.speech(40001)), "EDIT_SPEECH_TIMING_HOLD")
+        self.rejects(self.request(voice=self.speech(39466)), "EDIT_SPEECH_TIMING_HOLD")
+        self.rejects(self.request(voice=self.speech(signal=0)), "EDIT_SPEECH_SIGNAL")
+        req = self.request()
+        req["sources"]["moving"]["sha256"] = "1" * 64
+        self.rejects(req, "EDIT_SOURCE_PIN")
+        req["sources"]["moving"]["revision_id"] = "asset_" + "2" * 32
+        self.rejects(req, "EDIT_SOURCE_UNAVAILABLE")
+        self.assertEqual(self.store.list_runs(), [])
+
+    def test_pinned_measured_caption_proof_preserves_original_source_and_refuses_offset(self):
+        # Produce a normal #82 timeline via the actual local pinned worker. No
+        # provider, external speech API or forged lexical witness.
+        manifest = fixture_manifest(2)
+        manifest["duration_policy"].update(target_frames=450, minimum_frames=450)
+        manifest["timeline"].update(duration_frames=450)
+        cursor = 0
+        for p, n in zip(manifest["timeline"]["video"], (220, 230), strict=True):
+            p.update(start_frame=cursor, duration_frames=n)
+            cursor += n
+        voice_text = "The morning light is here."
+        lengths = (200, 100, 150)
+        manifest["audio"] = [{"id": k, "kind": "narration" if i == 1 else "silence", "text": voice_text if i == 1 else "",
+                              "planned_duration_frames": n, "measured_duration_frames": None, "depends_on": []}
+                             for i, (k, n) in enumerate(zip(("before", "voice", "after"), lengths, strict=True))]
+        manifest["timeline"]["audio"] = []
+        cursor = 0
+        for definition, n in zip(manifest["audio"], lengths, strict=True):
+            name = definition["id"]
+            manifest["timeline"]["audio"].append({"id": name, "audio_id": name, "start_frame": cursor,
+                                                   "duration_frames": n, "source_in_frame": 0})
+            cursor += n
+        # First produce the exact contract's raw narration with local Flite,
+        # then choose the exact window; the executable manifest never clips it.
+        from cutline.v3.speech_media import synthesize_pinned_fixture
+        compiled = compile_pinned_speech(canonical(manifest), capabilities=offline_profiles(), scope=self.scope, caption_evidence=True)
+        self.assertTrue(compiled.valid, compiled.issues)
+        speech = next(n.request["speech"] for n in compiled.revision.nodes if n.kind == "audio")
+        source = self.dir / "native.wav"
+        pcm = synthesize_pinned_fixture(speech, source, audio_id="voice", text=voice_text)
+        frames = -(-pcm["sample_count"] * 30 // pcm["sample_rate"])
+        self.assertLess(frames, 250)
+        manifest["audio"][1]["planned_duration_frames"] = frames
+        manifest["audio"][2]["planned_duration_frames"] = 250 - frames
+        manifest["timeline"]["audio"][1]["duration_frames"] = frames
+        manifest["timeline"]["audio"][2].update(start_frame=200 + frames, duration_frames=250-frames)
+        v = self.assets.ingest(source, asset_id="voice", kind="audio", provenance="synthetic_offline", metadata=pcm)
+        bindings = {s["id"]: self.motion.revision_id for s in manifest["shots"]}
+        bindings["voice"] = v.revision_id
+        compiled = compile_pinned_speech(canonical(manifest), capabilities=offline_profiles(), scope=self.scope,
+                                          caption_evidence=True, asset_bindings=bindings)
+        self.assertTrue(compiled.valid, compiled.issues)
+        run = self.store.create(compiled.revision, request_id="measured-edit-caption")
+        handlers = offline_handlers()
+        # Stop only after the normal timeline has been saved; this case needs
+        # its proof, not an extra full renderer run.
+        def stop_after_proof(_context, _destination):
+            raise MediaError("FIXTURE_RENDER_DEFERRED", "This fixture stops after storing its caption proof.")
+        handlers["render"] = stop_after_proof
+        Worker(self.store, handlers=handlers).run_until_idle(run)
+        req = self.request()
+        req["sources"]["voice"] = _pin(v)
+        req["audio"] = [_audio("before", 0, 200), _audio("voice", 200, 200 + frames, "voice"),
+                        _audio("after", 200 + frames, 450)]
+        req["caption_run_id"] = run
+        original = self.compile(req)
+        edit = original.to_dict()
+        self.assertEqual(edit["captions"]["status"], "complete")
+        self.assertEqual(edit["captions"]["auditory_transcript"], "not_assessed")
+        self.assertEqual(edit["captions"]["cues"][0]["text"], voice_text)
+        forged = deepcopy(req)
+        forged["audio"][0]["end_frame"] += 1
+        forged["audio"][1]["start_frame"] += 1
+        forged["audio"][1]["end_frame"] += 1
+        forged["audio"][2]["start_frame"] += 1
+        self.rejects(forged, "EDIT_CAPTION_PIN")
+
+        # Import the exact same native PCM as a new immutable asset. Speech
+        # and cue text/timestamps do not change; source and #82 proof do.
+        replacement = self.assets.ingest(source, asset_id="voice", kind="audio", provenance="synthetic_offline", metadata=pcm)
+        self.assertEqual(v.sha256, replacement.sha256)
+        changed = deepcopy(req)
+        changed["sources"]["voice"] = _pin(replacement)
+        self.rejects(changed, "EDIT_CAPTION_PIN")  # Old proof cannot transfer.
+        bindings["voice"] = replacement.revision_id
+        rebuilt = compile_pinned_speech(canonical(manifest), capabilities=offline_profiles(), scope=self.scope,
+                                         caption_evidence=True, asset_bindings=bindings)
+        self.assertTrue(rebuilt.valid, rebuilt.issues)
+        new_run = self.store.create(rebuilt.revision, request_id="measured-edit-new-caption")
+        Worker(self.store, handlers=handlers).run_until_idle(new_run)
+        changed["caption_run_id"] = new_run
+        reproofed = self.compile(changed)
+        self.assertEqual(reproofed.to_dict()["captions"]["cues"], edit["captions"]["cues"])
+        self.assertNotEqual(reproofed.to_dict()["captions"]["proof"], edit["captions"]["proof"])
+        changed_cues = affected_placements(original, reproofed)
+        self.assertTrue(changed_cues["caption_proof_invalidated"])
+        self.assertEqual(changed_cues["captions"], [cue["id"] for cue in edit["captions"]["cues"]])
+        self.assertEqual(changed_cues["audio"], ["voice"])
+        # Removing proof changes caption coverage even when the take itself
+        # stays the same; invalidate previous cues, rather than retaining them.
+        req["caption_run_id"] = None
+        unassessed = self.compile(req)
+        self.assertEqual(unassessed.to_dict()["captions"]["status"], "not_assessed")
+        removed = affected_placements(original, unassessed)
+        self.assertTrue(removed["caption_proof_invalidated"])
+        self.assertEqual(removed["audio"], [])
+
+    def test_decoder_uses_verified_private_snapshot_not_changed_retained_path(self):
+        original = self.assets.path(self.motion)
+        observed = []
+
+        def mutate_after_snapshot(path, **kwargs):
+            self.assertNotEqual(path, original)
+            self.assertEqual(sha256_file(path), self.motion.sha256)
+            raw = original.read_bytes()
+            original.write_bytes(raw[:-1] + bytes([raw[-1] ^ 255]))
+            observed.append(path)
+            return probe_video(path, **kwargs)
+
+        with patch("cutline.v3.measured_edit.probe_video", side_effect=mutate_after_snapshot):
+            edit = self.compile(self.request())
+        self.assertEqual(edit.to_dict()["sources"]["moving"]["sha256"], self.motion.sha256)
+        self.assertEqual(len(observed), 1)
+        self.assertFalse(observed[0].exists())
+        self.rejects(self.request(), "EDIT_SOURCE_UNAVAILABLE", no_probe=True)
+
+    def test_persist_restart_replacement_and_failed_edit_leave_history_unchanged(self):
+        req = self.request((230, 230), overlap=10)
+        saved, edit = persist_measured_edit(req, asset_store=self.assets)
+        original = self.assets.path(saved)
+        old_hash = sha256_file(original)
+        restarted = AssetStore(V3Store(Store(self.dir / "workspace", require_existing=True), self.scope, initialize=False))
+        self.assertEqual(reopen_measured_edit(saved.revision_id, edit.digest, asset_store=restarted), edit)
+        changed = deepcopy(req)
+        alternative = restarted.ingest(self.motion_path, asset_id="alternate", kind="video", metadata=self.video_meta,
+                                       provenance="synthetic_offline")
+        changed["sources"]["alternate"] = _pin(alternative)
+        changed["video"][1].update(source_id="alternate", repeat_of=None)
+        replacement, replacement_edit = persist_measured_edit(changed, asset_store=restarted)
+        self.assertNotEqual(replacement.revision_id, saved.revision_id)
+        self.assertNotEqual(replacement_edit.digest, edit.digest)
+        self.assertEqual(affected_placements(edit, replacement_edit), {"video": ["cut_0", "cut_1"], "audio": [], "captions": [], "caption_proof_invalidated": False})
+        changed["duration"]["minimum_frames"] = 451
+        with self.assertRaises(MediaError):
+            persist_measured_edit(changed, asset_store=restarted)
+        self.assertEqual(sha256_file(original), old_hash)
+        self.assertEqual(self.store.list_runs(), [])
+        path = self.assets.path(self.motion)
+        with path.open("r+b") as corrupt:
+            corrupt.seek(-1, 2)
+            corrupt.write(bytes([path.read_bytes()[-1] ^ 255]))
+        with self.assertRaises(MediaError) as e:
+            reopen_measured_edit(saved.revision_id, edit.digest, asset_store=restarted)
+        self.assertEqual(e.exception.code, "EDIT_SOURCE_UNAVAILABLE")
+
+    def test_existing_renderer_bridge_keeps_45_floor_with_53s_movement_and_native_speech(self):
+        voice = self.speech()
+        request = self.request((270, 360, 270, 360, 337), minimum=1350, maximum=1650, voice=voice)
+        saved, edit = persist_measured_edit(request, asset_store=self.assets)
+        resumed = reopen_measured_edit(saved.revision_id, edit.digest, asset_store=self.assets)
+        projection = legacy_cut_projection(resumed)
+        self.assertEqual(projection["duration_frames"], 1597)
+        self.assertEqual(projection["audio"][1]["sample_rate"], 16000)
+        raw_audio = self.assets.path(voice)
+        original = sha256_file(raw_audio)
+        export = self.dir / "measured-edit.mp4"
+        metadata = render_timeline(projection, assets={"moving": self.motion, "voice": voice}, asset_store=self.assets,
+                                   destination=export)
+        self.assertEqual(metadata["frame_count"], 1597)
+
+        # Validate the decoded export, not merely the source/projection clock.
+        # The synthetic chirp is deliberately active at every native window.
+        runner = ToolRunner()
+        report = validate_export(export, projection, runner=runner,
+            verify_decoded_audio=lambda path, pcm: verify_rendered_speech(
+                path, pcm, projection, {"moving": self.motion, "voice": voice}, self.assets,
+                limits=DEFAULT_LIMITS, cancelled=runner.cancelled))
+        evidence = report["pinned_audio_timing"]
+        self.assertEqual(evidence["status"], "sampled_waveform_verified")
+        self.assertEqual(evidence["examined_silence_interiors"], 2)
+        witness, = evidence["segments"]
+        self.assertEqual(witness["output_start_frame"], 100)
+        self.assertEqual(witness["asset_revision_id"], voice.revision_id)
+        self.assertEqual(witness["source_first_window_sample"], 0)
+        self.assertEqual(witness["source_final_window_end_sample"], 39600)
+        self.assertEqual(witness["compared_windows"], 50)
+        self.assertLessEqual(witness["max_output_lag_frames"], evidence["max_lag_frames"])
+
+        # One bounded decode samples exact source frames 0,6,12,... in the
+        # finished 30-fps program. Assess each placement, not global variety.
+        values = runner.run("ffmpeg", ["-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1",
+            "-protocol_whitelist", "file,pipe", "-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0",
+            "-i", str(export), "-map", "0:v:0", "-an", "-vf", r"select=not(mod(n\,6)),scale=16:16,format=gray",
+            "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "-"], cwd=export.parent,
+            timeout=90, output_limit=100000)
+        self.assertEqual(len(values), ((1597 + 5) // 6) * 256)
+        for p in request["video"]:
+            with self.subTest(placement=p["id"]):
+                samples = {values[i*256:i*256+256] for i in range(len(values) // 256)
+                           if p["start_frame"] <= i*6 < p["end_frame"]}
+                self.assertGreater(len(samples), 1)
+
+        self.assertEqual(sha256_file(raw_audio), original)
+        self.assertEqual(self.store.list_runs(), [])
