@@ -12,6 +12,7 @@ from unittest.mock import patch
 import wave
 
 from cutline.db import Conflict, Store
+from cutline.v3.api import APIError, V3API
 from cutline.v3.assets import AssetStore
 from cutline.v3.audio import mix_audio, synthesize_offline, utterances
 from cutline.v3.execution import TrustedScope, compile_execution
@@ -307,6 +308,118 @@ class MediaTests(unittest.TestCase):
         no_audio = self.path / "no-audio.mp4"
         runner.run("ffmpeg", ["-nostdin", "-v", "error", "-i", str(self.fixture["directory"] / "export.mp4"), "-map", "0:v:0", "-c:v", "copy", "-an", str(no_audio)], cwd=self.path)
         self.assert_media_error("EXPORT_AUDIO_PROFILE", validate_export, no_audio, self.fixture["timeline"])
+
+    def test_export_rejects_real_profile_and_truncation_derivatives(self):
+        fixture = self.fixtures[2]
+        original = fixture["directory"] / "export.mp4"
+        original_sha = sha256_file(original)
+        timeline = fixture["timeline"]
+        runner = ToolRunner()
+        # All derivatives live outside the retained workspace. Fixed paths,
+        # pinned input demuxer and local file-only protocol keep the witness
+        # independent of user filenames, input discovery and remote resources.
+        base = ["-nostdin", "-v", "error", "-n", "-threads", "2",
+                "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0",
+                "-use_absolute_path", "0", "-i", str(original), "-map", "0:v:0", "-map", "0:a:0",
+                "-c:v", "copy"]
+        short = self.path / "short-export.mp4"
+        runner.run("ffmpeg", [*base, "-c:a", "copy", "-t", "23", "-f", "mp4", str(short)], cwd=self.path)
+        self.assertLess(probe_video(short)["frame_count"], timeline["duration_frames"])
+        self.assert_media_error("EXPORT_VIDEO_PROFILE", validate_export, short, timeline)
+
+        mono = self.path / "mono-export.mp4"
+        runner.run("ffmpeg", [*base, "-c:a", "aac", "-ar", "48000", "-ac", "1", "-f", "mp4", str(mono)], cwd=self.path)
+        measured = probe_video(mono)
+        self.assertEqual(measured["frame_count"], timeline["duration_frames"])
+        self.assertEqual((measured["audio_sample_rate"], measured["audio_channels"]), (48000, 1))
+        self.assert_media_error("EXPORT_AUDIO_PROFILE", validate_export, mono, timeline)
+
+        truncated = self.path / "truncated-export.mp4"
+        with original.open("rb") as input_media:
+            with truncated.open("xb") as output_media:
+                # Preserve the MP4 signature and leading fast-start metadata,
+                # but not the original media payload or final frame coverage.
+                output_media.write(input_media.read(8_192))
+        self.assertEqual(truncated.read_bytes()[4:8], b"ftyp")
+        with self.assertRaises(MediaError):
+            validate_export(truncated, timeline)
+        self.assertEqual(sha256_file(original), original_sha)
+
+    def test_cancel_during_final_decode_hides_candidate_then_resume_reuses_it(self):
+        fixture = self.fixtures[2]
+        store = fixture["store"]
+        # Prebind observed immutable sources from the baseline run. Neither
+        # this candidate nor its deliberate interruption can mutate them.
+        bindings = {item["id"]: fixture["assets"][item["id"]].revision_id for item in fixture["manifest"]["shots"]}
+        built = compile_execution(json.dumps(fixture["manifest"]), capabilities=offline_profiles(),
+                                  scope=store.scope, asset_bindings=bindings)
+        self.assertTrue(built.valid, built.issues)
+        previous_id = fixture["summary"]["run_id"]
+        previous = store.artifact_for_run(previous_id, "_render")
+        previous_bytes = fixture["asset_store"].path(fixture["asset_store"].get(previous), verify=True)
+        previous_sha = sha256_file(previous_bytes)
+        run_id = store.create(built.revision, request_id="cancel-during-verify")
+        api = V3API(store.legacy, store.scope, enabled=True)
+        worker = Worker(store, handlers=offline_handlers())
+        for _ in range(len(built.revision.nodes)):
+            if store.artifact_for_run(run_id, "_render") and store.artifact_for_run(run_id, "_captions"):
+                break
+            self.assertTrue(worker.tick(run_id))
+        candidate = store.artifact_for_run(run_id, "_render")
+        before_cancel = store.completed_assets(run_id)
+        self.assertIsNotNone(candidate)
+        self.assertIsNotNone(store.artifact_for_run(run_id, "_captions"))
+        self.assertIsNone(store.artifact_for_run(run_id, "_verification"))
+        self.assertFalse(api.run(run_id)["exports"])
+
+        decoded = []
+        native_run = ToolRunner.run
+
+        def interrupt_after_strict_decode(runner, tool, arguments, **kwargs):
+            result = native_run(runner, tool, arguments, **kwargs)
+            # This patch is active only on the actual verify node, after the
+            # render already completed. Let the real strict full decode finish
+            # and interrupt before any sampled evidence can be published.
+            if tool == "ffmpeg" and "-xerror" in arguments and arguments[-3:] == ["-f", "null", "-"]:
+                decoded.append(True)
+                store.cancel(run_id)
+            return result
+
+        with patch.object(ToolRunner, "run", new=interrupt_after_strict_decode):
+            self.assertTrue(worker.tick(run_id))
+        self.assertEqual(decoded, [True])
+        self.assertEqual(store.get_run(run_id)["state"], "cancelled")
+        self.assertEqual(store.completed_assets(run_id), before_cancel)
+        self.assertFalse(api.run(run_id)["exports"])
+        with self.assertRaises(APIError) as caught:
+            api.artifact(run_id, candidate)
+        self.assertEqual((caught.exception.status, caught.exception.code), (404, "EXPORT_UNAVAILABLE"))
+        self.assertEqual(api.artifact(previous_id, previous).sha256, previous_sha)
+
+        reopened = V3Store(Store(store.legacy.root, require_existing=True), store.scope)
+        reopened.resume(run_id)
+        Worker(reopened, handlers=offline_handlers()).run_until_idle(run_id)
+        after = V3API(reopened.legacy, reopened.scope, enabled=True)
+        self.assertEqual(after.run(run_id)["state"], "review")
+        verification_id = reopened.artifact_for_run(run_id, "_verification")
+        self.assertIsNotNone(verification_id)
+        self.assertEqual({key: value for key, value in reopened.completed_assets(run_id).items()
+                          if key != "_verification"}, before_cancel)
+        self.assertEqual(reopened.artifact_for_run(run_id, "_render"), candidate)
+        for logical, revision in bindings.items():
+            self.assertEqual(reopened.artifact_for_run(run_id, logical), revision)
+        self.assertNotEqual(candidate, previous)
+        with self.assertRaises(APIError) as wrong_run:
+            after.artifact(run_id, previous)
+        self.assertEqual(wrong_run.exception.code, "EXPORT_UNAVAILABLE")
+        verification = json.loads(after.artifact(run_id, verification_id).path.read_text())
+        self.assertEqual(verification["artifact_sha256"], after.artifact(run_id, candidate).sha256)
+        self.assertEqual((verification["technical_status"], verification["creative_status"]), ("pass", "not_reviewed"))
+        self.assertEqual(after.artifact(previous_id, previous).sha256, sha256_file(previous_bytes))
+        self.assertEqual(sha256_file(previous_bytes), previous_sha)
+        self.assertFalse(after.run(run_id)["provider_dispatch_authorized"])
+        with reopened.legacy.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT COUNT(*) FROM budget_records").fetchone()[0], 0)
 
     def test_changed_revision_and_existing_export_are_not_overwritten(self):
         timeline = copy.deepcopy(self.fixture["timeline"])
