@@ -272,6 +272,16 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+      - name: Retain an exact-source local Flite caption fixture for listening
+        run: python tools/v3_pinned_caption_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/pinned-caption-evidence"
+      - name: Upload local Flite MP4, caption and native evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-pinned-caption-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/pinned-caption-evidence/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
 
   dev_image:
     if: needs.ci_route.outputs.mode == 'parallel'

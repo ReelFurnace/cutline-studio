@@ -16,7 +16,11 @@ import uuid
 
 from ..db import Conflict
 from .assets import AssetRevision, AssetStore
-from .execution import ExecutionRevision, canonical, digest_json
+from .caption_alignment import caption_delivery, pinned_webvtt, verify_pinned_caption_report
+from .caption_audio_evidence import verify_saved_audio_timing
+from .execution import canonical, digest_json
+from .speech import CAPTION_COMPILER_VERSION
+from .speech_execution import read_supported_revision
 from . import quality_report
 from .quality_report import (DIMENSIONS, MAX_REPORT_BYTES, RUBRIC, SCHEMA, Evidence,
                              ReviewContext, assess)
@@ -185,7 +189,7 @@ class ReviewService:
             raise ReviewError(409, "REVIEW_RUN_HOLD", "Only an uncancelled completed export can receive a current review.")
         try:
             saved = cx.execute("SELECT document FROM v3_execution_revisions WHERE id=?", (run["revision_id"],)).fetchone()
-            revision = ExecutionRevision.from_dict(_load(saved[0], limit=MAX_EXECUTION_BYTES))
+            revision = read_supported_revision(_load(saved[0], limit=MAX_EXECUTION_BYTES))
             if revision.scope != self.scope or revision.digest != run["request_digest"]:
                 raise ValueError()
             rows = {row["node_id"]: row for row in cx.execute("SELECT * FROM v3_nodes WHERE run_id=?", (run_id,))}
@@ -246,8 +250,28 @@ class ReviewService:
                     or any(measured.get(field) != video[field] for field in
                            ("width", "height", "fps_num", "fps_den", "frame_count", "duration_num", "duration_den"))):
                 raise ValueError()
-            if (logical["_captions"].size_bytes > MAX_DOCUMENT_BYTES
-                    or paths["_captions"].read_bytes() != webvtt(timeline).encode("utf-8")):
+            caption_asset = logical["_captions"]
+            caption_metadata = caption_asset.metadata
+            timeline_metadata = logical["_timeline"].metadata
+            delivery = None
+            if "pinned_caption_evidence" not in timeline_metadata:
+                if (revision.compiler_version == CAPTION_COMPILER_VERSION
+                        or {"caption_delivery", "pinned_caption_evidence_sha256"} & verification.keys()
+                        or "caption_delivery" in caption_metadata):
+                    raise ValueError()
+                sidecar = webvtt(timeline).encode("utf-8")
+            else:
+                evidence = verify_pinned_caption_report(timeline, timeline_metadata["pinned_caption_evidence"], revision)
+                verify_saved_audio_timing(verification, timeline)
+                sidecar = pinned_webvtt(timeline).encode("utf-8")
+                expected = caption_delivery(timeline, evidence, sidecar)
+                delivery = {**expected, "caption_revision_id": caption_asset.revision_id}
+                if (caption_asset.sha256 != expected["caption_sha256"]
+                        or canonical(caption_metadata.get("caption_delivery")) != canonical(expected)
+                        or canonical(verification.get("caption_delivery")) != canonical(delivery)
+                        or verification.get("pinned_caption_evidence_sha256") != evidence["report_sha256"]):
+                    raise ValueError()
+            if caption_asset.size_bytes > MAX_DOCUMENT_BYTES or paths["_captions"].read_bytes() != sidecar:
                 raise ValueError()
             for name, source in timeline["source_revisions"].items():
                 if logical[name].revision_id != source or logical[name].sha256 != timeline["source_hashes"][name]:
@@ -261,7 +285,7 @@ class ReviewService:
             holds = ["SOURCE_CONTEXT_UNAVAILABLE", "PRODUCTION_PROMOTION_UNAVAILABLE"]
             if any(asset.provenance == "synthetic_offline" for asset in logical.values()):
                 holds.append("SYNTHETIC_MEDIA_ONLY")
-            return {"schema_version": SERVICE_SCHEMA, "scope": self.scope.to_dict(), "run_id": run_id,
+            binding = {"schema_version": SERVICE_SCHEMA, "scope": self.scope.to_dict(), "run_id": run_id,
                 "execution_revision_id": revision.revision_id, "execution_digest": revision.digest,
                 "manifest_sha256": digest_json(revision.manifest), "rubric": RUBRIC,
                 "assessor_version": ASSESSOR_VERSION, "technical_status": verification["technical_status"],
@@ -271,6 +295,10 @@ class ReviewService:
                 "artifacts": {name: {"revision_id": logical[name].revision_id, "sha256": logical[name].sha256,
                     "size_bytes": logical[name].size_bytes, "provenance": logical[name].provenance} for name in _OUTPUTS},
                 "source_revisions": timeline["source_revisions"], "source_hashes": timeline["source_hashes"]}
+            if delivery is not None:
+                binding["caption_delivery"] = delivery
+                binding["caption_evidence_available"] = delivery["complete"]
+            return binding
         except (Conflict, ValueError, TypeError, KeyError, IndexError, AttributeError, OSError, RecursionError):
             raise ReviewError(409, "REVIEW_ARTIFACT_HOLD", "The completed export or its immutable technical evidence is missing, changed or inconsistent.") from None
 
