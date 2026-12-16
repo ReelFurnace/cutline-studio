@@ -29,18 +29,20 @@ from .google_accounts import GoogleAccounts, OAuthError, LOGIN, YOUTUBE, YOUTUBE
 from .public_accounts import Tenants
 from .admission import AdmissionError, AuthorityUnavailable
 from .v3 import integration as v3_integration
-from .v3.api import APIError, Artifact, MAX_BODY as V3_MAX_BODY, read_json as read_v3_json
+from .v3.api import APIError, Artifact, read_wsgi_json as read_v3_request
 from . import actions
 from .worker_supervisor import Supervisor
+from .frontend_assets import InspectorBuild, BuildUnavailable, PREFIX as INSPECTOR_ASSETS, known_path_shape
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html","/publishing":"publishing.html","/reviews":"review.html"}
+PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html","/publishing":"publishing.html","/reviews":"review.html","/director":"director.html"}
 ASSETS = {"/controls.css":("controls.css","text/css"),"/controls.js":("controls.js","text/javascript"),"/edit-bay.css":("edit-bay.css","text/css"),"/shell.css":("shell.css","text/css"),"/shell.js":("shell.js","text/javascript"),
           "/auth.css":("auth.css","text/css"),"/studio.css":("studio.css","text/css"),
           "/onboarding.js":("onboarding.js","text/javascript"),
           "/studio.js":("studio.js","text/javascript"),
           "/review.js":("review.js","text/javascript"),"/review.css":("review.css","text/css"),
+          "/director.js":("director.js","text/javascript"),"/director.css":("director.css","text/css"),
           "/home.css":("home.css","text/css"),"/home.js":("home.js","text/javascript"),"/home-mark.svg":("home-mark.svg","image/svg+xml"),
           "/settings.js":("settings.js","text/javascript"),"/settings.css":("settings.css","text/css"),"/publishing.js":("publishing.js","text/javascript"),
           "/publishing.css":("publishing.css","text/css")}
@@ -111,6 +113,7 @@ class Studio:
         return [payload]
 
     def _dispatch(self,e,start):
+        from . import saved_contract
         def respond(status,payload,content="application/json",more=(),*,private=False):
             if content=="application/json":
                 payload = json.dumps(payload).encode()
@@ -124,6 +127,9 @@ class Studio:
 
         method,path = e["REQUEST_METHOD"],e["PATH_INFO"]
         review_page = path == "/reviews" or bool(re.fullmatch(rf"/reviews/{RUN}", path))
+        director_page = path == "/director" or bool(re.fullmatch(r"/director/director_job_[a-f0-9]{32}", path))
+        inspector_page = path == "/plan-inspector" or bool(re.fullmatch(r"/plan-inspector/director_job_[a-f0-9]{32}", path))
+        inspector_asset = path.startswith(INSPECTOR_ASSETS)
         if path=="/healthz" and method in ("HEAD","GET"):
             with self.store.tx(False) as cx:
                 cx.execute("SELECT 1 FROM runs LIMIT 1").fetchone()
@@ -197,12 +203,12 @@ class Studio:
         member=None if owner_session else self.accounts.member(cookie)
         if not (owner_session or member) and (public or self.credential or self.accounts.login_enabled or self.live.deployment_enabled):
             if public and method in ("GET","HEAD") and (path in PAGES or path=="/onboarding"
-                                                       or re.fullmatch(rf"/runs/({RUN})",path) or review_page):
+                                                       or re.fullmatch(rf"/runs/({RUN})",path) or review_page or director_page or inspector_page):
                 return redirect("/sign-in")
             more=() if public else [("WWW-Authenticate",'Basic realm="ReelFurnace", charset="UTF-8"')]
             return respond("401 Unauthorized",{"error":"Sign in at /sign-in."},more=more)
         is_v3 = path.startswith("/api/v3/")
-        if (is_v3 or review_page) and not (owner_session or member):
+        if (is_v3 or review_page or director_page or inspector_page or inspector_asset) and not (owner_session or member):
             return respond("401 Unauthorized",{"error":"Sign in before using V3 generation."})
         try:
             catalog=self.tenants.workspaces(member)
@@ -312,10 +318,55 @@ class Studio:
                 if not needs_setup:
                     return redirect("/create")
                 return respond("200 OK",(WEB/"onboarding.html").read_bytes(),"text/html; charset=utf-8")
-            if needs_setup and (path in PAGES or re.fullmatch(rf"/runs/({RUN})",path) or review_page):
+            if needs_setup and (path in PAGES or re.fullmatch(rf"/runs/({RUN})",path) or review_page or director_page or inspector_page):
                 return redirect("/onboarding")
 
         if method in ("GET","HEAD"):
+            if inspector_page or inspector_asset:
+                if not self.v3_director_journal_enabled:
+                    return respond("404 Not Found", {"error": "Offline plan inspection is not enabled."}, private=True)
+                if inspector_asset and not known_path_shape(path):
+                    return respond("404 Not Found", {"error": "Inspector asset not found."}, private=True)
+                try:
+                    if inspector_page:
+                        query = verify_read_scope()
+                        if set(query) - {"workspace_scope", "review_scope"}:
+                            raise APIError(400, "REQUEST_FIELDS", "Use a saved inspector link.")
+                    build = InspectorBuild.open(WEB / "plan-inspector-build")
+                    if inspector_asset:
+                        asset = build.asset(path)
+                        if asset is None:
+                            return respond("404 Not Found", {"error": "Inspector asset not found."}, private=True)
+                        return respond("200 OK", asset[0], asset[1], private=True)
+                    context = {"scope": scope, "account": member or "owner", "workspace": workspace_id,
+                               "job": path.removeprefix("/plan-inspector/") if path != "/plan-inspector" else ""}
+                    tags = "".join('<meta name="inspector-' + key + '" content="' + html.escape(value, quote=True) + '">'
+                                   for key, value in context.items())
+                    page = (WEB / "plan-inspector.html").read_text().replace("<!-- inspector-context -->", tags)
+                    page = page.replace("<!-- inspector-workspace -->", html.escape(store.workspace()["name"]))
+                    page = page.replace("<!-- inspector-build -->", build.tags())
+                    return respond("200 OK", page.encode(), "text/html; charset=utf-8", private=True)
+                except APIError as error:
+                    return respond(f"{error.status} {HTTPStatus(error.status).phrase}", error.public(), private=True)
+                except (BuildUnavailable, OSError):
+                    return respond("503 Service Unavailable", {"error": "The read-only inspector build is unavailable. Original plan review remains available."}, private=True)
+            if director_page:
+                if not self.v3_director_journal_enabled:
+                    return respond("404 Not Found", {"error": "Offline plan review is not enabled."}, private=True)
+                try:
+                    query = verify_read_scope()
+                except APIError as error:
+                    return respond(f"{error.status} {HTTPStatus(error.status).phrase}", error.public(), private=True)
+                selected = query.get("plan", [""])
+                if len(selected) != 1 or (selected[0] and not re.fullmatch(r"director_plan_[a-f0-9]{32}", selected[0])):
+                    return respond("400 Bad Request", {"error": "Use a saved plan-review link."}, private=True)
+                context = {"scope": scope, "account": member or "owner", "workspace": workspace_id,
+                           "job": path.removeprefix("/director/") if path != "/director" else "", "plan": selected[0]}
+                tags = "".join('<meta name="director-' + key + '" content="' + html.escape(value, quote=True) + '">'
+                               for key, value in context.items())
+                page = (WEB / "director.html").read_text().replace("<!-- director-context -->", tags)
+                page = page.replace("<!-- director-workspace -->", html.escape(store.workspace()["name"]))
+                return respond("200 OK", page.encode(), "text/html; charset=utf-8", private=True)
             if review_page:
                 if not self.v3_review_ui_enabled:
                     return respond("404 Not Found", {"error": "Video review is not enabled."})
@@ -340,6 +391,8 @@ class Studio:
                 raw = (WEB/page).read_bytes()
                 if self.v3_review_ui_enabled:
                     raw = raw.replace(b"<!-- v3-review-link -->", b'<a class="link-button secondary" href="/reviews">Review saved videos</a>')
+                if self.v3_director_journal_enabled:
+                    raw = raw.replace(b"<!-- v3-director-link -->", b'<a class="link-button secondary" href="/director">Review an imported plan</a>')
                 return respond("200 OK",raw,"text/html; charset=utf-8")
         if method=="GET" and path=="/api/settings":
             sessions={"count":0,"sessions":[]}
@@ -430,6 +483,9 @@ class Studio:
             if view:
                 if not action:
                     try:
+                        # The table namespace and immutable run id identify the original legacy contract.
+                        view.update(api_version="cutline.api.legacy.v1", action_version=saved_contract.ACTION,
+                                    execution_schema=saved_contract.LEGACY, execution_revision_id=rid)
                         view["actions"]=actions.eligibility(store,rid,live_enabled=paid_workspace(),authenticated=bool(owner_session or member))
                         if view["actions"]["replace"].get("quote"):
                             view["replacement"]=view["actions"]["replace"]["quote"]
@@ -465,13 +521,23 @@ class Studio:
             if e.get("HTTP_X_CUTLINE_INTENT")!="studio" or e.get("CONTENT_TYPE","").split(";")[0]!="application/json":
                 return respond("403 Forbidden",{"error":"Use the studio's controls to submit a request."})
             try:
-                size = int(e.get("CONTENT_LENGTH") or 0)
-                if not 1<=size<=(V3_MAX_BODY if is_v3 else 5000):
-                    raise ValueError("Invalid request size.")
-                raw = e["wsgi.input"].read(size)
-                if len(raw) != size:
-                    raise ValueError("The request body is incomplete.")
-                data = read_v3_json(raw) if is_v3 else json.loads(raw)
+                if is_v3:
+                    data = read_v3_request(e)
+                else:
+                    size = int(e.get("CONTENT_LENGTH") or 0)
+                    if not 1<=size<=5000:
+                        raise ValueError("Invalid request size.")
+                    raw = e["wsgi.input"].read(size)
+                    if len(raw) != size:
+                        raise ValueError("The request body is incomplete.")
+                    if match and match.group(2) in saved_contract.FIELDS:
+                        try:
+                            data = saved_contract.decode_action(raw)
+                        except (ValueError, UnicodeError, RecursionError):
+                            return respond("400 Bad Request",{"error_version":saved_contract.ERROR,"code":"INVALID_SAVED_ACTION",
+                                "error":"Use one JSON object with unique fields and finite values for this saved-run action."})
+                    else:
+                        data = json.loads(raw)
                 if type(data) is not dict:
                     raise ValueError("Invalid request.")
                 auth_paths=("/auth/youtube/start","/api/youtube/disconnect","/api/youtube/check","/api/auth/sign-out","/api/auth/sign-out-others")
@@ -585,6 +651,10 @@ class Studio:
                     return respond("201 Created",outcome)
                 if match:
                     rid,action = match.groups()
+                    if action in saved_contract.FIELDS:
+                        error = saved_contract.validate_versions(data, action)
+                        if error:
+                            return respond("409 Conflict",error)
                     if action=="video-captioned":
                         run=store.view(rid)
                         if not run or run["state"] not in ("review","approved"):
@@ -645,6 +715,8 @@ class Studio:
             except ValueError as err:
                 return respond("400 Bad Request",{"error":str(err)})
             except Conflict as err:
+                if match and isinstance(data,dict) and "action_version" in data:
+                    return respond("409 Conflict",{"error_version":saved_contract.ERROR,"code":"SAVED_ACTION_HELD","error":str(err)})
                 return respond("409 Conflict",{"error":str(err)})
             except (sqlite3.Error,OSError):
                 return respond("503 Service Unavailable",{"error":"Saved workspace data is unavailable. Keep the existing request ID and check again."})
@@ -683,6 +755,9 @@ def main():
     p.add_argument("--port",type=int,default=8078)
     p.add_argument("--data",default="data")
     options = p.parse_args()
+    from .restore_gate import HOLD, restore_held
+    if restore_held(options.data):
+        p.error(HOLD)
     password = os.getenv("CUTLINE_OWNER_PASSWORD")
     public=os.getenv("CUTLINE_PUBLIC_SIGNUP")=="1"
     if not public and (options.host not in ("127.0.0.1","::1","localhost") or Live().deployment_enabled) and (not password or len(password)<24):

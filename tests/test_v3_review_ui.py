@@ -75,6 +75,70 @@ class HumanReviewUI(unittest.TestCase):
         self.assertIn(result["status"], (200, 201), result)
         return json.loads(result["body"])
 
+    def test_unrecognised_success_response_cannot_enable_actions(self):
+        for scenario in ("future_envelope", "absent_envelope"):
+            with self.subTest(scenario=scenario):
+                self.assertFalse(any(r.get("method") == "POST" for r in self.dom(scenario)))
+
+    def test_cost_read_checks_identity_and_never_mutates(self):
+        requests = self.dom("costs")
+        self.assertTrue(all(r["method"] == "GET" for r in requests))
+        endpoint = self.api + "/cost-projection"
+        self.assertEqual(self.call(endpoint, authenticated=False)["status"], 401)
+        for override in ({"X-Cutline-Review-Scope": "another/default"}, {"X-Cutline-Workspace": "another"}):
+            self.assertEqual(self.call(endpoint, headers=override)["status"], 409)
+        detail = self.call("/reviews/" + self.run_id)
+        self.assertIn("Check saved costs", detail["body"])
+        self.assertNotIn("Authorize purchase", detail["body"])
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0], 0)
+
+    def test_hold_preview_uses_the_same_read_and_clears_on_lost_scope(self):
+        import test_v3_spending_preview as preview
+        from test_v3_plan_admission import example
+
+        plan = self.post("/api/v3/plans", {"mode": "offline", "manifest": example()})
+        self.run_id = self.post("/api/v3/runs", {
+            "plan_id": plan["plan_id"], "request_id": "hold-demo", "confirmed_offline": True})["id"]
+        service, offer = preview.synthetic_plan(self.store, self.run_id)
+        self.assertTrue(service.fixture_worker(offer, handlers={"audio": preview.accepted}).tick(self.run_id))
+        # The existing review history read installs its own journal on first access.
+        self.assertEqual(self.call(f"/api/v3/runs/{self.run_id}/reviews")["status"], 200)
+        before = preview.snapshot(self.store)
+        self.assertTrue(all(r["method"] == "GET" for r in self.dom("fixture_holds")))
+        self.assertEqual(before, preview.snapshot(self.store))
+
+    def test_unsupported_plan_keeps_the_historical_totals_without_a_forecast(self):
+        from dataclasses import replace
+        import test_v3_spending_preview as preview
+        from test_v3_plan_admission import example
+        from cutline.v3.execution import TrustedScope
+        from cutline.v3.plan_admission import COMPARISON_FIXTURE, PlanAdmission
+        from cutline.v3.store import V3Store
+
+        plan = self.post("/api/v3/plans", {"mode": "offline", "manifest": example()})
+        self.run_id = self.post("/api/v3/runs", {
+            "plan_id": plan["plan_id"], "request_id": "other-pin", "confirmed_offline": True})["id"]
+        schedule = replace(COMPARISON_FIXTURE, credential_version="synthetic-other")
+        service = PlanAdmission(V3Store(self.store, TrustedScope("owner", "default")), schedule,
+                                read_schedule=lambda: schedule)
+        offer = service.preview(self.run_id, run_cap_cents=454)
+        service.reserve(offer, approved_digest=offer.fingerprint, approved_cents=454)
+        endpoint = f"/api/v3/runs/{self.run_id}"
+        self.assertIsNone(json.loads(self.call(endpoint + "/cost-projection")["body"])["fixture_holds"])
+        self.assertEqual(self.call(endpoint + "/reviews")["status"], 200)
+        before = preview.snapshot(self.store)
+        self.assertTrue(all(r["method"] == "GET" for r in self.dom("unavailable_holds")))
+        self.assertEqual(before, preview.snapshot(self.store))
+
+    def test_held_run_shows_saved_reason_named_steps_and_audio(self):
+        with self.store.tx() as cx:
+            cx.execute("UPDATE v3_runs SET state='hold',public_error=? WHERE id=?",
+                       ("Saved audio needs attention", self.run_id))
+            cx.execute("UPDATE v3_nodes SET state='failed',reason=? WHERE run_id=? AND node_id='render:video'",
+                       ("Missing local inputs", self.run_id))
+        self.dom("held_details")
+
     def test_authenticated_gated_page_and_escaped_server_scope(self):
         for path in ("/reviews", "/reviews/" + self.run_id):
             self.assertEqual(self.call(path, authenticated=False)["status"], 401)
@@ -105,7 +169,7 @@ class HumanReviewUI(unittest.TestCase):
     def test_scope_pins_compare_authenticated_scope_without_selecting_it(self):
         original = json.loads(self.call(self.api)["body"])
         path = original["exports"][0]["url"]
-        urls = ["/reviews", "/reviews/" + self.run_id, self.api, path]
+        urls = ["/reviews", "/reviews/" + self.run_id, self.api, self.api + "/cost-projection", path]
         for url in urls:
             for query in ("workspace_scope=other", "review_scope=another%2Fdefault",
                           "workspace_scope=default&workspace_scope=default", "review_scope="):

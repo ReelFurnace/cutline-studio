@@ -246,6 +246,65 @@ class RuntimeTests(unittest.TestCase):
         self.worker(poll_handlers={"video": self.handler}).tick(rid)
         self.assertEqual(self.store.get_run(rid)["state"], "cancelled")
 
+    def test_terminal_runs_remain_unchanged_across_idle_ticks_restart_and_sibling_work(self):
+        review = self.create(request="finished")
+        self.worker().run_until_idle(review)
+        cancelled = self.create(request="cancelled")
+        self.store.cancel(cancelled)
+        self.assertEqual(self.store.get_run(review)["state"], "review")
+        self.assertEqual(self.store.get_run(cancelled)["state"], "cancelled")
+        # SQLite's clock has whole-second resolution. Use distinct past values
+        # so a spurious rewrite can't look unchanged on a fast CI runner.
+        with self.store.tx() as cx:
+            cx.executemany("UPDATE v3_runs SET updated=? WHERE id=?", ((1, review), (2, cancelled)))
+
+        def snapshot(rid):
+            with self.store.tx(False) as cx:
+                attempts = [tuple(r) for r in cx.execute(
+                    "SELECT * FROM v3_attempts WHERE run_id=? ORDER BY rowid", (rid,))]
+            return self.store.get_run(rid), attempts
+
+        saved = {rid: snapshot(rid) for rid in (review, cancelled)}
+        def check_unchanged(step):
+            for name, rid in (("review", review), ("cancelled", cancelled)):
+                with self.subTest(step=step, state=name):
+                    self.assertEqual(snapshot(rid), saved[rid])
+
+        self.assertFalse(self.worker().tick())
+        check_unchanged("idle")
+        self.store = V3Store(Store(self.legacy.root), self.scope)
+        self.assertFalse(self.worker().tick())
+        check_unchanged("reopened")
+        sibling = self.create(request="new-work")
+        self.assertTrue(self.worker().tick())
+        self.assertEqual(self.store.get_run(sibling)["attempt_count"], 1)
+        self.assertEqual(self.store.get_run(sibling)["nodes"][0]["state"], "done")
+        check_unchanged("sibling")
+
+    def test_terminal_scan_repairs_state_or_stale_error_and_preserves_cancel_reason(self):
+        review = self.create(request="finished")
+        self.worker().run_until_idle(review)
+        for state, error in (("hold", None), ("review", "")):
+            with self.subTest(previous_state=state, previous_error=error):
+                with self.store.tx() as cx:
+                    cx.execute("UPDATE v3_runs SET state=?,public_error=?,updated=1 WHERE id=?",
+                               (state, error, review))
+                self.assertFalse(self.worker().tick(review))
+                repaired = self.store.get_run(review)
+                self.assertEqual(repaired["state"], "review")
+                self.assertIsNone(repaired["public_error"])
+                self.assertGreater(repaired["updated"], 1)
+
+        cancelled = self.create(request="cancelled")
+        self.store.cancel(cancelled)
+        with self.store.tx() as cx:
+            cx.execute("UPDATE v3_runs SET state='hold',public_error='saved reason',updated=1 WHERE id=?",
+                       (cancelled,))
+        self.assertFalse(self.worker().tick(cancelled))
+        repaired = self.store.get_run(cancelled)
+        self.assertEqual((repaired["state"], repaired["public_error"]), ("cancelled", "saved reason"))
+        self.assertGreater(repaired["updated"], 1)
+
     def test_cancelled_local_run_can_explicitly_resume_unchanged_assets(self):
         rid = self.create()
         self.worker().tick(rid)

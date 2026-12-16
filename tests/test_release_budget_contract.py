@@ -55,7 +55,7 @@ class ReleaseBudgetContractTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             with patch.object(app, "CONFIG", Path(temp)), patch.object(app, "runtime_config", return_value=release.FLAGS), \
                     patch.object(app.os, "geteuid", return_value=0), patch.object(app, "protected"), \
-                    patch.object(app, "output", side_effect=[release.OLD, "same-id", "same-id", release.SHA, "/disposable"]), \
+                    patch.object(app, "output", side_effect=[release.OLD, "same-id", "same-id", "/disposable", release.SHA, "/disposable"]), \
                     patch.object(app, "image_label", side_effect=["1", "1", "1", "1", "1", "1", ""]), \
                     patch.object(app, "assert_gate_mounted"), patch.object(app, "assert_paid_off"), patch.object(app, "invoke"), \
                     patch.object(app, "exclusive_admission") as gate, patch.object(app, "switch") as switch:

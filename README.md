@@ -7,6 +7,10 @@ ReelFurnace is the product name. Existing deployments keep their hostname,
 Compose project, database volume, and `CUTLINE_*` configuration keys so the
 rebrand does not interrupt access or disconnect saved runs.
 
+## Frontend design
+
+Use the [Projection Room design contract](DESIGN.md) for new pages, controls and review. It covers both the existing studio and the React inspector. The [design tracker](https://github.com/ReelFurnace/cutline-studio/issues/179) records visual QA and rollout separately from release qualification.
+
 ## Run it
 
 Python 3.12+, dependencies from `requirements.txt`, FFmpeg with H.264 and the flite filter, and FFprobe:

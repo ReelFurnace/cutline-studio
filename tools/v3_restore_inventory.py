@@ -17,8 +17,12 @@ import stat
 import time
 
 from cutline import budget_contract
+from cutline.restore_gate import HOST_EPOCH, VOLUME_MARKER
 from cutline.v3 import asset_history
-from cutline.v3.execution import ExecutionRevision, TrustedScope, canonical
+from cutline.v3.execution import ExecutionRevision, TrustedScope, canonical, digest_json
+from cutline.v3.store import V3Store
+from cutline.v3.plan_admission import COMPARISON_FIXTURE
+from cutline.db import Conflict
 
 SCHEMA = "cutline.fixture-recovery.v1"
 MAX_FILE = 256 * 1024 * 1024
@@ -196,22 +200,104 @@ def _rows(cx):
     return result
 
 
-def seal_contract(root):
+class _GraphReader:
+    """No Store constructor or migration: reuse only the read-only graph checks."""
+    _read_revision = V3Store._read_revision
+    _verified_graph_rows = V3Store._verified_graph_rows
+
+    def __init__(self, scope):
+        self.scope = scope
+
+
+def _verify_ownership(cx, scope, assets):
+    reader = _GraphReader(scope)
+    for run in cx.execute("SELECT * FROM v3_runs"):
+        try:
+            rows = reader._verified_graph_rows(cx, run["id"])
+            spec = {n.node_id: n for n in reader._read_revision(cx, run["id"]).nodes}
+        except Conflict:
+            raise RecoveryError("EXECUTION_IDENTITY_HOLD") from None
+        for node in rows:
+            if node["state"] != "done":
+                continue
+            asset = assets.get(node["asset_revision_id"])
+            require(asset is not None, "NODE_ASSET_MISSING")
+            item = spec[node["node_id"]]
+            attempts = cx.execute("SELECT * FROM v3_attempts WHERE run_id=? AND node_id=? AND state='completed'",
+                                  (run["id"], item.node_id)).fetchmany(2)
+            require(len(attempts) == 1 and attempts[0]["asset_revision_id"] == asset["revision_id"]
+                    and attempts[0]["revision_id"] == run["revision_id"] and asset["kind"] == item.artifact_kind,
+                    "EXPORT_OWNER_MISMATCH")
+            attempt = attempts[0]
+            try:
+                request = V3Store._materialize(cx, run, node, rows)
+            except (Conflict, TypeError, ValueError):
+                raise RecoveryError("EXPORT_OWNER_MISMATCH") from None
+            require(attempt["request_digest"] == digest_json(request) and attempt["request_json"] == canonical(request),
+                    "EXPORT_OWNER_MISMATCH")
+            # A timing child consumes its parent's immutable source. It does
+            # not own the producer attempt. Match both sides, not just the kind.
+            if item.request.get("source_revision_id") is not None:
+                require(item.kind in ("video", "audio") and item.request["source_revision_id"] == asset["revision_id"],
+                        "EXPORT_OWNER_MISMATCH")
+                producer = cx.execute("SELECT 1 FROM v3_attempts a JOIN v3_nodes n ON n.run_id=a.run_id "
+                                      "AND n.node_id=a.node_id WHERE a.id=? AND a.node_id=? AND a.state='completed' "
+                                      "AND n.state='done' AND a.asset_revision_id=? AND n.asset_revision_id=a.asset_revision_id",
+                                      (asset["producer_attempt_id"], asset["producer_node_id"], asset["revision_id"])).fetchone()
+                require(producer and asset["producer_attempt_id"] != attempt["id"], "EXPORT_OWNER_MISMATCH")
+            else:
+                require(asset["producer_attempt_id"] == attempt["id"] and asset["producer_node_id"] == item.node_id
+                        and asset["asset_id"] == item.asset_id, "EXPORT_OWNER_MISMATCH")
+
+
+def _fixture_custody(cx, scope, rid, fingerprint):
+    """Hash the exact synthetic purchase set *after* a trusted saved_offer check.
+
+    No real BYOK pin can inherit this exception. This is a checkpoint of
+    immutable approval inputs; mutable receipts are fenced separately.
+    """
+    rows = [dict(r) for r in cx.execute(
+        "SELECT attempt_id,scope,run_id,revision_id,request_digest,quote_digest,quote_json,credential_version,"
+        "provider_model,authorized_cents,run_cap_cents FROM v3_spend_reservations WHERE run_id=? ORDER BY attempt_id",
+        (rid,))]
+    require(rows and all(r["scope"] == scope and r["credential_version"] == COMPARISON_FIXTURE.credential_version
+                         and r["attempt_id"].startswith("cohort:v1:") for r in rows)
+            and cx.execute("SELECT 1 FROM v3_events WHERE run_id=? AND kind='plan_reserved' AND detail=?",
+                           (rid, fingerprint)).fetchone(), "SYNTHETIC_PLAN_HOLD")
+    if cx.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_provider_attempts'").fetchone():
+        require(not cx.execute("SELECT 1 FROM v3_provider_attempts a JOIN v3_spend_reservations r "
+                               "ON r.attempt_id=a.attempt_id WHERE r.run_id=?", (rid,)).fetchone(), "SYNTHETIC_PLAN_HOLD")
+    return digest(rows)
+
+
+def seal_contract(root, *, synthetic_plans=()):
     """Called only after this tool creates/bootstrap its own synthetic fixture."""
     records = catalog(root)
-    schemas = {}
+    schemas, cohorts = {}, {}
     for row in records:
         folder = Path(root) / row["directory"]
         with read_database(folder / "studio.sqlite3") as cx:
             budget_contract.validate(cx, folder)
             schemas[row["directory"]] = digest(_schema(cx))
-    return {"schema_version": SCHEMA, "catalog": records, "schema_digests": schemas,
+            for service, rid in synthetic_plans:
+                if service.graph.scope != TrustedScope(row["account"], row["workspace"]):
+                    continue
+                require(service.schedule == COMPARISON_FIXTURE and service.graph.legacy.db == folder / "studio.sqlite3",
+                        "SYNTHETIC_PLAN_HOLD")
+                offer = service.saved_offer(rid)
+                scope = row["account"] + "/" + row["workspace"]
+                cohorts.setdefault(row["directory"], {})[rid] = {
+                    "approval": offer.fingerprint, "custody": _fixture_custody(cx, scope, rid, offer.fingerprint)}
+    require(sum(map(len, cohorts.values())) == len(synthetic_plans), "SYNTHETIC_PLAN_HOLD")
+    return {"schema_version": SCHEMA, "catalog": records, "schema_digests": schemas, "synthetic_plans": cohorts,
             "required_image_labels": dict(IMAGE_LABELS), "protected_epochs": dict(EPOCHS)}
 
 
 def create_fixture_controls(directory):
     directory = Path(directory)
     directory.mkdir(mode=0o700, exist_ok=False)
+    for name in ("admission.lock", "release.lock"):
+        (directory / name).touch(mode=0o600, exist_ok=False)
     for name, value in {**EPOCHS, "paid-activation-required-v1": "1\n", "helper-protocol": PROTOCOL + "\n"}.items():
         fd = os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
         with os.fdopen(fd, "wb") as handle:
@@ -236,6 +322,67 @@ def validate_fixture_controls(directory, contract, image_labels):
                 "PROTECTED_EPOCH_HOLD")
     return {"epochs": dict(EPOCHS), "helper_protocol": PROTOCOL, "paid_dispatch": False,
             "production_host_ownership_checked": False}
+
+
+def _resource(path, *, directory=False):
+    item = path.lstat()
+    require(path.resolve() == path and (stat.S_ISDIR(item.st_mode) if directory else stat.S_ISREG(item.st_mode))
+            and item.st_uid == os.geteuid() and not item.st_mode & 0o022, "RESTORE_RESOURCE_CHANGED")
+    return [item.st_dev, item.st_ino]
+
+
+@contextmanager
+def restore_exclusion(controls):
+    """Same lock order as the release helper, never the authority to start it."""
+    controls = Path(controls)
+    with ExitStack() as locks:
+        resources = {"controls": _resource(controls, directory=True)}
+        for name in ("release.lock", "admission.lock"):
+            path = controls / name
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+            locks.callback(os.close, fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RecoveryError("RESTORE_BUSY") from None
+            item = os.fstat(fd)
+            resources[name] = [item.st_dev, item.st_ino]
+
+        active = True
+        def validate():
+            require(active, "RESTORE_LEASE_ENDED")
+            require(resources["controls"] == _resource(controls, directory=True)
+                    and all(resources[n] == _resource(controls / n) for n in ("release.lock", "admission.lock")),
+                    "RESTORE_RESOURCE_CHANGED")
+            return resources
+
+        try:
+            validate()
+            yield validate
+            validate()
+        finally:
+            active = False
+
+
+def _epoch(snapshot, lease):
+    return {"schema_version": "cutline.offline-restore-epoch.v1", "snapshot": snapshot,
+            "resources": lease(), "dispatch_held": True}
+
+
+def _volume(data, epoch_digest):
+    return {"schema_version": "cutline.offline-restore-volume.v1", "epoch_sha256": epoch_digest,
+            "volume": _resource(data, directory=True), "dispatch_held": True}
+
+
+def check_enrollment(controls, data, snapshot, lease):
+    # No inference of authority from a data backup. Neither side is a pass
+    # for service launch, even when all records match.
+    epoch = _epoch(snapshot, lease)
+    require(epoch["resources"]["controls"] == _resource(Path(controls), directory=True),
+            "RESTORE_RESOURCE_CHANGED")
+    require(digest(read_json(Path(controls) / HOST_EPOCH)) == digest(epoch)
+            and digest(read_json(data / VOLUME_MARKER)) == digest(_volume(data, digest(epoch))),
+            "RESTORE_ENROLLMENT_MISMATCH")
 
 
 def inventory(root, contract):
@@ -263,12 +410,9 @@ def inventory(root, contract):
                     asset_history._file_digest(folder, asset)
                     artifacts.append({"directory": directory, "kind": "v3", "revision_id": asset["revision_id"],
                                       "path": asset["relative_path"], "sha256": asset["sha256"], "size_bytes": asset["size_bytes"]})
+                _verify_ownership(cx, scope, assets)
                 for node in cx.execute("SELECT * FROM v3_nodes WHERE state='done'"):
                     asset = assets.get(node["asset_revision_id"])
-                    require(asset is not None, "NODE_ASSET_MISSING")
-                    attempt = cx.execute("SELECT * FROM v3_attempts WHERE id=?", (asset["producer_attempt_id"],)).fetchone()
-                    require(attempt and attempt["run_id"] == node["run_id"] and attempt["node_id"] == node["node_id"]
-                            and attempt["state"] == "completed" and attempt["asset_revision_id"] == asset["revision_id"], "EXPORT_OWNER_MISMATCH")
                     if node["kind"] == "render":
                         exports.append({"directory": directory, "kind": "v3", "run_id": node["run_id"],
                                         "revision_id": asset["revision_id"], "path": asset["relative_path"], "sha256": asset["sha256"]})
@@ -283,7 +427,12 @@ def inventory(root, contract):
             pins = [dict(r) for r in cx.execute("SELECT id,mode,provider_key_version,provider_models,manifest FROM runs ORDER BY id")]
             versions = {r[0] for r in cx.execute("SELECT id FROM cutline_provider_versions")}
             require(all(r["provider_key_version"] in versions for r in pins if r["mode"] == "live"), "ORIGINAL_PIN_UNAVAILABLE")
-            require(all(r[0] in versions for r in cx.execute("SELECT credential_version FROM v3_spend_reservations")), "ORIGINAL_V3_PIN_UNAVAILABLE")
+            synthetic = contract.get("synthetic_plans", {}).get(directory, {})
+            for rid, proof in synthetic.items():
+                require(_fixture_custody(cx, row["account"] + "/" + row["workspace"], rid, proof["approval"])
+                        == proof["custody"], "SYNTHETIC_PLAN_HOLD")
+            require(all(rid in synthetic or pin in versions for rid, pin in cx.execute(
+                "SELECT run_id,credential_version FROM v3_spend_reservations")), "ORIGINAL_V3_PIN_UNAVAILABLE")
             if "admission_authority" in tables:
                 require([tuple(r) for r in cx.execute("SELECT singleton,version,ready FROM admission_authority")] == [(1, 1, 1)], "ADMISSION_AUTHORITY_HOLD")
             exposure = cx.execute("SELECT coalesce(sum(ceiling),0) FROM all_exposure").fetchone()[0]
@@ -298,6 +447,15 @@ def inventory(root, contract):
     ignored = db_paths | {path + suffix for path in db_paths for suffix in ("-wal", "-shm", "-journal")}
     files, total = [], 0
     for relative in _walk(root):
+        if relative == VOLUME_MARKER:
+            # This separately paired hold is created before any payload is
+            # copied. It is not part of the source snapshot's media inventory.
+            marker = read_json(root / relative)
+            require(type(marker) is dict and type(marker.get("epoch_sha256")) is str
+                    and re.fullmatch("[0-9a-f]{64}", marker["epoch_sha256"])
+                    and digest(marker) == digest(_volume(root, marker["epoch_sha256"])),
+                    "RESTORE_ENROLLMENT_MISMATCH")
+            continue
         if relative in ignored or Path(relative).name in LOCKS:
             continue
         info = file_record(_path(root, relative))
@@ -336,6 +494,7 @@ def snapshot_fence(root, contract):
 
 
 def backup(root, destination, contract, *, checkpoint=lambda _: None):
+    require(not os.path.lexists(Path(root) / VOLUME_MARKER), "HELD_VOLUME_BACKUP_FORBIDDEN")
     start = time.perf_counter()
     destination = Path(destination)
     destination.mkdir(mode=0o700, exist_ok=False)
@@ -414,12 +573,28 @@ def verify_restore_evidence(restored, expected_digest, contract):
 
 
 def restore(snapshot, destination, expected_digest, contract, *, controls, image_labels, checkpoint=lambda _: None):
+    controls, destination = Path(controls), Path(destination)
+    require(destination.resolve() == destination and controls.resolve() == controls
+            and not controls.is_relative_to(Path(snapshot).resolve())
+            and not controls.is_relative_to(destination) and not destination.is_relative_to(controls),
+            "EPOCH_INSIDE_RESTORED_DATA")
+    with restore_exclusion(controls) as lease:
+        return _restore_locked(snapshot, destination, expected_digest, contract, controls, image_labels,
+                               checkpoint, lease)
+
+
+def _restore_locked(snapshot, destination, expected_digest, contract, controls, image_labels, checkpoint, lease):
     start = time.perf_counter()
-    require(not Path(controls).is_relative_to(Path(snapshot) / "data")
-            and not Path(controls).is_relative_to(destination), "EPOCH_INSIDE_RESTORED_DATA")
     validate_fixture_controls(controls, contract, image_labels)
     manifest = verify_backup(snapshot, expected_digest, contract)
-    destination = Path(destination)
+    epoch = _epoch(expected_digest, lease)
+    external = controls / HOST_EPOCH
+    if os.path.lexists(external):
+        require(digest(read_json(external)) == digest(epoch), "RESTORE_ENROLLMENT_MISMATCH")
+    else:
+        save_new(external, epoch)
+    checkpoint("external_epoch")
+    lease()
     destination.mkdir(mode=0o700, exist_ok=False)
     # Partial copies remain unmistakably held; successful verification does not
     # remove this marker or grant any worker/provider authority.
@@ -427,16 +602,22 @@ def restore(snapshot, destination, expected_digest, contract, *, controls, image
                                                 "provider_dispatch_authorized": False})
     data = destination / "data"
     data.mkdir(mode=0o700)
+    save_new(data / VOLUME_MARKER, _volume(data, digest(epoch)))
+    checkpoint("volume_hold")
+    check_enrollment(controls, data, expected_digest, lease)
     for index, entry in enumerate(manifest["payload"]):
         target = _path(data, entry["path"])
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         require(file_record(_path(Path(snapshot) / "data", entry["path"]), destination=target) ==
                 {k: entry[k] for k in ("size_bytes", "sha256")}, "RESTORE_FILE_CHANGED")
         checkpoint("file:" + str(index))
+        lease()
     validate_fixture_controls(controls, contract, image_labels)
+    check_enrollment(controls, data, expected_digest, lease)
     require(inventory(data, contract) == manifest["inventory"], "RESTORE_INVENTORY_MISMATCH")
     save_new(destination / "snapshot-manifest.json", manifest)
     save_new(destination / "verified.json", {"schema_version": SCHEMA, "snapshot": expected_digest,
                                             "inventory_sha256": digest(manifest["inventory"]), "dispatch_held": True})
     return {"seconds": time.perf_counter() - start, "inventory_sha256": digest(manifest["inventory"]),
+            "restore_epoch_sha256": digest(epoch), "volume_hold_sha256": digest(_volume(data, digest(epoch))),
             "dispatch_held": True}

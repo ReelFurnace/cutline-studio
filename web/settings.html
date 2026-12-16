@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-rf-mode="operate">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -12,8 +12,8 @@
 <link rel="stylesheet" href="/shell.css">
 <link rel="stylesheet" href="/edit-bay.css">
 <script defer src="/shell.js"></script>
-<link rel="stylesheet" href="/controls.css">
 <script defer src="/controls.js"></script>
+<link rel="stylesheet" href="/controls.css">
 </head>
 <body class="studio-shell">
 <a href="#main" class="skip">Skip to content</a>
@@ -23,9 +23,10 @@
   <span class="badge">Studio settings</span>
 </header>
 <main id="main">
-<div class="page-heading"><div><p class="eyebrow">STUDIO / PREFERENCES</p><h1>Settings</h1><p class="page-deck">Set how you work, which Google account is connected, and what your workspace can spend.</p></div></div><nav class="settings-jumps" aria-label="Settings sections"><a href="#workspace-heading">Workspace</a><a href="#provider-heading">Gemini &amp; spending</a><a href="#account-heading">Account</a><a href="#youtube-heading">YouTube</a></nav>
+<div class="page-heading"><div><h1>Settings</h1><p class="page-deck">Set how you work, which Google account is connected, and what your workspace can spend.</p></div></div><nav class="settings-jumps" aria-label="Settings sections"><a href="#workspace-heading">Workspace</a><a href="#provider-heading">Gemini &amp; spending</a><a href="#account-heading">Account</a><a href="#youtube-heading">YouTube</a></nav>
   <p id="error" role="alert" hidden></p>
   <p id="settings-notice" class="settings-feedback" role="status" hidden></p>
+  <span id="settings-reload-home" hidden></span>
   <button id="settings-reload" class="secondary" type="button" hidden>Retry loading settings</button>
   <div class="settings-grid">
     <section class="panel settings" aria-labelledby="workspace-heading">
@@ -101,7 +102,9 @@
             <p class="field-note small">Used by your workspaces unless they have their own key. Never shared with other accounts.</p>
             <div class="buttons"><button type="submit">Save account key</button><button id="account-key-remove" type="button" class="secondary" hidden>Remove account key</button></div>
           </fieldset>
-          <p id="account-key-status" class="settings-feedback" role="status" hidden></p>
+          <p id="account-key-progress" class="settings-feedback" hidden>Updating Gemini key…</p>
+          <p id="account-key-status" class="settings-feedback" data-live-feedback></p>
+          <p id="account-key-announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
         </form>
         <form id="provider-key-form" autocomplete="off">
           <fieldset id="provider-key-controls" disabled>
@@ -111,7 +114,9 @@
             <p class="field-note small" id="provider-key-note">Write-only. The saved key is never sent back to this page.</p>
             <div class="buttons"><button id="provider-key-save" type="submit">Save override</button><button id="provider-key-inherit" type="button" class="secondary" hidden>Use account default</button><button id="provider-key-remove" type="button" class="secondary" hidden>Remove stored key</button></div>
           </fieldset>
-          <p id="provider-key-status" class="settings-feedback" role="status" hidden></p>
+          <p id="provider-key-progress" class="settings-feedback" hidden>Updating Gemini key…</p>
+          <p id="provider-key-status" class="settings-feedback" data-live-feedback></p>
+          <p id="provider-key-announcement" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></p>
         </form>
         <form id="provider-model-form">
           <fieldset id="provider-model-controls" disabled>

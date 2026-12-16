@@ -19,7 +19,6 @@ from cutline.db import Store
 from cutline.server import Studio
 from cutline.v3.api import API_VERSION
 from cutline.v3.director_journal import DirectorJournal
-from cutline.v3.execution import ExecutionRevision
 from cutline.v3.integration import api_for
 from cutline.v3.media_probe import MediaError, ToolRunner, probe_video
 from cutline.v3.render import offline_handlers
@@ -249,7 +248,7 @@ class TimingPredecessorReaders(unittest.TestCase):
         release.app.assert_idle(self.legacy.root, require_contract=True)
         with predecessor_modules(self) as (old_api, old_integration):
             legacy = Store(self.legacy.root, require_existing=True)
-            api = old_api.V3API(legacy, self.store.scope, enabled=True)
+            api = old_api.V3API(legacy, old_api.TrustedScope(**self.store.scope.to_dict()), enabled=True)
             for method, path in (("get", "/api/v3/runs/" + self.parent + "/timing-plans"),
                                  ("get", "/api/v3/timing-plans/" + self.plan["plan_id"]),
                                  ("post", "/api/v3/timing-plans/" + self.plan["plan_id"] + "/admit")):
@@ -273,7 +272,8 @@ class TimingPredecessorReaders(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "V3 run is queued or running"):
             release.app.assert_idle(self.legacy.root, require_contract=True)
         with predecessor_modules(self) as (old_api, old_integration):
-            api = old_api.V3API(Store(self.legacy.root, require_existing=True), self.store.scope, enabled=True)
+            scope = old_api.TrustedScope(**self.store.scope.to_dict())
+            api = old_api.V3API(Store(self.legacy.root, require_existing=True), scope, enabled=True)
             worker = old_integration.WorkspaceWorker(self.studio, None, "default", self.legacy)
             worker.v3.handlers.update(video=lambda *_: self.fail("Original video must be reused"),
                                       audio=lambda *_: self.fail("No speech purchase/synthesis is allowed"))
@@ -283,7 +283,7 @@ class TimingPredecessorReaders(unittest.TestCase):
             run = api.store.get_run(child)
             self.assertEqual(run["state"], "review", run)
             self.assertEqual(api.store.get_run(self.parent), parent)
-            self.assertEqual(api.store.create(ExecutionRevision.from_dict(self.plan["execution"]), request_id="admitted-edit"), child)
+            self.assertEqual(api.store.create(old_api.ExecutionRevision.from_dict(self.plan["execution"]), request_id="admitted-edit"), child)
             timeline_asset = api.assets.get(api.store.artifact_for_run(child, "_timeline"))
             self.assertEqual(json.loads(api.assets.path(timeline_asset, verify=True).read_text()), self.plan["timeline"])
             output = api.artifact(child, api.store.artifact_for_run(child, "_render"))

@@ -141,15 +141,28 @@ def compile_timeline(manifest, *, assets, asset_store, runner=None, limits=DEFAU
 
 
 def _caption_cues(alignment, text, entry):
-    if type(alignment) is not dict or alignment.get("precision") != "utterance_window" or alignment.get("method") != "offline-flite-measured-utterances-v1" or alignment.get("transcript_sha256") != hashlib.sha256(text.encode()).hexdigest():
+    # The manifest supplies the pinned transcript. A matching outer digest does
+    # not bind the independently stored cue strings to that transcript. Compare
+    # full ordered coverage before publishing any cue; only whitespace used for
+    # wrapping may differ. Never fold case, punctuation, Unicode or repetitions.
+    if not isinstance(text, str) or not text.split():
+        return [], "inconclusive"
+    try:
+        transcript_digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    except UnicodeError:
+        return [], "inconclusive"
+    if type(alignment) is not dict or alignment.get("precision") != "utterance_window" or alignment.get("method") != "offline-flite-measured-utterances-v1" or alignment.get("transcript_sha256") != transcript_digest:
         return [], "inconclusive"
     cues = alignment.get("cues")
     if type(cues) is not list or not 1 <= len(cues) <= 32:
         return [], "inconclusive"
+    if any(type(cue) is not dict or set(cue) != {"text", "start_sample", "end_sample"}
+           or not isinstance(cue["text"], str) or not cue["text"].split() for cue in cues):
+        return [], "inconclusive"
+    if [token for cue in cues for token in cue["text"].split()] != text.split():
+        return [], "inconclusive"
     output, previous, status = [], 0, "measured_utterance_windows"
     for index, cue in enumerate(cues):
-        if type(cue) is not dict or set(cue) != {"text", "start_sample", "end_sample"}:
-            return [], "inconclusive"
         start, end = cue["start_sample"], cue["end_sample"]
         if not _integer(start, 0, entry["sample_count"]) or not _integer(end, 1, entry["sample_count"]) or not previous <= start < end or not isinstance(cue["text"], str):
             return [], "inconclusive"

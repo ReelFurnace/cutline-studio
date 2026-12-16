@@ -290,12 +290,14 @@ class Live:
     def enabled(self):
         return bool(self.google and self.deployment_enabled)
 
-    def gemini(self, model, text, config, instruction=None, *, timeout=None):
+    def gemini(self, model, text, config, instruction=None, *, timeout=None, response_observer=None):
         req = {"contents":[{"parts":[{"text":text}]}],"generationConfig":config}
         if instruction:
             req["systemInstruction"] = {"parts":[{"text":instruction}]}
         response = json_body(f"{GOOGLE}/{model}:generateContent",req,{"x-goog-api-key":self.google},
                              **({"timeout":timeout,"limit":250_000} if timeout is not None else {}))
+        if response_observer is not None:
+            response_observer(response.get("responseId") if isinstance(response, dict) else None)
         try:
             candidate=response["candidates"][0]
             reason=candidate.get("finishReason")

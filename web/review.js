@@ -36,6 +36,7 @@
   const storageKey = `cutline.review-ui.v1:${identityScope}:${runID}`;
   let saved = {version: 1, selected: "", drafts: {}, pending: null};
   let run = null, session = null, busy = false, halted = false, storageOK = true, checked = false;
+  let costRequest = null, scopeEpoch = 0, costScopeChecked = false;
   let generation = 0, controller = null, builtSession = "", activeMedia = "", confirmation = null;
   const fields = new Map();
   const el = (tag, text, className) => {
@@ -60,7 +61,7 @@
     $("review-media-status").textContent = "Playback is unavailable until this review's account, workspace and saved video can be checked.";
   }
   function stopForScope() {
-    halted = true; generation++; controller?.abort(); unloadMedia();
+    halted = true; generation++; controller?.abort(); resetCosts(); unloadMedia();
     closeConfirmation(); $("review-detail").hidden = true; $("review-index").hidden = true;
     status("Review paused: the signed-in account or workspace changed.");
     error("Return to Video reviews in the current account and workspace. Notes and the exact unfinished save are retained in this tab under the original account and workspace.");
@@ -103,7 +104,7 @@
     }
     let value;
     try { value = await response.json(); } catch (_) { throw new Error("The server response could not be checked. Keep the same save and retry when available."); }
-    if (value.code === "WORKSPACE_CHANGED") {
+    if (value?.code === "WORKSPACE_CHANGED") {
       stopForScope(); throw new Error("This review's account or workspace is no longer active.");
     }
     if (!response.ok) {
@@ -113,6 +114,9 @@
     if (response.headers.get("X-Cutline-Workspace") !== scope || response.headers.get("X-Cutline-Review-Scope") !== identityScope) {
       stopForScope(); throw new Error("The response does not match this review's account and workspace.");
     }
+    const supported = path === "/api/v3/capabilities"
+      ? value?.schema_version === "cutline.capabilities.v1" : value?.api_version === version;
+    if (!supported) throw new Error("Unsupported saved response version. Use a compatible app version before continuing.");
     return value;
   }
   function checkSession(value, expected) {
@@ -141,6 +145,7 @@
     for (const field of fields.values()) field.box.disabled = locked;
     $("review-start").disabled = !checked || halted || busy || !storageOK || !!saved.pending || run?.state !== "review" || session?.state === "open";
     $("review-refresh").disabled = halted || busy;
+    $("review-cost-read").disabled = halted || busy || !checked || !costScopeChecked || !run;
     $("review-retry").disabled = halted || busy || !storageOK || !saved.pending;
     $("review-pending").hidden = !saved.pending;
     if (saved.pending) $("review-pending-text").textContent = "The last save has not been confirmed in this tab. It may already be saved. Retry sends the identical saved request, including the original notes, ratings and request identifier. It does not use edited fields. Refresh reads saved state without sending a save.";
@@ -148,6 +153,90 @@
   function pairs(container, values) {
     container.replaceChildren();
     for (const [label, value] of values) container.append(el("dt", label), el("dd", String(value)));
+  }
+  function resetCosts() {
+    costRequest?.abort(); costRequest = null;
+    $("review-cost-read").removeAttribute("aria-busy");
+    $("review-costs").replaceChildren();
+    $("review-cost-status").textContent = "";
+  }
+  function fixtureRows(result, dollars) {
+    const preview = result.fixture_holds;
+    // Older reads and runs without a plan have no breakdown. An explicit
+    // null or invalid breakdown withholds only the hypothetical adjustment.
+    if (preview === undefined) return [];
+    if (preview?.schema_version !== "cutline.fixture-holds.v1" || preview.basis !== "synthetic_fixture_only"
+        || preview.read_only !== true || !Array.isArray(preview.groups)) return null;
+    const reasons = {
+      prepared: "No send intent is recorded. A release needs proof of non-dispatch or no charge.",
+      dispatching: "Send intent recorded. The outcome is unknown.",
+      uncertain: "No reliable acknowledgement. A timeout is not proof of no charge.",
+      operation_receipt: "The receipt confirms acceptance, not a charge.",
+      local_marker: "The local handler returned. That is not a bill."
+    };
+    let total = 0;
+    const rows = [];
+    for (const group of preview.groups) {
+      if (!group) return null;
+      const {kind, count, reason, each_cents: cents, run_held_after_one_resolved_cents: remaining} = group;
+      if (!["narration", "motion"].includes(kind) || typeof reason !== "string" || !Object.hasOwn(reasons, reason)
+          || !Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(cents) || cents < 1
+          || !Number.isSafeInteger(remaining) || remaining < 0 || remaining !== result.unresolved_cents - cents) {
+        return null;
+      }
+      total += count * cents;
+      const label = kind === "motion" ? "Motion" : "Narration";
+      const charge = reason === "prepared" ? "" : ` A full charge instead would move ${dollars(cents)} to settled.`;
+      rows.push([`${label} · ${count > 1 ? count + " × " : ""}${dollars(cents)}`,
+        `${reasons[reason]} With proof of no charge for one request, ${dollars(remaining)} would stay reserved for this run.${charge}`]);
+    }
+    if (total !== result.unresolved_cents) return null;
+    if (!rows.length) return [];
+    return [["Offline example", "Without evidence, holds carry over. This preview cannot change a balance or retry a request."],
+      ...rows];
+  }
+  async function readCosts() {
+    if (!checked || !costScopeChecked || halted || busy || costRequest || !run) return;
+    resetCosts();
+    const pending = new AbortController(), token = generation, revision = run.revision_id;
+    costRequest = pending;
+    const current = () => costRequest === pending && token === generation && !halted && run?.revision_id === revision;
+    const button = $("review-cost-read"), note = $("review-cost-status");
+    button.setAttribute("aria-busy", "true"); note.textContent = "Checking saved costs…";
+    try {
+      const result = await request(api + "/cost-projection", undefined, pending.signal);
+      if (!current()) return;
+      const amount = value => Number.isSafeInteger(value) && value >= 0;
+      const dollars = cents => "$" + (cents / 100).toFixed(2);
+      if (result.schema_version !== "cutline.cost-projection.v1" || result.run_id !== runID
+          || result.revision_id !== revision || result.mode !== "offline"
+          || result.basis !== "dated_720p_video_output_only" || result.registry_revision !== "gemini-standard:2026-12-09"
+          || result.provider_dispatch_authorized !== false || result.estimated_microusd !== null
+          || result.maximum_microusd !== null || typeof result.requote_required !== "boolean"
+          || (result.lower_bound_microusd !== null && !amount(result.lower_bound_microusd))
+          || ![result.settled_cents, result.unresolved_cents, result.historical_authorizations_cents].every(amount)) {
+        throw new Error("This saved cost record is not supported.");
+      }
+      const lower = result.lower_bound_microusd;
+      const holds = fixtureRows(result, dollars);
+      pairs($("review-costs"), [
+        ["Settled", dollars(result.settled_cents)],
+        ["Still reserved", dollars(result.unresolved_cents)],
+        ["Past approvals", dollars(result.historical_authorizations_cents)],
+        ["720p output only", lower === null ? "Not available" : "$" + (lower / 1_000_000).toFixed(6)],
+        ["Full estimate", "Unknown"], ["New spending limit", "No paid quote"],
+        ...(holds ?? [])
+      ]);
+      note.textContent = (result.requote_required ? "On hold. Reconcile earlier requests before a new quote. " : "")
+        + "Offline record. " + (lower === null ? "This source mix has no output estimate. "
+          : "The output figure uses 9 Dec 2026 rates, not a bill. ")
+        + "Input costs and billing rules are unverified."
+        + (holds === null ? " Hold details unavailable for this run. No adjustment preview is shown." : "");
+    } catch (_) {
+      if (current()) note.textContent = "Costs unavailable. Check again before relying on any amount.";
+    } finally {
+      if (costRequest === pending) { costRequest = null; button.removeAttribute("aria-busy"); }
+    }
   }
   function media() {
     const exports = run?.exports || [];
@@ -290,7 +379,8 @@
   }
   async function refresh() {
     if (halted || busy) return;
-    captureDraft(); controller?.abort(); controller = new AbortController(); const token = ++generation;
+    const epoch = scopeEpoch; costScopeChecked = false;
+    captureDraft(); resetCosts(); controller?.abort(); controller = new AbortController(); const token = ++generation;
     busy = true; checked = false; updateControls(); if (storageOK) error(""); status("Checking saved state…");
     try {
       if (!runID) {
@@ -306,12 +396,20 @@
       const id = selectedSession || session?.session_id || saved.selected;
       const values = await Promise.all([request(api, undefined, controller.signal), request(`${api}/reviews`, undefined, controller.signal),
         id ? request(`${api}/review-sessions/${id}`, undefined, controller.signal) : Promise.resolve(null)]);
-      if (token !== generation || halted) return;
+      if (token !== generation || epoch !== scopeEpoch || halted) return;
       const [current, history, view] = values;
       if (current.id !== runID) { stopForScope(); return; }
       checked = true;
       run = current; renderHistory(history);
-      $("review-scenes").replaceChildren(...(run.storyboard || []).map(item => el("li", item.purpose)));
+      $("review-run-hold").hidden = run.state !== "hold";
+      $("review-run-hold").textContent = run.state === "hold"
+        ? `Video on hold: ${run.public_error || "No run-level reason was recorded. Check the saved steps below."}` : "";
+      $("review-scenes").replaceChildren(...(run.storyboard || []).map(item =>
+        el("li", `${item.scene_id} · ${item.id}: ${item.purpose}`)));
+      $("review-steps").replaceChildren(...(run.nodes || []).map(item =>
+        el("li", `${item.node_id} (${item.kind}): ${item.state}${item.reason ? " · " + item.reason : ""}`)));
+      $("review-audio").replaceChildren(...(run.timeline?.audio || []).map(item =>
+        el("li", `${item.audio_id} · ${item.id}: starts at frame ${item.start_frame}, lasts ${item.duration_frames} frames`)));
       if (view) {
         checkSession(view, id);
         // Reads may show a recorded result, but only exact server-checked replay
@@ -321,6 +419,7 @@
         pairs($("review-state"), [["Video", run.state === "review" ? "Ready for review" : "Not ready"], ["Review", "Not started"], ["Production release", "Unavailable here"]]);
         media();
       }
+      costScopeChecked = true;
       status(saved.pending ? "Saved state checked. The unfinished save still needs an explicit retry." : "Saved state checked. Your unfinished notes are retained.");
     } catch (failure) {
       if (token !== generation || halted || failure.name === "AbortError") return;
@@ -329,6 +428,7 @@
   }
   async function sendPending() {
     if (!saved.pending || busy || halted || !storageOK) return;
+    resetCosts();
     const operation = saved.pending; busy = true; const token = ++generation; controller?.abort(); controller = new AbortController(); updateControls();
     error(""); status("Saving your review record…");
     try {
@@ -397,6 +497,7 @@
     $("review-ratings-attest").checked = false; $("review-confirm-save").disabled = true;
     if (wasOpen && !halted) $("review-submit-open").focus();
   }
+  $("review-cost-read").addEventListener("click", () => { void readCosts(); });
   $("review-refresh").addEventListener("click", () => { void refresh(); });
   $("review-retry").addEventListener("click", () => { void sendPending(); });
   $("review-start").addEventListener("click", () => { if (!$("review-start").disabled) startMutation("start", {}); });
@@ -441,11 +542,19 @@
   async function checkActiveScope() {
     if (halted) return;
     try { await request("/api/v3/capabilities"); }
-    catch (failure) { if (!halted) { checked = false; unloadMedia(); updateControls(); error("The active account and workspace could not be checked. Refresh saved state before continuing."); } }
+    catch (_) {
+      if (halted) return;
+      // An old canonical response, a pending save or a later successful
+      // capability read cannot restore costs. Only a fresh scoped load can.
+      scopeEpoch++; costScopeChecked = false; checked = false;
+      resetCosts(); unloadMedia(); updateControls();
+      status("Saved state could not be checked. Your notes are retained.");
+      error("The active account and workspace could not be checked. Refresh saved state before continuing.");
+    }
   }
   window.addEventListener("focus", () => { void checkActiveScope(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void checkActiveScope(); });
-  window.addEventListener("pagehide", () => { captureDraft(); halted = true; generation++; controller?.abort(); unloadMedia(); });
+  window.addEventListener("pagehide", () => { captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); unloadMedia(); });
   window.addEventListener("pageshow", event => { if (event.persisted) { halted = false; busy = false; void refresh(); } });
   $("review-list-link").href = "/reviews";
   $("review-separate-tab").href = pin(`/reviews/${runID}`);

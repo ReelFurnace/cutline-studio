@@ -17,7 +17,8 @@ from ..db import Conflict
 from .assets import AssetRevision, AssetStore
 from .execution import ExecutionRevision, canonical, compile_execution, digest_json
 from .media_probe import MediaError, probe_audio, probe_video
-from .registry import offline_profiles
+from .plan_assessment import ENVELOPE, assess_offline_revision, policy_pin
+from .registry import REGISTRY_VERSION, offline_profiles
 from .store import V3Store
 from .timeline import compile_timeline
 
@@ -266,6 +267,16 @@ class TimingService:
 
     def _compile(self, run_id, parent, assets, data):
         """Only editorial placements change; source definitions/purchases persist."""
+        # Before any byte probe: source definitions, transcript and retained
+        # source inventory are fixed across this editorial revision. This same
+        # method runs on fresh prepare and validation at fresh admission. Both
+        # routes (generic/Director edit) retain their earlier same-ID replay.
+        assessment = assess_offline_revision(parent, ENVELOPE, bound_sources=assets)
+        if assessment is None:
+            raise TimingError(409, "TIMING_HISTORY_HOLD", "The saved parent needs its supported planning policy.")
+        if assessment["issues"]:
+            raise TimingError(422, "TIMING_PLAN_INVALID", "The retained sources exceed the current local planning envelope.",
+                              details=assessment["issues"])
         manifest = parent.manifest
         before = parent.manifest
         video = {e["placement_id"]: e for e in data["video"]}
@@ -336,6 +347,7 @@ class TimingService:
                        for a, b in zip(before["audio"], manifest["audio"]))):
             raise TimingError(409, "TIMING_SOURCE_INTENT", "A timing revision cannot change original source intent or duration policy.")
         return {"schema_version": SCHEMA, "editor_version": EDITOR_VERSION, "scope": self.scope.to_dict(),
+                "assessment_pin": policy_pin(REGISTRY_VERSION, ENVELOPE),
                 "parent": {"run_id": run_id, "execution_revision_id": parent.revision_id,
                            "execution_digest": parent.digest, "manifest_digest": digest_json(before)},
                 "request": data, "sources": self._inventory(assets), "speech_measurements": samples,
@@ -377,6 +389,12 @@ class TimingService:
         if self._inventory(assets) != document["sources"]:
             raise TimingError(409, "TIMING_SOURCE_CHANGED", "The original source inventory changed. Restore it before admitting this proposal.")
         rebuilt = self._compile(document["parent"]["run_id"], parent, assets, document["request"])
+        if "assessment_pin" not in document:
+            # Retained predecessor format: apply today's gate without rewriting
+            # the immutable document, then compare every original field.
+            rebuilt.pop("assessment_pin")
+        elif rebuilt["assessment_pin"] != document["assessment_pin"]:
+            raise TimingError(409, "TIMING_POLICY_CHANGED", "Prepare a new edit under the current offline work envelope.")
         if canonical(rebuilt) != canonical(document):
             raise TimingError(409, "TIMING_HISTORY_HOLD", "The saved timing decision no longer matches its original request and measured sources.")
         return parent, assets
@@ -454,7 +472,12 @@ class TimingService:
                            request_digest, encoded, digest_json(document), created))
         return self.get(plan_id, replayed=previous is not None)
 
-    def admit(self, plan_id, data):
+    def admit(self, plan_id, data, *, lineage_precondition=None):
+        """Admit an edit; optional trusted lineage work shares the transaction.
+
+        Public request fields cannot supply this hook. Direct timing callers
+        omit it and retain their existing behavior and historical replay rules.
+        """
         _fields(data, ("request_id", "confirmed_offline"))
         if not isinstance(data["request_id"], str) or not _REQUEST.fullmatch(data["request_id"]):
             raise TimingError(400, "TIMING_REQUEST_ID", "Use a bounded admission request identifier.")
@@ -483,6 +506,8 @@ class TimingService:
             _, assets = self._parent(cx, document["parent"]["run_id"], document["parent"]["execution_digest"])
             if saved["document_sha256"] != row["document_sha256"] or current_document != document or self._inventory(assets) != document["sources"]:
                 raise TimingError(409, "TIMING_SOURCE_CHANGED", "The original timing proposal or source inventory changed before admission.")
+            if lineage_precondition is not None:
+                lineage_precondition(cx)
         with self.admission(data["request_id"], revision.digest, new_run=True) as ticket:
             run_id = self.store.create(revision, request_id=data["request_id"], precondition=precondition)
             ticket.confirm(run_id=run_id, active=True)

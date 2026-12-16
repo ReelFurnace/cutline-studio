@@ -22,7 +22,7 @@ from unittest.mock import patch
 from cutline.db import Store
 from cutline.server import Studio
 from cutline.v3.api import API_VERSION
-from cutline.v3 import director
+from cutline.v3 import director, execution
 from cutline.v3.director_journal import DirectorJournal, JournalError, OfflineImportedResponses, _OBJECTS, _expected_schema
 from cutline.v3.execution import TrustedScope, canonical, digest_json
 from cutline.v3.store import V3Store
@@ -148,6 +148,24 @@ class DirectorJournalTests(unittest.TestCase):
         self.error("DIRECTOR_REPLAY_CONFLICT", self.service.create_job, changed)
         self.error("DIRECTOR_REPLAY_CONFLICT", self.service.create_context,
                    {"request_id": "source-one", "sources": []})
+
+    def test_queued_job_with_previous_compiler_bytes_is_policy_held_without_rewriting(self):
+        previous = Path(__file__).parent / "fixtures/director_predecessor_cf460ca/execution.py"
+        # Only the source location used by the real policy hasher changes. A
+        # queued journal hasn't compiled a manifest or called the callback yet.
+        with patch.object(execution, "__file__", str(previous)):
+            job_id = self.job()
+            queued = self.service.view(job_id)
+            self.assertEqual(queued["state"], "queued")
+            self.assertEqual(queued["pins"]["implementation_sha256"]["cutline.v3.execution"],
+                             "9c43bba216b3a18e24394591e74343bf2959f0427e205d577a2311970f8dc64e")
+        before = self.legacy.db.read_bytes()
+        with patch.object(OfflineImportedResponses, "__call__", side_effect=AssertionError("Do not retry")):
+            held = self.service.execute(job_id)
+        self.assertEqual(held["state"], "policy_hold")
+        self.assertEqual(held["pins"], queued["pins"])
+        self.assertEqual((held["result"], held["attempts"]), (None, []))
+        self.assertEqual(self.legacy.db.read_bytes(), before)
 
     def test_new_source_revision_never_silently_rebinds_existing_request(self):
         original = self.context()

@@ -32,6 +32,14 @@ class AuthorityUnavailable(Conflict):
     """Worker-wide fence: no new capacity-dependent dispatch is safe."""
 
 
+class ConfirmedNonAdmission(Conflict):
+    """A trusted scoped reconciler proved this exact request never committed."""
+    def __init__(self, request_id, account_id, workspace_id):
+        super().__init__("This exact request did not create a run. Its rejected identity remains retained; explicitly start a new request to continue.")
+        self.outcome = {"request_id": request_id, "scope": {"account_id": account_id, "workspace_id": workspace_id},
+                        "status": "rejected", "safe_to_start_new": True}
+
+
 class AdmissionError(Conflict):
     def __init__(self,message,*,status=409,outcome=None):
         super().__init__(message)

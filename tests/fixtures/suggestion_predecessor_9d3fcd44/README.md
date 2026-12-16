@@ -1,0 +1,1 @@
+Exact unchanged blob witnesses from development 9d3fcd44 for predecessor manifests. Both SHA-256 and Git blob IDs match the existing manifest records. They preserve historical byte witnesses, not executable current provider code.

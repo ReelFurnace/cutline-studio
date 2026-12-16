@@ -132,3 +132,24 @@ Project dependencies are required. No new network dependency or external service
 | Production readiness | Honest holds, default-off feature, separate host preflight requirement | Independent review, exact candidate CI, staging/operator evidence and owner production verification |
 
 Keep the broad cards open. Source merge, an imported draft passing validation, or this offline test suite alone cannot establish production-grade generated video.
+
+
+### Fresh offline-import executable corrections (#73)
+
+Policy `offline-import-journal-2` applies the same whole-plan work and local
+speech-input limits as local preview before accepting each imported candidate.
+The service never rewrites the submitted plan. A correction is just the next
+already-supplied offline response (maximum three total). Its prompt carries
+the previous finding, exact path, corrective action, and bounded original.
+The authenticated evidence view preserves the complete attempt sequence.
+Without a feasible candidate the job stays rejected; no preview or spending
+operation is created. Intentional edits the local renderer cannot express,
+including unsorted placements or starting partway through narration, remain drafts with an
+explicit preview hold. They are not rewritten to satisfy the synthetic adapter.
+
+There is no database migration. A changed policy prevents new attempts or new
+preview decisions for an old job. Saved outcomes, original inputs, response
+and assessment records remain readable under their historical pins without
+re-evaluation or redispatch. Already-admitted identities are not reinterpreted.
+No imported response establishes paid feasibility, factual or creative approval,
+new model generation, or authorization to run a provider.

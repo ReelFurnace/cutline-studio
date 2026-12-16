@@ -87,13 +87,20 @@ function page(shared = new Map(), options = {}) {
     assert.equal(opts.credentials, "same-origin"); assert.equal(opts.cache, "no-store");
     assert.equal(opts.headers["X-Cutline-Review-Scope"], "owner/default");
     if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
-    const hold = state.delayNextRead && message.method === "GET" && path === api;
+    const hold = state.delayNextRead && message.method === "GET" && (path === api || path.endsWith("/cost-projection"));
     if (hold) state.delayNextRead = false;
     const response = await rpc(message);
     if (hold) await new Promise(resolve => state.releases.push(resolve));
     if (state.loseNextWrite && message.method === "POST") { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
-      headers: {get: key => response.headers[key] || null}, json: async () => JSON.parse(response.body)};
+      headers: {get: key => response.headers[key] || null}, json: async () => {
+        const value = JSON.parse(response.body);
+        if (state.invalidHolds && value.fixture_holds) value.fixture_holds.groups[0].each_cents++;
+        if (state.invalidCosts && path.endsWith("/cost-projection")) value.revision_id = "different-revision";
+        if (scenario === "future_envelope") value.api_version = "cutline.api.future";
+        else if (scenario === "absent_envelope") delete value.api_version;
+        return value;
+      }};
   };
   const context = {document: state.doc, window: state.window, fetch: request, sessionStorage: storage, crypto: webcrypto,
     AbortController, TextEncoder, URL, setTimeout, clearTimeout, console, history: {replaceState(_state, _unused, path) { state.path = path; }}};
@@ -133,7 +140,78 @@ function ratings(p, allInconclusive = false) {
   }
 }
 async function run() {
+  if (["future_envelope", "absent_envelope"].includes(scenario)) {
+    const p = page(); await until(() => p.n("review-error").textContent.includes("Unsupported saved response version"), "incompatible version refused");
+    assert.equal(p.n("review-start").disabled, true); assert.equal(postCount(p), 0);
+    process.stderr.write("PASS version refusal\n"); return;
+  }
   const p = page(); await loaded(p);
+  if (["costs", "fixture_holds", "unavailable_holds"].includes(scenario)) {
+    const button = p.n("review-cost-read"), note = p.n("review-cost-status"), amounts = p.n("review-costs");
+    assert.equal(button.disabled, false); assert.equal(amounts.textContent, "");
+    button.click(); button.click();
+    await until(() => /Offline record/.test(note.textContent), "read costs");
+    assert.equal(p.requests.filter(r => r.path.endsWith("/cost-projection")).length, 1);
+    assert.match(amounts.textContent, /Settled.*\$0.00/); assert.match(amounts.textContent, /No paid quote/);
+    if (scenario === "costs") {
+      assert.doesNotMatch(note.textContent, /Hold details unavailable/);
+      assert.doesNotMatch(amounts.textContent, /Offline example/);
+    }
+    if (scenario === "fixture_holds") {
+      assert.match(amounts.textContent, /Still reserved.*\$4\.54/);
+      assert.match(amounts.textContent, /Motion · 6 × \$0\.64.*\$3\.90/);
+      assert.match(amounts.textContent, /Narration · \$0\.70.*acceptance, not a charge.*\$3\.84/);
+      assert.doesNotMatch(amounts.textContent, /private_synthetic_receipt|synthetic-pin/);
+      p.invalidHolds = true; button.click();
+      await until(() => /Hold details unavailable/.test(note.textContent), "inconsistent forecast withheld");
+      p.invalidHolds = false;
+    }
+    if (scenario !== "costs") {
+      assert.match(note.textContent, /Hold details unavailable for this run/);
+      assert.doesNotMatch(note.textContent, /Costs unavailable/);
+      assert.match(amounts.textContent, /Settled.*\$0\.00.*Still reserved.*\$4\.54.*Past approvals.*\$4\.54/);
+      assert.doesNotMatch(amounts.textContent, /Offline example|Motion ·|Narration ·|\$3\.84|\$3\.90/);
+    }
+    for (const flag of ["failNextRead", "invalidCosts"]) {
+      p[flag] = true; button.click(); assert.equal(amounts.textContent, "");
+      await until(() => /Costs unavailable/.test(note.textContent), "invalid costs held");
+      assert.equal(amounts.textContent, ""); p[flag] = false;
+    }
+    p.delayNextRead = true; button.click();
+    await until(() => p.releases.length === 1, "cost read pending");
+    p.n("review-refresh").click(); await loaded(p); p.releases.shift()();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(amounts.textContent, ""); assert.equal(note.textContent, "");
+    for (const delayed of [false, true]) {
+      p.delayNextRead = delayed; button.click();
+      await until(() => delayed ? p.releases.length === 1 : amounts.textContent !== "", "old costs visible or pending");
+      p.failNextRead = true;
+      if (delayed) p.docListeners.get("visibilitychange")();
+      else p.windowListeners.get("focus")();
+      await until(() => button.disabled && /could not be checked/.test(p.n("review-error").textContent), "scope unavailable");
+      if (delayed) { p.releases.shift()(); await new Promise(resolve => setTimeout(resolve, 10)); }
+      assert.equal(amounts.textContent, ""); assert.equal(note.textContent, "");
+      p.n("review-refresh").click(); await loaded(p);
+    }
+    p.delayNextRead = true; p.n("review-refresh").click();
+    await until(() => p.releases.length === 1, "canonical read pending");
+    p.failNextRead = true; p.windowListeners.get("focus")();
+    await until(() => /could not be checked/.test(p.n("review-error").textContent), "scope lost during refresh");
+    p.releases.shift()(); await until(() => settled(p), "old canonical read finished");
+    assert.equal(button.disabled, true);
+    p.windowListeners.get("focus")(); await tick(); await tick();
+    assert.equal(button.disabled, true, "capabilities alone cannot restore cost access");
+    p.n("review-refresh").click(); await loaded(p);
+    assert.equal(button.disabled, false);
+    assert.equal(postCount(p), 0); process.stderr.write("PASS read-only costs\n"); return;
+  }
+  if (scenario === "held_details") {
+    assert.match(p.n("review-run-hold").textContent, /Saved audio needs attention/);
+    assert.match(p.n("review-steps").textContent, /failed · Missing local inputs/);
+    assert.match(p.n("review-audio").textContent, /starts at frame 0, lasts/);
+    assert.equal(p.n("review-start").disabled, true); assert.equal(postCount(p), 0);
+    assert.equal(p.n("review-video").src, ""); process.stderr.write("PASS held details\n"); return;
+  }
   assert.equal(postCount(p), 0);
   assert.match(p.n("review-video").src, /workspace_scope=default&review_scope=owner%2Fdefault$/);
   assert.equal(p.n("review-video").children[0].tagName, "TRACK");

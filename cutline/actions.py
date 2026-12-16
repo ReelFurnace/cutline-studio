@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+from . import saved_contract
 from .db import Conflict, replacement_kind
 from .provider_settings import ProviderSettingsError, load_for_run
 from .providers import TEXT_CEILING, VOICE_CEILING
@@ -23,7 +24,7 @@ def original_pin(cx,run,*,allow_legacy):
 
 
 def decision(eligible,kind,code,message,**fields):
-    return {"eligible":eligible,"kind":kind,"reason_code":code,"message":message,**fields}
+    return {"action_version":saved_contract.ACTION,"eligible":eligible,"kind":kind,"reason_code":code,"message":message,**fields}
 
 
 def replacement_exposure(cx,run,candidate):
@@ -59,6 +60,10 @@ def eligibility(store,rid,*,live_enabled,authenticated=True):
         states={s["state"] for s in steps}
         if states & {"uncertain","dispatching"}:
             return blocked("RECONCILIATION_REQUIRED","Gemini may already have accepted a request. Its original receipt and spending exposure must be reconciled before retrying.")
+        shape, shots = saved_contract.contract(run["manifest"], live=True)
+        if (shape == "unsupported" or (shape == "unplanned" and saved_contract.missing_paid_edit(cx,rid))
+                or (shape == "compact" and not saved_contract.compact_receipt(cx,run,shots))):
+            return blocked("UNSUPPORTED_SAVED_EXECUTION", saved_contract.UNSUPPORTED)
         accepted="accepted" in states
         expected={"script",*(f"narration {i}" for i in range(1,5)),*(f"shot {i}" for i in range(1,5))}
         done={s["name"] for s in steps if s["state"]=="done"}
@@ -110,7 +115,7 @@ def eligibility(store,rid,*,live_enabled,authenticated=True):
             except Conflict:
                 replacement=decision(False,"replacement","BUDGET_HELD","The quoted replacement and remaining plan exceed available authorization or account budget.",revision=token)
             else:
-                quote={"name":candidate["name"],"ceiling":candidate["ceiling"],"quote_id":token}
+                quote={"quote_version":saved_contract.QUOTE,"action_version":saved_contract.ACTION,"name":candidate["name"],"ceiling":candidate["ceiling"],"quote_id":token}
                 if replacement_kind(candidate):
                     quote["kind"]=replacement_kind(candidate)
                 replacement=decision(True,"replacement","CONFIRMATION_REQUIRED","A new provider purchase requires explicit confirmation of this exact saved-run quote.",revision=token,quote=quote)
@@ -124,4 +129,12 @@ def require_action(store,rid,action,payload,*,live_enabled,authenticated=True):
     token=payload.get("quote_id") if action=="replace" else payload.get("revision")
     if token!=current["revision"] or (action=="resume" and payload.get("intent")!=current["kind"]):
         raise Conflict("This saved-run action changed. Refresh it before confirming.")
+    if action=="replace":
+        quote=current["quote"]
+        # Old clients omit the display name. An explicit field is a claim
+        # about what was confirmed, never a hint to silently ignore.
+        if (type(payload.get("ceiling")) is not int or payload["ceiling"]!=quote["ceiling"]
+                or ("name" in payload and payload["name"]!=quote["name"])
+                or ("kind" in payload)!=("kind" in quote) or payload.get("kind")!=quote.get("kind")):
+            raise Conflict("This replacement quote changed. Refresh the run before confirming.")
     return current

@@ -5,7 +5,7 @@ import logging
 import shutil
 import time
 
-from . import artifact_recovery, continuity, media
+from . import artifact_recovery, continuity, media, saved_contract
 from .db import Conflict, RETIRED_PROVIDER
 from .admission import AuthorityUnavailable
 from .legacy_polling import RecoveryCursor, StageDeferred
@@ -282,6 +282,49 @@ class Engine:
 
     def run(self, run):
         rid = run["id"]
+        # Consult the original saved document *before* preparing any stage. A
+        # historical compact receipt has no script/edit authority. Do not feed
+        # it to today’s planner, renderer or generator even on startup replay.
+        with self.store.tx(False) as cx:
+            row = cx.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
+            if not row:
+                raise Conflict("The saved run is unavailable.")
+            saved = dict(row)
+            shape, shots = saved_contract.contract(saved["manifest"], live=saved["mode"] == "live")
+            if shape == "unsupported" or (shape == "unplanned" and saved_contract.missing_paid_edit(cx,rid)):
+                raise Conflict(saved_contract.UNSUPPORTED)
+            if shape == "compact":
+                # A saved receipt identifies what can be polled; it does not
+                # grant an offline worker new permission to contact a provider.
+                recovering = bool(saved["recovery_only"])
+                if not self.allow_live and not recovering:
+                    raise ProviderError("This workspace supports offline demos only.")
+                if self.store.retired_video(cx,rid):
+                    raise Conflict(RETIRED_PROVIDER)
+                shot = saved_contract.compact_receipt(cx, saved, shots)
+                if not shot:
+                    raise Conflict(saved_contract.UNSUPPORTED)
+                from .actions import original_pin
+                key, models = original_pin(cx, saved, allow_legacy=self.store.allow_legacy_key)
+                step = f"shot {shot['beat']}"
+                receipt = cx.execute("SELECT request_id FROM steps WHERE run_id=? AND name=? AND state='accepted'",
+                                     (rid, step)).fetchone()[0]
+        if shape == "compact":
+            original = Live(key=key, models=models)
+            if not recovering and not original.enabled:
+                raise ProviderError("Live generation isn't enabled for this studio.")
+            cursor = self.recovery.ensure(rid,step,receipt)
+            if cursor["phase"] != "poll":
+                raise Conflict("Retained compact receipt already has a saved result. Restore the original edit; no replacement was purchased.")
+            self.recovery.before_read(cursor,"poll")
+            result = original.poll(receipt)
+            if not isinstance(result,dict) or result.get("id",receipt) != receipt:
+                raise Conflict("The response does not identify the original operation. Its receipt and exposure are retained.")
+            # Collect status only. A compact record lacks the timings needed
+            # to verify a downloaded clip, so leave the paid receipt intact.
+            if result.get("status") in ("pending","processing","queued","running","in_progress"):
+                raise Conflict("Original saved operation is still processing. Resume can check this same receipt.")
+            raise Conflict("Original operation checked. Restore its full edit before collecting the result; no new purchase was made.")
         if not all(shutil.which(name) for name in ("ffmpeg","ffprobe")):
             raise media.MediaError("FFmpeg and FFprobe are required before any provider requests.")
         if shutil.disk_usage(self.store.root).free < 400_000_000:

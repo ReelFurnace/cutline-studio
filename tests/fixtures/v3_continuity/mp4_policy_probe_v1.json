@@ -1,0 +1,23 @@
+{
+  "schema_version": "cutline.continuity.mp4-policy-probe.v1",
+  "provenance": "locally_generated_calibration_pattern_not_subject_footage",
+  "generator": "cutline.v3.render.generate_motion_fixture",
+  "shot": {
+    "id": "mp4_policy_probe",
+    "generation": {
+      "capability_id": "fixture-video",
+      "mode": "text_to_video",
+      "duration_frames": 90,
+      "width": 720,
+      "height": 1280,
+      "reference_asset_ids": []
+    }
+  },
+  "source_fps": 24,
+  "native_audio": false,
+  "expected_source_frames": 72,
+  "expected_duration_seconds": 3,
+  "expected_review_hold": "REFERENCE_MEDIA_POLICY",
+  "expected_provider_hold": "CONDITIONING_ADAPTER_UNIMPLEMENTED",
+  "expected_compile_hold": "OFFLINE_CONDITIONING_UNSUPPORTED"
+}

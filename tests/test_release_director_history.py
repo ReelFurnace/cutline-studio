@@ -262,8 +262,9 @@ class DirectorHistoryPreflight(unittest.TestCase):
         before = self.snapshot(case.legacy)
         legacy = Store(case.legacy.root, require_existing=True)
         with predecessor_modules(self) as (old_api, _):
-            old_api.V3Store(legacy, case.store.scope)
-            api = old_api.V3API(legacy, case.store.scope, enabled=True)
+            scope = old_api.TrustedScope(**case.store.scope.to_dict())
+            old_api.V3Store(legacy, scope)
+            api = old_api.V3API(legacy, scope, enabled=True)
             for method, path in (("get", "/api/v3/director/jobs"),
                                  ("get", "/api/v3/director/jobs/" + job_id),
                                  ("post", "/api/v3/director/jobs/" + job_id + "/resume")):

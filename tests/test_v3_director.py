@@ -62,7 +62,7 @@ class DirectorTests(unittest.TestCase):
             "science/explainer": 2, "suspense": 2, "recurring-subject narrative": 2,
             "multi-location documentary/history": 2, "product/ad": 2, "intentional silence": 2,
         })
-        self.assertEqual(CORPUS["prompt_version"], PROMPT_VERSION)
+        self.assertEqual(CORPUS["response_version"], RESPONSE_VERSION)
         shapes = set()
         with patch("socket.socket", side_effect=AssertionError("Network forbidden in offline director suite")):
             for case in CORPUS["cases"]:
@@ -72,7 +72,8 @@ class DirectorTests(unittest.TestCase):
                     self.assertEqual(result.model_calls, 1)
                     self.assertFalse(result.dispatch_authorized)
                     self.assertFalse(result.quote["complete"])
-                    self.assertEqual(model.calls[0].prompt_digest, case["prompt_digest"])
+                    self.assertEqual(model.calls[0].prompt_version, PROMPT_VERSION)
+                    self.assertNotEqual(model.calls[0].prompt_digest, case["prompt_digest"])
                     self.assertEqual(result.manifest_digest, case["manifest_digest"])
                     self.assertEqual(result.to_dict()["shape"], {**case["fixture_shape"], "audio_segments": len(case["candidate"]["manifest"]["audio"])})
                     shapes.add(len(result.manifest["shots"]))
@@ -81,6 +82,24 @@ class DirectorTests(unittest.TestCase):
                         self.assertIn("SOURCE_REVIEW_REQUIRED", result.review_requirements)
                     self.assertEqual(case["review_notes"]["media_evidence"], "not generated")
         self.assertTrue({2, 4, 5, 7} <= shapes)
+
+    def test_original_corpus_prompt_evidence_matches_its_pinned_director(self):
+        # Keep the v3.1 fixture bytes and digests as original evidence. A newer
+        # prompt must not rewrite those records to claim it generated them.
+        from historical_director_policy import predecessor_director_policy
+
+        with predecessor_director_policy(self) as (old_director, _), \
+                patch("socket.socket", side_effect=AssertionError("Historical corpus is offline")):
+            self.assertEqual(CORPUS["prompt_version"], old_director.PROMPT_VERSION)
+            for case in CORPUS["cases"]:
+                with self.subTest(case=case["id"]):
+                    model = RecordingModel([json.dumps(case["candidate"])])
+                    result = old_director.plan_draft(case["brief"], model=model,
+                        capabilities=profiles(), authorized_budget_usd=Decimal("5.50"),
+                        provenance="hand_authored_fixture")
+                    self.assertEqual(result.outcome, "valid_draft", result.to_dict())
+                    self.assertEqual(model.calls[0].prompt_digest, case["prompt_digest"])
+                    self.assertEqual(result.manifest_digest, case["manifest_digest"])
 
     def test_equal_duration_cases_have_different_motivated_coverage(self):
         ids = ("science_prism_30", "suspense_door_30", "product_bottle_30")

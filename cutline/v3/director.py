@@ -22,12 +22,13 @@ from .manifest import (
     CapabilityProfile,
     Limits,
     ValidationIssue,
+    ValidationResult,
     manifest_json_schema,
     parse_and_validate_manifest,
 )
 
 
-PROMPT_VERSION = "cutline.director.v3.1"
+PROMPT_VERSION = "cutline.director.v3.2"
 RESPONSE_VERSION = "cutline.director.response.v1"
 MAX_RESPONSE_BYTES = 262_144
 MAX_PROMPT_BYTES = 393_216
@@ -53,7 +54,9 @@ are safety ceilings, never creative targets. Do not add filler or freeze padding
 
 Plan voice independently from visual cuts. A narration segment can span multiple
 shots; intentional silence is represented explicitly and can end a narrated
-video. Do not invent measured TTS durations. This contract is draft-only; no
+video. Every audio measured_duration_frames value must be null, including
+intentional silence. Only a later trusted media stage can supply measurements;
+keep draft placements within their planned source durations. This contract is draft-only; no
 output is executable or authorized to spend. Quote constraints are not budgets
 reserved or provider charges. Stay within the supplied capability modes, source
 durations, dimensions and reference bounds. Unsupported requests need a reported
@@ -286,13 +289,17 @@ def _validate_brief(brief: Any) -> dict[str, Any]:
 
 def response_json_schema(limits: Limits = Limits()) -> dict[str, Any]:
     """Structural response schema; semantic validation remains authoritative."""
+    # The shared manifest also describes trusted later-stage measurements. A
+    # director response is untrusted planning data and cannot supply those.
+    draft_schema = manifest_json_schema(limits)
+    draft_schema["properties"]["audio"]["items"]["properties"]["measured_duration_frames"] = {"type": "null"}
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object", "additionalProperties": False,
         "required": ["response_version", "manifest", "claims"],
         "properties": {
             "response_version": {"const": RESPONSE_VERSION},
-            "manifest": manifest_json_schema(limits),
+            "manifest": draft_schema,
             "claims": {
                 "type": "array", "maxItems": MAX_CLAIMS,
                 "items": {
@@ -457,12 +464,30 @@ def _claims(raw: Any, brief: dict[str, Any], manifest: dict[str, Any]) -> tuple[
     return tuple(claims), tuple(issues)
 
 
+def _measurement_issues(manifest: Any, limits: Limits) -> tuple[ValidationIssue, ...]:
+    # The manifest validator remains responsible for malformed shapes and
+    # resource limits. Inspect only the bounded draft audio collection here.
+    if type(manifest) is not dict or type(manifest.get("audio")) is not list:
+        return ()
+    return tuple(
+        _issue(
+            "UNTRUSTED_AUDIO_MEASUREMENT",
+            f"$.manifest.audio[{index}].measured_duration_frames",
+            "A director response cannot supply a measured audio duration.",
+            "Set measured_duration_frames to null and keep placements within the planned source duration; trusted media measurements are supplied later.",
+        )
+        for index, segment in enumerate(manifest["audio"][:limits.max_audio_segments])
+        if type(segment) is dict and segment.get("measured_duration_frames") is not None
+    )
+
+
 def plan_draft(
     brief: dict[str, Any], *, model: Callable[[ModelRequest], str | bytes],
     capabilities: Mapping[str, CapabilityProfile], limits: Limits = Limits(),
     authorized_budget_usd: Decimal | None = None, max_model_calls: int = 1,
     correction_limit: int = 0, provenance: str = "caller_supplied",
     attempt_observer: Callable[[ModelRequest, Attempt], None] | None = None,
+    candidate_findings: Callable[[ValidationResult], tuple[ValidationIssue, ...]] | None = None,
 ) -> DirectorResult:
     """Produce a validated creative draft using an explicitly bounded callback.
 
@@ -471,7 +496,9 @@ def plan_draft(
     outcome may be uncertain. No successful result authorizes execution. Raw
     responses are retained only within the byte limit and omitted from summaries.
     An optional trusted observer may persist each assessment before correction;
-    observer failure propagates and never causes another callback here.
+    observer failure propagates and never causes another callback here. A trusted
+    local planner may add repairable executable findings before an assessment
+    is recorded. Creative-only callers do not inherit adapter restrictions.
     """
     attempts: list[Attempt] = []
     clean: dict[str, Any] | None = None
@@ -479,7 +506,8 @@ def plan_draft(
         if type(max_model_calls) is not int or not 1 <= max_model_calls <= 3 or type(correction_limit) is not int or not 0 <= correction_limit <= 2:
             raise RequestRejected((_issue("MODEL_CALL_BUDGET", "$", "The model-call budget is invalid.", "Choose one to three total calls and zero to two correction attempts."),))
         if (not isinstance(provenance, str) or provenance not in _PROVENANCE or not callable(model)
-                or (attempt_observer is not None and not callable(attempt_observer))):
+                or (attempt_observer is not None and not callable(attempt_observer))
+                or (candidate_findings is not None and not callable(candidate_findings))):
             raise RequestRejected((_issue("MODEL_BOUNDARY", "$", "A callback and valid provenance label are required.", "Supply an explicit model callback and identify fixture, recorded or caller-supplied responses."),))
         clean = _validate_brief(brief)
         if not isinstance(capabilities, Mapping) or not capabilities or len(capabilities) > 16 or any(not isinstance(key, str) or not isinstance(profile, CapabilityProfile) or profile.profile_id != key for key, profile in capabilities.items()):
@@ -509,7 +537,7 @@ def plan_draft(
                     _json(candidate["manifest"]), capabilities=pinned, limits=limits,
                     authorized_budget_usd=authorized_budget_usd, require_execution=False,
                 )
-                issues = tuple(validation.issues)
+                issues = tuple(validation.issues) + _measurement_issues(candidate["manifest"], limits)
                 if validation.valid and validation.manifest is not None:
                     if validation.manifest["duration_policy"] != clean["duration_policy"]:
                         issues += (_issue("BRIEF_DURATION_CHANGED", "$.manifest.duration_policy", "The candidate changed the user's duration policy.", "Preserve optional minimum, target and maximum exactly."),)
@@ -522,6 +550,8 @@ def plan_draft(
                         issues += (_issue("BRIEF_MODE_CHANGED", "$.manifest.shots", "The candidate omitted an explicitly required video mode.", "Use each required mode in motivated coverage or revise the explicit requirement before planning."),)
                     claims, claim_issues = _claims(candidate["claims"], clean, validation.manifest)
                     issues += claim_issues
+                    if not issues and candidate_findings is not None:
+                        issues += candidate_findings(validation)
             attempts.append(Attempt(number, request.prompt_digest, provenance, digest, size, issues, retained is not None, retained))
             if attempt_observer is not None:
                 attempt_observer(request, attempts[-1])

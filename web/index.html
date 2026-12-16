@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-rf-mode="operate">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -11,8 +11,8 @@
 <link rel="stylesheet" href="/shell.css">
 <link rel="stylesheet" href="/edit-bay.css">
 <script defer src="/shell.js"></script>
-<link rel="stylesheet" href="/controls.css">
 <script defer src="/controls.js"></script>
+<link rel="stylesheet" href="/controls.css">
 </head>
 <body class="studio-shell">
 <a href="#main" class="skip">Skip to content</a>
@@ -20,13 +20,14 @@
 <aside id="studio-sidebar" class="studio-sidebar" aria-label="Studio sidebar"><nav aria-label="Studio"><a href="/create" aria-current="page" aria-label="Create" title="Create"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg><span class="nav-label">Create</span></a><a href="/runs" aria-label="Runs" title="Runs"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span class="nav-label">Runs</span></a><a href="/library" aria-label="Library" title="Library"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4zM10 9l5 3-5 3z"/></svg><span class="nav-label">Library</span></a><a href="/publishing" aria-label="Publishing" title="Publishing"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m-5 5 5-5 5 5M5 15v5h14v-5"/></svg><span class="nav-label">Publishing</span></a><a href="/settings" aria-label="Settings" title="Settings"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4"/></svg><span class="nav-label">Settings</span></a></nav><button id="sidebar-collapse" type="button" aria-controls="studio-sidebar" aria-expanded="true" aria-label="Collapse sidebar"><svg class="rail-toggle-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5v14M17 8l-4 4 4 4M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/></svg><span class="nav-label">Collapse sidebar</span></button></aside><span id="connection" class="badge" role="status">Connecting</span></header>
 <main id="main">
 <p id="error" role="alert" hidden></p>
-<div class="page-heading"><div><p class="eyebrow">CREATE / NEW SHORT</p><h1>New Short</h1><p class="page-deck">Start with one idea. Choose a narrator and review the finished cut when it’s ready.</p></div></div><div class="composer"><section class="panel create" aria-labelledby="composer-title"><p class="eyebrow">01 / CREATIVE BRIEF</p><h2 id="composer-title">What’s the story?</h2>
+<p><!-- v3-director-link --></p>
+<div class="page-heading"><div><h1>New Short</h1><p class="page-deck">Start with one idea. Choose a narrator and review the finished cut when it’s ready.</p></div></div><div class="composer"><section class="panel create" aria-labelledby="composer-title"><p class="eyebrow">01 / CREATIVE BRIEF</p><h2 id="composer-title">What’s the story?</h2>
 <div id="submission-recovery" class="notice" hidden>
 <p id="submission-status" role="status"></p>
 <button type="button" id="check-submission" class="secondary">Check this submission</button>
 <a href="/runs">See all Runs</a>
 </div>
-<p class="notice" id="generation-warning" role="status" hidden><span id="generation-warning-text"></span> <a href="/settings">Open Settings</a></p>
+<p class="notice" id="generation-warning" role="status" hidden><span id="generation-warning-text"></span> <a href="/settings">Open Settings</a> to enable new generation. Saved runs are checked separately using their original settings.</p>
 <form id="new">
 <label class="sr-only" for="topic">Creative brief</label>
 <textarea id="topic" name="topic" minlength="4" maxlength="750" required placeholder="A brisk science explainer about why sunsets on Mars look blue…" rows="6" aria-describedby="brief-help"></textarea>
@@ -35,18 +36,31 @@
 <button type="button" id="suggest-topic" class="secondary" disabled aria-describedby="suggest-note">✦ Suggest a topic</button>
 <p id="suggest-note" class="small">Drafts a Short prompt for this workspace. Uses one Gemini text request, which may incur a charge. It won’t start a video.</p>
 <p id="suggest-status" class="small" role="status" aria-live="polite"></p>
+<details id="suggest-charge-help" class="small"><summary>Suggestion charges</summary>
+<p>If the studio says the estimate is still reserved, it counts against your account budget. A reservation is not a confirmed charge. If your browser lost the response, this page cannot tell whether a reservation was made. A provider rejection does not prove the final billed amount either.</p>
+<p>To check billed usage, review the Google project that owns your Gemini API key. A missing charge doesn’t clear a studio reservation. If you ask your studio operator for help, give the approximate time and time zone, not your API key or prompt.</p>
+<p><strong>Suggest a topic</strong> can start another paid request. <strong>Check saved suggestion</strong>, when shown, only checks the workspace for a draft already received in this tab. It won’t call Gemini again or check billing.</p>
+</details>
+<button type="button" id="suggest-spend-check" class="secondary">Check saved suggestion spending</button>
+<p id="suggest-spend-status" class="small" role="status" aria-live="polite"></p>
+
 <p id="suggest-preview" class="small" hidden></p>
 <button type="button" id="apply-suggestion" class="secondary" hidden>Use suggested brief</button>
 <p id="suggest-evidence" class="small" hidden>Trend signal: <span id="suggest-signal"></span> · <a id="suggest-source" href="https://trends.google.com/trending" target="_blank" rel="noopener noreferrer">Google Trends</a></p>
 </div>
 <label for="voice">Narrator</label><select name="voice" id="voice"><option>Kore</option></select>
 <div id="approval" hidden><label for="cap">Maximum authorized cost (USD)</label><input id="cap" type="number" min="4" max="100" step=".01" value="5.50"><label class="check"><input type="checkbox" id="confirm"> I authorize paid provider calls for this run up to this estimated limit.</label></div>
-<div class="composer-submit"><button type="submit" id="queue" disabled>Create Short <span aria-hidden="true">→</span></button><a href="/runs">View runs</a></div>
+<div class="composer-submit"><button type="submit" id="queue" disabled>Create Short <span aria-hidden="true">→</span></button><a href="/runs" id="saved-recovery-fallback">View runs</a></div>
 </form>
 </section>
-<aside class="production-guide" aria-labelledby="guide-title"><p class="eyebrow">THE EDIT BAY</p><h2 id="guide-title">What happens next</h2>
+<aside class="production-guide" aria-labelledby="guide-title"><h2 id="guide-title">What happens next</h2>
 <ol><li><b>Script &amp; voice</b><span>The story and narration set the pace.</span></li><li><b>Full-motion clips</b><span>Shots are generated to fit that narration.</span></li><li><b>Review &amp; export</b><span>Watch the cut and download the MP4.</span></li></ol>
 <a href="/settings#provider-heading">Gemini and spending settings →</a></aside></div>
+<section id="saved-recovery" class="panel" aria-labelledby="saved-recovery-title" hidden>
+<h2 id="saved-recovery-title">Recent runs needing attention</h2>
+<p>Open a run to see why it stopped and what you can do. Checking its options does not start generation or buy a replacement.</p>
+<ul id="saved-recovery-list"></ul><a href="/runs">View all runs</a>
+</section>
 </main>
 <footer>ReelFurnace <span><a href="/privacy">Privacy</a></span></footer>
 </body></html>

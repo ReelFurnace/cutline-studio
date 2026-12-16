@@ -94,6 +94,13 @@ class NetworkPermit:
             raise HTTPTransportError("INVALID_PERMIT")
 
 
+def validate_transport_key_format(key):
+    """Check the HTTPS transport's credential syntax without echoing or sending it."""
+    if not isinstance(key, str) or not re.fullmatch(
+            r"(?:[A-Za-z0-9_-]{16,256}|AQ\.[A-Za-z0-9_-]{20,509})", key):
+        raise HTTPTransportError("INVALID_CREDENTIAL")
+
+
 @dataclass(frozen=True)
 class PinnedCredential:
     scope: TrustedScope
@@ -103,9 +110,9 @@ class PinnedCredential:
 
     def __post_init__(self):
         if (not isinstance(self.scope, TrustedScope) or not _id(self.credential_version)
-                or not _id(self.provider_account_id) or not isinstance(self.api_key, str)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{16,256}", self.api_key)):
+                or not _id(self.provider_account_id)):
             raise HTTPTransportError("INVALID_CREDENTIAL")
+        validate_transport_key_format(self.api_key)
 
 
 def _strict_body(value):
@@ -223,10 +230,17 @@ def _response_headers(response, *, operation, maximum):
         for key, value in pairs:
             if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,100}", key)
                     or not isinstance(value, str) or len(value) > 2048
-                    or any(ord(c) < 32 or ord(c) == 127 for c in value)
-                    or key.lower() in fields):
+                    or any(ord(c) < 32 or ord(c) == 127 for c in value)):
                 raise ValueError()
-            fields[key.lower()] = value
+            name = key.lower()
+            # This transport does not cache responses. Vary is a list-valued
+            # cache selector (RFC 9110 §§5.2–5.3, 12.5.5); repeated lines are
+            # valid. Count and validate each line first, then discard it.
+            if name == "vary":
+                continue
+            if name in fields:
+                raise ValueError()
+            fields[name] = value
         if fields.get("content-encoding", "identity").lower() != "identity":
             raise ValueError()
         if fields.get("transfer-encoding", "chunked").lower() != "chunked":

@@ -29,3 +29,6 @@
 #workspace-dialog fieldset{border:0;margin:0;padding:0;min-inline-size:0}
 @media(max-width:720px){.provider-grid{grid-template-columns:1fr}}
 
+
+/* Empty key announcements stay mounted and exposed, without drawing an empty notice. */
+.settings-feedback[data-live-feedback]:empty{margin:0;padding:0;border:0;background:transparent}

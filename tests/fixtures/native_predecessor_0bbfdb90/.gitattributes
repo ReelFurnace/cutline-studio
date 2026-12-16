@@ -1,0 +1,2 @@
+# Preserve the byte-pinned historical fixture, including its final blank line.
+deploy-cutline -text whitespace=-blank-at-eof

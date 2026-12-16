@@ -22,8 +22,9 @@ def predecessor_modules(case):
     case.assertEqual(record["commit"], "cf460ca6fecb66b89ab6065f825752e204fa2328")
     for name, entry in record["copied"].items():
         case.assertEqual(hashlib.sha256((PREDECESSOR / name).read_bytes()).hexdigest(), entry["sha256"])
+    retained_engine = ROOT / "tests/fixtures/native_predecessor_b7dcab67/cutline/engine.py"
     for name, expected in record["unchanged"].items():
-        case.assertEqual(hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), expected,
+        case.assertEqual(hashlib.sha256((retained_engine if name == "cutline/engine.py" else ROOT / name).read_bytes()).hexdigest(), expected,
                          "Preserve the actual predecessor dependency before extending compatibility: " + name)
 
     with ExitStack() as stack:
@@ -36,13 +37,29 @@ def predecessor_modules(case):
                 stack.enter_context(patch.dict(sys.modules, {canonical: module}))
             return module
 
+        load("cutline._predecessor_engine", retained_engine, "cutline.engine")
+        old_costing = load("cutline.v3._predecessor_costing", PREDECESSOR / "costing.py", "cutline.v3.costing")
+        old_execution = load("cutline.v3._predecessor_execution", PREDECESSOR / "execution.py", "cutline.v3.execution")
+        # The original store imports this module from its parent package;
+        # both its constructor and its history checks require the original scope type.
+        old_history = load("cutline.v3._predecessor_asset_history", ROOT / "cutline/v3/asset_history.py",
+                           "cutline.v3.asset_history")
+        stack.enter_context(patch.object(sys.modules["cutline.v3"], "asset_history", old_history, create=True))
         old_store = load("cutline.v3._predecessor_store", PREDECESSOR / "store.py", "cutline.v3.store")
-        # These bytes are unchanged and hash-checked above. Reload modules that
-        # bind V3Store at import time, so no modern constructor is substituted.
+        load("cutline.v3._predecessor_timeline", PREDECESSOR / "timeline.py", "cutline.v3.timeline")
+        # These hash-checked modules bind timeline functions or V3Store at
+        # import time. Reload them before constructing the historical bridge.
+        load("cutline.v3._predecessor_render", ROOT / "cutline/v3/render.py", "cutline.v3.render")
         load("cutline.v3._predecessor_review", ROOT / "cutline/v3/review_service.py", "cutline.v3.review_service")
         load("cutline.v3._predecessor_worker", ROOT / "cutline/v3/worker.py", "cutline.v3.worker")
         api = load("cutline.v3._predecessor_api", PREDECESSOR / "api.py", "cutline.v3.api")
         integration = load("cutline.v3._predecessor_integration", PREDECESSOR / "integration.py")
+        case.assertIs(api.BudgetLedger, old_costing.BudgetLedger)
+        case.assertEqual(Path(sys.modules[api.BudgetLedger.__module__].__file__), PREDECESSOR / 'costing.py')
+        case.assertIs(api.compile_execution, old_execution.compile_execution)
+        case.assertIs(integration.TrustedScope, old_execution.TrustedScope)
+        case.assertIs(old_history.TrustedScope, old_execution.TrustedScope)
+        case.assertIs(old_store.asset_history, old_history)
         case.assertIs(api.V3Store, old_store.V3Store)
         case.assertIs(integration.V3Store, old_store.V3Store)
         case.assertEqual(Path(sys.modules[old_store.V3Store.__module__].__file__), PREDECESSOR / "store.py")

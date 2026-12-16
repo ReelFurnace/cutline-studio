@@ -10,7 +10,8 @@ from xml.etree import ElementTree
 
 from .db import Conflict
 from .providers import DefiniteRejection, InvalidOutput, Live, ProviderError, body
-from .provider_settings import TEXT_CEILING, public_settings, resolve_for_request
+from .provider_settings import TEXT_CEILING, public_settings, resolve_suggestion_request
+from .suggestion_spend import SuggestionSpend
 from .prompt_contract import exact_fields, plain_text, structured_output
 
 COOLDOWN = 60
@@ -144,7 +145,7 @@ def draft(root, store, workspace, *, allow_legacy=False, inherited_key=None, acc
     with store.tx(False) as cx:
         if not public_settings(cx,allow_legacy=allow_legacy,inherited_key=inherited_key)["ready"]:
             raise Conflict("Save and enable a Gemini API key for this workspace in Settings.")
-        key, models = resolve_for_request(cx,inherited_key=inherited_key,allow_legacy=allow_legacy)
+        key, models, pin = resolve_suggestion_request(cx,inherited_key=inherited_key,allow_legacy=allow_legacy)
     reserve(root, workspace)
     signals = []
     if re.fullmatch(r"[A-Z]{2}", region):
@@ -160,33 +161,56 @@ def draft(root, store, workspace, *, allow_legacy=False, inherited_key=None, acc
         "signals": {str(i): label for i, label in enumerate(signals, 1)},
     }, ensure_ascii=False)
     spend=account if account is not None else store
-    attempt=spend.reserve_topic_suggestion(TEXT_CEILING)
+    config = {"maxOutputTokens": 2048, "thinkingConfig": {"thinkingLevel": "LOW"},
+              "responseMimeType": "application/json", "responseJsonSchema": SCHEMA}
+    managed = (SuggestionSpend(store, workspace)
+               if pin is not None and getattr(root, "suggestion_spending_read_enabled", False) is True
+               else None)
+    receipts = []
+    if managed:
+        attempt = managed.reserve(TEXT_CEILING, model=models["text"], pin=pin, prompt=prompt,
+                                  config=config, instruction=DIRECTION)
+    else:
+        # Keep the original account budget path for unpinned keys or when
+        # the authenticated read surface is not enabled at Studio startup.
+        attempt = spend.reserve_topic_suggestion(TEXT_CEILING)
+
+    def finish(observed):
+        if managed:
+            managed.outcome(observed, receipts[0] if receipts else None)
+        elif observed:
+            spend.settle_topic_suggestion(attempt)
+
     try:
-        # A short structured reply needs room for both thinking and output.
-        # The configured Flash text model supports LOW; don't spend a second call on failure.
-        config = {"maxOutputTokens": 2048, "thinkingConfig": {"thinkingLevel": "LOW"},
-                  "responseMimeType": "application/json", "responseJsonSchema": SCHEMA}
-        parts = live(key=key, models=models).gemini(models["text"], prompt, config, DIRECTION, timeout=45)
+        opts = {"timeout": 45}
+        if managed:
+            opts["response_observer"] = receipts.append
+        parts = live(key=key, models=models).gemini(models["text"], prompt, config, DIRECTION, **opts)
     except DefiniteRejection as error:
         # Confirmed provider response, not proof of zero cost. Keep its estimated
         # exposure in the applicable billing windows, as the main pipeline does.
-        spend.settle_topic_suggestion(attempt)
+        finish(True)
         match = re.match(r"^HTTP (\d{3}):", str(error))
         status = match.group(1) if match else "unknown"
         logging.warning("Topic suggestion %s: provider rejected request (HTTP %s)", attempt, status)
         raise SuggestionUnavailable(rejection_message(status)) from None
     except InvalidOutput:
-        spend.settle_topic_suggestion(attempt)
+        finish(True)
         logging.warning("Topic suggestion %s: provider returned unusable output", attempt)
         raise SuggestionUnavailable("Gemini responded but didn’t finish a usable suggestion. Your brief was not changed.") from None
     except ProviderError as error:
         # A timeout/transport failure may have reached Gemini. Keep the reservation
         # and log only a fixed diagnostic, never the prompt, key, or provider body.
         match = re.match(r"^Provider returned HTTP (\d{3});", str(error))
+        finish(bool(receipts))
         reason = "HTTP " + match.group(1) if match else "transport or unverified response"
         logging.warning("Topic suggestion %s: outcome unconfirmed (%s)", attempt, reason)
-        raise SuggestionUnavailable("Gemini couldn’t confirm the suggestion. Your brief was not changed, and its estimated cost remains reserved.") from None
-    spend.settle_topic_suggestion(attempt)
+        raise SuggestionUnavailable(
+            "Gemini didn’t confirm the result. Your brief was not changed. The estimated cost is "
+            "still reserved, not a confirmed charge. Asking again can incur a separate charge. "
+            "See Suggestion charges on Create for help."
+        ) from None
+    finish(True)
     try:
         data = structured_output(parts)
         exact_fields(data, ("signal", "title", "description"))

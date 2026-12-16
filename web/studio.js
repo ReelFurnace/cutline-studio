@@ -5,7 +5,7 @@ const names = { queued:"Queued",running:"Generating",hold:"Needs attention",revi
   retryable:"Can retry",rejected:"Failed at provider" };
 let liveEnabled = false, defaultsRequested = false, pageWorkspace = null, pageScope = null, accountConnected = false;
 const current = /^\/runs\/([0-9a-f-]+)$/.exec(location.pathname)?.[1] || null;
-let previewCaptions = false, captionExport = null;
+let previewCaptions = false, captionExport = null, captionContractKey = "", latestSavedRun = null;
 let preview = null, locked = false, polling = false, submission = null, lastRunView = null;
 let latestRuns=[], lastCollectionView=new WeakMap();
 let libraryRuns=[], libraryBefore=null, libraryLoading=false;
@@ -92,7 +92,7 @@ $("suggest-topic")?.addEventListener("click",async () => {
       try { response=await req("/api/topic-suggestion",{confirmed:true}); }
       catch (err) {
         if (err.status) throw err;
-        throw Error("The suggestion response was lost. Gemini may already have been called. Your brief wasn’t changed.");
+        throw Error("The suggestion response was lost. Gemini may already have been called. Your brief wasn’t changed. Asking again can incur a separate charge. See Suggestion charges below.");
       }
       requireSuggestionScope(response,scope);
       if (!response.suggestion) {
@@ -174,8 +174,9 @@ const el = (tag,text,cls) => {
   if (cls) x.className=cls;
   return x;
 };
+function updateText(node,text) { if(node.textContent!==text) node.textContent=text; }
 function error(message) {
-  $("error").textContent=message||"";
+  updateText($("error"),message||"");
   $("error").hidden=!message;
 }
 async function req(url,data) {
@@ -189,6 +190,31 @@ async function req(url,data) {
   }
   return response;
 }
+// A read-only check; never submit, retry, or settle a provider operation here.
+$("suggest-spend-check")?.addEventListener("click", async () => {
+  const button=$("suggest-spend-check"), status=$("suggest-spend-status"), scope=pageScope;
+  if (!scope || workspaceChanged || button.disabled) return;
+  button.disabled=true; status.textContent="Checking saved spending…";
+  try {
+    const response=await fetch("/api/v3/spending",{
+      cache:"no-store", headers:{"X-Cutline-Workspace":scope}
+    });
+    if (!response.ok || response.headers.get("X-Cutline-Workspace")!==scope)
+      throw Error("Unavailable");
+    const data=await response.json();
+    requireSuggestionScope(await req("/api/workspaces"),scope);
+    if (pageScope!==scope || !Array.isArray(data.attempts)) throw Error("Unavailable");
+    const held=data.attempts.filter(item=> typeof item?.attempt_id==="string" &&
+      item.attempt_id.startsWith("suggestion:") && item.disposition==="reserved");
+    status.textContent=held.length
+      ? `${held.length} saved suggestion reservation${held.length===1?"":"s"} in this workspace. A reservation is not a bill. Ask your studio operator to review it; do not share your key.`
+      : "No managed suggestion reservations shown here. Older account holds or provider bills may still exist.";
+  } catch (_) {
+    status.textContent="Saved spending is unavailable here. Check with your studio operator. This check did not call Gemini.";
+  } finally {
+    button.disabled=false;
+  }
+});
 function acknowledged(id) {
   if (!validId.test(id)) throw Error("The studio did not return a valid run ID.");
   rememberSubmission(null);
@@ -262,9 +288,34 @@ $("new")?.addEventListener("submit",async event => {
     } catch (_) { recovery(maybeQueued); }
   } finally { createBusy(false); }
 });
+// Version metadata is optional only for a wholly unversioned historical run.
+function savedActionVersions(run, verb) {
+  const decisions=run.actions, decision=decisions?.[verb], quote=decisions?.replace?.quote;
+  const has=(o,k)=>o!=null && Object.prototype.hasOwnProperty.call(o,k);
+  const marked=has(run,"api_version") || has(run,"execution_schema") || has(run,"execution_revision_id") ||
+    [run,decisions?.resume,decisions?.replace,quote,run.replacement].some(o=>has(o,"action_version") || has(o,"quote_version"));
+  if (!marked) return {};
+  if (run.api_version!=="cutline.api.legacy.v1" || run.execution_schema!=="cutline.execution.positional.v1" ||
+      run.execution_revision_id!==run.id || run.action_version!=="cutline.saved-action.v1" || has(run,"quote_version")) return null;
+  if ((verb==="resume" || verb==="replace") && (decision?.action_version!==run.action_version || has(decision,"quote_version"))) return null;
+  if (verb==="replace") {
+    if (quote?.action_version!==decision.action_version || quote.quote_version!=="cutline.replacement-quote.v1") return null;
+    if (typeof quote.name!=="string" || !quote.name.trim() ||
+        typeof quote.quote_id!=="string" || !quote.quote_id || quote.quote_id!==decision.revision) return null;
+    if (run.replacement!=null && (run.replacement.action_version!==quote.action_version ||
+        run.replacement.quote_version!==quote.quote_version || run.replacement.quote_id!==quote.quote_id || run.replacement.name!==quote.name)) return null;
+    return {action_version:quote.action_version,quote_version:quote.quote_version};
+  }
+  return {action_version:run.action_version};
+}
+const savedActionHold="This saved action needs a compatible client. Refresh the run before continuing.";
 function action(label,id,verb,style="secondary",payload={}) {
   const b=el("button",label,style), key=id+verb;
   b.type="button";b.disabled=controls.has(key);
+  if (verb==="resume") {
+    b.setAttribute("data-recovery-action","resume:"+payload.intent);
+    b.setAttribute("aria-describedby","run-recovery-status");
+  }
   b.onclick=async () => {
     if (controls.has(key)) return;
     controls.add(key);b.disabled=true;error();
@@ -276,10 +327,11 @@ function action(label,id,verb,style="secondary",payload={}) {
 }
 const dialog=$("replacement");
 $("replace-cancel")?.addEventListener("click",()=>dialog.close());
-function offerReplacement(data,failed) {
+function offerReplacement(data,failed,versions) {
   const billing=failed.kind==="script_billing", script=failed.kind==="script_output";
   const button=el("button",billing?"Retry after fixing Gemini billing":script?"Retry script…":"Review paid replacement","secondary");
-  button.type="button";
+  button.type="button";button.setAttribute("data-recovery-action","replace");
+  button.setAttribute("aria-describedby","run-recovery-status");
   button.onclick=()=>{
     const key=data.id+"replace";
     if(controls.has(key)) return;
@@ -293,10 +345,16 @@ function offerReplacement(data,failed) {
         : "Up to "+quote+" to replace "+failed.name+". Earlier provider charges still count. All other saved outputs are kept.";
     $("replace-confirm").onclick=async()=>{
       if(controls.has(key)) return;
+      const latest=latestSavedRun?.actions?.replace;
+      if (!latest?.eligible || latestSavedRun.id!==data.id ||
+          JSON.stringify(latest.quote)!==JSON.stringify(failed) ||
+          JSON.stringify(savedActionVersions(latestSavedRun,"replace"))!==JSON.stringify(versions)) {
+        dialog.close();error("The saved quote has changed. Refresh and review the current quote.");return;
+      }
       controls.add(key);$("replace-confirm").disabled=true;
       error();
       try {
-        await req("/api/runs/"+data.id+"/replace",{ceiling:failed.ceiling,quote_id:failed.quote_id,confirmed:true,...(failed.kind?{kind:failed.kind}:{})});
+        await req("/api/runs/"+data.id+"/replace",{...versions,...(versions.action_version?{name:failed.name}:{}),ceiling:failed.ceiling,quote_id:failed.quote_id,confirmed:true,...(failed.kind?{kind:failed.kind}:{})});
         dialog.close();
         await refresh();
       } catch(err) {
@@ -411,7 +469,10 @@ function render(data) {
   // An unchanged response should not reset playback, focus, or open disclosures.
   const view=JSON.stringify(data);
   if (view===lastRunView) return;
-  lastRunView=view;
+  const previousAction=document.activeElement?.getAttribute?.("data-recovery-action");
+  const liveStatus=$("run-recovery-status");
+  let recoveryText="";
+  lastRunView=view; latestSavedRun=data;
   $("run-title").textContent=data.topic;
   const summary=el("div",null,"run-summary");
   summary.append(el("span",names[data.state],"badge"));
@@ -439,7 +500,7 @@ function render(data) {
       if (preview.textTracks[0]) preview.textTracks[0].mode=previewCaptions?"showing":"hidden";
     }
   } else { preview=null; storyboardView=null; }
-  const bottom=el("div",null,"run-controls");
+  const bottom=el("div",null,"run-controls"); bottom.id="saved-run-actions"; bottom.tabIndex=-1;
   const storyboardFocus=storyboardView?.board.contains(document.activeElement)?document.activeElement:null;
   const buttons=el("div",null,"buttons");
   if (ready) {
@@ -453,17 +514,22 @@ function render(data) {
       if (preview?.textTracks[0]) preview.textTracks[0].mode=previewCaptions?"showing":"hidden";
       toggle.setAttribute("aria-pressed",String(previewCaptions));
     };
+    const captionVersions=savedActionVersions(data,"video-captioned");
+    const captionKey=JSON.stringify([data.id,captionVersions]);
+    if (captionKey!==captionContractKey) {captionExport=null;captionContractKey=captionKey;}
     if (!captionExport) {
       const slot=el("div",null,"caption-export");
       const burn=el("button","MP4 with captions","secondary run-tool");
-      burn.type="button";
+      burn.type="button";burn.disabled=!captionVersions;
       const status=el("p",null,"small caption-export-status");
       status.setAttribute("role","status");
+      if (!captionVersions) status.textContent=savedActionHold;
       burn.onclick=async()=>{
+        if (!captionVersions || captionKey!==captionContractKey) return;
         burn.disabled=true;
         status.textContent="Preparing captioned MP4…";
         try {
-          const out=await req("/api/runs/"+data.id+"/video-captioned",{});
+          const out=await req("/api/runs/"+data.id+"/video-captioned",captionVersions);
           const url="/api/runs/"+data.id+"/video-captioned";
           if(out.url!==url) throw Error("Captioned export unavailable.");
           const link=el("a","Download captioned MP4","link-button secondary run-tool");
@@ -487,7 +553,10 @@ function render(data) {
     review.setAttribute("aria-label","Review");
     exports.setAttribute("aria-label","Export");
     const reviewTools=el("div",null,"review-action-list");
-    if(data.state==="review") reviewTools.append(action("Approve Short",data.id,"approve","run-tool"));
+    if(data.state==="review") {
+      const versions=savedActionVersions(data,"approve");
+      reviewTools.append(versions?action("Approve Short",data.id,"approve","run-tool",versions):el("p",savedActionHold,"small"));
+    }
     reviewTools.append(toggle);
     review.append(el("h2","Review","review-action-label"),reviewTools);
     const exportTools=el("div",null,"review-action-list");
@@ -499,15 +568,15 @@ function render(data) {
     if(board) bottom.append(board);
     bottom.append(toolbar);
   }
-  if(data.state==="hold"&&data.mode==="live") {
+  if(data.state==="hold") {
     const resume=data.actions?.resume, replacement=data.actions?.replace;
-    if(resume?.eligible) buttons.append(action(resume.label,data.id,"resume","secondary",{intent:resume.kind,revision:resume.revision}));
-    if(replacement?.eligible&&replacement.quote) buttons.append(offerReplacement(data,replacement.quote));
-    const messages=[resume?.message,replacement?.eligible?replacement.message:null].filter(Boolean);
-    const status=el("p",messages.join(" ")||"Recovery eligibility could not be checked. Refresh this saved run before continuing.","small");
-    status.setAttribute("role","status");
-    status.setAttribute("aria-live","polite");
-    bottom.append(status);
+    const rv=savedActionVersions(data,"resume"), qv=savedActionVersions(data,"replace");
+    if(resume?.eligible && rv) buttons.append(action(resume.label,data.id,"resume","secondary",{...rv,intent:resume.kind,revision:resume.revision}));
+    if(replacement?.eligible&&replacement.quote&&qv) buttons.append(offerReplacement(data,replacement.quote,qv));
+    const showReplacement=replacement?.eligible || ["LIVE_PAUSED","BUDGET_HELD"].includes(replacement?.reason_code) ||
+      (resume?.reason_code==="REPLACEMENT_REQUIRED" && replacement?.reason_code!=="NO_REPLACEMENT");
+    const messages=[...new Set([(resume?.eligible&&!rv || replacement?.eligible&&!qv)?savedActionHold:null,resume?.message,showReplacement?replacement?.message:null].filter(Boolean))];
+    recoveryText=messages.join(" ")||"Recovery eligibility could not be checked. Refresh this saved run before continuing.";
   }
   if(buttons.childElementCount) bottom.append(buttons);
   if(steps.childElementCount) bottom.append(el("h2","Generation timeline"),steps);
@@ -528,10 +597,38 @@ function render(data) {
       old.replaceWith(bottom);
     }
   } else body.replaceChildren(top,...(preview?[preview]:[]),bottom);
+  if (liveStatus && liveStatus.textContent!==recoveryText) liveStatus.textContent=recoveryText;
+  if (previousAction) {
+    const retained=Array.from(body.querySelectorAll("[data-recovery-action]")).find(
+      item=>item.getAttribute("data-recovery-action")===previousAction && !item.disabled);
+    (retained || liveStatus)?.focus({preventScroll:true});
+  }
   if (storyboardFocus?.isConnected) storyboardFocus.focus({preventScroll:true});
 }
 const groupMatches=(state,filter)=>filter==="all" || (filter==="active" && ["queued","running"].includes(state)) ||
   (filter==="hold" && state==="hold") || (filter==="finished" && ["review","approved"].includes(state));
+// Entry points navigate to the single, server-checked action surface. Listing
+// a held run is not permission to resume it and cannot authorize a purchase.
+function listSavedRecovery(runs) {
+  const list=$("saved-recovery-list");
+  if (!list) return;
+  const held=runs.filter(run=>run.state==="hold" && validId.test(run.id));
+  const key=JSON.stringify(held.map(item=>[item.id,item.topic]));
+  if (lastCollectionView.get(list)===key) return;
+  lastCollectionView.set(list,key);
+  const focus=document.activeElement;
+  const previous=focus && list.contains(focus)?focus.getAttribute("href"):null;
+  list.replaceChildren(...held.map(item=>{
+    const row=el("li"), link=el("a","Check recovery options: "+item.topic);
+    link.href="/runs/"+item.id+"#saved-run-recovery";
+    row.append(link);return row;
+  }));
+  $("saved-recovery").hidden=!held.length;
+  if (previous) {
+    const next=Array.from(list.querySelectorAll("a")).find(a=>a.getAttribute("href")===previous);
+    (next || $("saved-recovery-fallback") || $("connection")).focus();
+  }
+}
 function listing(list,runs,finished,filter="all") {
   const visible=runs.filter(run=>groupMatches(run.state,filter));
   const view=JSON.stringify([finished,filter,visible.map(run=>[run.id,run.mode,run.topic,run.state])]);
@@ -635,6 +732,7 @@ async function refresh() {
         if (submission) recovery(maybeQueued);
       }
     }
+    listSavedRecovery(data.runs);
     liveEnabled=data.live;
     accountConnected=!!data.account_connected;
     if ($("topic-suggestions")) {
@@ -679,7 +777,6 @@ async function refresh() {
         }
       }
     }
-    $("connection").textContent=data.live?"Generation enabled":accountConnected?"Account connected":"Generation disabled";
     if ($("runs")) {
       latestRuns=data.runs;
       listing($("runs"),latestRuns,false,$("runs-filter")?.value||"all");
@@ -692,8 +789,9 @@ async function refresh() {
       $("workspace-limits").textContent="$"+(settings.daily_cap/100).toFixed(2)+" per UTC day · $"+(settings.monthly_cap/100).toFixed(2)+" per UTC month (estimated exposure)";
     }
     if (current) render(await req("/api/runs/"+current));
+    updateText($("connection"),data.live?"Generation enabled":accountConnected?"Account connected":"Generation disabled");
   } catch (err) {
-    $("connection").textContent="Connection interrupted";
+    updateText($("connection"),"Connection interrupted");
     for (const id of ["runs","library"]) {
       const list=$(id);
       if (list && !lastCollectionView.has(list))

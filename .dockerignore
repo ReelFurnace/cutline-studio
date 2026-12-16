@@ -4,4 +4,10 @@
 !web
 !web/**
 !requirements.txt
+!frontend
+!frontend/**
+frontend/node_modules
+frontend/node_modules/**
+web/plan-inspector-build
+web/plan-inspector-build/**
 **/__pycache__

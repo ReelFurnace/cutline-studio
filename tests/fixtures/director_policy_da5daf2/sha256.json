@@ -1,0 +1,18 @@
+{
+  "commit": "da5daf2e9cab59117173eeb7daf9e979367faca8",
+  "copied": {
+    "director.py": {
+      "sha256": "810f97722326a7db4a354e26354f3b33c9f4cf7feb4211a602d9341a33ff882e",
+      "source": "cutline/v3/director.py"
+    },
+    "execution.py": {
+      "sha256": "9c43bba216b3a18e24394591e74343bf2959f0427e205d577a2311970f8dc64e",
+      "source": "cutline/v3/execution.py"
+    }
+  },
+  "unchanged": {
+    "cutline/v3/director_journal.py": "b0c45c42b1e9512a9eef11db99110450526ede35000b7bc409d2c87fe7982cfe",
+    "cutline/v3/manifest.py": "da4e7b653f81ad6bade9ca9cbb5b5f4cc343828fecbb80d38f48a7a746c98704",
+    "cutline/v3/registry.py": "0124b6f93c090579208d8b0bcc4e37a94d236e24cc559958f6e0e1c943f2a762"
+  }
+}
