@@ -142,3 +142,61 @@ technical validation. When evidence is missing or stale, do not call it
 complete. Require exact revision mismatch/partial/silent playback tests. The
 current API file is also pinned by native lifecycle regression evidence, so do
 not edit it without retaining that independent source proof.
+
+## Hosted whole-phrase and placement-correction packet
+
+Verify also retains a separate `offline-caption-phrase-packet-*` artifact of
+known Flite takes and an actual MP4. The earlier single-take fixture and
+`offline-pinned-caption-*` artifact are unchanged. Its historical
+first/last-word approval does not apply to this different take or imply
+whole-phrase agreement.
+
+- The first phrase crosses three distinct cuts. Two independently synthesized
+  later phrases sit on one long shot with a declared quiet interval between
+  them. A reviewer uses `listen-first.json` for the exact export intervals
+  and the original WAV sample windows. The tool calculates those intervals
+  from the direct native measurements and edit positions, checks the actual
+  stored cue clocks, checks the exported VTT bytes, and confirms that Review
+  opened the proof-selected sidecar from the technically verified export.
+- Before rendering that packet, a separate same-workspace edit places the
+  last phrase in a slot one frame short. The normal Worker must persist the
+  visible measured shortfall, preserve original WAVs and produce no timeline
+  or MP4. A second explicitly constructed **offline fixture** moves one frame
+  from the adjacent declared ending silence back to the phrase; it reuses the
+  original same-scope shot and WAV revisions, restarts before timeline
+  compilation, and never mutates or resumes the held run. The clean MP4 must
+  then pass the existing sampled AAC verification. This is evidence for a
+  bounded placement-only correction a reviewer can choose. It is **not** a
+  new product retiming action, automatic adjustment, silence donor policy for
+  arbitrary plans, time stretch, or retry permission.
+- Listen to the originals and export first with captions off. Transcribe the
+  separate `control.wav` too; it is a different actual Flite take
+  and never substituted into the export or represented as the original. Only
+  then use `reference.json` and `captions.vtt` to compare. The control must
+  differ from its repeated-word reference. Case, whitespace and punctuation
+  are presentation differences; `1,024` / `1024` / “one thousand twenty-four”
+  are explicitly equivalent in this English fixture. Missing, additional or
+  reordered words (including repeating “go”) are lexical mismatches. A blank
+  or unintelligible observation is **not assessed**, not a match. Score raw
+  versus expected and export versus expected separately with
+  `compare_observations`; sampled waveform success is not a lexical score.
+- `packet.json` records the exact Git identity and SHA-256/size for all files;
+  `caption-evidence.json` and `verification.json` pin measured/review evidence.
+  The submitted listening comparison must cite that packet and its exact
+  sources. No observations are fabricated and no ownership/independence is
+  inferred. Old review bindings and runtime source readers are unchanged.
+
+To record the scores without modifying the packet, fill the `observations`
+object from the listening sheet and save **just that object** as a separate
+JSON file. Use null for anything not understood.
+
+```sh
+python tools/v3_caption_phrase_packet.py --review-packet /path/to/unpacked-packet \
+  --observations /path/to/observations.json --output /path/to/new-review.json
+```
+
+The command checks every packet file's published size and digest, returns
+separate original and export scores, and checks whether the missing-word
+control actually matched the control's intended shorter phrase. It does not
+authenticate the reviewer, auto-approve the run, or mark a missing or
+incorrect observation as a pass.

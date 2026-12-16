@@ -282,6 +282,16 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+      - name: Retain exact-source local Flite phrase and caption evidence
+        run: python tools/v3_caption_phrase_packet.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/caption-phrase-packet"
+      - name: Upload the separate local Flite phrase listening packet
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-caption-phrase-packet-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/caption-phrase-packet/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
 
   dev_image:
     if: needs.ci_route.outputs.mode == 'parallel'
