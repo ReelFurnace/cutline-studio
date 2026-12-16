@@ -9,9 +9,10 @@ import json
 import re
 import time
 
+from ..admission import AuthorityUnavailable
 from ..db import Conflict
 from .assets import AssetRevision
-from .costing import OMNI_WORKER_FIXTURE_NAMESPACE, _WORKER_SEND_EVENTS
+from .costing import OMNI_WORKER_FIXTURE_NAMESPACE, _WORKER_CANCEL_EVENTS, _WORKER_SEND_EVENTS
 from .execution import canonical
 from .plan_admission import PlanAdmission, Purchase
 from .provider_adapters import AdapterError, OmniAdapter, PollPolicy, ProviderIdentity, ProviderJournal, prepare_omni_request
@@ -37,6 +38,8 @@ _READ_HOLDS = {
     "READ_LIMIT_REACHED": "The original operation exhausted its read allowance. Review the retained receipt.",
     "ORIGINAL_CREDENTIAL_UNAVAILABLE": "Restore the original credential to read the saved operation.",
     "CREDENTIAL_PIN_MISMATCH": "The current credential is different. Restore the original credential before reading.",
+    "LOCAL_CANCELLED_RECEIPT_RETAINED": "New work stopped. The original operation and estimated exposure are retained.",
+    "LOCAL_CANCELLED_DELIVERY_HELD": "The original operation finished, but this cancelled run will not fetch its media.",
     "PROVIDER_READ_NEEDS_REVIEW": "The saved provider read did not produce a usable result. Review the retained evidence.",
 }
 
@@ -77,18 +80,42 @@ class ReceiptFixtureAdmission(PlanAdmission):
     def begin_fixture(self, offer, claim):
         raise Conflict("This offer requires its bound synthetic receipt worker.")
 
-    def worker(self, run_id, *, transport, credential_version, policy=PollPolicy(), clock=time.time):
-        # No persisted fallback credential; the harness must supply the selected
-        # original version or reads stop safely. A saved asset needs neither.
+    def worker(self, run_id, *, transport, credential_version, policy=PollPolicy(), clock=time.time,
+               allow_fixture_cancel=False):
+        # A caller has to opt into the fake cancellation scenario. Studio
+        # settings, environment flags and production users cannot enable it.
+        if type(allow_fixture_cancel) is not bool:
+            raise ValueError("The offline cancellation fixture opt-in must be explicit.")
         return _ReceiptWorker(self, run_id, transport=transport, credential_version=credential_version,
-                              policy=policy, clock=clock)
+                              policy=policy, clock=clock, allow_fixture_cancel=allow_fixture_cancel)
 
 
 class _GraphJournal(ProviderJournal):
-    def __init__(self, store, ledger):
+    def __init__(self, store, ledger, *, allow_fixture_cancel):
         super().__init__(store, ledger)
+        self.allow_fixture_cancel = allow_fixture_cancel
         self.claim = None
         self.active_send = None
+
+    def _permit_read(self, cx, attempt_id, operation):
+        # Serialized with local cancel in the same workspace writer
+        # transaction that records this individual read intent.
+        context = self.claim
+        if context is None:
+            raise Conflict("The offline result read needs its original graph claim.")
+        claim = context.claim
+        current = self.store._current(cx, claim, ("accepted",))
+        row = cx.execute("SELECT p.receipt,p.cancel_requested,p.cancel_count,s.state,s.disposition,s.receipt_ref "
+                         "FROM v3_provider_attempts p JOIN v3_spend_reservations s "
+                         "ON p.attempt_id=s.attempt_id WHERE p.attempt_id=? AND s.scope=? "
+                         "AND s.run_id=? AND s.revision_id=?",
+                         (attempt_id, self.scope, claim.run_id, claim.revision_id)).fetchone()
+        if row is None or not claim.receipt or row["receipt"] != claim.receipt or row["receipt_ref"] != claim.receipt:
+            raise Conflict("The offline read must retain its original receipt.")
+        if current["cancel_requested"] and not (
+                operation == "poll" and self.allow_fixture_cancel and row["cancel_requested"]
+                and row["cancel_count"] == 1 and row["state"] == "accepted" and row["disposition"] == "reserved"):
+            raise AdapterError("LOCAL_CANCELLED")
 
     def _record_receipt(self, cx, attempt_id, receipt, response_digest, *, first):
         if first:
@@ -113,6 +140,16 @@ class _GraphJournal(ProviderJournal):
 
 
 class _GraphAdapter(OmniAdapter):
+    def __init__(self, journal, *, authorize, **kwargs):
+        super().__init__(journal, **kwargs)
+        self.authorize = authorize
+
+    def _before_io(self, request, operation):
+        self.authorize(request)
+
+    def cancel(self, attempt_id):
+        raise Conflict("A worker fixture cancellation requires its exact scoped intent.")
+
     def _asset_binding(self, attempt_id):
         claim = self.journal.claim
         if claim is None:
@@ -121,8 +158,9 @@ class _GraphAdapter(OmniAdapter):
 
 
 class _ReceiptWorker(Worker):
-    def __init__(self, admission, run_id, *, transport, credential_version, policy, clock):
+    def __init__(self, admission, run_id, *, transport, credential_version, policy, clock, allow_fixture_cancel):
         self.admission = admission
+        self.allow_fixture_cancel = allow_fixture_cancel
         self.offer = admission.saved_offer(run_id)
         self.purchase, = self.offer.purchases
         self.request = admission._request(admission.graph.load_revision(run_id), self.purchase)
@@ -131,8 +169,9 @@ class _ReceiptWorker(Worker):
         self.graph_attempt_id = None
         self.evidence_invalid = False
         graph = admission.graph
-        self.journal = _GraphJournal(graph, admission.ledger)
-        self.adapter = _GraphAdapter(self.journal, transport=transport, credential_version=credential_version,
+        self.journal = _GraphJournal(graph, admission.ledger, allow_fixture_cancel=allow_fixture_cancel)
+        self.adapter = _GraphAdapter(self.journal, authorize=self._require_dispatch_authority,
+            transport=transport, credential_version=credential_version,
             provider_account_id=admission.schedule.provider_account, policy=policy, clock=clock)
         claims = V3Store(graph.legacy, graph.scope, fixture_plan_digest=self.offer.fingerprint,
                          fixture_receipt=self._original_receipt, fixture_poll_ready=self._poll_ready)
@@ -181,6 +220,19 @@ class _ReceiptWorker(Worker):
         status, error = row["provider_status"], row["error_code"]
         if status in _TERMINAL_STATUS:
             return False, _TERMINAL_STATUS[status]
+        stopped = cx.execute("SELECT cancel_requested FROM v3_runs WHERE id=?", (run_id,)).fetchone()
+        if stopped is None:
+            raise Conflict("The original execution run is no longer available.")
+        if stopped[0]:
+            # A local cancel is neither confirmed remote cancellation nor
+            # permission to download an unneeded result or start another job.
+            if status == "completed":
+                return self._read_hold("LOCAL_CANCELLED_DELIVERY_HELD")
+            financial = self.admission.ledger._row(cx, self.aid)
+            if (not self.allow_fixture_cancel or row["cancel_count"] != 1
+                    or financial["receipt_ref"] != receipt or financial["state"] != "accepted"
+                    or financial["disposition"] != "reserved" or financial["ceiling"] != self.purchase.quote.ceiling_cents):
+                return self._read_hold("LOCAL_CANCELLED_RECEIPT_RETAINED")
         if row["asset_revision_id"] is not None:
             # The graph's verified-local-asset path should have caught this;
             # a journal pointer alone is not recoverable ownership evidence.
@@ -210,7 +262,34 @@ class _ReceiptWorker(Worker):
             return self._read_hold("READ_LIMIT_REACHED")
         return all(now >= row[f"next_{operation}_at"] for operation, _ in limits), None
 
+    def _require_dispatch_authority(self, request):
+        if request != self.request:
+            raise Conflict("Only the original scoped request may use the offline transport.")
+        if self.dispatch_guard is not None:
+            self.dispatch_guard(request.identity.run_id)
+
+    def _pending_cancel(self):
+        if not self.allow_fixture_cancel or self.adapter.credential_version != self.request.identity.credential_version:
+            return False
+        # Cheap read-only preflight. All authoritative evidence is verified
+        # again later, inside the actual cancellation-intent writer.
+        with self.store.tx(False) as cx:
+            row = cx.execute("SELECT p.receipt,p.provider_status,p.deadline_at FROM v3_provider_attempts p "
+                             "JOIN v3_spend_reservations s ON p.attempt_id=s.attempt_id "
+                             "JOIN v3_runs r ON r.id=s.run_id WHERE p.attempt_id=? AND p.request_digest=? "
+                             "AND s.scope=? AND s.run_id=? AND r.cancel_requested=1 AND p.dispatch_count=1 "
+                             "AND p.cancel_requested=0 AND p.cancel_count=0 AND p.contract_hold=0 "
+                             "AND s.disposition='reserved' AND s.state IN ('dispatching','uncertain','accepted')",
+                             (self.aid, self.request.digest, self.admission.ledger.scope, self.offer.run_id)).fetchone()
+        return bool(row and row["receipt"] and row["provider_status"] in (None, "in_progress")
+                    and row["deadline_at"] is not None and self.adapter.clock() < row["deadline_at"])
+
     def _recover(self):
+        pending_cancel = self._pending_cancel()
+        if pending_cancel:
+            # Unlike normal node work, recovery precedes the base tick's
+            # guard. Denied cancellation must not even consume a local fence.
+            self._require_dispatch_authority(self.request)
         super()._recover()  # called under the normal exclusive workspace worker lock
         self.receipt = None
         self.graph_attempt_id = None
@@ -221,6 +300,12 @@ class _ReceiptWorker(Worker):
                 # invocation no longer runs here, not that Google did no work.
                 self._restore_opening()
                 self._close_send(interrupted=True)
+                if self.receipt is not None:
+                    self._close_send(interrupted=True, cancellation=True)
+                    if pending_cancel:
+                        self._maybe_cancel()
+        except AuthorityUnavailable:
+            raise  # Worker-wide stop, never a local evidence-error hold.
         except (Conflict, ValueError):
             # The normal claim path displays a safe hold rather than retrying
             # a request or exposing provider IDs to a different workspace.
@@ -318,20 +403,76 @@ class _ReceiptWorker(Worker):
                           "Final bound offline submission fence committed before transport", binding, public, public)
         return binding
 
-    def _close_send(self, *, interrupted=False):
+    def _close_send(self, *, interrupted=False, cancellation=False):
         ledger = self.admission.ledger
+        actions = _WORKER_CANCEL_EVENTS if cancellation else _WORKER_SEND_EVENTS
         # Poll/idle calls normally only read. Do not take the account mutex
         # unless there really is an opening to retire.
         with self.store.tx(False) as cx:
-            if not ledger._worker_send_evidence(cx, self.aid)[1]:
+            if not ledger._worker_send_evidence(cx, self.aid, cancellation=cancellation)[1]:
                 return
         with self.store.legacy._budget_guard(), self.store.tx() as cx:
-            binding, active = ledger._worker_send_evidence(cx, self.aid)
+            binding, active = ledger._worker_send_evidence(cx, self.aid, cancellation=cancellation)
             if active:
+                if cancellation:
+                    opened, opening_active = ledger._worker_send_evidence(cx, self.aid)
+                    saved = cx.execute("SELECT receipt,cancel_count,cancel_requested FROM v3_provider_attempts "
+                                       "WHERE attempt_id=?", (self.aid,)).fetchone()
+                    if (self.receipt is None or opened != binding or opening_active or saved is None
+                            or tuple(saved) != (self.receipt, 1, 1)):
+                        raise Conflict("The offline cancellation fence does not match the original receipt.")
                 public = ledger._public(ledger._row(cx, self.aid))
-                reason = ("Interrupted offline submission fenced on workspace recovery" if interrupted
+                reason = ("Interrupted offline transport fenced on workspace recovery" if interrupted
                           else "Local offline transport invocation ended")
-                ledger._event(cx, self.aid, _WORKER_SEND_EVENTS[1], "service", reason, binding, public, public)
+                ledger._event(cx, self.aid, actions[1], "service", reason, binding, public, public)
+
+    def _maybe_cancel(self):
+        # Caller already owns both local worker and journal fences. Do not
+        # try to acquire the provider lock again via the standalone adapter.
+        ledger = self.admission.ledger
+        with self.store.tx(False) as cx:
+            run = cx.execute("SELECT cancel_requested FROM v3_runs WHERE id=?",
+                             (self.offer.run_id,)).fetchone()
+        if not run or not run[0]:
+            return
+        if self.adapter.credential_version != self.request.identity.credential_version:
+            return
+        self._require_dispatch_authority(self.request)
+        with self.store.legacy._budget_guard(), self.store.tx() as cx:
+            row = self.admission._existing(cx, self.offer)[self.aid]
+            run = ledger._graph_run(cx, row)
+            saved = cx.execute("SELECT phase,provider_status,contract_hold,cancel_count,cancel_requested,"
+                               "deadline_at,receipt,request_digest FROM v3_provider_attempts WHERE attempt_id=?",
+                               (self.aid,)).fetchone()
+            if (run is None or not run["cancel_requested"] or run["revision_id"] != self.request.identity.execution_revision_id
+                    or row["state"] != "accepted" or row["receipt_ref"] != self.receipt
+                    or row["disposition"] != "reserved" or row["ceiling"] != self.purchase.quote.ceiling_cents
+                    or saved is None or saved["receipt"] != self.receipt or saved["request_digest"] != self.request.digest
+                    or saved["provider_status"] not in (None, "in_progress") or saved["contract_hold"]
+                    or saved["cancel_count"] or saved["cancel_requested"] or saved["deadline_at"] is None
+                    or self.adapter.clock() >= saved["deadline_at"]):
+                return
+            binding, sending = ledger._worker_send_evidence(cx, self.aid)
+            if binding is None or sending or ledger._worker_send_evidence(cx, self.aid, cancellation=True)[0] is not None:
+                return
+            self._verify_receipt(cx, self.receipt, binding)
+            self.adapter._check_pin(self.request)
+            cx.execute("UPDATE v3_provider_attempts SET cancel_requested=1,cancel_count=1,"
+                       "next_poll_at=max(next_poll_at,?),updated=unixepoch() WHERE attempt_id=?",
+                       (self.adapter.clock() + self.adapter.policy.initial_delay_seconds, self.aid))
+            self.journal._event(cx, self.aid, "cancel_requested", {"financial_outcome": "unknown",
+                                "releases_reservation": False})
+            public = ledger._public(row)
+            ledger._event(cx, self.aid, _WORKER_CANCEL_EVENTS[0], "service",
+                          "Original offline cancellation fence committed before transport", binding, public, public)
+        try:
+            self.adapter._send_cancel(self.request, self.receipt)
+        except AuthorityUnavailable:
+            raise
+        except (AdapterError, Conflict) as error:
+            self.journal.problem(self.aid, getattr(error, "code", "CANCELLATION_UNCERTAIN"))
+        finally:
+            self._close_send(cancellation=True)
 
     def _submit(self, context, destination):
         if self.evidence_invalid or context.node.node_id != self.purchase.node_id:
@@ -359,6 +500,8 @@ class _ReceiptWorker(Worker):
                 binding = self._arm_send(context)
                 self.journal.active_send = (self.aid, binding)
                 self.adapter._send_opened(self.request)
+            except AuthorityUnavailable:
+                raise
             except (AdapterError, Conflict) as error:
                 self.journal.problem(self.aid, getattr(error, "code", "TRANSPORT_OUTCOME_UNKNOWN"), uncertain=True)
             finally:
@@ -380,9 +523,15 @@ class _ReceiptWorker(Worker):
             status = self.journal.public(self.aid)
             if status["contract_review_required"]:
                 raise AdapterError("CONTRACT_REVIEW_REQUIRED")
+            if context.cancelled():
+                financial = status["financial"]
+                if (not self.allow_fixture_cancel or not status["cancel_requested"] or status["cancel_count"] != 1
+                        or status["provider_status"] == "completed" or financial["state"] != "accepted"
+                        or financial["disposition"] != "reserved"):
+                    raise OperationPending()
             if status["provider_status"] != "completed":
                 status = self.adapter.poll(self.aid)
-            if status["provider_status"] == "completed":
+            if status["provider_status"] == "completed" and not context.cancelled():
                 status = self.adapter.download(self.aid)
             if status["asset_revision_id"]:
                 return self.assets.get(status["asset_revision_id"])

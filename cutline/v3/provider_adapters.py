@@ -22,6 +22,7 @@ import time
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from ..admission import AuthorityUnavailable
 from ..db import Conflict
 from .assets import AssetStore
 from .costing import BudgetLedger
@@ -723,6 +724,9 @@ class ProviderJournal:
             self._event(cx, attempt_id, "observed", json.loads(result.evidence_json))
         return True
 
+    def _permit_read(self, cx, attempt_id, operation):
+        pass  # The standalone fixture has no graph stop gate.
+
     def read_intent(self, attempt_id, operation, now, policy):
         columns = {"poll": ("poll_count", "next_poll_at", policy.max_polls),
                    "file": ("file_poll_count", "next_file_at", policy.max_file_polls),
@@ -737,6 +741,7 @@ class ProviderJournal:
             raise AdapterError("POLL_BACKOFF", "The original operation is waiting for its bounded next poll.")
         delay = min(policy.maximum_delay_seconds, policy.initial_delay_seconds * (2 ** min(row[count], 6)))
         with self.store.tx() as cx:
+            self._permit_read(cx, attempt_id, operation)
             cx.execute(f"UPDATE v3_provider_attempts SET {count}={count}+1,{next_at}=?,updated=unixepoch() WHERE attempt_id=?",
                        (now + delay, attempt_id))
             self._event(cx, attempt_id, "read_intent", {"operation": operation, "number": row[count]+1})
@@ -818,6 +823,9 @@ class OmniAdapter:
         self._check_pin(request)
         self.journal._budget(request)
 
+    def _before_io(self, request, operation):
+        pass  # The standalone fixture has no shared worker authority.
+
     def _call(self, request, method, url, *, body=None, media=False):
         self._pins(request)
         limit = self.policy.max_media_bytes if media else self.policy.max_json_bytes
@@ -827,6 +835,8 @@ class OmniAdapter:
             request.identity.provider_account_id, self.policy.timeout_seconds, limit, False)
         try:
             response = self.transport.request(call)
+        except AuthorityUnavailable:
+            raise
         except Exception:
             raise AdapterError("TRANSPORT_OUTCOME_UNKNOWN") from None
         if (not isinstance(response, TransportResponse) or type(response.status) is not int
@@ -922,6 +932,8 @@ class OmniAdapter:
                     return self.journal.public(attempt_id)
                 self.journal.dispatching(attempt_id, self.clock(), self.policy)
                 self._send_opened(request)
+            except AuthorityUnavailable:
+                raise
             except (AdapterError, Conflict) as error:
                 self.journal.problem(attempt_id, getattr(error, "code", "RESERVATION_UNAVAILABLE"),
                                      uncertain=self.journal._row(attempt_id)["dispatch_count"] > 0)
@@ -931,6 +943,7 @@ class OmniAdapter:
         # Private continuation: only the caller that JUST committed a new
         # intent may enter. Saved intent/receipt rows never grant this call.
         attempt_id = request.identity.attempt_id
+        self._before_io(request, "submit")
         response = self._call(request, "POST", INTERACTIONS, body=request.body)
         if self._http(attempt_id, response, operation="submit", create=True):
             self._consume(attempt_id, request, response)
@@ -946,6 +959,7 @@ class OmniAdapter:
         if row["provider_status"] in ("failed", "cancelled", "incomplete"):
             return
         self._pins(request)
+        self._before_io(request, "poll")
         self.journal.read_intent(attempt_id, "poll", self.clock(), self.policy)
         response = self._call(request, "GET", INTERACTIONS + "/" + row["receipt"])
         if self._http(attempt_id, response, operation="poll"):
@@ -956,8 +970,10 @@ class OmniAdapter:
             request = self.journal.request(attempt_id)
             try:
                 self._poll(attempt_id, request)
+            except AuthorityUnavailable:
+                raise
             except (AdapterError, Conflict) as error:
-                if getattr(error, "code", None) != "POLL_BACKOFF":
+                if getattr(error, "code", None) not in ("POLL_BACKOFF", "LOCAL_CANCELLED"):
                     self.journal.problem(attempt_id, getattr(error, "code", "ARTIFACT_UNAVAILABLE"))
             return self.journal.public(attempt_id)
 
@@ -1044,6 +1060,7 @@ class OmniAdapter:
                     # to verify or preserve already-owned immutable bytes.
                     self._pins(request)
                     locator = file_uri(locator)
+                    self._before_io(request, "file")
                     self.journal.read_intent(attempt_id, "file", self.clock(), self.policy)
                     response = self._call(request, "GET", locator)
                     if not self._http(attempt_id, response, operation="file"):
@@ -1055,16 +1072,26 @@ class OmniAdapter:
                         if info["state"] == "FAILED":
                             self.journal.problem(attempt_id, "FILE_PROCESSING_FAILED")
                         return self.journal.public(attempt_id)
+                    self._before_io(request, "download")
                     self.journal.read_intent(attempt_id, "download", self.clock(), self.policy)
                     response = self._call(request, "GET", locator + ":download?alt=media", media=True)
                     if self._http(attempt_id, response, operation="download"):
                         self._save_media(attempt_id, request, response.body, expected_size=info["size_bytes"], expected_hash=info["sha256"])
                 else:
                     raise AdapterError("MEDIA_RESULT_MISSING")
+            except AuthorityUnavailable:
+                raise
             except (ValueError, Conflict) as error:
-                if getattr(error, "code", None) != "POLL_BACKOFF":
+                if getattr(error, "code", None) not in ("POLL_BACKOFF", "LOCAL_CANCELLED"):
                     self.journal.problem(attempt_id, getattr(error, "code", "MEDIA_VALIDATION_FAILED"))
             return self.journal.public(attempt_id)
+
+    def _send_cancel(self, request, receipt):
+        attempt_id = request.identity.attempt_id
+        self._before_io(request, "cancel")
+        response = self._call(request, "POST", INTERACTIONS + "/" + receipt + "/cancel", body={})
+        if self._http(attempt_id, response, operation="cancel"):
+            self._consume(attempt_id, request, response)
 
     def cancel(self, attempt_id):
         with self.journal.guard():
@@ -1080,9 +1107,9 @@ class OmniAdapter:
                 self._pins(request)
                 with self.journal.store.tx() as cx:
                     cx.execute("UPDATE v3_provider_attempts SET cancel_count=1 WHERE attempt_id=?", (attempt_id,))
-                response = self._call(request, "POST", INTERACTIONS + "/" + row["receipt"] + "/cancel", body={})
-                if self._http(attempt_id, response, operation="cancel"):
-                    self._consume(attempt_id, request, response)
+                self._send_cancel(request, row["receipt"])
+            except AuthorityUnavailable:
+                raise
             except (AdapterError, Conflict) as error:
                 self.journal.problem(attempt_id, getattr(error, "code", "CANCELLATION_UNCERTAIN"))
             return self.journal.public(attempt_id)

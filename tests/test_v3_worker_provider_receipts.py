@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from cutline.admission import AuthorityUnavailable
 from cutline.db import Conflict, Store
 from cutline.v3.assets import AssetStore
 from cutline.v3.execution import TrustedScope, canonical, compile_execution
@@ -27,7 +28,7 @@ from tools.v3_render_fixture import fixture_manifest
 
 RECEIPT = "fixture_original_job"
 FILE = ORIGIN + "/v1beta/files/fixture-video"
-EXIT_LOST, EXIT_SAVED = 81, 82
+EXIT_LOST, EXIT_SAVED, EXIT_CANCEL = 81, 82, 83
 
 
 def reply(**value):
@@ -37,13 +38,22 @@ def reply(**value):
 class FixtureTransport:
     offline_fixture = True
 
-    def __init__(self, root, media_path, *, lose_reply=False, at_send=None, rate_limits=0, terminal=None):
+    def __init__(self, root, media_path, *, lose_reply=False, at_send=None, rate_limits=0, terminal=None,
+                 processing_polls=0, processing_files=0, expire=None, lose_cancel=False, at_cancel=None,
+                 reject_create=False, at_file=None):
         self.log = root / "fixture-wire.jsonl"
         self.media_path = media_path
         self.lose_reply = lose_reply
         self.at_send = at_send
         self.rate_limits = rate_limits
         self.terminal = terminal
+        self.processing_polls = processing_polls
+        self.processing_files = processing_files
+        self.expire = expire
+        self.lose_cancel = lose_cancel
+        self.at_cancel = at_cancel
+        self.reject_create = reject_create
+        self.at_file = at_file
 
     def request(self, request):
         # Observe the real adapter output without making a socket or storing a secret.
@@ -57,9 +67,22 @@ class FixtureTransport:
                 self.at_send()
             if self.lose_reply:
                 os._exit(EXIT_LOST)
+            if self.reject_create:
+                return TransportResponse(402, b"synthetic rejection; not billing proof")
             return reply(id=RECEIPT, status="in_progress", model=MODEL, steps=[])
+        if (request.method, request.url) == ("POST", INTERACTIONS + "/" + RECEIPT + "/cancel"):
+            if self.at_cancel is not None:
+                self.at_cancel()
+            if self.lose_cancel:
+                os._exit(EXIT_CANCEL)
+            return reply(id=RECEIPT, status="cancelled", model=MODEL, steps=[])
         if (request.method, request.url) == ("GET", INTERACTIONS + "/" + RECEIPT):
-            original = sum(json.loads(line)["url"] == request.url for line in self.log.read_text().splitlines())
+            entries = [json.loads(line) for line in self.log.read_text().splitlines()]
+            original = sum(item["url"] == request.url for item in entries)
+            if any(item["url"] == request.url + "/cancel" for item in entries):
+                return reply(id=RECEIPT, status="cancelled", model=MODEL, steps=[])
+            if original <= self.processing_polls:
+                return reply(id=RECEIPT, status="in_progress", model=MODEL, steps=[])
             if original <= self.rate_limits:
                 return TransportResponse(429, b"fixture throttled", (("Retry-After", "60"),))
             if self.terminal is not None:
@@ -69,10 +92,19 @@ class FixtureTransport:
                 {"type": "model_output", "content": [{"type": "video", "mime_type": "video/mp4",
                                                      "uri": FILE + ":download?alt=media"}]}])
         if (request.method, request.url) == ("GET", FILE):
+            if self.at_file is not None:
+                self.at_file()
+            if self.expire == "file":
+                return TransportResponse(410, b"synthetic expired file")
+            seen = sum(json.loads(line)["url"] == FILE for line in self.log.read_text().splitlines())
+            if seen <= self.processing_files:
+                return reply(name="files/fixture-video", state="PROCESSING")
             media = self.media_path.read_bytes()
             return reply(name="files/fixture-video", state="ACTIVE", mimeType="video/mp4",
                 sizeBytes=str(len(media)), sha256Hash=base64.b64encode(hashlib.sha256(media).digest()).decode())
         if (request.method, request.url) == ("GET", FILE + ":download?alt=media"):
+            if self.expire == "download":
+                return TransportResponse(410, b"synthetic expired download")
             return TransportResponse(200, self.media_path.read_bytes(), (("Content-Type", "video/mp4"),))
         raise RuntimeError("An unexpected offline call was made")
 
@@ -134,6 +166,26 @@ def crash(root, rid, media_path, now, mode):
     for _ in range(8):
         offline_tick(worker)
     raise AssertionError("Did not reach original dispatch crash boundary")
+
+
+def cancel_crash(root, rid, media_path, now):
+    graph, service = reopen(root)
+    aid = service.saved_offer(rid).purchases[0].attempt
+
+    def settlement_is_still_fenced():
+        try:
+            settle_fixture(service.ledger, aid)
+        except Conflict as error:
+            if "offline submission is in progress" in str(error):
+                return
+            raise
+        raise AssertionError("The in-flight fake cancellation lost the original reserve")
+
+    fixture = service.worker(rid, transport=FixtureTransport(root, media_path, lose_cancel=True,
+                             at_cancel=settlement_is_still_fenced),
+        credential_version=COMPARISON_FIXTURE.credential_version, clock=lambda: now, allow_fixture_cancel=True)
+    offline_tick(workspace(graph, fixture))
+    raise AssertionError("Did not reach the fake cancellation crash boundary")
 
 
 class WorkspaceReceiptTests(unittest.TestCase):
@@ -462,6 +514,217 @@ class WorkspaceReceiptTests(unittest.TestCase):
         self.assertEqual([call["method"] for call in self.calls(root)], ["POST", "GET"])
         self.assertEqual(self.poll_claims(graph, rid), 1)
         self.assert_original_charge_hold(service, offer, accepted=True)
+
+    def test_cancel_after_receipt_is_local_only_by_default_and_keeps_the_original_hold(self):
+        root, rid, offer = self.prepare()
+        now = time.time()
+        self.run_crash(root, rid, now, "receipt")
+        graph, _ = reopen(root)
+        graph.cancel(rid)
+        for offset in (10, 31):
+            graph, service, fixture, worker = self.recovery_worker(root, rid, now + offset)
+            self.assertFalse(offline_tick(worker))
+            disposition = graph.get_run(rid)
+            self.assertTrue(disposition["cancel_requested"])
+            self.assertIn("LOCAL_CANCELLED_RECEIPT_RETAINED", disposition["public_error"])
+            self.assertFalse(disposition["actions"]["resume"])
+            self.assertEqual(self.node(graph, rid, "timeline")["state"], "cancelled")
+            self.assertEqual((fixture.journal.public(fixture.aid)["poll_count"], self.poll_claims(graph, rid)), (0, 0))
+            self.assert_original_charge_hold(service, offer, accepted=True)
+        self.assertEqual([call["method"] for call in self.calls(root)], ["POST"])
+
+    def test_shared_authority_denial_precedes_cancel_and_all_recovery_writes(self):
+        root, rid, offer = self.prepare()
+        now = time.time()
+        self.run_crash(root, rid, now, "receipt")
+        graph, service = reopen(root)
+        graph.cancel(rid)
+        fixture = service.worker(rid, transport=FixtureTransport(root, self.media),
+            credential_version=COMPARISON_FIXTURE.credential_version, clock=lambda: now+10, allow_fixture_cancel=True)
+        worker = workspace(graph, fixture)
+        guards = []
+
+        def deny(run_id, *, kind, version):
+            guards.append((run_id, kind, version))
+            raise AuthorityUnavailable("Synthetic shared authority denied this run")
+
+        def snapshot():
+            with graph.tx(False) as cx:
+                return [tuple(tuple(row) for row in cx.execute("SELECT * FROM " + table + " ORDER BY rowid"))
+                        for table in ("v3_runs", "v3_nodes", "v3_attempts", "v3_events", "v3_spend_reservations",
+                                      "v3_spend_events", "v3_provider_attempts", "v3_provider_events", "v3_assets")]
+
+        worker.set_dispatch_guard(deny)
+        before = snapshot()
+        with self.assertRaisesRegex(AuthorityUnavailable, "Synthetic shared authority denied this run"):
+            offline_tick(worker)
+        self.assertEqual(before, snapshot())
+        self.assertEqual(guards, [(rid, "v3", 1)])
+        self.assertEqual([call["method"] for call in self.calls(root)], ["POST"])
+        self.assertEqual(fixture.journal.public(fixture.aid)["cancel_count"], 0)
+        self.assertEqual(fixture.journal.public(fixture.aid)["poll_count"], 0)
+
+        worker.set_dispatch_guard(lambda run_id, *, kind, version: self.assertEqual(
+            (run_id, kind, version), (rid, "v3", 1)))
+        offline_tick(worker)
+        self.assertEqual([(call["method"], call["url"]) for call in self.calls(root)], [
+            ("POST", INTERACTIONS), ("POST", INTERACTIONS + "/" + RECEIPT + "/cancel")])
+        self.assertIn("PROVIDER_JOB_CANCELLED", graph.get_run(rid)["public_error"])
+        self.assert_original_charge_hold(service, offer, accepted=True)
+
+    def test_cancellation_fixture_never_uses_a_replacement_credential(self):
+        root, rid, offer = self.prepare()
+        now = time.time()
+        self.run_crash(root, rid, now, "receipt")
+        graph, service = reopen(root)
+        graph.cancel(rid)
+        fixture = service.worker(rid, transport=FixtureTransport(root, self.media),
+            credential_version="different-fixture-credential", clock=lambda: now+10, allow_fixture_cancel=True)
+        self.assertFalse(offline_tick(workspace(graph, fixture)))
+        self.assertEqual([call["method"] for call in self.calls(root)], ["POST"])
+        self.assertEqual(fixture.journal.public(fixture.aid)["cancel_count"], 0)
+        self.assert_original_charge_hold(service, offer, accepted=True)
+
+    def test_lost_fake_cancellation_only_checks_original_status_and_never_releases_exposure(self):
+        root, rid, offer = self.prepare()
+        now = time.time()
+        self.run_crash(root, rid, now, "receipt")
+        graph, _ = reopen(root)
+        graph.cancel(rid)
+        child = multiprocessing.get_context("spawn").Process(target=cancel_crash, args=(root, rid, self.media, now+2))
+        child.start()
+        try:
+            child.join(40)
+            self.assertEqual(child.exitcode, EXIT_CANCEL)
+        finally:
+            if child.is_alive():
+                child.kill()
+                child.join(10)
+            child.close()
+        graph, service = reopen(root)
+        aid = offer.purchases[0].attempt
+        with self.assertRaisesRegex(Conflict, "offline submission is in progress"):
+            settle_fixture(service.ledger, aid)
+        # A restarted scoped worker may retire the local cancel invocation,
+        # but must never repeat it or assume anything about billed spend.
+        for offset in (3, 8, 12):
+            graph, service = reopen(root)
+            fixture = service.worker(rid, transport=FixtureTransport(root, self.media),
+                credential_version=COMPARISON_FIXTURE.credential_version, clock=lambda: now + offset,
+                allow_fixture_cancel=True)
+            offline_tick(workspace(graph, fixture))
+        self.assertTrue(graph.get_run(rid)["cancel_requested"])
+        self.assertIn("PROVIDER_JOB_CANCELLED", graph.get_run(rid)["public_error"])
+        self.assertEqual(self.node(graph, rid, "timeline")["state"], "cancelled")
+        self.assertEqual([(call["method"], call["url"]) for call in self.calls(root)], [
+            ("POST", INTERACTIONS), ("POST", INTERACTIONS + "/" + RECEIPT + "/cancel"),
+            ("GET", INTERACTIONS + "/" + RECEIPT)])
+        self.assertEqual((fixture.journal.public(aid)["cancel_count"], fixture.journal.public(aid)["dispatch_count"]),
+                         (1, 1))
+        events = service.ledger.inspect(aid)["audit"]
+        self.assertEqual([event["action"] for event in events if event["action"].startswith("worker_cancel_")],
+                         ["worker_cancel_started", "worker_cancel_closed"])
+        self.assert_original_charge_hold(service, offer, accepted=True)
+
+    def test_accounting_stays_held_through_worker_processing_and_file_readiness(self):
+        root, rid, offer = self.prepare()
+        now = time.time()
+        self.run_crash(root, rid, now, "receipt")
+        for offset, expected in ((6, (1, 0, 0)), (11, (2, 1, 0)), (14, (2, 1, 0)), (16, (2, 2, 1))):
+            graph, service = reopen(root)
+            fixture = service.worker(rid, transport=FixtureTransport(root, self.media, processing_polls=1,
+                                     processing_files=1), credential_version=COMPARISON_FIXTURE.credential_version,
+                                     clock=lambda: now + offset)
+            with patch("cutline.v3.store.time.time", return_value=now + offset):
+                offline_tick(workspace(graph, fixture))
+            status = fixture.journal.public(fixture.aid)
+            self.assertEqual((status["poll_count"], status["file_poll_count"], status["download_count"]), expected)
+            self.assert_original_charge_hold(service, offer, accepted=True)
+        self.assertEqual(self.node(graph, rid, "video")["state"], "done")
+        self.assertEqual([(call["method"], call["url"]) for call in self.calls(root)], [
+            ("POST", INTERACTIONS), ("GET", INTERACTIONS + "/" + RECEIPT),
+            ("GET", INTERACTIONS + "/" + RECEIPT), ("GET", FILE), ("GET", FILE),
+            ("GET", FILE + ":download?alt=media")])
+
+    def test_stop_during_files_readiness_prevents_any_media_read_intent(self):
+        for stop in ("cancel", "authority"):
+            with self.subTest(stop=stop):
+                root, rid, offer = self.prepare()
+                now = time.time()
+                self.run_crash(root, rid, now, "receipt")
+                graph, service = reopen(root)
+                switched = False
+
+                def stop_during_file_read():
+                    nonlocal switched
+                    switched = True
+                    if stop == "cancel":
+                        graph.cancel(rid)
+
+                def check(run_id, *, kind, version):
+                    self.assertEqual((run_id, kind, version), (rid, "v3", 1))
+                    if stop == "authority" and switched:
+                        raise AuthorityUnavailable("Synthetic worker authorization ended after Files read")
+
+                fixture = service.worker(rid, transport=FixtureTransport(root, self.media, at_file=stop_during_file_read),
+                    credential_version=COMPARISON_FIXTURE.credential_version, clock=lambda: now+10)
+                worker = workspace(graph, fixture)
+                worker.set_dispatch_guard(check)
+                if stop == "authority":
+                    with self.assertRaisesRegex(AuthorityUnavailable, "authorization ended after Files read"):
+                        offline_tick(worker)
+                else:
+                    offline_tick(worker)
+                    offline_tick(worker)
+                    self.assertTrue(graph.get_run(rid)["cancel_requested"])
+                    self.assertIn("LOCAL_CANCELLED_DELIVERY_HELD", graph.get_run(rid)["public_error"])
+                self.assertTrue(switched)
+                self.assertEqual([(call["method"], call["url"]) for call in self.calls(root)], [
+                    ("POST", INTERACTIONS), ("GET", INTERACTIONS + "/" + RECEIPT), ("GET", FILE)])
+                status = fixture.journal.public(fixture.aid)
+                self.assertEqual((status["file_poll_count"], status["download_count"], status["asset_revision_id"]),
+                                 (1, 0, None))
+                with graph.tx(False) as cx:
+                    self.assertEqual(cx.execute("SELECT count(*) FROM v3_provider_events "
+                                                "WHERE kind='file_state'").fetchone()[0], 1)
+                    self.assertEqual(cx.execute("SELECT count(*) FROM v3_assets WHERE kind='video'").fetchone()[0], 0)
+                self.assert_original_charge_hold(service, offer, accepted=True)
+
+    def test_file_or_download_expiry_holds_original_receipt_and_does_not_download_again(self):
+        for stage in ("file", "download"):
+            with self.subTest(stage=stage):
+                root, rid, offer = self.prepare()
+                now = time.time()
+                self.run_crash(root, rid, now, "receipt")
+                for offset in (10, 40, 75):
+                    graph, service = reopen(root)
+                    fixture = service.worker(rid, transport=FixtureTransport(root, self.media, expire=stage),
+                        credential_version=COMPARISON_FIXTURE.credential_version, clock=lambda: now+offset)
+                    offline_tick(workspace(graph, fixture))
+                hold = graph.get_run(rid)
+                self.assertIn("FILE_EXPIRED", hold["public_error"])
+                self.assertFalse(hold["actions"]["resume"])
+                self.assertNotIn(FILE, canonical(hold))
+                self.assertFalse(self.node(graph, rid, "video")["asset_revision_id"])
+                self.assertEqual(self.poll_claims(graph, rid), 1)
+                self.assertEqual([call["method"] for call in self.calls(root)],
+                    ["POST", "GET", "GET"] + (["GET"] if stage == "download" else []))
+                self.assert_original_charge_hold(service, offer, accepted=True)
+
+    def test_rejected_create_response_does_not_prove_no_charge_or_authorize_a_retry(self):
+        root, rid, offer = self.prepare()
+        now = time.time()
+        graph, service = reopen(root)
+        fixture = service.worker(rid, transport=FixtureTransport(root, self.media, reject_create=True),
+            credential_version=COMPARISON_FIXTURE.credential_version, clock=lambda: now)
+        self.assertTrue(offline_tick(workspace(graph, fixture)))
+        graph, service, fixture, worker = self.recovery_worker(root, rid, now + 12)
+        self.assertFalse(offline_tick(worker))
+        status = fixture.journal.public(fixture.aid)
+        self.assertEqual((status["phase"], status["error_code"]), ("rejected", "BILLING_REJECTED"))
+        self.assertFalse(graph.get_run(rid)["actions"]["resume"])
+        self.assertEqual([call["method"] for call in self.calls(root)], ["POST"])
+        self.assert_original_charge_hold(service, offer, accepted=False)
 
     def test_old_quote_cannot_silently_open_the_receipt_lane(self):
         root, rid, _ = self.prepare(legacy_offer=True)

@@ -27,6 +27,7 @@ _MAX = 10**12
 DIRECTOR_NAMESPACE = "director-prism-v1:"
 OMNI_WORKER_FIXTURE_NAMESPACE = "omni-worker:v1:"
 _WORKER_SEND_EVENTS = ("worker_send_started", "worker_send_closed")
+_WORKER_CANCEL_EVENTS = ("worker_cancel_started", "worker_cancel_closed")
 
 
 def _identity(value, label):
@@ -426,16 +427,17 @@ class BudgetLedger:
             return self._public(updated)
 
     @staticmethod
-    def _worker_send_evidence(cx, attempt_id):
+    def _worker_send_evidence(cx, attempt_id, *, cancellation=False):
+        actions = _WORKER_CANCEL_EVENTS if cancellation else _WORKER_SEND_EVENTS
         events = cx.execute("SELECT action,evidence_ref FROM v3_spend_events WHERE attempt_id=? "
                             "AND action IN (?,?) ORDER BY id LIMIT 3",
-                            (attempt_id, *_WORKER_SEND_EVENTS)).fetchall()
+                            (attempt_id, *actions)).fetchall()
         if not events:
             return None, False
         action, binding = events[0]
-        if (action != _WORKER_SEND_EVENTS[0] or not isinstance(binding, str)
+        if (action != actions[0] or not isinstance(binding, str)
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", binding)
-                or (len(events) != 1 and [tuple(r) for r in events[1:]] != [(_WORKER_SEND_EVENTS[1], binding)])):
+                or (len(events) != 1 and [tuple(r) for r in events[1:]] != [(actions[1], binding)])):
             raise Conflict("The original offline submission fence needs review.")
         return binding, len(events) == 1
 
@@ -485,9 +487,11 @@ class BudgetLedger:
                 if old_evidence["digest"] != digest(evidence):
                     raise Conflict("This evidence identifier already records a different decision.")
                 return self._public(row)
-            if attempt_id.startswith(OMNI_WORKER_FIXTURE_NAMESPACE) and self._worker_send_evidence(cx, attempt_id)[1]:
+            if attempt_id.startswith(OMNI_WORKER_FIXTURE_NAMESPACE) and (
+                    self._worker_send_evidence(cx, attempt_id)[1]
+                    or self._worker_send_evidence(cx, attempt_id, cancellation=True)[1]):
                 # Never reduce the one-shot fixture reserve while its unique
-                # already-authorized transport invocation may still be running.
+                # submission or explicitly opted-in cancellation may still be running.
                 raise Conflict("The original offline submission is in progress. Recheck its outcome before settling.")
             if locked_before is not None:
                 locked_before(row)
