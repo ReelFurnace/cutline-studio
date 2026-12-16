@@ -217,10 +217,12 @@ class PinnedSpeechTests(unittest.TestCase):
         original_bytes = self.assets.path(original, verify=True).read_bytes()
         previous = self.attempts(run_id)
         self.assertEqual(len(previous), 1)
-        self.assertEqual(previous[0][1], "running")
+        original_attempt, state, completed_asset, receipt, transport, request_digest = previous[0]
+        self.assertEqual((state, completed_asset, receipt, transport), ("running", None, None, None))
         self.workspace.save_workspace({**initial, "voice": "Aoede"})
         with patch.dict(os.environ, {}, clear=True), \
-                patch("cutline.v3.render.synthesize_pinned_fixture", side_effect=AssertionError("Must reuse original raw take")):
+                patch("cutline.v3.render.synthesize_pinned_fixture",
+                      side_effect=AssertionError("Must reuse original raw take")) as synthesis:
             self.workspace = Store(self.workspace.root, require_existing=True)
             self.assertEqual(self.workspace.workspace()["voice"], "Aoede")
             self.store = V3Store(self.workspace, self.scope, initialize=False)
@@ -232,13 +234,26 @@ class PinnedSpeechTests(unittest.TestCase):
         self.assertEqual(self.assets.path(recovered, verify=True).read_bytes(), original_bytes)
         self.assertEqual(recovered.metadata["voice"], pinned["voice"])
         self.assertEqual(recovered.metadata["speech"]["request_sha256"], pinned["request_sha256"])
-        self.assertEqual(len(self.attempts(run_id)), 1)
-        self.assertEqual(self.attempts(run_id)[0][:3], (previous[0][0], "completed", saved))
-        self.assertEqual(self.attempts(run_id)[0][-1], previous[0][-1])
+        # The original producer claim is fenced; a new local worker claim
+        # records completion, not a second synthesis or transport attempt.
+        interrupted, completion = self.attempts(run_id)
+        self.assertEqual(interrupted, (original_attempt, "interrupted", None, None, None, request_digest))
+        self.assertNotEqual(completion[0], original_attempt)
+        self.assertEqual(completion[1:], ("completed", saved, None, None, request_digest))
+        with self.store.tx(False) as cx:
+            evidence = cx.execute("SELECT a.revision_id,a.sha256,a.producer_attempt_id FROM v3_assets a "
+                                  "JOIN v3_attempts t ON t.id=a.producer_attempt_id "
+                                  "WHERE t.run_id=? AND t.node_id='audio:voice'", (run_id,)).fetchall()
+        self.assertEqual([tuple(row) for row in evidence], [(saved, original.sha256, original_attempt)])
+        events = self.store.get_run(run_id)["events"]
+        self.assertEqual([event["kind"] for event in reversed(events) if event["node_id"] == "audio:voice"],
+                         ["local_claim", "local_recovery", "local_claim", "completed"])
+        synthesis.assert_not_called()
         restored = self.store.load_revision(run_id)
         self.assertEqual(restored, revision)
         self.assertEqual(speech_node(restored).request["speech"], pinned)
-        self.assertEqual(self.take.call_count, 3)
+        self.assertEqual([call.args[0]["utterance_id"] for call in self.take.call_args_list],
+                         [utterance["utterance_id"] for utterance in pinned["utterances"]])
         self.assert_no_exposure()
 
     def test_tool_finishes_at_eof_and_uses_the_configured_duration_guard(self):

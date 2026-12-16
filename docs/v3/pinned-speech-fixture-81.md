@@ -58,7 +58,10 @@ still bind the same hash. The new compiler output is not installed in the
 public preview, Director, timing editor, or provider purchase routes.
 
 Persist-before-ack and downstream local resume use existing attempt fencing and
-checksum-verified raw artifact reuse. A trusted local recut can bind the same
+checksum-verified raw artifact reuse. After an interruption the original
+producer claim is retained as interrupted. A new local completion claim
+records the same immutable request and asset without synthesizing again or
+creating a receipt. A trusted local recut can bind the same
 original audio revision only when its exact speech request matches, regardless
 of cuts or timing; a changed passage or derivative cannot masquerade as the
 old raw artifact. The interruption fixture persists a real Settings change
