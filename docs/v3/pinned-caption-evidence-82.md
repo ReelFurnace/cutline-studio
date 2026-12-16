@@ -45,9 +45,16 @@ selection opts in.
   placement time is `SPEECH_WINDOW_EXTRA_SILENCE`. More than 500 ms after the
   last above-threshold sample *inside* a native fixture utterance is
   `SPEECH_UNEXPLAINED_TAIL`. These are local holds, not retry permissions.
-  The trusted compiler error records magnitude for a placement mismatch;
-  the durable run's existing public error surface conservatively shows the hold
-  code. No shared queue/transport changes are needed.
+  For the current opted-in local timeline attempt, the existing run hold text
+  shows planned frames, the independently verified shortfall or excess in
+  milliseconds, and the frame count needed for the original take. The worker
+  passes a private typed witness; within its existing claim transaction the
+  store checks the admitted scope/graph, original speech request, retained
+  asset and complete bounded WAV bytes. The details apply only to this
+  attempt; invalid, foreign, cancelled, historical or unavailable evidence
+  falls back to the original safe hold. Node and event history keep generic
+  text. No API fields, provider/transport behavior, speech retiming or
+  automatic retries are added.
 - The completed timeline asset retains the report in its immutable measured
   metadata, bound to the exact execution and timeline digests. Its report
   checksum is carried through export verification. The final evidence labels

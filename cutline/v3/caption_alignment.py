@@ -7,6 +7,7 @@ import sys
 import textwrap
 import wave
 
+from .caption_hold import PinnedSpeechWindowMismatch, SpeechWindowEvidence
 from .execution import digest_json
 from .media_probe import DEFAULT_LIMITS, MediaError, canonical, probe_audio
 from .speech import CAPTION_COMPILER_VERSION, CAPTION_METHOD, matches_raw_speech
@@ -157,7 +158,7 @@ def _segment(entry, asset, plan, asset_store, *, cancelled):
     return cues, {**proof, "status": "measured_utterance_windows", "reason": None}
 
 
-def _explain_window_hold(revision, assets, asset_store, limits):
+def _explain_window_hold(revision, plans, assets, asset_store, limits):
     for entry in revision.manifest["timeline"]["audio"]:
         asset = assets.get(entry["audio_id"])
         if asset is None or asset.kind != "audio":
@@ -167,10 +168,17 @@ def _explain_window_hold(revision, assets, asset_store, limits):
         if not 0 <= remaining <= Fraction(1, 30):
             shorter = remaining < 0
             amount_ms = round(float(abs(remaining) * 1000), 3)
-            raise MediaError("SPEECH_WINDOW_SHORT" if shorter else "SPEECH_WINDOW_EXTRA_SILENCE",
-                f"The window {'cuts off' if shorter else 'adds'} {amount_ms:g} ms of "
-                f"{'measured narration' if shorter else 'unexplained silence'}.",
-                "Revise the edit using the exact original samples; no speech retiming or retry was applied.")
+            code = "SPEECH_WINDOW_SHORT" if shorter else "SPEECH_WINDOW_EXTRA_SILENCE"
+            message = (f"The window {'cuts off' if shorter else 'adds'} {amount_ms:g} ms of "
+                       f"{'measured narration' if shorter else 'unexplained silence'}.")
+            action = "Revise the edit using the exact original samples; no speech retiming or retry was applied."
+            plan = plans.get(entry["audio_id"])
+            if plan is not None and matches_raw_speech(asset, plan):
+                witness = SpeechWindowEvidence(entry["id"], entry["audio_id"], asset.revision_id, asset.sha256,
+                    plan["request_sha256"], entry["duration_frames"], measured["sample_count"], measured["sample_rate"])
+                if witness.code() == code:
+                    raise PinnedSpeechWindowMismatch(witness, code, message, action)
+            raise MediaError(code, message, action)
 
 
 def compile_pinned_caption_timeline(revision, *, assets, asset_store, runner=None, limits=DEFAULT_LIMITS):
@@ -179,7 +187,7 @@ def compile_pinned_caption_timeline(revision, *, assets, asset_store, runner=Non
         base = compile_timeline(revision.manifest, assets=assets, asset_store=asset_store, runner=runner, limits=limits)
     except MediaError as error:
         if error.code == "SPEECH_TIMING_HOLD":
-            _explain_window_hold(revision, assets, asset_store, limits)
+            _explain_window_hold(revision, plans, assets, asset_store, limits)
         raise
     data = base.to_dict()
     cancelled = runner.cancelled if runner else lambda: False
