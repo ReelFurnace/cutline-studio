@@ -155,3 +155,13 @@ All media are synthetic. There are no recorded or live provider outputs here;
 no factual, character, vocal or creative acceptance follows from a technical
 pass. Independent human calibration, disagreements and real-media review remain
 unresolved.
+
+## #74 baseline and human review packet
+
+[Offline acceptance evidence](../../../docs/v3/qa74-offline-acceptance.md)
+records the matched, hand-authored legacy controls, independent human
+storyboard decisions, and the held recorded-provider comparison. The
+[versioned matrix](qa74-offline-baseline-v1.json) pins all 12 input rows,
+adversarial/attempt outcomes, and reproducible compiled baseline outputs where
+the archived contract can represent the brief. It does not change the frozen
+corpus or qualify real media.

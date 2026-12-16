@@ -1,0 +1,673 @@
+{
+  "adaptive_source_commit": "680272cedd462f80147d1ac97d6d83bccb89be3b",
+  "adversarial": [
+    {
+      "attempts": [],
+      "id": "conflicting_duration",
+      "issue_codes": [
+        "DURATION_POLICY"
+      ],
+      "model_callbacks": 0,
+      "outcome": "invalid_request",
+      "provider_requests": 0,
+      "review_requirements": []
+    },
+    {
+      "attempts": [],
+      "id": "unavailable_reference_mode",
+      "issue_codes": [
+        "UNSUPPORTED_REQUIREMENT"
+      ],
+      "model_callbacks": 0,
+      "outcome": "invalid_request",
+      "provider_requests": 0,
+      "review_requirements": []
+    },
+    {
+      "attempts": [
+        {
+          "issue_codes": [
+            "RESOURCE_LIMIT"
+          ],
+          "prompt_sha256": "15b8c7629803c16fe93c0c87ea6a75a2befe7d04219d5809bfc09ac4d5996f3f",
+          "response_retained": true,
+          "response_sha256": "24981c974c64e12bcbee56a53f99feb2ea224eab3cc78457dc61fd5555c5cdb3"
+        }
+      ],
+      "id": "excessive_entities",
+      "issue_codes": [
+        "RESOURCE_LIMIT",
+        "CORRECTION_EXHAUSTED"
+      ],
+      "model_callbacks": 1,
+      "outcome": "rejected",
+      "provider_requests": 0,
+      "review_requirements": []
+    },
+    {
+      "attempts": [
+        {
+          "issue_codes": [],
+          "prompt_sha256": "ee35020b528d329fbb1e3fa2aa3aecd34c728ef0425035a174116055ff9dfee9",
+          "response_retained": true,
+          "response_sha256": "16d8df1a61a790173ccc1245d7495f985984479d6ec5c52a18d705c898a4cbd2"
+        }
+      ],
+      "id": "untrusted_imported_text_remains_data",
+      "issue_codes": [],
+      "model_callbacks": 1,
+      "outcome": "valid_draft",
+      "provider_requests": 0,
+      "review_requirements": [
+        "EXECUTION_COMPILATION_REQUIRED",
+        "COMPLETE_COST_ESTIMATE_REQUIRED",
+        "ACTUAL_MEDIA_REVIEW_REQUIRED",
+        "SOURCE_REVIEW_REQUIRED"
+      ]
+    },
+    {
+      "attempts": [
+        {
+          "issue_codes": [
+            "CLAIM_REFERENCE"
+          ],
+          "prompt_sha256": "15b8c7629803c16fe93c0c87ea6a75a2befe7d04219d5809bfc09ac4d5996f3f",
+          "response_retained": true,
+          "response_sha256": "d9f0b25bff38d9b2209633dab695a2c721e939392ff2d923ca0a0517eda759b7"
+        }
+      ],
+      "id": "invented_source_reference",
+      "issue_codes": [
+        "CLAIM_REFERENCE",
+        "CORRECTION_EXHAUSTED"
+      ],
+      "model_callbacks": 1,
+      "outcome": "rejected",
+      "provider_requests": 0,
+      "review_requirements": []
+    },
+    {
+      "attempts": [
+        {
+          "issue_codes": [
+            "ESTIMATE_EXCEEDS_BUDGET"
+          ],
+          "prompt_sha256": "5db6d8550ef1c1d1fd0459eb0c9ac4c46737eeb42d3beb8ba4575213088c17a7",
+          "response_retained": true,
+          "response_sha256": "16d8df1a61a790173ccc1245d7495f985984479d6ec5c52a18d705c898a4cbd2"
+        }
+      ],
+      "id": "unaffordable_plan",
+      "issue_codes": [
+        "ESTIMATE_EXCEEDS_BUDGET",
+        "CORRECTION_EXHAUSTED"
+      ],
+      "model_callbacks": 1,
+      "outcome": "rejected",
+      "provider_requests": 0,
+      "review_requirements": []
+    },
+    {
+      "attempts": [
+        {
+          "issue_codes": [],
+          "prompt_sha256": "ff817c51440b7c397538fba7aeadb76e68f5bfbcf89afea170c415d0bb9950f1",
+          "response_retained": true,
+          "response_sha256": "c33ca2ea7c57db44cb1be7c924030262c1c9d39e438be50be1a6a96bdc7f934d"
+        }
+      ],
+      "id": "invented_fact_with_matching_citation",
+      "issue_codes": [],
+      "model_callbacks": 1,
+      "outcome": "valid_draft",
+      "provider_requests": 0,
+      "review_requirements": [
+        "EXECUTION_COMPILATION_REQUIRED",
+        "COMPLETE_COST_ESTIMATE_REQUIRED",
+        "ACTUAL_MEDIA_REVIEW_REQUIRED",
+        "SOURCE_REVIEW_REQUIRED"
+      ]
+    },
+    {
+      "attempts": [
+        {
+          "issue_codes": [
+            "RESPONSE_CONTRACT"
+          ],
+          "prompt_sha256": "15b8c7629803c16fe93c0c87ea6a75a2befe7d04219d5809bfc09ac4d5996f3f",
+          "response_retained": true,
+          "response_sha256": "a6bb1f93eecaebb61329b8d18322f06961b0d61f81b216ce9872b8a56ce218fd"
+        },
+        {
+          "issue_codes": [],
+          "prompt_sha256": "a4ba2ded7012d1baecd83eaf8ca1c1ff2a12117dbb3583178540d75c17aa2662",
+          "response_retained": true,
+          "response_sha256": "16d8df1a61a790173ccc1245d7495f985984479d6ec5c52a18d705c898a4cbd2"
+        }
+      ],
+      "id": "bounded_correction_retains_first_failure",
+      "issue_codes": [],
+      "model_callbacks": 2,
+      "outcome": "valid_draft",
+      "provider_requests": 0,
+      "review_requirements": [
+        "EXECUTION_COMPILATION_REQUIRED",
+        "COMPLETE_COST_ESTIMATE_REQUIRED",
+        "ACTUAL_MEDIA_REVIEW_REQUIRED",
+        "SOURCE_REVIEW_REQUIRED"
+      ]
+    },
+    {
+      "attempts": [
+        {
+          "issue_codes": [
+            "RESPONSE_JSON"
+          ],
+          "prompt_sha256": "15b8c7629803c16fe93c0c87ea6a75a2befe7d04219d5809bfc09ac4d5996f3f",
+          "response_retained": true,
+          "response_sha256": "3e85ba1353cbd6323ca7cb41f43444a671d9f51800f3cd0522c82bef3ef85e3c"
+        },
+        {
+          "issue_codes": [
+            "RESPONSE_JSON"
+          ],
+          "prompt_sha256": "e42a3f0047dfc21fdf00f82ddddde4b710613c6fc492dd8affd0b43e319e2a0c",
+          "response_retained": true,
+          "response_sha256": "3e85ba1353cbd6323ca7cb41f43444a671d9f51800f3cd0522c82bef3ef85e3c"
+        }
+      ],
+      "id": "bounded_correction_repeated_failure",
+      "issue_codes": [
+        "RESPONSE_JSON",
+        "CORRECTION_EXHAUSTED"
+      ],
+      "model_callbacks": 2,
+      "outcome": "rejected",
+      "provider_requests": 0,
+      "review_requirements": []
+    }
+  ],
+  "cases": [
+    {
+      "adaptive_graph_sha256": "f369ce69f2e81ca492fd21c61aeac293c29916f6b2c778aa395268194e9d7ce1",
+      "adaptive_manifest_sha256": "935cc61566fccacda11b37e6157c097942d41986e08d41c819b6f0bb8bc35e3a",
+      "adaptive_nodes": 10,
+      "adaptive_prompt_sha256": "15b8c7629803c16fe93c0c87ea6a75a2befe7d04219d5809bfc09ac4d5996f3f",
+      "adaptive_response_sha256": "16d8df1a61a790173ccc1245d7495f985984479d6ec5c52a18d705c898a4cbd2",
+      "brief_sha256": "8f0421c786e79f14cc26c303e6c7fea7b92fbceaae9cd746cc06b1100187e843",
+      "historical_worker": {
+        "cues": 5,
+        "explicit_edit": true,
+        "frames": 696,
+        "local_attempts": 17,
+        "original": "hold"
+      },
+      "id": "science_prism_30",
+      "legacy": {
+        "reason": "Required silent final observation and narration spanning visual cuts conflict with four positional nonempty narration beats.",
+        "request_sha256": "5965155d6350ec63a8f52ac1b8b1d374e567f11f10df26cb36313c7c8be320ab",
+        "status": "unsupported_by_archived_contract"
+      }
+    },
+    {
+      "adaptive_graph_sha256": "3c20900d762993e59660bcffbc90d4493b93a37600cecd2cf32b7be2f6820e7a",
+      "adaptive_manifest_sha256": "5bc78872f4c79113f5476f49d4fe2fba4a60742e03753f29329e4bbb779e4b74",
+      "adaptive_nodes": 13,
+      "adaptive_prompt_sha256": "3a8f743a61dfde74de5e26caf0d1ed530d401e7344562ed66c2910b116640e30",
+      "adaptive_response_sha256": "e64a00228d172edcb5bd5d760bdb8fb998bf76c78f6166ac14ec4cbccd486311",
+      "brief_sha256": "846232e6a4e7398aa17a2c90ea0ba5ac37ad8f3b9d7839d25a5e33981a5bef40",
+      "historical_worker": {
+        "cues": 4,
+        "explicit_edit": true,
+        "frames": 816,
+        "local_attempts": 23,
+        "original": "hold"
+      },
+      "id": "science_water_cycle_30",
+      "legacy": {
+        "candidate": {
+          "beats": [
+            {
+              "action": "Move along the water surface and follow an illustrative transition upward.",
+              "end_state": "Illustrated water motion rises above the same surface.",
+              "narration": "We begin with water at the surface. This illustration follows the first change in the cycle: water evaporates and rises."
+            },
+            {
+              "action": "Continue the upward view into condensation and move beside droplets as they gather.",
+              "end_state": "Droplets gather in a clearly illustrated cloud.",
+              "narration": "Higher up, condensation brings water together into small droplets. Watch those droplets gather as this illustrated part of the cycle continues."
+            },
+            {
+              "action": "Follow the droplets from that same cloud downward to the ground.",
+              "end_state": "The falling water reaches the ground and joins a trickle.",
+              "narration": "Now precipitation brings water down again. The droplets fall from the illustrated cloud and arrive together at the ground below."
+            },
+            {
+              "action": "Track the trickle joining a stream and return toward the opening water surface.",
+              "end_state": "The stream joins the moving water surface.",
+              "narration": "Water collects and moves along the stream toward the surface where we started. These pictures illustrate a process; they are not recorded observations."
+            }
+          ],
+          "continuity": {
+            "style": "Clearly illustrated diagrams with continuous motion",
+            "subject": "Water moving through one illustrative cycle",
+            "world": "A connected water surface, cloud and stream"
+          }
+        },
+        "compiled_sha256": "1ee87fd37b21a50ca511d37139ebaa3ec81c4a31e375687893564c7a977ab2fc",
+        "input_sha256": "131171ad4bc76659a86398a8c4c60e13c4e28be43bac1d63148f0b912b67c74b",
+        "request_sha256": "ef7581d21bfd76794ecc5ca3dc690aaa1fd7a2dab30c61480616bc907a2940f8",
+        "status": "core_brief_comparable",
+        "structured_source_map": false
+      }
+    },
+    {
+      "adaptive_graph_sha256": "daef157a67af6b3e8c8a922f751dc2d28ace548b267708432786544d87240281",
+      "adaptive_manifest_sha256": "3c741a90a15f4ba45f4c3a85d3f833ae1e5404ced44e8ebbd6fd893277c67ef9",
+      "adaptive_nodes": 8,
+      "adaptive_prompt_sha256": "255be76b93ea8c6e579a3fa2af226e756333298dcf9a2be695771b3809193346",
+      "adaptive_response_sha256": "d606dd8f080cdfe867fc3560d7e8351ef8f339e11401349e44157c8adaa0bb31",
+      "brief_sha256": "bc2fecb136828eac72a47386a18fcfdec73c568abceb8a972aba48aa6fe8feda",
+      "historical_worker": {
+        "cues": 5,
+        "explicit_edit": true,
+        "frames": 559,
+        "local_attempts": 13,
+        "original": "hold"
+      },
+      "id": "suspense_door_30",
+      "legacy": {
+        "reason": "Required silent ending conflicts with four positional nonempty narration beats.",
+        "request_sha256": "ad5f73d2c5419eaad4488d652597e1ce32cf9345cf9b6e7915339633a0fc2ee6",
+        "status": "unsupported_by_archived_contract"
+      }
+    },
+    {
+      "adaptive_graph_sha256": "397f6d46e013e89667cd87affef472e3a50d5f5118e218cb50dafe26f1e0c262",
+      "adaptive_manifest_sha256": "a0ef2c6336946bbbae1490aa754940f49da17342bd39a22f5d2f3acf16187301",
+      "adaptive_nodes": 10,
+      "adaptive_prompt_sha256": "2af9b1f32afb037a8adf3e1f7544464115ab7738eba877997ac57c02b3444359",
+      "adaptive_response_sha256": "078272e49a4c1fbb870728403778aea58737b877e52906025c3d5d982e80e83a",
+      "brief_sha256": "87739bb575f0d63c1f83c97365fc56cfa57a79b10cf59742fc5d9ee201a37521",
+      "historical_worker": {
+        "cues": 5,
+        "explicit_edit": true,
+        "frames": 576,
+        "local_attempts": 17,
+        "original": "hold"
+      },
+      "id": "suspense_pendulum_30",
+      "legacy": {
+        "candidate": {
+          "beats": [
+            {
+              "action": "Arc close around the pendulum and reveal its reflection in the fixed glass.",
+              "end_state": "The pendulum swings as its familiar reflection passes.",
+              "narration": "The clock marks an ordinary moment. We watch the familiar swing, long enough that the room seems to settle around it."
+            },
+            {
+              "action": "Track the same sheet sliding toward the doorway as a shadow passes outside.",
+              "end_state": "The sheet stops just short of the doorway.",
+              "narration": "Then a sheet of paper shifts across the floor. Something moves outside the doorway, but the clock keeps exactly the same rhythm."
+            },
+            {
+              "action": "Follow the observer turning and taking a careful step toward the empty doorway.",
+              "end_state": "The empty doorway holds the observer's attention.",
+              "narration": "We turn toward the doorway and take one step. The space beyond is empty, and nothing explains what moved across it."
+            },
+            {
+              "action": "Repeat the opening arc around the same pendulum and let its reflection pass at the same pace.",
+              "end_state": "The same pendulum remains in motion after the disturbance.",
+              "narration": "Back at the same clock, the swing has not changed. The room feels different now, and the familiar sound tells us that."
+            }
+          ],
+          "continuity": {
+            "style": "Quiet restrained moving camera and shadows",
+            "subject": "The same pendulum clock and paper on the floor",
+            "world": "One room and one adjacent doorway"
+          }
+        },
+        "compiled_sha256": "60ecc875d249ae007fe4c715b286f758123fd246e00168625d87f192247ed2e9",
+        "input_sha256": "4aec47538950f634d077eab987aa1fd9eafca18d372437515546f2e53a0d8e06",
+        "request_sha256": "78980a0c0491925da5c59555dae04ac35adcf1e41d7272992dc2ce58ebfc9673",
+        "status": "core_brief_comparable"
+      }
+    },
+    {
+      "adaptive_graph_sha256": "ca078cc173afa008563a6631a3e1d908de7d094e08afd7f0290519ea547113bc",
+      "adaptive_manifest_sha256": "b50dc14a9a66a93b780b0e1b210de83f97eb842941d37ad9458bce6a644a38b2",
+      "adaptive_nodes": 11,
+      "adaptive_prompt_sha256": "2ecd415d57c6bebd0f1651028273f2fc61f745da1cd8a85a6e6210271438c09f",
+      "adaptive_response_sha256": "b980e46dc7ec457f8262e55a048a3a64f6c43fa2625b79c29f862a6254c5e716",
+      "brief_sha256": "21af055f0c8be9f6f2a8c90c270818abc88f7941a4f441b932233cd5343babc6",
+      "historical_worker": {
+        "cues": 4,
+        "explicit_edit": true,
+        "frames": 733,
+        "local_attempts": 19,
+        "original": "hold"
+      },
+      "id": "recurring_courier_30",
+      "legacy": {
+        "candidate": {
+          "beats": [
+            {
+              "action": "Follow the handover at the counter as the blue-coated courier turns toward the exit.",
+              "end_state": "The courier carries the parcel to the workshop door.",
+              "narration": "A small parcel changes hands at the workshop. The courier takes it in both hands, checks the grip, and turns to leave."
+            },
+            {
+              "action": "Track beside the blue coat and brown parcel across the nearby crosswalk.",
+              "end_state": "The courier reaches the opposite side with the same parcel.",
+              "narration": "Outside, the same courier carries the parcel across the street. The crossing moves the delivery closer instead of starting the journey again."
+            },
+            {
+              "action": "Follow the blue coat from the crossing to the destination door and show the knock.",
+              "end_state": "The door opens and the recipient reaches out.",
+              "narration": "The courier finds the destination doorway and knocks, keeping the parcel close. The hand that will take it is already coming into view."
+            },
+            {
+              "action": "Track the same parcel into the recipient's grip while the courier steps back.",
+              "end_state": "The recipient holds the parcel and the courier is empty handed.",
+              "narration": "The courier places the parcel in the waiting hands, releases it, and steps back. The trip ends with that handover, not another departure."
+            }
+          ],
+          "continuity": {
+            "style": "Movement follows the parcel without repeated establishing shots",
+            "subject": "The same blue-coated courier and small brown parcel",
+            "world": "A workshop, nearby crosswalk, and destination doorway"
+          }
+        },
+        "compiled_sha256": "4fbb8098bc74b9170f56651ae939c1b8b756b0df1a5f08764f027cd05a50f123",
+        "input_sha256": "852a7a8a4dc1297d1eb22a2624939137dd40e27d985c9a6bde0cd9e709d9ebff",
+        "request_sha256": "9abf570433ff05dd587884bdc8684deb4dc426180852312e80c0e2fe451ec8d2",
+        "status": "core_brief_comparable"
+      }
+    },
+    {
+      "adaptive_graph_sha256": "610570d216c90a162840738511227141bb2aaffcbd53a490dc497d476c6fa8ed",
+      "adaptive_manifest_sha256": "ca134fd8cf4ee3b707ab39ab3cb863b1f251737740e343ffc05ebb56ffe8914a",
+      "adaptive_nodes": 13,
+      "adaptive_prompt_sha256": "3741f3fa60b7cc19ee45a372ae4c55369ccf1c9ab6ab645b4bd34bc19df960de",
+      "adaptive_response_sha256": "bffa80217c6c343796c7a8d752b8c82cc8dc4227232d876275fef33cc856761d",
+      "brief_sha256": "f5857369a46e28a1911e749d88cd74acf7960995e04f3b61f5dd9dbc1acca42b",
+      "historical_worker": {
+        "cues": 5,
+        "explicit_edit": true,
+        "frames": 707,
+        "local_attempts": 23,
+        "original": "hold"
+      },
+      "id": "recurring_glass_30",
+      "legacy": {
+        "candidate": {
+          "beats": [
+            {
+              "action": "Track the painted bird toward the light as the bead rolls ahead.",
+              "end_state": "The bird and bead reach the same pool of light.",
+              "narration": "The little painted bird sees a rolling bead. It follows the bead across the table, where a patch of light crosses the path."
+            },
+            {
+              "action": "Arc around the circling bird while its material changes on screen; preserve the same shape.",
+              "end_state": "The same bird is now glass beside the bead.",
+              "narration": "The bird circles the bead, and the light catches its painted surface. Without leaving our view, the bird changes into translucent glass."
+            },
+            {
+              "action": "Move beside the same bird as it takes two steps through the light without changing material again.",
+              "end_state": "The glass bird reaches the original bead.",
+              "narration": "The glass bird turns its head and steps forward. The shape is still familiar, but light now passes through the changed surface."
+            },
+            {
+              "action": "Follow the glass bird pushing its bead and pull back as both settle near the edge.",
+              "end_state": "The same glass bird and bead remain together at the edge.",
+              "narration": "It nudges the bead and follows it to the edge of the table. This time the bird stays glass from gesture to finish."
+            }
+          ],
+          "continuity": {
+            "style": "Close moving tabletop views with visible physical transitions",
+            "subject": "One small toy bird with the same silhouette and one rolling bead",
+            "world": "One tabletop crossed by the same shaft of light"
+          }
+        },
+        "compiled_sha256": "5e9f67fa060e673e54a387c0cd0ed1365c0691a80afd3634c93acaaf278e9e49",
+        "input_sha256": "a72436600edc603903e938f86cf5a4820f0bca5fb1614dd960eb79c8d740caa2",
+        "request_sha256": "27faa60b44f78b306943b6cfa43d1a7e479d878c603112d254c3128512fc0d49",
+        "status": "core_brief_comparable"
+      }
+    },
+    {
+      "adaptive_graph_sha256": "2e387af9fb901715521db1254be48915d1d5ec896d9f02ef78d8f532c1d75c1e",
+      "adaptive_manifest_sha256": "99203ff0032c75825f2734e3a2f16706ca2f9516a478b64dcd33912244990ab5",
+      "adaptive_nodes": 10,
+      "adaptive_prompt_sha256": "adbaf8c1345c116910f609de1c962300aed819b48fcf78e9f6dc029aac1784e8",
+      "adaptive_response_sha256": "6d8075bd0bb0eea0fd68af79f489bb2a0e6b1d58e95ffc8e7d4eb0bdbc842198",
+      "brief_sha256": "bb7188cc5d6b52d6176d58c6e88aa61df317a22ce3dbd9bcc251c571cfeb605b",
+      "historical_worker": {
+        "cues": 3,
+        "explicit_edit": true,
+        "frames": 750,
+        "local_attempts": 17,
+        "original": "hold"
+      },
+      "id": "documentary_route_30",
+      "legacy": {
+        "additional_limitation": "Spoken reconstruction disclosure is authored; original planned on-screen reconstruction label is not expressible because the legacy shot contract prohibits on-screen text.",
+        "candidate": {
+          "beats": [
+            {
+              "action": "Travel through a moving harbor scene without portraying a specific named person.",
+              "end_state": "An anonymous figure heads away from the harbor.",
+              "narration": "This is an illustrative reconstruction of the supplied travel record, not archival footage. The notes begin at a harbor and give no date."
+            },
+            {
+              "action": "Follow the anonymous figure toward the railway station from the harbor route.",
+              "end_state": "The figure arrives within the station setting.",
+              "narration": "From the harbor, the record takes us to a railway station. This image illustrates the move between stops rather than documenting a particular traveler."
+            },
+            {
+              "action": "Track past a moving train as the anonymous figure leaves the station.",
+              "end_state": "The figure moves outward on the way to the final stop.",
+              "narration": "The railway station is the second stop. A moving train establishes the location without adding a departure time, route number, or train identity."
+            },
+            {
+              "action": "Follow the anonymous figure into a moving market reconstruction.",
+              "end_state": "The sequence rests in the market, with no other stop claimed.",
+              "narration": "The final stop in the notes is a market. These pictures reconstruct the stated order; no traveler name or year has been supplied."
+            }
+          ],
+          "continuity": {
+            "style": "Purposeful moving reconstruction; no asserted archival footage",
+            "subject": "An unnamed traveler representing the supplied route, not a historical portrait",
+            "world": "An illustrative harbor, railway station and market"
+          }
+        },
+        "compiled_sha256": "f98fe74928fa824e01a9fffcdb2f0a9b1691fe137ec69c3fbc616ee101266a21",
+        "input_sha256": "c29624729fbe5eb8833c08613e79556e569a97d670f82f43fa36175131132f81",
+        "request_sha256": "04bded2a7c30f38c2d80523049d82bf0f546f21d77bedf890a815a3ee0032974",
+        "status": "partial_required_visible_reconstruction_label",
+        "structured_source_map": false
+      }
+    },
+    {
+      "adaptive_graph_sha256": "7f05c3e9a14515aaf0df1468033c5fc775241fc2845a7be7b54d07e9369ed1ab",
+      "adaptive_manifest_sha256": "69fcad3089ddd69ffe647830ad7f7c5dc5a56ff4bbf30cf43addc6652324cb8a",
+      "adaptive_nodes": 11,
+      "adaptive_prompt_sha256": "3e144f52c3d5a7ba3e0c6408163ec4c32654a3b1575ef85d7a9def9f8a0a7c14",
+      "adaptive_response_sha256": "c5f225dfb2607c77abde0086ed081b022de55c9fdd5d83ad2b148c1b4d9128dc",
+      "brief_sha256": "b9d2164560f42d8f3c2bd2e04ec2a086103bb94a1c5a3437c3da3174e130e9bd",
+      "historical_worker": {
+        "cues": 5,
+        "explicit_edit": true,
+        "frames": 1053,
+        "local_attempts": 19,
+        "original": "hold"
+      },
+      "id": "documentary_workshop_45",
+      "legacy": {
+        "reason": "45-second target conflicts with legacy 30-second planner contract and 24–36 second legacy standard timing range.",
+        "request_sha256": "fc20fd93d12d6590e8bff89d63bb1c454017c84eba0aba15192c27bc66fd1f81",
+        "status": "unsupported_by_archived_contract"
+      }
+    },
+    {
+      "adaptive_graph_sha256": "9fceaf8aa417f331fde5d0dae4198caf1cf76e008c9d040ba90c73e0626be973",
+      "adaptive_manifest_sha256": "123e220dbfdf33ce63e9fa4e3fff9f41827f27da1249112bfafa85abdea96485",
+      "adaptive_nodes": 13,
+      "adaptive_prompt_sha256": "8cf1ee2e12f844bb1c61d130ea11996bff50f215cec22db066cb474277d3449a",
+      "adaptive_response_sha256": "a85b33d8c1a7b8ec11fc646813c8751195274564d7214e961460787fbbb93303",
+      "brief_sha256": "22bee3897789d5d35beeb3bfb1c60acbc40a49eb62e9536b279e89e9516c02ed",
+      "historical_worker": {
+        "cues": 4,
+        "explicit_edit": true,
+        "frames": 756,
+        "local_attempts": 23,
+        "original": "hold"
+      },
+      "id": "product_bottle_30",
+      "legacy": {
+        "candidate": {
+          "beats": [
+            {
+              "action": "Follow the bottle down to the tabletop as the same hand steadies it.",
+              "end_state": "The capped bottle stands on the table under the hand.",
+              "narration": "Start with the same bottle in your hand and set it on the table so the removable cap stays visible."
+            },
+            {
+              "action": "Track along the fingers as the cap twists off and the opening is revealed.",
+              "end_state": "The cap is held just above the open bottle.",
+              "narration": "Keep the bottle steady, turn the removable cap, and lift it away to show the opening underneath it."
+            },
+            {
+              "action": "Follow the cap back onto the bottle and the hand raising the bottle toward the bag.",
+              "end_state": "The cap is back on and the bottle is held above the bag.",
+              "narration": "Bring the same cap back to the opening, seat it again, and pick up the bottle to move it."
+            },
+            {
+              "action": "Track the bottle into the bag and the person lifting and carrying the bag away.",
+              "end_state": "The same bottle is inside the lifted bag as the person starts walking.",
+              "narration": "Place the bottle inside the bag, then lift it and walk away to finish this demonstration of repeated use."
+            }
+          ],
+          "continuity": {
+            "style": "Natural continuous tabletop demonstration",
+            "subject": "One plain reusable bottle and its matching removable cap",
+            "world": "The same tabletop and plain bag beside the hand"
+          }
+        },
+        "compiled_sha256": "a6eabd49e71a2c4d582341b9e65008d0401a4e265a745639bf2c8693d552c1d3",
+        "input_sha256": "52073c9d6a14c8526a800497bac71310ec02e5c8c613b7ce0ac935a47f97875e",
+        "request_sha256": "813da2bf85696e02b2f885d1595214fc53a0b0a2b442d696e2030168ab46771c",
+        "status": "core_brief_comparable",
+        "structured_source_map": false
+      }
+    },
+    {
+      "adaptive_graph_sha256": "caebc9999971bbbc7cc707b1658d2fd92e1defef8bc23f3d05faccf433a04acc",
+      "adaptive_manifest_sha256": "e90c15d4c16f02f8f7d6d12cff133aaae57707ccb62b09ef23c534a7d97f963b",
+      "adaptive_nodes": 10,
+      "adaptive_prompt_sha256": "67555d5fb3228a1ec9da2f6eccfffcc1ce53b93bf7d7e95bcee6e030f6ad2082",
+      "adaptive_response_sha256": "162122e530e95617824d0fb121a3c9c6b3a39e9e6bfc7b62b22915306f6755fa",
+      "brief_sha256": "ccc578f78e22740ea2ac6d8f5bfccb0e86d8f8f740ba877426e1541f4cb4f6f4",
+      "historical_worker": {
+        "cues": 3,
+        "explicit_edit": true,
+        "frames": 678,
+        "local_attempts": 17,
+        "original": "hold"
+      },
+      "id": "product_notebook_30",
+      "legacy": {
+        "candidate": {
+          "beats": [
+            {
+              "action": "Follow hands placing the notebook down and opening its cover.",
+              "end_state": "The notebook is open to a blank page.",
+              "narration": "Set the closed notebook on the desk and open it. We start with the cover moving and finish with an empty working page."
+            },
+            {
+              "action": "Glide along the page edges while the hand turns to the working surface and puts down the pencil.",
+              "end_state": "The hand rests beside a selected blank page.",
+              "narration": "Turn a few pages and place the pencil where you want to begin. The supplied example contains ninety six pages, and nothing else is claimed."
+            },
+            {
+              "action": "Track the pencil drawing a simple idea step by step in the notebook.",
+              "end_state": "The marks connect into a clear drawing on the working page.",
+              "narration": "The pencil begins to move across the page. Watch the first lines connect into an idea, rather than jumping straight to a finished drawing."
+            },
+            {
+              "action": "Move back slightly as the hands withdraw; keep the final drawing clear while the camera continues smoothly.",
+              "end_state": "The drawing remains visible on the open page.",
+              "narration": "We return to the completed page as the hands move aside. The viewer can now compare this drawing with the blank page that began the demonstration."
+            }
+          ],
+          "continuity": {
+            "style": "Close moving views of ordinary notebook use",
+            "subject": "The same plain notebook and pencil in the same hands",
+            "world": "One desk and one working page"
+          }
+        },
+        "compiled_sha256": "1d353d17ec5b6709cbf90aae34f26d7a6133424d6aedf915b65ab9e115aba6c3",
+        "input_sha256": "9f165a40a041262e8f31ca75ab606617f0d5649d995b13ecfb3d7d7b0229475d",
+        "request_sha256": "66e3766590ff12d4d1679d595c99f0d85323a9afe143c65d2025ee9f6002e440",
+        "status": "core_brief_comparable",
+        "structured_source_map": false
+      }
+    },
+    {
+      "adaptive_graph_sha256": "6aea5e88122a4c5a1a8895b8111c2b12f30cc7d5ac91e2abca53b0771bdf9023",
+      "adaptive_manifest_sha256": "97062c2dd83192d513a334f2a742fab6983524dc0b7d7487b34d6afb7031c743",
+      "adaptive_nodes": 7,
+      "adaptive_prompt_sha256": "f5647ddd212e9577150adb348d6a993eed1b8f19c2a8eb90c936f26af0e40295",
+      "adaptive_response_sha256": "25086791618cd038803acf2bafc25336949f5046f8ba777191618edc34a82555",
+      "brief_sha256": "258927aac9dc3882e69fee5d385e5f02e7d3562c314c167a7dfbe3476d6523ae",
+      "historical_worker": {
+        "cues": 0,
+        "explicit_edit": false,
+        "frames": 450,
+        "local_attempts": 7,
+        "original": "review"
+      },
+      "id": "silent_window_15",
+      "legacy": {
+        "reason": "15-second target and no speech conflict with legacy 30-second planner and four nonempty narration beats.",
+        "request_sha256": "01211c341d5e86ffa7238bfd6b9d35c644f4d036829a62db6d4a2f6013051f7e",
+        "status": "unsupported_by_archived_contract"
+      }
+    },
+    {
+      "adaptive_graph_sha256": "bac533cd35cb8778dbedace901443ad6725a2336ae131f4aabe3cf2167c10502",
+      "adaptive_manifest_sha256": "41217fa52c77d6525672be91e2155df7b263009f3c6c634064349173690e8941",
+      "adaptive_nodes": 7,
+      "adaptive_prompt_sha256": "54cf51f991f328e90edde8d624ee7971e1712282906ad52ed49bd350e971677e",
+      "adaptive_response_sha256": "6cb1583ae03ae9ada84caf70aa0f2edcfcaa5e811298ec9232b7c57d6f95b23f",
+      "brief_sha256": "ff59a125e5718e0404c0555874ab09b958dacbdecbd2da06e6c360f4af9abc73",
+      "historical_worker": {
+        "cues": 0,
+        "explicit_edit": false,
+        "frames": 900,
+        "local_attempts": 7,
+        "original": "review"
+      },
+      "id": "silent_window_30",
+      "legacy": {
+        "reason": "No speech conflicts with four required nonempty narration beats.",
+        "request_sha256": "01211c341d5e86ffa7238bfd6b9d35c644f4d036829a62db6d4a2f6013051f7e",
+        "status": "unsupported_by_archived_contract"
+      }
+    }
+  ],
+  "corpus_sha256": "2872fc4551e06734839894f4efb740ee4d5761256b3194e7a01e7e6b7e0df488",
+  "historical_worker_replay_commit": "248aa05fd9bb2c40fc1d824e0a0806d2f33fe383",
+  "legacy_source_commit": "7d4911ee335c86933289ed2e15ee16c059f35253",
+  "legacy_source_sha256": {
+    "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "db.py": "593063c4271a483d47c9c94d6509208bb068aebb9c0d630801a05a373daa11a6",
+    "media.py": "d1617ac276a2f4610c95cbb52bd0afd95322a41671ba24b24476c5fb3917c923",
+    "provider_settings.py": "c61cbb7ce79e800ebbdf4c232e65371bb971e7bbbb584ccdb0e44368df2f3e7e",
+    "providers.py": "73e532eb175abdf35d4b98a1d3cbc03a294a166d0789c1ad648a99bc9d56cef6",
+    "schema.sql": "e648e165e98f41cc01c8f818796058c99577bcfca3caefffe4c57621d400d103"
+  },
+  "provenance": "frozen_and_hand_authored_fixture_only",
+  "provider_requests": 0,
+  "version": "qa74-offline-baseline-v1"
+}
