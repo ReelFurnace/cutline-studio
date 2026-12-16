@@ -94,6 +94,8 @@ class PinnedSpeechTests(unittest.TestCase):
             self.addCleanup(mock.stop)
             if target.endswith("._fixture_take"):
                 self.take = handle
+            elif target == "socket.socket":
+                self.network = handle
 
     def compilation(self, data, **kwargs):
         return compile_pinned_speech(canonical(data), capabilities=offline_profiles(), scope=self.scope, **kwargs)
@@ -206,54 +208,89 @@ class PinnedSpeechTests(unittest.TestCase):
         self.workspace.save_workspace({**initial, "voice": "Kore"})
         self.assertEqual(self.workspace.workspace()["voice"], "Kore")
         revision = self.compile(manifest())
-        pinned = speech_node(revision).request["speech"]
+        node = speech_node(revision)
+        pinned = node.request["speech"]
         run_id, worker = self.ready_to_speak(revision)
-        with patch.object(self.store, "complete", side_effect=InterruptedAfterPersistence()):
+
+        def journal():
+            with self.store.tx(False) as cx:
+                claims = [dict(row) for row in cx.execute(
+                    "SELECT id,revision_id,state,asset_revision_id,receipt,transport,claim_token,"
+                    "request_json,request_digest FROM v3_attempts WHERE run_id=? AND node_id=? ORDER BY rowid",
+                    (run_id, node.node_id))]
+                artifacts = [dict(row) for row in cx.execute(
+                    "SELECT a.revision_id,a.sha256,a.producer_attempt_id FROM v3_assets a "
+                    "JOIN v3_attempts t ON t.id=a.producer_attempt_id WHERE t.run_id=? AND t.node_id=?",
+                    (run_id, node.node_id))]
+                nonlocal_claims = cx.execute("SELECT count(*) FROM v3_attempts "
+                    "WHERE run_id=? AND (transport != 'local' OR receipt IS NOT NULL)", (run_id,)).fetchone()[0]
+            return claims, artifacts, nonlocal_claims
+
+        with patch("cutline.v3.render.synthesize_pinned_fixture", wraps=synthesize_pinned_fixture) as produce, \
+                patch.object(self.store, "complete", side_effect=InterruptedAfterPersistence()):
             with self.assertRaises(InterruptedAfterPersistence):
                 worker.tick(run_id)
-        with self.store.tx(False) as cx:
-            saved = cx.execute("SELECT revision_id FROM v3_assets WHERE producer_node_id='audio:voice'").fetchone()[0]
+        produce.assert_called_once()
+        first_claims, first_artifacts, nonlocal_claims = journal()
+        self.assertEqual(len(first_claims), 1)
+        self.assertEqual(len(first_artifacts), 1)
+        self.assertEqual(nonlocal_claims, 0)
+        producer = first_claims[0]
+        raw = first_artifacts[0]
+        self.assertEqual(producer["state"], "running")
+        self.assertIsNone(producer["asset_revision_id"])
+        self.assertEqual(producer["revision_id"], revision.revision_id)
+        self.assertEqual(raw["producer_attempt_id"], producer["id"])
+        materialized = {"schema_version": "cutline.node-request.v1", "execution_revision_id": revision.revision_id,
+                        "node_digest": digest_json(node.to_dict()), "input_assets": [],
+                        "provider_dispatch_authorized": False}
+        self.assertEqual(producer["request_json"], canonical(materialized))
+        self.assertEqual(producer["request_digest"], digest_json(materialized))
+        saved = raw["revision_id"]
         original = self.assets.get(saved)
+        self.assertEqual(raw["sha256"], original.sha256)
         original_bytes = self.assets.path(original, verify=True).read_bytes()
-        previous = self.attempts(run_id)
-        self.assertEqual(len(previous), 1)
-        original_attempt, state, completed_asset, receipt, transport, request_digest = previous[0]
-        self.assertEqual((state, completed_asset, receipt, transport), ("running", None, None, None))
+
         self.workspace.save_workspace({**initial, "voice": "Aoede"})
         with patch.dict(os.environ, {}, clear=True), \
                 patch("cutline.v3.render.synthesize_pinned_fixture",
-                      side_effect=AssertionError("Must reuse original raw take")) as synthesis:
+                      side_effect=AssertionError("Must reuse original raw take")) as replay:
             self.workspace = Store(self.workspace.root, require_existing=True)
             self.assertEqual(self.workspace.workspace()["voice"], "Aoede")
             self.store = V3Store(self.workspace, self.scope, initialize=False)
             self.assets = AssetStore(self.store)
             self.assertTrue(self.worker().tick(run_id))
-        self.assertEqual(self.store.artifact_for_run(run_id, "voice"), saved)
+        replay.assert_not_called()
+
+        self.assertEqual(self.store.artifact_for_run(run_id, node.asset_id), saved)
         recovered = self.assets.get(saved)
         self.assertEqual(recovered, original)
         self.assertEqual(self.assets.path(recovered, verify=True).read_bytes(), original_bytes)
         self.assertEqual(recovered.metadata["voice"], pinned["voice"])
         self.assertEqual(recovered.metadata["speech"]["request_sha256"], pinned["request_sha256"])
-        # The original producer claim is fenced; a new local worker claim
-        # records completion, not a second synthesis or transport attempt.
-        interrupted, completion = self.attempts(run_id)
-        self.assertEqual(interrupted, (original_attempt, "interrupted", None, None, None, request_digest))
-        self.assertNotEqual(completion[0], original_attempt)
-        self.assertEqual(completion[1:], ("completed", saved, None, None, request_digest))
-        with self.store.tx(False) as cx:
-            evidence = cx.execute("SELECT a.revision_id,a.sha256,a.producer_attempt_id FROM v3_assets a "
-                                  "JOIN v3_attempts t ON t.id=a.producer_attempt_id "
-                                  "WHERE t.run_id=? AND t.node_id='audio:voice'", (run_id,)).fetchall()
-        self.assertEqual([tuple(row) for row in evidence], [(saved, original.sha256, original_attempt)])
-        events = self.store.get_run(run_id)["events"]
-        self.assertEqual([event["kind"] for event in reversed(events) if event["node_id"] == "audio:voice"],
+
+        # A local worker claim changes the queue state, not the request or
+        # original producer/asset. Neither claim crosses the transport boundary.
+        final_claims, final_artifacts, nonlocal_claims = journal()
+        self.assertEqual(final_artifacts, first_artifacts)
+        self.assertEqual(nonlocal_claims, 0)
+        self.assertEqual(len(final_claims), 2)
+        interrupted, completion = final_claims
+        self.assertEqual(interrupted, {**producer, "state": "interrupted"})
+        self.assertNotEqual(completion["id"], producer["id"])
+        self.assertNotEqual(completion["claim_token"], producer["claim_token"])
+        self.assertEqual(completion, {**producer, "id": completion["id"], "claim_token": completion["claim_token"],
+                                      "state": "completed", "asset_revision_id": saved})
+        result = self.store.get_run(run_id)
+        self.assertFalse(result["provider_dispatch_authorized"])
+        self.assertEqual([e["kind"] for e in reversed(result["events"]) if e["node_id"] == node.node_id],
                          ["local_claim", "local_recovery", "local_claim", "completed"])
-        synthesis.assert_not_called()
         restored = self.store.load_revision(run_id)
         self.assertEqual(restored, revision)
         self.assertEqual(speech_node(restored).request["speech"], pinned)
         self.assertEqual([call.args[0]["utterance_id"] for call in self.take.call_args_list],
                          [utterance["utterance_id"] for utterance in pinned["utterances"]])
+        self.network.assert_not_called()
         self.assert_no_exposure()
 
     def test_tool_finishes_at_eof_and_uses_the_configured_duration_guard(self):
