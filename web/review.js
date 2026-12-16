@@ -355,6 +355,29 @@
     const captionOption = [...$("review-evidence-kind").options].find(n => n.value === "caption_comparison");
     captionOption.disabled = !session.binding.context.captions || !session.binding.caption_evidence_available;
   }
+  function speechHoldCopy(value) {
+    const item = value.speech_timing_hold;
+    if (value.state !== "hold" || item?.schema_version !== "cutline.speech-timing-hold.v1"
+        || !["SPEECH_WINDOW_SHORT", "SPEECH_WINDOW_EXTRA_SILENCE"].includes(item.code)
+        || item.fps !== 30 || item.original_audio_retained !== true || item.automatic_correction !== false
+        || ![item.planned_frames, item.required_frames].every(n => Number.isInteger(n) && 1 <= n && n <= 1800)
+        || !Number.isSafeInteger(item.difference_microseconds) || item.difference_microseconds <= 0
+        || item.difference_microseconds > 60_000_000) return null;
+    const short = item.code === "SPEECH_WINDOW_SHORT";
+    if (short ? item.planned_frames >= item.required_frames : item.planned_frames <= item.required_frames) return null;
+    const millis = item.difference_microseconds / 1000;
+    const difference = short ? `${millis} ms too short` : `${millis} ms of unexplained silence`;
+    return `Narration timing hold: ${difference}. Planned ${item.planned_frames} frames; the original take needs ${item.required_frames} frames at 30 fps. The original audio was kept. Revise the edit rather than retrying the same timing.`;
+  }
+  function captionTimingRows(value) {
+    const delivery = value.binding.caption_delivery;
+    if (delivery?.schema_version !== "cutline.pinned-caption-delivery.v1") return [];
+    if (!value.current_binding) return [["Caption timing", "Not current for this video"]];
+    const coverage = new Map([["complete", "Measured utterance windows"], ["partial_preview", "Inconclusive · partial preview"],
+      ["inconclusive", "Inconclusive · no verified captions"], ["not_applicable", "Not applicable"]]);
+    return [["Caption timing", coverage.get(delivery.coverage) || "Inconclusive"],
+      ["Spoken words", "Not automatically verified; listen to the saved video"]];
+  }
   function renderSession(value) {
     session = value;
     saved.selected = session.session_id; persist();
@@ -370,7 +393,8 @@
     pairs($("review-state"), [["Technical checks", statusLabels[session.binding.technical_status] || "Inconclusive"],
       ["Creative review", session.review ? statusLabels[session.current_creative_status] : "Not submitted"],
       ["Factual support", session.current_binding && factual ? statusLabels[factual.status] : "Inconclusive — source context unavailable"],
-      ["Current saved video", session.current_binding ? "Matches this review" : "This review is held"], ["Production release", "Unavailable here"]]);
+      ["Current saved video", session.current_binding ? "Matches this review" : "This review is held"],
+      ...captionTimingRows(session), ["Production release", "Unavailable here"]]);
     $("review-holds").replaceChildren(...[...new Set([...session.binding.holds, ...(decision?.holds || []), ...(session.hold_reason ? [session.hold_reason] : [])])]
       .map(code => el("li", holds[code] || "This record cannot currently be validated. Restore its saved media and review data, or start a new review when available.")));
     $("review-identity").textContent = session.reviewer.shared_owner_account
@@ -401,6 +425,7 @@
     const epoch = scopeEpoch; costScopeChecked = false;
     captureDraft(); resetCosts(); controller?.abort(); controller = new AbortController(); const token = ++generation;
     busy = true; checked = false; updateControls(); if (storageOK) error(""); status("Checking saved state…");
+    $("review-run-hold").hidden = true; $("review-run-hold").textContent = "";
     try {
       if (!runID) {
         const data = await request("/api/v3/runs", undefined, controller.signal);
@@ -422,7 +447,7 @@
       run = current; renderHistory(history);
       $("review-run-hold").hidden = run.state !== "hold";
       $("review-run-hold").textContent = run.state === "hold"
-        ? `Video on hold: ${run.public_error || "No run-level reason was recorded. Check the saved steps below."}` : "";
+        ? (speechHoldCopy(run) || `Video on hold: ${run.public_error || "No run-level reason was recorded. Check the saved steps below."}`) : "";
       $("review-scenes").replaceChildren(...(run.storyboard || []).map(item =>
         el("li", `${item.scene_id} · ${item.id}: ${item.purpose}`)));
       $("review-steps").replaceChildren(...(run.nodes || []).map(item =>

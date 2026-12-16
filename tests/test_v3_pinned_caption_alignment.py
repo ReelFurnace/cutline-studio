@@ -608,6 +608,18 @@ class CaptionEvidenceTests(unittest.TestCase):
         self.assertEqual(session["binding"]["caption_delivery"], delivery)
         self.assertTrue(session["binding"]["caption_evidence_available"])
         self.assertTrue(review.session(run_id, session["session_id"])["current_binding"])
+        if shutil.which("node"):
+            import base64
+            from cutline.server import Studio
+            from test_v3_review_ui import HumanReviewUI
+            with patch.dict(os.environ, {"PATH": os.environ.get("PATH", os.defpath), "CUTLINE_V3_OFFLINE": "1",
+                                         "CUTLINE_V3_REVIEW_UI": "1", "CUTLINE_ENABLE_LIVE": "0"}, clear=True):
+                self.run_id = run_id
+                self.studio = Studio(self.workspace, "pinned-caption-review-fixture")
+                self.auth = "Basic " + base64.b64encode(b"owner:pinned-caption-review-fixture").decode()
+                self.cookie = ""
+                self.call = HumanReviewUI.call.__get__(self)
+                self.assertEqual(sum(r["method"] == "POST" for r in HumanReviewUI.dom(self, "pinned_caption_copy")), 1)
         output = self.assets.path(self.saved(run_id, "_render"), verify=True)
         self.assertEqual(report["artifact_sha256"], hashlib.sha256(output.read_bytes()).hexdigest())
         self.assertEqual(self.store.load_revision(run_id), revision)
