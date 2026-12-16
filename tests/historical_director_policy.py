@@ -42,6 +42,9 @@ MOTION_CAPABILITY_PREDECESSOR = {
 
 
 def retained_source(root, name, digest):
+    if (name == "cutline/v3/render.py"
+            and digest == "d9265eb3db2f5b2ab49170cabb3f00eae87c95e2b77003198d64f835d4fec4c4"):
+        return root / "tests/fixtures/speech_predecessor_8fbcd1a/render.py"
     if (name == "cutline/v3/worker.py"
             and digest == "24193c049f09fbf15678d68fb3e8d905f123c035bb0363a644b752d3b263eeca"):
         return root / "tests/fixtures/receipt_predecessor_8fbcd1a/worker.py"
