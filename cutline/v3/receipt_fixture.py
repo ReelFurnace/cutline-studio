@@ -21,6 +21,26 @@ from .store import V3Store
 from .worker import OperationAccepted, OperationPending, Worker
 
 
+_RETRYABLE_READ = frozenset(("HTTP_RATE_LIMIT", "HTTP_SERVER_ERROR", "TRANSPORT_OUTCOME_UNKNOWN"))
+_TERMINAL_STATUS = {
+    "failed": "PROVIDER_JOB_FAILED: The original provider operation failed. Review its retained evidence.",
+    "cancelled": "PROVIDER_JOB_CANCELLED: The provider cancelled the original operation. Billing is not confirmed.",
+    "incomplete": "PROVIDER_RESULT_INCOMPLETE: The original operation has no usable result. Review its retained evidence.",
+    "requires_action": "PROVIDER_ACTION_REQUIRED: Automatic recovery stopped at an unsupported provider action.",
+    "requires_continuation": "PROVIDER_ACTION_REQUIRED: Automatic recovery stopped at an unsupported provider action.",
+}
+_READ_HOLDS = {
+    "CONTRACT_REVIEW_REQUIRED": "The original result conflicts with its recorded provider contract.",
+    "FILE_EXPIRED": "The original provider file is no longer available. Review the retained receipt.",
+    "RECEIPT_UNAVAILABLE": "The original provider operation is no longer available. Review the retained receipt.",
+    "OPERATION_DEADLINE": "The original operation exceeded its read deadline. Review the retained receipt.",
+    "READ_LIMIT_REACHED": "The original operation exhausted its read allowance. Review the retained receipt.",
+    "ORIGINAL_CREDENTIAL_UNAVAILABLE": "Restore the original credential to read the saved operation.",
+    "CREDENTIAL_PIN_MISMATCH": "The current credential is different. Restore the original credential before reading.",
+    "PROVIDER_READ_NEEDS_REVIEW": "The saved provider read did not produce a usable result. Review the retained evidence.",
+}
+
+
 class _WorkerPurchase(Purchase):
     @property
     def attempt(self):
@@ -115,7 +135,7 @@ class _ReceiptWorker(Worker):
         self.adapter = _GraphAdapter(self.journal, transport=transport, credential_version=credential_version,
             provider_account_id=admission.schedule.provider_account, policy=policy, clock=clock)
         claims = V3Store(graph.legacy, graph.scope, fixture_plan_digest=self.offer.fingerprint,
-                         fixture_receipt=self._original_receipt)
+                         fixture_receipt=self._original_receipt, fixture_poll_ready=self._poll_ready)
         super().__init__(claims, handlers={**offline_handlers(), "video": self._submit},
                          poll_handlers={"video": self._fetch})
 
@@ -140,6 +160,55 @@ class _ReceiptWorker(Worker):
         if budget["receipt_ref"] != self.receipt:
             raise Conflict("The original operation differs from its retained reservation.")
         return self.receipt
+
+    @staticmethod
+    def _read_hold(code):
+        return False, f"{code}: {_READ_HOLDS[code]}"
+
+    def _poll_ready(self, cx, run_id, node_id, attempt_id, receipt):
+        # This is a read-only decision inside the existing graph transaction.
+        # The normal graph readiness and adapter limits still enforce the
+        # actual claim and subsequent I/O independently.
+        if (run_id, node_id, attempt_id, receipt) != (
+                self.offer.run_id, self.purchase.node_id, self.graph_attempt_id, self.receipt):
+            raise Conflict("The saved read does not match its original operation.")
+        row = cx.execute("SELECT * FROM v3_provider_attempts WHERE attempt_id=? AND request_digest=? AND receipt=?",
+                         (self.aid, self.request.digest, receipt)).fetchone()
+        if row is None:
+            raise Conflict("The saved read has no verified original operation.")
+        if row["contract_hold"]:
+            return self._read_hold("CONTRACT_REVIEW_REQUIRED")
+        status, error = row["provider_status"], row["error_code"]
+        if status in _TERMINAL_STATUS:
+            return False, _TERMINAL_STATUS[status]
+        if row["asset_revision_id"] is not None:
+            # The graph's verified-local-asset path should have caught this;
+            # a journal pointer alone is not recoverable ownership evidence.
+            return self._read_hold("CONTRACT_REVIEW_REQUIRED")
+        if status == "completed" and self.aid in self.adapter._results:
+            return True, None  # already-owned inline bytes do not require a GET
+        if self.adapter.credential_version is None:
+            return self._read_hold("ORIGINAL_CREDENTIAL_UNAVAILABLE")
+        if self.adapter.credential_version != self.request.identity.credential_version:
+            return self._read_hold("CREDENTIAL_PIN_MISMATCH")
+        if error in ("ORIGINAL_CREDENTIAL_UNAVAILABLE", "CREDENTIAL_PIN_MISMATCH"):
+            error = None  # original credential is available again; keep its history
+        if error is not None and error not in _RETRYABLE_READ:
+            return self._read_hold(error if error in _READ_HOLDS else "PROVIDER_READ_NEEDS_REVIEW")
+        if status not in (None, "in_progress", "completed"):
+            return self._read_hold("CONTRACT_REVIEW_REQUIRED")
+        policy, now = self.adapter.policy, self.adapter.clock()
+        if row["deadline_at"] is None or now >= row["deadline_at"]:
+            return self._read_hold("OPERATION_DEADLINE")
+        # URI delivery can require both a Files check and media read. Once
+        # the download is throttled, a readiness recheck cannot finish it.
+        limits = (("poll", policy.max_polls),)
+        if status == "completed" and (row["initial_locator"] or row["latest_locator"]):
+            limits = (("file", policy.max_file_polls), ("download", policy.max_downloads))
+        counters = {"poll": "poll_count", "file": "file_poll_count", "download": "download_count"}
+        if any(row[counters[operation]] >= limit for operation, limit in limits):
+            return self._read_hold("READ_LIMIT_REACHED")
+        return all(now >= row[f"next_{operation}_at"] for operation, _ in limits), None
 
     def _recover(self):
         super()._recover()  # called under the normal exclusive workspace worker lock
@@ -317,8 +386,9 @@ class _ReceiptWorker(Worker):
                 status = self.adapter.download(self.aid)
             if status["asset_revision_id"]:
                 return self.assets.get(status["asset_revision_id"])
-            if status["error_code"] or status["provider_status"] in ("failed", "cancelled", "incomplete"):
-                raise AdapterError(status["error_code"] or "PROVIDER_TERMINAL_HOLD")
+            # The next eligibility read maps the durable normalized result to
+            # a typed hold or a due-time wait. Do not attempt recovery again
+            # here, release funds, or expose a raw provider message.
             raise OperationPending()
         finally:
             self.journal.claim = None

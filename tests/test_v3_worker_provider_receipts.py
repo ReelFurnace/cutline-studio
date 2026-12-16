@@ -37,11 +37,13 @@ def reply(**value):
 class FixtureTransport:
     offline_fixture = True
 
-    def __init__(self, root, media_path, *, lose_reply=False, at_send=None):
+    def __init__(self, root, media_path, *, lose_reply=False, at_send=None, rate_limits=0, terminal=None):
         self.log = root / "fixture-wire.jsonl"
         self.media_path = media_path
         self.lose_reply = lose_reply
         self.at_send = at_send
+        self.rate_limits = rate_limits
+        self.terminal = terminal
 
     def request(self, request):
         # Observe the real adapter output without making a socket or storing a secret.
@@ -57,6 +59,12 @@ class FixtureTransport:
                 os._exit(EXIT_LOST)
             return reply(id=RECEIPT, status="in_progress", model=MODEL, steps=[])
         if (request.method, request.url) == ("GET", INTERACTIONS + "/" + RECEIPT):
+            original = sum(json.loads(line)["url"] == request.url for line in self.log.read_text().splitlines())
+            if original <= self.rate_limits:
+                return TransportResponse(429, b"fixture throttled", (("Retry-After", "60"),))
+            if self.terminal is not None:
+                return reply(id=RECEIPT, status=self.terminal, model=MODEL, steps=[],
+                             errors=[{"code":"FIXTURE_PROVIDER_FAILURE", "message":"private fixture error detail"}])
             return reply(id=RECEIPT, status="completed", model=MODEL, steps=[
                 {"type": "model_output", "content": [{"type": "video", "mime_type": "video/mp4",
                                                      "uri": FILE + ":download?alt=media"}]}])
@@ -277,9 +285,11 @@ class WorkspaceReceiptTests(unittest.TestCase):
         now = time.time()
         self.run_crash(root, rid, now, "receipt")
         graph, service, fixture, worker = self.recovery_worker(root, rid, now + 10, pin="a-different-fixture-pin")
-        self.assertTrue(offline_tick(worker))
+        offline_tick(worker)
         self.assertEqual(self.node(graph, rid, "video")["state"], "accepted")
-        self.assertEqual(fixture.journal.public(fixture.aid)["error_code"], "CREDENTIAL_PIN_MISMATCH")
+        self.assertIn("CREDENTIAL_PIN_MISMATCH", graph.get_run(rid)["public_error"])
+        self.assertEqual(fixture.journal.public(fixture.aid)["poll_count"], 0)
+        self.assertEqual(self.poll_claims(graph, rid), 0)
         self.assert_original_charge_hold(service, offer, accepted=True)
         self.assertEqual([r["method"] for r in self.calls(root)], ["POST"])
 
@@ -389,6 +399,69 @@ class WorkspaceReceiptTests(unittest.TestCase):
                 self.assertEqual(financial["disposition"], "reserved")
                 self.assertNotIn("accepted", [item["action"] for item in financial["audit"]])
                 self.assertEqual([r["method"] for r in self.calls(root)], ["POST"] if mode == "mismatch" else [])
+
+    @staticmethod
+    def poll_claims(graph, rid):
+        with graph.tx(False) as cx:
+            return cx.execute("SELECT count(*) FROM v3_events WHERE run_id=? AND kind='poll_claim'",
+                              (rid,)).fetchone()[0]
+
+    def test_two_sixty_second_retry_after_windows_do_not_consume_graph_claims(self):
+        root, rid, offer = self.prepare()
+        now = time.time()
+        offset = 0
+
+        def rebuild():
+            graph, service = reopen(root)
+            fixture = service.worker(rid, transport=FixtureTransport(root, self.media, rate_limits=2),
+                credential_version=COMPARISON_FIXTURE.credential_version, clock=lambda: now + offset)
+            return graph, service, fixture, workspace(graph, fixture)
+
+        def tick_at(seconds):
+            nonlocal offset
+            offset = seconds
+            with patch("cutline.v3.store.time.time", return_value=now + seconds):
+                return offline_tick(worker)
+
+        graph, service, fixture, worker = rebuild()
+        self.assertTrue(tick_at(0))  # one original POST
+        self.assertEqual(self.poll_claims(graph, rid), 0)
+        for expected, due, early in ((1, 6, (8, 11, 16, 25, 42, 65)), (2, 66, (68, 75, 90, 104, 125))):
+            tick_at(due)
+            self.assertEqual(self.poll_claims(graph, rid), expected)
+            count = len(self.calls(root))
+            graph, service, fixture, worker = rebuild()
+            for second in early:
+                tick_at(second)
+                self.assertEqual(self.poll_claims(graph, rid), expected)
+                self.assertEqual(fixture.journal.public(fixture.aid)["poll_count"], expected)
+                self.assertEqual(len(self.calls(root)), count)
+            self.assertFalse(graph.get_run(rid)["actions"]["resume"])
+        tick_at(126)
+        self.assertEqual(self.poll_claims(graph, rid), 3)
+        self.assertEqual(self.node(graph, rid, "video")["state"], "done")
+        self.assertEqual([call["method"] for call in self.calls(root)], ["POST", "GET", "GET", "GET", "GET", "GET"])
+        self.assert_original_charge_hold(service, offer, accepted=True)
+
+    def test_terminal_failure_is_a_typed_hold_and_does_not_claim_again(self):
+        root, rid, offer = self.prepare()
+        now = time.time()
+        self.run_crash(root, rid, now, "receipt")
+        for index in range(3):
+            graph, service = reopen(root)
+            fixture = service.worker(rid, transport=FixtureTransport(root, self.media, terminal="failed"),
+                credential_version=COMPARISON_FIXTURE.credential_version, clock=lambda: now + 10 + index)
+            offline_tick(workspace(graph, fixture))
+        run = graph.get_run(rid)
+        self.assertIn("PROVIDER_JOB_FAILED", run["public_error"])
+        self.assertEqual(run["state"], "hold")
+        self.assertFalse(run["actions"]["resume"])
+        self.assertNotIn("private fixture error detail", canonical(run))
+        self.assertNotIn(RECEIPT, canonical(run))
+        self.assertFalse(self.node(graph, rid, "video")["asset_revision_id"])
+        self.assertEqual([call["method"] for call in self.calls(root)], ["POST", "GET"])
+        self.assertEqual(self.poll_claims(graph, rid), 1)
+        self.assert_original_charge_hold(service, offer, accepted=True)
 
     def test_old_quote_cannot_silently_open_the_receipt_lane(self):
         root, rid, _ = self.prepare(legacy_offer=True)
