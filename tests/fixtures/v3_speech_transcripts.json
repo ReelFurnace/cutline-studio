@@ -1,0 +1,70 @@
+{
+  "schema": "cutline.speech-fixtures.v1",
+  "evidence": "synthetic_contract_only",
+  "transcripts": [
+    {
+      "id": "cross-cuts",
+      "exact_text": "A single quiet passage continues while the room changes around us.",
+      "phrases": [
+        "A single quiet passage continues while the room changes around us."
+      ]
+    },
+    {
+      "id": "long-take",
+      "exact_text": "She waits by the door. Then the familiar footsteps stop. She smiles before opening it.",
+      "phrases": [
+        "She waits by the door.",
+        "Then the familiar footsteps stop.",
+        "She smiles before opening it."
+      ]
+    },
+    {
+      "id": "names",
+      "exact_text": "Dr. Rao studies Caenorhabditis elegans. The result matters.",
+      "phrases": [
+        "Dr. Rao studies Caenorhabditis elegans.",
+        "The result matters."
+      ]
+    },
+    {
+      "id": "abbreviation",
+      "exact_text": "The U.S. team recorded the result. NASA checked it again.",
+      "phrases": [
+        "The U.S. team recorded the result.",
+        "NASA checked it again."
+      ]
+    },
+    {
+      "id": "numbers",
+      "exact_text": "The ratio is 3.14, not 314. We counted 1,024 samples.",
+      "phrases": [
+        "The ratio is 3.14, not 314.",
+        "We counted 1,024 samples."
+      ]
+    },
+    {
+      "id": "dialogue",
+      "exact_text": "\"Wait,\" she said. \"I remember this place.\"",
+      "phrases": [
+        "\"Wait,\" she said.",
+        "\"I remember this place.\""
+      ]
+    },
+    {
+      "id": "emotion",
+      "exact_text": "He kept the old ticket. It was the last trip they took together.",
+      "phrases": [
+        "He kept the old ticket.",
+        "It was the last trip they took together."
+      ]
+    },
+    {
+      "id": "quoted-attribution",
+      "exact_text": "“Wait!” she said.\nHe stayed.",
+      "phrases": [
+        "“Wait!” she said.",
+        "He stayed."
+      ]
+    }
+  ]
+}

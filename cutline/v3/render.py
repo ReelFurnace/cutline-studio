@@ -13,6 +13,8 @@ import time
 import wave
 
 from .audio import mix_audio, synthesize_offline
+from .speech import SPEECH_COMPILER_VERSION
+from .speech_media import synthesize_pinned_fixture
 from .media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, canonical, disk_preflight, preflight_tools, probe_audio, probe_video, publish_new, sha256_file
 from .timeline import CompiledTimeline, compile_timeline, read_timeline, validate_timeline, webvtt
 
@@ -209,6 +211,9 @@ def offline_handlers(*, limits=DEFAULT_LIMITS):
         request = context.node.request
         if request["audio"]["kind"] != "narration":
             raise MediaError("SILENCE_SYNTHESIS", "Explicit silence must not invoke speech synthesis.")
+        if context.revision.compiler_version == SPEECH_COMPILER_VERSION:
+            return synthesize_pinned_fixture(request["speech"], destination, audio_id=request["audio"]["id"],
+                text=request["audio"]["text"], runner=runner(context), limits=limits)
         return synthesize_offline(request["audio"]["text"], destination, voice=request["voice"], runner=runner(context), limits=limits)
 
     def timeline(context, destination):
