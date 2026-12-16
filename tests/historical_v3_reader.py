@@ -27,6 +27,7 @@ def predecessor_modules(case):
     retained_engine = ROOT / "tests/fixtures/native_predecessor_b7dcab67/cutline/engine.py"
     retained_render = retained_source(ROOT, "cutline/v3/render.py", record["unchanged"]["cutline/v3/render.py"])
     retained_worker = retained_source(ROOT, "cutline/v3/worker.py", record["unchanged"]["cutline/v3/worker.py"])
+    retained_review = retained_source(ROOT, "cutline/v3/review_service.py", record["unchanged"]["cutline/v3/review_service.py"])
     for name, expected in record["unchanged"].items():
         source = retained_engine if name == "cutline/engine.py" else retained_source(ROOT, name, expected)
         case.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), expected,
@@ -55,7 +56,7 @@ def predecessor_modules(case):
         # These hash-checked modules bind timeline functions or V3Store at
         # import time. Reload them before constructing the historical bridge.
         old_render = load("cutline.v3._predecessor_render", retained_render, "cutline.v3.render")
-        load("cutline.v3._predecessor_review", ROOT / "cutline/v3/review_service.py", "cutline.v3.review_service")
+        old_review = load("cutline.v3._predecessor_review", retained_review, "cutline.v3.review_service")
         old_worker = load("cutline.v3._predecessor_worker", retained_worker, "cutline.v3.worker")
         api = load("cutline.v3._predecessor_api", PREDECESSOR / "api.py", "cutline.v3.api")
         integration = load("cutline.v3._predecessor_integration", PREDECESSOR / "integration.py")
@@ -66,6 +67,8 @@ def predecessor_modules(case):
         case.assertIs(old_history.TrustedScope, old_execution.TrustedScope)
         case.assertIs(old_store.asset_history, old_history)
         case.assertIs(api.V3Store, old_store.V3Store)
+        case.assertIs(api.ReviewService, old_review.ReviewService)
+        case.assertEqual(Path(old_review.__file__), retained_review)
         case.assertIs(integration.V3Store, old_store.V3Store)
         case.assertIs(integration.offline_handlers, old_render.offline_handlers)
         case.assertIs(integration.Worker, old_worker.Worker)
