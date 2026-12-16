@@ -89,12 +89,19 @@ Internal sequence:
    hash did not change. It checks decoded AAC against complete active windows
    of the retained synthetic signal at its requested offset and samples image
    variation in each placement. These are technical samples, not human speech
-   quality or a proof that every output frame changes. The separate #82 proof
-   import test uses actual local Flite, but does not claim that this same
-   captured caption run produced the rendered 53-second output. Edits with
-   overlap or beyond 1,800 frames never
-   project to the legacy renderer. The new format is a handoff toward #86,
-   not an implementation of crossfade or long-output rendering.
+   quality or a proof that every output frame changes. The distinct
+   450-frame #82 handoff regression moves a visual cut through retained Flite
+   speech, then reopens the exact measured edit and renders through the
+   supported cut adapter. Its assertions compare the resulting timeline digest,
+   identical VTT bytes, the original retained caption proof identifiers,
+   decoded AAC activity and a one-frame speech shift that must hold. The source
+   proof is not rebound to the changed visual timeline. This is a hosted test
+   definition, not a result or a claim that the 53-second sample was captioned.
+   An independent minimum-only 1,801-frame fixture reopens the same exact
+   edit (60 seconds plus 1/30 second); the legacy renderer must still hold.
+   Edits with overlap or beyond 1,800 frames never project to the legacy
+   renderer. The new format is a handoff toward #86, not an implementation
+   of crossfade or long-output rendering.
 
 No server/worker admission, authority changes, pricing, background audio,
 native retirement/rollback qualification, staging, or deploy are included.
