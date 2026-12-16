@@ -88,10 +88,19 @@ def api_for(studio, member, workspace_id, store):
 
 class WorkspaceWorker:
     """One supervisor tick performs at most one engine's work, fairly."""
-    def __init__(self, studio, member, workspace_id, store):
+    def __init__(self, studio, member, workspace_id, store, *, receipt_fixture=None):
         self.legacy = Engine(store, allow_live=studio.live.deployment_enabled)
-        self.v3 = (Worker(V3Store(store, TrustedScope(member or "owner", workspace_id)),
-                          handlers=offline_handlers()) if studio.v3_offline_enabled else None)
+        if receipt_fixture is not None:
+            from .receipt_fixture import _ReceiptWorker
+            scope = TrustedScope(member or "owner", workspace_id)
+            if (type(receipt_fixture) is not _ReceiptWorker or not studio.v3_offline_enabled
+                    or studio.live.deployment_enabled or receipt_fixture.store.legacy is not store
+                    or receipt_fixture.store.scope != scope):
+                raise Conflict("The receipt fixture needs its original offline workspace.")
+            self.v3 = receipt_fixture
+        else:
+            self.v3 = (Worker(V3Store(store, TrustedScope(member or "owner", workspace_id)),
+                              handlers=offline_handlers()) if studio.v3_offline_enabled else None)
         self.prefer_v3 = True
 
     def set_dispatch_guard(self, guard):

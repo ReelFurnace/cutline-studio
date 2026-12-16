@@ -105,12 +105,16 @@ class Claim:
 
 class V3Store:
     def __init__(self, legacy_store, scope: TrustedScope, *, fixture_plan_digest=None, fixture_receipt=None,
-                 initialize=True):
+                 fixture_poll_ready=None, initialize=True):
         if not isinstance(scope, TrustedScope):
             raise ValueError("A trusted workspace scope is required.")
         self.legacy, self.scope, self.root = legacy_store, scope, legacy_store.root
         self._fixture_plan_digest = fixture_plan_digest
         self._fixture_receipt = fixture_receipt
+        if fixture_poll_ready is not None and (not fixture_plan_digest or not callable(fixture_receipt)
+                                               or not callable(fixture_poll_ready)):
+            raise ValueError("Only a bound fixture operation may add a receipt readiness check.")
+        self._fixture_poll_ready = fixture_poll_ready
         budget = legacy_store.account_budget
         if scope.workspace_id != "default":
             if budget is None or self.root != budget.root / "owner-workspaces" / scope.workspace_id:
@@ -412,8 +416,18 @@ class V3Store:
         elif node["state"] == "uncertain":
             self._save_receipt(cx, rid, nid, aid, receipt)
 
-        if not local and node["kind"] not in accepted_kinds:
-            return None
+        if not local:
+            if node["kind"] not in accepted_kinds:
+                return None
+            # A transport may have a longer durable waiting period than the
+            # graph. Do not consume a graph claim for a known non-read. Local
+            # immutable output remains independently recoverable.
+            if self._fixture_poll_ready is not None:
+                eligible, reason = self._fixture_poll_ready(cx, rid, nid, aid, receipt)
+                if not eligible:
+                    if reason is not None:
+                        self._operation_hold(cx, rid, nid, reason)
+                    return None
         kind = "asset_resume" if local else "poll_claim"
         count, last = cx.execute("SELECT count(*),max(created) FROM v3_events "
                                  "WHERE run_id=? AND node_id=? AND kind=?", (rid, nid, kind)).fetchone()
