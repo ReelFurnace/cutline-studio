@@ -33,18 +33,31 @@ class OwnerReplyReplay(unittest.TestCase):
         shutil.copyfile(Path(__file__).resolve().parents[1] / "operators/prism_owner_replay.py", script)
         return script, self.controls / ("owner-test-reply-" + offer["nonce"])
 
-    def run_replay(self, script):
-        # Socket audit hook makes accidental network calls an immediate failure,
-        # even though the real command additionally requires loopback-only.
-        stub = """import runpy,sys
+    def run_replay(self, script, *, network_view="loopback"):
+        # In this synthetic, socket-denied subprocess only, stand in for one OS
+        # observation. Run the real CLI guard, custody and validation unchanged.
+        stub = r"""import runpy,sys
+from pathlib import Path
 def deny(event,args):
     if event.startswith('socket.'):
         raise AssertionError('replay must not open a socket')
 sys.addaudithook(deny)
+view = sys.argv.pop(1)
+if view != 'native':
+    assert view in {'loopback', 'extra'}
+    stock = Path.read_text
+    def fixture_netdev(path, *args, **kwargs):
+        if path == Path('/proc/net/dev'):
+            links = ['header', 'header', ' lo: 0']
+            if view == 'extra':
+                links.append(' fixture_nonloopback: 0')
+            return '\n'.join(links)
+        return stock(path, *args, **kwargs)
+    Path.read_text = fixture_netdev
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0],run_name='__main__')
 """
-        p = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", stub, str(script)],
+        p = subprocess.run([sys.executable, "-I", "-B", "-S", "-c", stub, network_view, str(script)],
                            env={}, cwd=self.root, capture_output=True, timeout=15)
         self.assertEqual(p.stderr, b"")
         self.assertNotIn(b"synthetic_offline_key_only", p.stdout)
@@ -73,14 +86,31 @@ runpy.run_path(sys.argv[0],run_name='__main__')
         self.assertEqual(before, after)
         self.assertEqual((self.root / "observations").read_bytes(), b"1")
 
+    def test_replay_cli_network_guard_is_not_bypassed(self):
+        body = wire(envelope(canonical(prism.prism()[1])))
+        script, _ = self.retained(body)
+        accepted = self.run_replay(script)
+        self.assertEqual(accepted[0], 0, accepted)
+        refusal = (1, {"outcome": "replay_refused", "dispatch_authorized": False, "provider_requests": 0})
+        self.assertEqual(self.run_replay(script, network_view="extra"), refusal)
+        native = {line.split(":")[0].strip()
+                  for line in Path("/proc/net/dev").read_text().splitlines()[2:]}
+        self.assertEqual(self.run_replay(script, network_view="native"),
+                         accepted if native == {"lo"} else refusal)
+
     def test_tamper_is_refused_without_exposing_the_saved_reply(self):
         script, receipt = self.retained(wire(envelope(canonical(prism.prism()[1]))))
+        baseline = self.run_replay(script)
+        self.assertEqual(baseline[0], 0, baseline)
+        self.assertEqual(baseline[1]["outcome"], "valid_draft")
         raw = receipt.read_bytes()
         receipt.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
         rc, report = self.run_replay(script)
         self.assertEqual(rc, 1)
         self.assertEqual(report["outcome"], "replay_refused")
         self.assertNotIn("reply_sha256", report)
+        receipt.write_bytes(raw)
+        self.assertEqual(self.run_replay(script), baseline)
 
     def test_unrecognized_envelope_keeps_hash_not_body(self):
         body = b'{"private_body_marker":"incomplete"'
