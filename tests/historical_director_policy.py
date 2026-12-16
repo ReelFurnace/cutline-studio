@@ -37,7 +37,6 @@ SUGGESTION_PREDECESSOR = {
 
 
 MOTION_CAPABILITY_PREDECESSOR = {
-    "cutline/v3/registry.py": "0124b6f93c090579208d8b0bcc4e37a94d236e24cc559958f6e0e1c943f2a762",
     "cutline/v3/provider_adapters.py": "e7095361e5554f862be187c284ccc671900d00243a54e4671afb08459878b246",
 }
 

@@ -15,7 +15,8 @@ class MotionCapabilityTests(unittest.TestCase):
         result = public_registry()
         self.assertEqual(result["schema_version"], "cutline.capabilities.v1")
         self.assertEqual(result["revision"], REGISTRY_VERSION)
-        contract = result["motion_contract"]
+        self.assertNotIn("motion_contract", result)
+        contract = snapshot()
         self.assertFalse(contract["dispatch_authorized"])
         self.assertEqual(contract["evidence"]["account_entitlement"], "unverified")
         self.assertIsNone(contract["pricing"]["maximum_microusd"])

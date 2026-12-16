@@ -1,13 +1,21 @@
-"""Scoped live-refusal projection; no new route, admission or stored plan.
+"""Scoped capability and live-refusal projections; no new route or admission.
 
 Keep the historical API and offline Director assessment byte-pinned. This
 wrapper enriches only a proved live-disabled response in the actual Studio.
 """
 from .api import APIError, V3API
-from .motion_capabilities import PROFILE_ID, REVISION, offline_rejection, prompt_rejection, source_seconds
+from .motion_capabilities import (
+    PROFILE_ID, REVISION, offline_rejection, prompt_rejection, snapshot, source_seconds,
+)
 
 
 class MotionPreviewAPI(V3API):
+    def get(self, path):
+        result = super().get(path)
+        if path == "/api/v3/capabilities":
+            return {**result, "motion_contract": snapshot()}
+        return result
+
     def preview(self, data):
         try:
             return super().preview(data)

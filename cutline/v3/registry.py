@@ -9,9 +9,6 @@ from decimal import Decimal
 from types import MappingProxyType
 
 from .manifest import CapabilityProfile, ModeCapability
-from .motion_capabilities import (
-    MODES, PROJECT_FPS, VIDEO_OUTPUT_MICROUSD_PER_SECOND, snapshot as motion_snapshot,
-)
 
 REGISTRY_VERSION = "cutline.registry.2026-12-09.1"
 EVIDENCE_URL = "https://aistudio.google.com/docs/omni"
@@ -35,12 +32,11 @@ OFFLINE = CapabilityProfile(
 
 DOCUMENTED_OMNI = CapabilityProfile(
     "google-omni-720p", "google-public-docs-2026-12-09", "google", "gemini-omni-1.2-flash",
-    (ModeCapability("text_to_video", MODES["text_to_video"].minimum_seconds * PROJECT_FPS,
-                    MODES["text_to_video"].maximum_seconds * PROJECT_FPS, PROJECT_FPS, 0, 0),
+    (ModeCapability("text_to_video", 90, 450, 30, 0, 0),
      ModeCapability("reference_to_video", 90, 450, 30, 1, 6),
      ModeCapability("first_last_frame", 90, 300, 30, 2, 2)),
     sizes=((720, 1280), (1280, 720)),
-    output_usd_per_second=Decimal(f"{VIDEO_OUTPUT_MICROUSD_PER_SECOND}e-6"),
+    output_usd_per_second=Decimal("0.069504"),
 )
 
 
@@ -49,7 +45,6 @@ def offline_profiles():
 
 
 def documented_profiles():
-    """Legacy planning/review shape. The real route rechecks motion and price separately."""
     return MappingProxyType({DOCUMENTED_OMNI.profile_id: DOCUMENTED_OMNI})
 
 
@@ -75,5 +70,5 @@ def public_registry():
              "unsupported_or_unqualified": ["seed", "voice_editing", "audio_reference",
                  "prepend_extension", "middle_extension", "extension_adapter", "editing_adapter"]},
         ],
-        "production_qualified": False, "motion_contract": motion_snapshot(),
+        "production_qualified": False,
     }
