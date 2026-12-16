@@ -4,6 +4,7 @@ import unittest
 
 from cutline.v3.hard_cut_commands import COMMAND_PROFILE, plan_hard_cuts
 from cutline.v3.media_probe import DEFAULT_LIMITS, MediaError
+from cutline.v3.measured_render_plan import plan_measured_render
 from test_v3_measured_render_plan import FADES, _fixture, _sealed
 
 
@@ -75,6 +76,32 @@ class HardCutCommandTests(unittest.TestCase):
         for spans in (FADES, one, six):
             with self.subTest(spans=spans):
                 edit, sizes = _fixture(spans)
+                if spans == one:
+                    # A full 450-frame placement in a 15-second source can
+                    # consume [0,450), not the fixture's normal [3,453).
+                    data = edit.to_dict()
+                    data["request"]["video"][0]["source_in_frame"] = 0
+                    data["video"][0].update(source_in_frame=0, source_out_frame=450)
+                    edit = _sealed(data)
+                # Prove each witness reaches the narrowed profile boundary,
+                # rather than failing the measured edit/trim preconditions.
+                upstream = plan_measured_render(edit, revision_sizes=sizes).to_dict()
+                self.assertEqual(len(upstream["normalize"]), len(spans))
+                self.assertEqual(upstream["output"]["duration_frames"], 450)
+                if spans == one:
+                    self.assertEqual(upstream["normalize"][0]["source_frames_at_output_rate"], [0, 450])
                 with self.assertRaises(MediaError) as e:
                     plan_hard_cuts(edit, revision_sizes=sizes)
                 self.assertEqual(e.exception.code, "HARD_CUT_PROFILE")
+
+    def test_invalid_single_placement_trim_keeps_upstream_hold(self):
+        # The same placement count but the normal fixture's nonzero offset;
+        # this would outlive the exact measured 15-second source by 3 frames.
+        edit, sizes = _fixture([(0, 450, 0)])
+        self.assertEqual(edit.to_dict()["video"][0]["source_in_frame"], 3)
+        self.assertEqual(edit.to_dict()["video"][0]["source_out_frame"], 453)
+        for plan in (plan_measured_render, plan_hard_cuts):
+            with self.subTest(planner=plan.__name__), self.assertRaises(MediaError) as e:
+                plan(edit, revision_sizes=sizes)
+            self.assertEqual(e.exception.code, "RENDER_PLAN_EDIT")
+            self.assertEqual(e.exception.message, "A normalized trim exceeds its measured source.")
