@@ -1,0 +1,41 @@
+{
+  "schema": "cutline.fixture.audio-mix-acceptance-recipe.v1",
+  "purpose": "Unexecuted synthetic acceptance recipe for issue #83; not a compiler input or a rights record",
+  "timebase": {
+    "frames_per_second": 30,
+    "output_sample_rate": 48000,
+    "output_channels": 2,
+    "samples_per_video_frame_per_channel": 1600,
+    "program_frames": 450,
+    "program_samples_per_channel": 720000,
+    "existing_aac_tail_maximum_samples_per_channel": 1024
+  },
+  "video": {
+    "placements": [[0, 90], [90, 210], [210, 330], [330, 450]],
+    "each_source_has_synthetic_native_audio": true,
+    "native_audio_markers_hz": [1231, 1409],
+    "native_audio_marker_channels": ["left", "right"]
+  },
+  "speech_and_quiet": [
+    {"id": "opening", "kind": "silence", "frames": [0, 30], "purpose": "quiet establishing shot"},
+    {"id": "first", "kind": "narration", "frames": [30, 150], "input_rate": 16000, "input_channels": 1, "input_samples_per_channel": 64000},
+    {"id": "pause_one", "kind": "silence", "frames": [150, 180], "purpose": "intentional breath"},
+    {"id": "second", "kind": "narration", "frames": [180, 300], "input_rate": 44100, "input_channels": 2, "input_samples_per_channel": 176400},
+    {"id": "quiet_long_take", "kind": "silence", "frames": [300, 414], "purpose": "let the motion play without speech"},
+    {"id": "last", "kind": "narration", "frames": [414, 447], "input_rate": 24000, "input_channels": 1, "input_samples_per_channel": 26400},
+    {"id": "close", "kind": "silence", "frames": [447, 450], "purpose": "quiet final beat after the last word"}
+  ],
+  "cases": [
+    {"id": "external_voice_over_native_clip_sound", "basis": "speech_and_quiet", "expected": "one authorized narration track; native clip sound absent; exact PCM and AAC bounds"},
+    {"id": "lost_middle_take", "basis": "speech_and_quiet", "mutation": "zero the entire second narration placement and keep first and last", "expected": "hold despite valid duration and nonzero program-level signal"},
+    {"id": "lost_final_tail", "basis": "speech_and_quiet", "mutation": "zero the last 6 frames of the final narration; keep the explicit closing silence", "expected": "hold despite valid duration and intelligible early narration"},
+    {"id": "fully_silent_native_clip_sound", "basis": "one explicit silent interval [0,450)", "expected": "local zero PCM; no TTS; decoded AAC remains within the existing silent peak tolerance"},
+    {"id": "valid_declared_ambience_no_narration", "basis": "explicit silence [0,90), declared ambience [90,330), explicit silence [330,450)", "expected": "if supported, only rights-cleared independently ingested ambience; no TTS or native clip dialogue"},
+    {"id": "optional_ambience_not_authorized", "basis": "valid_declared_ambience_no_narration", "variants": ["missing_review", "foreign_scope", "revoked_review", "stale_checksum", "corrupt_wav", "unsupported_adapter"], "expected": "never include it; explicit omission if optional, visible hold if required, no replacement fetch"},
+    {"id": "bounded_join_not_crossing_phoneme", "basis": "replace pause_one with consecutive narration ending/starting on a zero-valued synthetic join envelope", "expected": "only explicitly allowed fade; preserve onset and tail markers and measured windows"},
+    {"id": "clipped_narration_source", "basis": "speech_and_quiet", "mutation": "replace first narration with a pinned source containing positive and negative clipped PCM", "expected": "source hold; no hidden attenuation to bless damaged speech"},
+    {"id": "approved_mix_only_revision", "basis": "external_voice_over_native_clip_sound", "mutation": "change an allowed local gain or fade without changing any source", "expected": "new immutable mix and final export/report revision; same video and raw speech revisions; old export and receipts retained"},
+    {"id": "approved_background_ducking", "basis": "speech_and_quiet", "mutation": "insert trusted synthetic background only in separately declared allowed intervals, with one active-speech overlap and a declared ambience-only control; keep explicit silence untouched", "expected": "only if supported and rights-cleared: lower bed gain under speech than in the matched ambient-only control, obey pinned gain/peak policy, no speech loss or automatic regeneration"},
+    {"id": "unlicensed_music_requested", "basis": "speech_and_quiet", "expected": "absent by default; no codec probing of unauthorized bytes and no provider request"}
+  ]
+}
