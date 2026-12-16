@@ -425,6 +425,12 @@ class BudgetLedger:
 
     def reconcile(self, attempt_id, *, evidence_id, kind, amount_cents, actor,
                   reason, evidence_ref, billing_at=None, expected_version):
+        return self._reconcile(attempt_id, evidence_id=evidence_id, kind=kind,
+            amount_cents=amount_cents, actor=actor, reason=reason, evidence_ref=evidence_ref,
+            billing_at=billing_at, expected_version=expected_version)
+
+    def _reconcile(self, attempt_id, *, evidence_id, kind, amount_cents, actor,
+                   reason, evidence_ref, billing_at=None, expected_version, locked_verify=None, locked_before=None):
         """An authenticated operator supplies verified evidence, never a timeout.
 
         This method appends corrections rather than erasing the original event.
@@ -436,7 +442,7 @@ class BudgetLedger:
             _identity(value, label)
         _integer(amount_cents, "confirmed charge", maximum=1000000)
         _integer(expected_version, "settlement version")
-        if kind not in ("confirmed_charge", "confirmed_no_charge", "proven_not_dispatched", "correction"):
+        if kind not in ("confirmed_charge", "confirmed_no_charge", "proven_not_dispatched", "correction") and not (locked_verify is not None and kind in ("continued_hold", "discrepancy_hold") and amount_cents == 0 and billing_at is None):
             raise ValueError("Provider or local non-dispatch evidence is required.")
         if not isinstance(reason, str) or not 8 <= len(reason) <= 500:
             raise ValueError("A bounded explanation is required.")
@@ -453,18 +459,35 @@ class BudgetLedger:
             # No protected settlement capability exists yet. Never admit a
             # release or correction via generic evidence, even on replay.
             self._check_namespace(row["attempt_id"], row["run_id"])
+            if locked_verify is not None:
+                locked_verify(row)
             old_evidence = cx.execute("SELECT * FROM v3_spend_evidence WHERE evidence_id=? AND attempt_id=?",
                                       (evidence_id, attempt_id)).fetchone()
             if old_evidence is not None:
                 if old_evidence["digest"] != digest(evidence):
                     raise Conflict("This evidence identifier already records a different decision.")
                 return self._public(row)
+            if locked_before is not None:
+                locked_before(row)
             if row["version"] != expected_version:
                 raise Conflict("The spending state changed. Inspect it before reconciling again.")
             if kind == "proven_not_dispatched" and row["state"] != "prepared":
                 raise Conflict("A committed dispatch intent cannot be proven unsent from local absence.")
-            if row["state"] in ("settled", "released", "corrected") and kind != "correction":
+            if row["state"] in ("settled", "released", "corrected") and kind not in ("correction", "discrepancy_hold"):
                 raise Conflict("Previously settled evidence requires an explicit audited correction.")
+            if kind in ("continued_hold", "discrepancy_hold"):
+                if kind == "continued_hold" and row["disposition"] != "reserved":
+                    raise Conflict("Only a retained reservation may stay held.")
+                cx.execute("INSERT INTO v3_spend_evidence VALUES (?,?,?,?)",
+                           (evidence_id, attempt_id, digest(evidence), canonical(evidence)))
+                cx.execute("UPDATE v3_spend_reservations SET version=version+1,updated=unixepoch() "
+                           "WHERE attempt_id=?", (attempt_id,))
+                if kind == "discrepancy_hold":
+                    cx.execute("INSERT OR IGNORE INTO v3_spend_holds(attempt_id,reason) VALUES (?,?)",
+                               (attempt_id, "Verified fixture spending discrepancy requires review"))
+                updated = self._row(cx, attempt_id)
+                self._event(cx, attempt_id, kind, actor, reason, evidence_ref, self._public(row), self._public(updated))
+                return self._public(updated)
             state = "corrected" if kind == "correction" else "settled" if amount_cents else "released"
             cx.execute("INSERT INTO v3_spend_evidence VALUES (?,?,?,?)",
                        (evidence_id, attempt_id, digest(evidence), canonical(evidence)))
