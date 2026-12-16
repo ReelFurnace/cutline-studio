@@ -7,7 +7,9 @@ import time
 import uuid
 
 from ..db import Conflict
-from .execution import COMPILER_VERSION, EXECUTION_SCHEMA, ExecutionRevision, TrustedScope, canonical, digest_json
+from .execution import EXECUTION_SCHEMA, ExecutionRevision, TrustedScope, canonical, digest_json
+from .speech_execution import SUPPORTED_COMPILERS, read_supported_revision
+from .speech import SPEECH_COMPILER_VERSION, matches_raw_speech
 from . import asset_history
 
 
@@ -176,6 +178,9 @@ class V3Store:
                 asset = assets.get(source)
                 if asset.kind != node.artifact_kind:
                     raise Conflict("A saved asset has the wrong media type for this node.")
+                if revision.compiler_version == SPEECH_COMPILER_VERSION and node.kind == "audio":
+                    if not matches_raw_speech(asset, node.request["speech"]):
+                        raise Conflict("The saved narration is not the raw artifact for this pinned speech request.")
                 assets.path(asset, verify=True)
         rid, document = str(uuid.uuid4()), canonical(revision.to_dict())
         with self.tx() as cx:
@@ -214,7 +219,7 @@ class V3Store:
             if isinstance(document, dict):
                 versions = (document.get("schema_version"), document.get("compiler_version"))
                 if (all(isinstance(v, str) and v.strip() for v in versions)
-                        and versions != (EXECUTION_SCHEMA, COMPILER_VERSION)):
+                        and (versions[0] != EXECUTION_SCHEMA or versions[1] not in SUPPORTED_COMPILERS)):
                     # Do not interpret unknown graphs. Only classify records whose
                     # shared immutable envelope and tenant binding we can verify.
                     # Keep the supported reader's semantics unchanged. A key
@@ -229,7 +234,7 @@ class V3Store:
                             and digest_json({k: v for k, v in document.items() if k not in metadata}) == row["digest"]):
                         raise UnsupportedSavedRevision("A compatible reader is required for this saved execution revision.")
                     raise ValueError()
-            revision = ExecutionRevision.from_dict(document)
+            revision = read_supported_revision(document)
             if (revision.digest != row["digest"] or row["request_digest"] != revision.digest
                     or row["id"] != revision.revision_id or revision.scope != self.scope):
                 raise ValueError()
@@ -654,6 +659,9 @@ class V3Store:
         node = next((n for n in revision.nodes if n.node_id == claim.node_id), None)
         if node is None or node.artifact_kind != asset.kind:
             raise Conflict("The completed asset does not match its execution node.")
+        if (revision.compiler_version == SPEECH_COMPILER_VERSION and node.kind == "audio"
+                and not matches_raw_speech(asset, node.request["speech"])):
+            raise Conflict("The completed narration does not match its pinned raw speech request.")
         assets.path(asset, verify=True)
         with self.tx() as cx:
             self._current(cx, claim, ("running", "dispatching", "accepted"))

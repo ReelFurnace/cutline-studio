@@ -22,9 +22,11 @@ def predecessor_modules(case):
     case.assertEqual(record["commit"], "cf460ca6fecb66b89ab6065f825752e204fa2328")
     for name, entry in record["copied"].items():
         case.assertEqual(hashlib.sha256((PREDECESSOR / name).read_bytes()).hexdigest(), entry["sha256"])
+    from historical_director_policy import retained_source
     retained_engine = ROOT / "tests/fixtures/native_predecessor_b7dcab67/cutline/engine.py"
+    retained_render = retained_source(ROOT, "cutline/v3/render.py", record["unchanged"]["cutline/v3/render.py"])
     for name, expected in record["unchanged"].items():
-        case.assertEqual(hashlib.sha256((retained_engine if name == "cutline/engine.py" else ROOT / name).read_bytes()).hexdigest(), expected,
+        case.assertEqual(hashlib.sha256((retained_engine if name == "cutline/engine.py" else retained_source(ROOT, name, expected)).read_bytes()).hexdigest(), expected,
                          "Preserve the actual predecessor dependency before extending compatibility: " + name)
 
     with ExitStack() as stack:
@@ -49,7 +51,7 @@ def predecessor_modules(case):
         load("cutline.v3._predecessor_timeline", PREDECESSOR / "timeline.py", "cutline.v3.timeline")
         # These hash-checked modules bind timeline functions or V3Store at
         # import time. Reload them before constructing the historical bridge.
-        load("cutline.v3._predecessor_render", ROOT / "cutline/v3/render.py", "cutline.v3.render")
+        load("cutline.v3._predecessor_render", retained_render, "cutline.v3.render")
         load("cutline.v3._predecessor_review", ROOT / "cutline/v3/review_service.py", "cutline.v3.review_service")
         load("cutline.v3._predecessor_worker", ROOT / "cutline/v3/worker.py", "cutline.v3.worker")
         api = load("cutline.v3._predecessor_api", PREDECESSOR / "api.py", "cutline.v3.api")
