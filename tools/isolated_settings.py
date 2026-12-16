@@ -39,6 +39,7 @@ _STOP = " Stop; keep both folders private. Do not retry in place."
 
 def _read_override():
     from cutline.provider_settings import ProviderSettingsError, _validated_key
+    from cutline.v3.provider_http import HTTPTransportError, validate_transport_key_format
 
     # Fixed diagnostics only: never interpolate input or exception text.
     try:
@@ -54,7 +55,8 @@ def _read_override():
         raise SystemExit("Empty input. No key saved." + _STOP)
     try:
         _validated_key(secret)
-    except ProviderSettingsError:
+        validate_transport_key_format(secret)
+    except (ProviderSettingsError, HTTPTransportError):
         raise SystemExit("Settings rejected the key format. No key saved." + _STOP) from None
     return secret
 

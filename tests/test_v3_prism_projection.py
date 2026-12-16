@@ -80,9 +80,14 @@ class PrismProjectionTests(BridgeFixture, unittest.TestCase):
         self.assertEqual(json.loads(body["input"])["brief"]["sources"], self.packet["sources"])
         fmt = body["response_format"]
         self.assertEqual((fmt["type"], fmt["mime_type"]), ("text", "application/json"))
-        for key in ("uniqueItems", "minLength", "maxLength", "pattern", "const", "$schema"):
+        for key in ("uniqueItems", "minLength", "maxLength", "pattern", "const", "$schema",
+                    "minimum", "maximum", "minItems", "maxItems"):
             self.assertIn('"' + key + '":', request.response_schema_json)
             self.assertNotIn('"' + key + '":', canonical(fmt["schema"]))
+        previous = json.loads((prism.FIXTURES / "prism-interactions-projection-v1.json").read_bytes())
+        self.assertEqual(previous["director_prompt_sha256"], request.prompt_digest)
+        self.assertNotEqual(previous["body_sha256"], self.pin["body_sha256"])
+        self.assertLess(self.pin["body_bytes"], previous["body_bytes"])
         fields = fmt["schema"]["properties"]
         self.assertEqual(fields["response_version"], {"enum": ["cutline.director.response.v1"], "type": "string"})
         self.assertEqual(fields["claims"]["items"]["properties"]["basis"]["type"], "string")
@@ -100,6 +105,7 @@ class PrismProjectionTests(BridgeFixture, unittest.TestCase):
         for field, value, code in (("source_ids", ["visible_light"] * 2, "CLAIM_REFERENCE"),
                                    ("source_ids", ["invented_source"], "CLAIM_REFERENCE"),
                                    ("event_ids", ["event_1"] * 2, "CLAIM_REFERENCE"),
+                                   ("event_ids", [], "CLAIM_EVIDENCE"),
                                    ("statement", "x" * 2049, "CLAIM_CONTENT")):
             candidate = copy.deepcopy(self.control)
             candidate["claims"][0][field] = value

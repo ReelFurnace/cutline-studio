@@ -22,11 +22,11 @@ WSGI journal's saved intent. The input includes the supplied source summaries, n
 review decision or prior response. `fixture-video` is a synthetic target for the
 planner, not an entitlement or a production video price.
 
-The [pin](../../tests/fixtures/v3_director/prism-interactions-projection-v1.json)
+The [pin](../../tests/fixtures/v3_director/prism-interactions-projection-v2.json)
 records method, destination, public headers, model, byte count and digests.
-`38bd7f37…` is the local Director prompt digest. The **18,521 UTF-8 bytes** of
+`38bd7f37…` is the local Director prompt digest. The **17,676 UTF-8 bytes** of
 the proposed JSON POST body alone (sorted keys, compact separators, no newline)
-hash to `e1a01b6cf9edc7d83039554ba0882c550007710592cac5b470e1d424266ba591`.
+hash to `481909f1014f99777453314738b09f0a4a9bf3589856a0f4ff2e0395f3839b4a`.
 The latter is not a digest of HTTP headers or a captured network transmission.
 The existing transport's offline request-shape checks pass; its 65,536-byte
 body limit and nesting limit do not prove acceptance by Google.
@@ -40,8 +40,12 @@ body limit and nesting limit do not prove acceptance by Google.
 - [Structured JSON](https://aistudio.google.com/docs/structured-output#json-schema-support):
   retain the full local contract in the system text. Project only the documented
   constrained-decoding subset into `response_format`; use a singleton string
-  enum for the version. Length, pattern and uniqueness checks stay local.
-  New schema keywords stop the projection. Complex schema acceptance is unproven.
+  enum for the version. In the v2 provider projection, omit numeric ranges and
+  item-count bounds in accordance with [Google's complex-schema guidance](https://aistudio.google.com/docs/structured-output#simplifying-complex-schemas).
+  The original prompt, local schema and Director validation still enforce
+  those bounds, lengths, patterns and uniqueness. New schema keywords stop
+  projection. The simpler request has not been verified with the provider.
+  It does not reuse the v1 body pin, signing decision or prior reservation.
 - The response example is **hand-authored**. Its ID and counters are synthetic,
   not claims about actual receipt syntax, tokenization or invoice amounts.
   Accept only that narrow fixture shape. Unknown fields, a different receipt,
@@ -58,6 +62,45 @@ body limit and nesting limit do not prove acceptance by Google.
 - The reversed violet/red narration is structurally valid and still requires
   source review, just like the control. No automation verifies the actual
   science, storytelling or creative quality.
+
+## Private transport compatibility (offline verification)
+
+The private S1 sender ignores validated `Vary` field lines: this response is
+not cached, and [RFC 9110 §§5.2–5.3 and 12.5.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.5)
+allow the comma-list value across multiple lines. Duplicate rules for all
+other fields, framing, response size, media type, and deadline checks are not
+relaxed. On failure after observing the network path, a private record contains
+only an observed numeric status (or null), fixed category and an allowlisted
+local transport code (or null). A held HTTP 200 is not proof of a valid or
+settled plan. Mock encrypted quarantine can be assessed by the existing strict
+synthetic fixture; that is not a new live-receipt parser.
+
+## Private offline trace and authenticated replay
+
+The owner-only sender appends a mode-0600 JSONL trace for the authenticated
+attempt, at most one 256-byte line per fixed phase. It records local elapsed
+milliseconds, numeric status, bounded response bytes, fixed transport code
+or held disposition, never approval bytes, request or provider IDs, headers,
+outputs, prompts, or credentials. Transport validation is not plan validation.
+The trace is best effort and never authorizes dispatch, replaces a receipt,
+unholds a reservation or triggers a retry. Post-open diagnostic writes wait
+until quarantine and ledger handling return. A process stop may omit later
+records or leave a partial line; absence does not prove anything about send
+or billing.
+
+When the signed attempt has a complete authenticated encrypted HTTP 200
+receipt, run the reader from its exact installed runtime, even after the
+offer expires, in a network namespace without external routes:
+
+```sh
+unshare -Urn env -i /path/to/venv/bin/python -I -B -S runtime/operators/prism_owner_replay.py
+```
+
+The reader verifies the original signed binding and decrypts only in memory.
+It returns redacted local validation evidence with zero provider calls, never
+exports plaintext or changes the receipt, journal, billing or reservation.
+If the complete receipt didn't survive, there is no exact response replay.
+Replay is not a new approval or a decision to release a hold.
 
 ## Signed-step comparison (separate, synthetic only)
 

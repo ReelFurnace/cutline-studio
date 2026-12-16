@@ -17,7 +17,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "v3_dire
 MODEL = "gemini-3.8-flash"
 OUTPUT_LIMIT = 8192  # Combined text and thoughts. Not a byte limit or a spending cap.
 MAX_FIXTURE_BYTES = 524288
-PROFILE = "prism-interactions-projection-v1"
+PROFILE = "prism-interactions-projection-v2"
 HEADERS = (("Api-Revision", API_REVISION), ("Content-Type", "application/json"), ("Accept", "application/json"))
 
 
@@ -44,9 +44,13 @@ def _project_schema(node):
             result[key] = {name: _project_schema(child) for name, child in value.items()}
         elif key == "items":
             result[key] = _project_schema(value)
-        elif key in {"type", "required", "additionalProperties", "minimum", "maximum",
-                     "minItems", "maxItems", "enum"}:
+        elif key in {"type", "required", "additionalProperties", "enum"}:
             result[key] = value
+        elif key in {"minimum", "maximum", "minItems", "maxItems"}:
+            # Google documents that range/item bounds expand constrained decoding's
+            # grammar. Keep them in the original Director contract and validation,
+            # not in this provider schema. The request token limit is unchanged.
+            continue
         elif key == "const" and value == director.RESPONSE_VERSION:
             result.update(type="string", enum=[value])
         elif key not in {"$schema", "pattern", "minLength", "maxLength", "uniqueItems"}:

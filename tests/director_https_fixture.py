@@ -93,7 +93,7 @@ def run(pin, load, mark, case, limit):
                 "https://generativelanguage.googleapis.com/v1beta/interactions"
                 and request.get_header("X-goog-api-key") == FAKE_KEY.decode()
                 and request.get_header("Api-revision") == "2026-05-20"
-                and sha256(request.data).hexdigest() == "e1a01b6cf9edc7d83039554ba0882c550007710592cac5b470e1d424266ba591"
+                and sha256(request.data).hexdigest() == "481909f1014f99777453314738b09f0a4a9bf3589856a0f4ff2e0395f3839b4a"
                 and request.has_proxy() is False and 0 < request.timeout < limit
                 and ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname and not ctx.keylog_filename
                 and ctx.minimum_version >= ssl.TLSVersion.TLSv1_2

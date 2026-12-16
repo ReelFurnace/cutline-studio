@@ -7,7 +7,7 @@ negative route test still expects `409 DIRECTOR_LIVE_DISABLED`.
 
 ## Boundary
 
-* The only accepted operation is the reviewed [sourced Prism projection](../../tests/fixtures/v3_director/prism-interactions-projection-v1.json).
+* The only accepted operation is the reviewed [sourced Prism projection](../../tests/fixtures/v3_director/prism-interactions-projection-v2.json).
   Revalidate the saved offline job and its single intent, including source
   context, request, current journal policy and import provenance. The import
   remains unverified and never grants permission. An exact approved quote

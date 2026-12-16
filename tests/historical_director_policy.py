@@ -34,6 +34,9 @@ def retained_source(root, name, digest):
     if (name == "deploy/node404/deploy-cutline"
             and digest == "8c9bc3b8f116ffa02d4ddb7d7066a32948790c549fd7355d4bdda58ccdafdd9d"):
         return root / "tests/fixtures/native_predecessor_0bbfdb90/deploy-cutline"
+    if (name == "cutline/v3/provider_http.py"
+            and digest == "149b4575e600f2f2016ed03ce000eb9854aeac6f699547bf8370c25425aa01ff"):
+        return root / "tests/fixtures/native_predecessor_08938497/provider_http.py"
     if PLAN_PREDECESSOR.get(name) == digest:
         return root / "tests/fixtures/plan_predecessor_95c34ba3" / Path(name).name
     if PREVIEW_POLICY_SOURCES.get(name) == digest:

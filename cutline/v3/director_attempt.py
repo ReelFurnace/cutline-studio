@@ -24,7 +24,7 @@ from .provider_http import ControlledHTTPTransport, HTTPTransportError, NetworkP
 
 # Independently reviewed first attempt only. A different prompt, schema,
 # request projection or API revision needs fresh review, not a config switch.
-_BODY = "e1a01b6cf9edc7d83039554ba0882c550007710592cac5b470e1d424266ba591"
+_BODY = "481909f1014f99777453314738b09f0a4a9bf3589856a0f4ff2e0395f3839b4a"
 _PROMPT = "38bd7f372ce3ae8a14d7c3127cd007e45d9e122b632a6b5702903fa8a4bad930"
 _BRIEF = "d2a12fc59cd0ef7f62325875b0094832fd069430bf540f7a80ea42950596f792"
 _MODEL = "gemini-3.8-flash"

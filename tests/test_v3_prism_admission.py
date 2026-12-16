@@ -241,9 +241,9 @@ print(row["state"], row["ceiling"], ledger.mark_dispatching(ATTEMPT))
 
         def inspect_timeout(body):
             self.assertEqual(lab.ledger.inspect(admission.ATTEMPT)["state"], "dispatching")
-            self.assertEqual(len(body), 18_521)
+            self.assertEqual(len(body), 17_676)
             self.assertEqual(sha256(body).hexdigest(),
-                             "e1a01b6cf9edc7d83039554ba0882c550007710592cac5b470e1d424266ba591")
+                             "481909f1014f99777453314738b09f0a4a9bf3589856a0f4ff2e0395f3839b4a")
             self.assertEqual(json.loads(body)["generation_config"]["max_output_tokens"], 8192)
             timeout(body)
 

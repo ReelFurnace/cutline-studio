@@ -30,8 +30,8 @@ class PublicPricingTests(unittest.TestCase):
                 patch("sqlite3.connect", side_effect=AssertionError("No database")):
             report = prices.preview()
         self.assertEqual((report["case"], report["model"], report["body_bytes"], report["request_count_limit"]),
-                         ("science_prism_30", "gemini-3.8-flash", 18_521, 1))
-        self.assertEqual(report["body_sha256"], "e1a01b6cf9edc7d83039554ba0882c550007710592cac5b470e1d424266ba591")
+                         ("science_prism_30", "gemini-3.8-flash", 17_676, 1))
+        self.assertEqual(report["body_sha256"], "481909f1014f99777453314738b09f0a4a9bf3589856a0f4ff2e0395f3839b4a")
         self.assertEqual(set(report["outside_this_request"]), CATEGORIES - {"planning"})
         periods = report["scenarios"]
         rows = [r for r in evidence["rates"] if r["model"] == report["model"]]

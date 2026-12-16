@@ -30,9 +30,9 @@ option, provider client, key lookup, correction, retry or settlement.
    1,048,578 + 16,385 micro-USD, or **107 fictional cents** reserved.
    This is neither a live price nor a suggested user limit.
 
-The exact first-attempt body is 18,521 bytes, SHA-256
-`e1a01b6cf9edc7d83039554ba0882c550007710592cac5b470e1d424266ba591`.
-A second digest pins the full [fingerprint](../../tests/fixtures/v3_director/prism-interactions-projection-v1.json)
+The exact first-attempt body is 17,676 bytes, SHA-256
+`481909f1014f99777453314738b09f0a4a9bf3589856a0f4ff2e0395f3839b4a`.
+A second digest pins the full [fingerprint](../../tests/fixtures/v3_director/prism-interactions-projection-v2.json)
 including method, destination, public headers and prompt identity. The offer
 binds those identities to fixed workspace/run, fake project, credential version,
 revision, rates and validity window. Separate domain-tagged HMACs under a

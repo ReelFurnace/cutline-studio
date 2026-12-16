@@ -1,0 +1,16 @@
+{
+  "profile": "prism-interactions-projection-v2",
+  "method": "POST",
+  "url": "https://generativelanguage.googleapis.com/v1beta/interactions",
+  "headers": {
+    "Api-Revision": "2026-05-20",
+    "Content-Type": "application/json",
+    "Accept": "application/json"
+  },
+  "model": "gemini-3.8-flash",
+  "max_output_tokens": 8192,
+  "director_prompt_sha256": "38bd7f372ce3ae8a14d7c3127cd007e45d9e122b632a6b5702903fa8a4bad930",
+  "brief_sha256": "d2a12fc59cd0ef7f62325875b0094832fd069430bf540f7a80ea42950596f792",
+  "body_bytes": 17676,
+  "body_sha256": "481909f1014f99777453314738b09f0a4a9bf3589856a0f4ff2e0395f3839b4a"
+}
