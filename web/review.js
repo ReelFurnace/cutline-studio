@@ -195,6 +195,19 @@
     return [["Offline example", "Without evidence, holds carry over. This preview cannot change a balance or retry a request."],
       ...rows];
   }
+  function motionProfileRows(contract, revision) {
+    const rules = contract?.modes?.text_to_video;
+    const limits = [rules?.minimum_seconds, rules?.maximum_seconds, ...(
+      Array.isArray(rules?.size) && rules.size.length === 2 ? rules.size : [])];
+    if (contract?.schema_version !== "cutline.motion-capabilities.v2" || typeof revision !== "string"
+        || !revision || contract.revision !== revision || limits.length !== 4
+        || limits.some(n => !Number.isSafeInteger(n) || n <= 0)
+        || limits[0] > limits[1] || rules.offline_adapter !== true
+        || contract.dispatch_authorized !== false || rules.references !== 0
+        || !Array.isArray(contract.holds) || !contract.holds.includes("COMPLETE_QUOTE_REQUIRED")) return [];
+    return [["Motion profile", `Text-only, ${limits[2]} × ${limits[3]}, ${limits[0]}–${limits[1]} seconds per source. Offline contract only.`],
+      ["Paid generation", "Unavailable. Account access and a complete spending quote are not verified."]];
+  }
   async function readCosts() {
     if (!checked || !costScopeChecked || halted || busy || costRequest || !run) return;
     resetCosts();
@@ -204,7 +217,10 @@
     const button = $("review-cost-read"), note = $("review-cost-status");
     button.setAttribute("aria-busy", "true"); note.textContent = "Checking saved costs…";
     try {
-      const result = await request(api + "/cost-projection", undefined, pending.signal);
+      const [result, capabilities] = await Promise.all([
+        request(api + "/cost-projection", undefined, pending.signal),
+        request("/api/v3/capabilities", undefined, pending.signal).catch(() => null)
+      ]);
       if (!current()) return;
       const amount = value => Number.isSafeInteger(value) && value >= 0;
       const dollars = cents => "$" + (cents / 100).toFixed(2);
@@ -218,6 +234,9 @@
         throw new Error("This saved cost record is not supported.");
       }
       const lower = result.lower_bound_microusd;
+      const basis = result.purchase_unit === "generated_source_second"
+        ? "The output figure counts generated source seconds before trimming and uses 9 Dec 2026 rates. It is not a bill. "
+        : "The output figure uses 9 Dec 2026 rates, not a bill. ";
       const holds = fixtureRows(result, dollars);
       pairs($("review-costs"), [
         ["Settled", dollars(result.settled_cents)],
@@ -225,11 +244,11 @@
         ["Past approvals", dollars(result.historical_authorizations_cents)],
         ["720p output only", lower === null ? "Not available" : "$" + (lower / 1_000_000).toFixed(6)],
         ["Full estimate", "Unknown"], ["New spending limit", "No paid quote"],
-        ...(holds ?? [])
+        ...motionProfileRows(capabilities?.motion_contract, result.motion_contract_revision), ...(holds ?? [])
       ]);
       note.textContent = (result.requote_required ? "On hold. Reconcile earlier requests before a new quote. " : "")
         + "Offline record. " + (lower === null ? "This source mix has no output estimate. "
-          : "The output figure uses 9 Dec 2026 rates, not a bill. ")
+          : basis)
         + "Input costs and billing rules are unverified."
         + (holds === null ? " Hold details unavailable for this run. No adjustment preview is shown." : "");
     } catch (_) {
