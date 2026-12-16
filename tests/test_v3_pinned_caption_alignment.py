@@ -62,11 +62,26 @@ def scene(audio=CASE, *, four=True):
     return base
 
 
-def fake_take(sample_count, *, tail=0):
+def calibrated_native_samples(samples, *, aligned=4000, orthogonal=0):
+    """Two disjoint, zero-mean pulse pairs in each 50 ms comparison window."""
+    if samples % 800:
+        raise AssertionError("The waveform calibrator needs full windows.")
+    pcm = array("h", [0]) * samples
+    for start in range(0, samples, 800):
+        # Native offsets are multiples of 4. On the 48 kHz lag grid these
+        # become indexes 39, 93, 115, 164. Different pairs cannot alias at
+        # ±16 grid steps; the same pair cannot alias even across 33 steps.
+        for position, value in ((156, aligned), (372, -aligned), (460, orthogonal), (656, -orthogonal)):
+            pcm[start + position] = value
+    return pcm
+
+
+def fake_take(sample_count, *, tail=0, waveform=None):
     def write(utterance, directory, _runner, *, file_limit):
         target = directory / (utterance["utterance_id"] + ".wav")
-        pcm = array("h", (int(6000 * math.sin(2 * math.pi * 440 * index / NATIVE_RATE))
-                          for index in range(sample_count - tail)))
+        pcm = (waveform(sample_count - tail) if waveform is not None else
+               array("h", (int(6000 * math.sin(2 * math.pi * 440 * index / NATIVE_RATE))
+                           for index in range(sample_count - tail))))
         if sys.byteorder != "little":
             pcm.byteswap()
         with wave.open(str(target), "wb") as output:
@@ -107,7 +122,7 @@ class CaptionEvidenceTests(unittest.TestCase):
             patcher.start()
 
     def start(self, manifest, *, request, real=False, opt_in=True, samples=39600, tail=0, damage=None,
-              restart_before_timeline=False):
+              restart_before_timeline=False, waveform=None):
         compiled = compile_pinned_speech(canonical(manifest), capabilities=offline_profiles(), scope=self.scope,
                                          caption_evidence=opt_in)
         self.assertTrue(compiled.valid, [issue.to_dict() for issue in compiled.issues])
@@ -120,7 +135,8 @@ class CaptionEvidenceTests(unittest.TestCase):
         with stack:
             if not real:
                 stack.enter_context(patch("cutline.v3.timeline.probe_video", side_effect=fake_motion_read))
-            spy = stack.enter_context(patch("cutline.v3.speech_media._fixture_take", side_effect=fake_take(samples, tail=tail)))
+            spy = stack.enter_context(patch("cutline.v3.speech_media._fixture_take",
+                                            side_effect=fake_take(samples, tail=tail, waveform=waveform)))
             if damage:
                 def damaged(*args, **kwargs):
                     metadata = synthesize_pinned_fixture(*args, **kwargs)
@@ -151,7 +167,7 @@ class CaptionEvidenceTests(unittest.TestCase):
         saved = self.saved(run_id, "_timeline")
         return read_timeline(self.assets.path(saved, verify=True)), saved.metadata.get("pinned_caption_evidence")
 
-    def decoded_fixture(self, run_id, *, name, shift=0, muted=None):
+    def decoded_fixture(self, run_id, *, name, shift=0, muted=None, waveform=None):
         data, _ = self.timeline(run_id)
         frames = data["duration_frames"] * 1600
         output = array("h", [0]) * (frames * 2)
@@ -161,10 +177,13 @@ class CaptionEvidenceTests(unittest.TestCase):
             if entry["kind"] != "narration":
                 continue
             origin = entry["start_frame"] * 1600 + shift
-            with wave.open(str(self.assets.path(assets[entry["asset_id"]], verify=True)), "rb") as source:
-                native = array("h", source.readframes(entry["sample_count"]))
-                if sys.byteorder != "little":
-                    native.byteswap()
+            if waveform is not None:
+                native = waveform(entry["sample_count"])
+            else:
+                with wave.open(str(self.assets.path(assets[entry["asset_id"]], verify=True)), "rb") as source:
+                    native = array("h", source.readframes(entry["sample_count"]))
+                    if sys.byteorder != "little":
+                        native.byteswap()
             for index, sample in enumerate(native):
                 position = origin + index * 3
                 output[2 * position:2 * position + 6] = array("h", [sample]) * 6
@@ -379,6 +398,174 @@ class CaptionEvidenceTests(unittest.TestCase):
                     self.assertEqual(evidence["status"], "sampled_waveform_verified")
                     self.assertFalse(evidence["word_alignment"])
                     self.assertGreater(evidence["segments"][0]["compared_windows"], 40)
+
+    def assert_calibrated_waveform(self, run_id, data, *, wanted, shift=0, aligned=4000, orthogonal=0):
+        path, meta, assets = self.decoded_fixture(
+            run_id, name="calibrated", shift=shift,
+            waveform=lambda samples: calibrated_native_samples(samples, aligned=aligned, orthogonal=orthogonal))
+
+        def check():
+            return verify_rendered_speech(path, meta, data, assets, self.assets,
+                                          limits=DEFAULT_LIMITS, cancelled=lambda: False)
+
+        if not wanted:
+            with self.assertRaises(MediaError) as error:
+                check()
+            self.assertEqual(error.exception.code, "SPEECH_OUTPUT_SHIFT_OR_LOSS")
+            return
+        evidence = check()
+        self.assertEqual(evidence["status"], "sampled_waveform_verified")
+        self.assertEqual(evidence["max_lag_frames"], 192)
+        self.assertFalse(evidence["word_alignment"])
+        self.assertEqual(evidence["examined_silence_interiors"], 2)
+        segment, = evidence["segments"]
+        self.assertEqual((segment["asset_revision_id"], segment["output_start_frame"]),
+                         (assets["voice"].revision_id, 300))
+        self.assertEqual((segment["source_first_window_sample"], segment["source_final_window_end_sample"],
+                          segment["compared_windows"], segment["max_output_lag_frames"]),
+                         (0, 40000, 50, abs(shift)))
+
+    def test_calibrated_decoded_waveform_confidence_and_minimum_energy_boundaries(self):
+        run_id, _ = self.start(scene(four=False), request="confidence-boundaries", samples=40000,
+                               waveform=calibrated_native_samples)
+        data, _ = self.timeline(run_id)
+        # For disjoint equal-energy, zero-mean pairs, r² = a²/(a²+b²);
+        # this independent exact oracle doesn't use the decoder's dot product
+        # or any implementation constants. Correlation must also be positive.
+        limit_r2 = Fraction(9, 25)
+        for name, aligned, orthogonal, expected_order, wanted in (
+            ("just above r=0.60", 3000, 3950, 1, True),
+            ("equal to r=0.60", 3000, 4000, 0, True),
+            ("just below r=0.60", 3000, 4050, -1, False),
+            ("full energy, uncorrelated", 0, 4000, -1, False),
+            ("full energy, polarity reversed", -4000, 0, 1, False),
+        ):
+            with self.subTest(name=name):
+                r2 = Fraction(aligned ** 2, aligned ** 2 + orthogonal ** 2)
+                self.assertEqual((r2 > limit_r2) - (r2 < limit_r2), expected_order)
+                self.assertGreater(Fraction(aligned ** 2 + orthogonal ** 2, 4000 ** 2), Fraction(1, 16))
+                self.assert_calibrated_waveform(run_id, data, aligned=aligned, orthogonal=orthogonal, wanted=wanted)
+        # Mere scalar gain gives perfect positive correlation; only the
+        # independent energy floor distinguishes these three cases.
+        for gain, expected_order, wanted in ((1001, 1, True), (1000, 0, True), (999, -1, False)):
+            with self.subTest(gain=gain):
+                energy_ratio = Fraction(gain ** 2, 4000 ** 2)
+                minimum = Fraction(1, 16)
+                self.assertEqual((energy_ratio > minimum) - (energy_ratio < minimum), expected_order)
+                self.assert_calibrated_waveform(run_id, data, aligned=gain, wanted=wanted)
+        self.network.assert_not_called()
+
+    def test_calibrated_decoded_waveform_lag_boundary_in_48k_samples(self):
+        run_id, _ = self.start(scene(four=False), request="lag-boundaries", samples=40000,
+                               waveform=calibrated_native_samples)
+        data, _ = self.timeline(run_id)
+        for direction in (-1, 1):
+            for magnitude, wanted in ((180, True), (192, True), (204, False)):
+                shift = direction * magnitude
+                with self.subTest(shift_48k_samples=shift):
+                    self.assert_calibrated_waveform(run_id, data, wanted=wanted, shift=shift)
+        self.network.assert_not_called()
+
+    def test_pinned_timeline_holds_one_native_sample_outside_either_placement_edge(self):
+        # At 16 kHz, 40,000 samples exactly fill 75 frames, and leave
+        # exactly one frame of allowed slack in a 76-frame slot.
+        for frames, samples, hold in (
+            (75, 39999, None), (75, 40000, None), (75, 40001, "SPEECH_WINDOW_SHORT"),
+            (76, 40001, None), (76, 40000, None), (76, 39999, "SPEECH_WINDOW_EXTRA_SILENCE"),
+        ):
+            with self.subTest(frames=frames, native_samples=samples):
+                edit = (CASE[0], (*CASE[1][:3], frames), (*CASE[2][:3], 150 - frames))
+                run_id, revision = self.start(scene(edit, four=False), request=f"edge-{frames}-{samples}",
+                                              samples=samples, restart_before_timeline=True)
+                speech = self.saved(run_id, "voice")
+                self.assertEqual((speech.metadata["sample_count"], speech.metadata["sample_rate"]), (samples, 16000))
+                self.assertEqual(self.store.load_revision(run_id), revision)
+                if hold:
+                    run = self.store.get_run(run_id)
+                    self.assertEqual(run["state"], "hold")
+                    self.assertTrue(run["public_error"].startswith(hold + ":"), run["public_error"])
+                    self.assertIsNone(self.store.artifact_for_run(run_id, "_timeline"))
+                    self.assertIsNone(self.store.artifact_for_run(run_id, "_render"))
+                    continue
+                data, report = self.timeline(run_id)
+                self.assertEqual(verify_pinned_caption_report(data, report, revision), report)
+                narration = data["audio"][1]
+                segment, = report["segments"]
+                self.assertEqual((narration["start_frame"], narration["duration_frames"],
+                                  narration["sample_count"], narration["asset_revision_id"]),
+                                 (300, frames, samples, speech.revision_id))
+                self.assertEqual((segment["asset_revision_id"], segment["content_sha256"], segment["request_sha256"]),
+                                 (speech.revision_id, speech.sha256, speech.metadata["speech"]["request_sha256"]))
+                remaining = Fraction(frames, 30) - Fraction(samples, 16000)
+                expected = [] if not remaining else [{
+                    "code": "AUDIO_FRAME_ROUNDING", "asset_id": "voice",
+                    "silence_num": remaining.numerator, "silence_den": remaining.denominator,
+                }]
+                self.assertEqual([item for item in data["diagnostics"] if item["code"] == "AUDIO_FRAME_ROUNDING"], expected)
+                cue, = data["captions"]
+                actual_end_ms = Fraction(10000) + Fraction(samples, 16)
+                self.assertEqual((cue["start_ms"], cue["end_ms"]),
+                                 (10000, actual_end_ms.numerator // actual_end_ms.denominator))
+                self.assertLess(actual_end_ms - cue["end_ms"], 1)
+        self.network.assert_not_called()
+
+    def test_native_activity_threshold_marks_63_inconclusive_and_64_measured(self):
+        for magnitude, wanted in ((63, False), (64, True)):
+            with self.subTest(native_magnitude=magnitude):
+                # End on a negative sample to verify measurement is absolute.
+                def waveform(count):
+                    return array("h", (magnitude if index % 2 == 0 else -magnitude for index in range(count)))
+
+                run_id, revision = self.start(scene(four=False), request=f"native-activity-{magnitude}",
+                                              samples=40000, waveform=waveform)
+                native = self.saved(run_id, "voice")
+                self.assertEqual(native.metadata["peak_sample"], magnitude)
+                data, report = self.timeline(run_id)
+                self.assertEqual(verify_pinned_caption_report(data, report, revision), report)
+                segment, = report["segments"]
+                window, = segment["windows"]
+                if wanted:
+                    self.assertEqual((report["status"], report["coverage"], segment["reason"]),
+                                     ("measured_utterance_windows", "complete", None))
+                    self.assertEqual((window["first_active_sample"], window["active_end_sample"]), (0, 40000))
+                    cue, = data["captions"]
+                    self.assertEqual((cue["start_ms"], cue["end_ms"]), (10000, 12500))
+                else:
+                    self.assertEqual((report["status"], report["coverage"], segment["reason"]),
+                                     ("inconclusive", "inconclusive", "ACTIVITY_UNVERIFIED"))
+                    self.assertEqual((window["first_active_sample"], window["active_end_sample"]), (None, None))
+                    self.assertEqual(data["captions"], [])
+        self.network.assert_not_called()
+
+    def test_native_quiet_tail_holds_one_sample_above_500_milliseconds(self):
+        for tail, wanted in ((8000, True), (8001, False)):
+            with self.subTest(native_tail_samples=tail):
+                run_id, revision = self.start(scene(four=False), request=f"native-tail-{tail}",
+                                              samples=40000, tail=tail,
+                                              waveform=lambda count: array("h", [-4000]) * count)
+                asset = self.saved(run_id, "voice")
+                with wave.open(str(self.assets.path(asset, verify=True)), "rb") as raw:
+                    self.assertEqual((raw.getframerate(), raw.getnframes()), (16000, 40000))
+                    raw.setpos(40000 - tail - 1)
+                    self.assertEqual(int.from_bytes(raw.readframes(1), "little", signed=True), -4000)
+                    self.assertEqual(raw.readframes(tail), b"\0\0" * tail)
+                if not wanted:
+                    run = self.store.get_run(run_id)
+                    self.assertEqual(run["state"], "hold")
+                    self.assertTrue(run["public_error"].startswith("SPEECH_UNEXPLAINED_TAIL:"), run["public_error"])
+                    self.assertIsNone(self.store.artifact_for_run(run_id, "_timeline"))
+                    self.assertIsNone(self.store.artifact_for_run(run_id, "_render"))
+                    continue
+                data, report = self.timeline(run_id)
+                self.assertEqual(verify_pinned_caption_report(data, report, revision), report)
+                self.assertEqual((report["status"], report["coverage"]), ("measured_utterance_windows", "complete"))
+                segment, = report["segments"]
+                window, = segment["windows"]
+                self.assertEqual((segment["asset_revision_id"], segment["content_sha256"]), (asset.revision_id, asset.sha256))
+                self.assertEqual((window["first_active_sample"], window["active_end_sample"], window["end_sample"]),
+                                 (0, 32000, 40000))
+                self.assertEqual(Fraction(window["end_sample"] - window["active_end_sample"], 16000), Fraction(1, 2))
+        self.network.assert_not_called()
 
     @unittest.skipUnless(all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe", "prlimit")), "Actual offline media tools required")
     def test_worker_resume_keeps_absolute_captions_and_decoded_export_activity(self):
