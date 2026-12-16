@@ -9,7 +9,7 @@ import uuid
 from ..db import Conflict
 from .execution import EXECUTION_SCHEMA, ExecutionRevision, TrustedScope, canonical, digest_json
 from .speech_execution import SUPPORTED_COMPILERS, read_supported_revision
-from .speech import SPEECH_COMPILER_VERSION, matches_raw_speech
+from .speech import SPEECH_COMPILERS, matches_raw_speech
 from . import asset_history
 
 
@@ -182,7 +182,7 @@ class V3Store:
                 asset = assets.get(source)
                 if asset.kind != node.artifact_kind:
                     raise Conflict("A saved asset has the wrong media type for this node.")
-                if revision.compiler_version == SPEECH_COMPILER_VERSION and node.kind == "audio":
+                if revision.compiler_version in SPEECH_COMPILERS and node.kind == "audio":
                     if not matches_raw_speech(asset, node.request["speech"]):
                         raise Conflict("The saved narration is not the raw artifact for this pinned speech request.")
                 assets.path(asset, verify=True)
@@ -673,7 +673,7 @@ class V3Store:
         node = next((n for n in revision.nodes if n.node_id == claim.node_id), None)
         if node is None or node.artifact_kind != asset.kind:
             raise Conflict("The completed asset does not match its execution node.")
-        if (revision.compiler_version == SPEECH_COMPILER_VERSION and node.kind == "audio"
+        if (revision.compiler_version in SPEECH_COMPILERS and node.kind == "audio"
                 and not matches_raw_speech(asset, node.request["speech"])):
             raise Conflict("The completed narration does not match its pinned raw speech request.")
         assets.path(asset, verify=True)

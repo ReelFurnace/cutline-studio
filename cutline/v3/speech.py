@@ -10,6 +10,9 @@ from .media_probe import MediaError
 
 SPEECH_SCHEMA = "cutline.speech.v1"
 SPEECH_COMPILER_VERSION = "offline-compiler-speech-1"
+CAPTION_COMPILER_VERSION = "offline-compiler-speech-caption-1"
+SPEECH_COMPILERS = frozenset((SPEECH_COMPILER_VERSION, CAPTION_COMPILER_VERSION))
+CAPTION_METHOD = "offline-pinned-native-utterance-windows-v1"
 MODEL = "flite-offline-fixture-v1"
 VOICE = "offline-flite-slt"
 NATIVE_RATE = 16000
