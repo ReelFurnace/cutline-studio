@@ -1,5 +1,7 @@
 """Durable V3 graph state in a separate namespace of a workspace database."""
 from contextlib import contextmanager
+from contextvars import ContextVar
+from threading import get_ident
 from dataclasses import dataclass
 import json
 import re
@@ -109,6 +111,7 @@ class V3Store:
         if not isinstance(scope, TrustedScope):
             raise ValueError("A trusted workspace scope is required.")
         self.legacy, self.scope, self.root = legacy_store, scope, legacy_store.root
+        self._shared_read_snapshot = ContextVar("v3_shared_read_snapshot", default=None)
         self._fixture_plan_digest = fixture_plan_digest
         self._fixture_receipt = fixture_receipt
         if fixture_poll_ready is not None and (not fixture_plan_digest or not callable(fixture_receipt)
@@ -143,25 +146,46 @@ class V3Store:
             asset_history.install_fresh(cx)
 
     @contextmanager
-    def tx(self, write=True):
-        with self.legacy.tx(write) as cx:
+    def tx(self, write=True, *, share_reads=False, timeout=None):
+        """Opt-in for a boundary that must read through the same SQLite snapshot.
+
+        Nested service reads share that connection, not a later independent
+        transaction. The outer service owns commit/rollback and lock order.
+        Ordinary callers keep the existing isolated-transaction behavior.
+        """
+        shared = self._shared_read_snapshot.get()
+        if shared is not None:
+            connection, owner = shared
+            if get_ident() != owner or write or share_reads or timeout is not None:
+                raise Conflict("A nested operation cannot acquire a V3 writer.")
+            yield connection
+            return
+        options = {} if timeout is None else {"timeout": timeout}
+        with self.legacy.tx(write, **options) as cx:
             asset_history.validate(cx)
-            yield cx
-            if write:
-                asset_history.validate(cx)
+            token = self._shared_read_snapshot.set((cx, get_ident())) if share_reads else None
+            try:
+                yield cx
+                if write:
+                    asset_history.validate(cx)
+            finally:
+                if token is not None:
+                    self._shared_read_snapshot.reset(token)
 
     @staticmethod
     def _event(cx, run_id, kind, detail, node_id=None):
         cx.execute("INSERT INTO v3_events(run_id,node_id,kind,detail) VALUES (?,?,?,?)",
                    (run_id, node_id, kind, detail))
 
-    def create(self, revision: ExecutionRevision, *, request_id: str, precondition=None) -> str:
+    def create(self, revision: ExecutionRevision, *, request_id: str, precondition=None,
+               on_new_run=None, verify_replay=None) -> str:
         """Admit through the existing immutable graph boundary.
 
         A trusted service may supply a database-only precondition, evaluated
         inside the final write transaction before any new run is inserted.
         It cannot be supplied by a public request. Identical admitted replays
         return their historical result without re-admitting cancelled parents.
+        Optional trusted callbacks atomically persist or verify the source binding.
         """
         if not isinstance(revision, ExecutionRevision) or revision.scope != self.scope:
             raise Conflict("The execution revision belongs to another workspace.")
@@ -170,10 +194,12 @@ class V3Store:
             raise ValueError("Use a bounded submission identifier.")
         with self.tx(False) as cx:
             previous = cx.execute("SELECT id,request_digest FROM v3_runs WHERE request_id=?", (request_id,)).fetchone()
-        if previous:
-            if previous["request_digest"] != revision.digest:
-                raise Conflict("That submission identifier was used for a different execution revision.")
-            return previous["id"]
+            if previous:
+                if previous["request_digest"] != revision.digest:
+                    raise Conflict("That submission identifier was used for a different execution revision.")
+                if verify_replay is not None:
+                    verify_replay(cx, previous["id"])
+                return previous["id"]
         from .assets import AssetStore
         assets = AssetStore(self)
         for node in revision.nodes:
@@ -192,6 +218,8 @@ class V3Store:
             if previous:
                 if previous["request_digest"] != revision.digest:
                     raise Conflict("That submission identifier was used for a different execution revision.")
+                if verify_replay is not None:
+                    verify_replay(cx, previous["id"])
                 return previous["id"]
             if precondition is not None:
                 precondition(cx)
@@ -207,6 +235,8 @@ class V3Store:
                            "VALUES (?,?,?,?,'pending',?,?)",
                            (rid, node.node_id, ordinal, node.kind, digest_json(node.to_dict()), canonical(node.dependencies)))
             self._event(cx, rid, "admitted", "Offline execution admitted; no provider purchase is authorized.")
+            if on_new_run is not None:
+                on_new_run(cx, rid)
         return rid
 
     def load_revision(self, run_id) -> ExecutionRevision:

@@ -324,18 +324,23 @@ class ContinuityRepairService:
     def verify_impact(self, repair_revision, *, expected_digest, proposed_binding, proposed_lineage=None):
         """Reject stale plans/rights; this is not approval, a cost quote, or admission."""
         with self.continuity._review_lock():
-            saved = self.read_impact(repair_revision)
-            old, new = saved["previous_lineage"], saved["proposed_lineage"]
-            _require(type(expected_digest) is str and bool(_SHA.fullmatch(expected_digest))
-                and saved.get("repair_set_digest") == expected_digest
-                and proposed_binding == saved["proposed_binding"]["revision_id"]
-                and proposed_lineage == (new["record"]["revision_id"] if new else None),
-                "REPAIR_PLAN_CHANGED", "Review the exact revised repair set and predecessor before proceeding.")
-            observed = self._report(saved["previous_binding"]["revision_id"], proposed_binding,
-                old["record"]["revision_id"] if old else None, proposed_lineage)
-            _require(set(saved) == (set(observed) | {"schema_version", "scope"})
-                and all(saved[k] == v for k, v in observed.items()), "REPAIR_PLAN_CHANGED")
-            return saved
+            return self._verify_impact_locked(repair_revision, expected_digest=expected_digest,
+                proposed_binding=proposed_binding, proposed_lineage=proposed_lineage)
+
+    def _verify_impact_locked(self, repair_revision, *, expected_digest, proposed_binding, proposed_lineage=None):
+        """Recompute exact evidence; callers must already hold the continuity lock."""
+        saved = self.read_impact(repair_revision)
+        old, new = saved["previous_lineage"], saved["proposed_lineage"]
+        _require(type(expected_digest) is str and bool(_SHA.fullmatch(expected_digest))
+            and saved.get("repair_set_digest") == expected_digest
+            and proposed_binding == saved["proposed_binding"]["revision_id"]
+            and proposed_lineage == (new["record"]["revision_id"] if new else None),
+            "REPAIR_PLAN_CHANGED", "Review the exact revised repair set and predecessor before proceeding.")
+        observed = self._report(saved["previous_binding"]["revision_id"], proposed_binding,
+            old["record"]["revision_id"] if old else None, proposed_lineage)
+        _require(set(saved) == (set(observed) | {"schema_version", "scope"})
+            and all(saved[k] == v for k, v in observed.items()), "REPAIR_PLAN_CHANGED")
+        return saved
 
 
 def _acyclic(graph):

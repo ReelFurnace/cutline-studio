@@ -2,9 +2,13 @@
 
 The wrapper keeps the earlier API and offline Director assessment byte-pinned.
 It adds bounded capability, live-refusal and retained caption timing reads,
-not a new route or admission action.
+plus the opt-in owner-only offline repair-selection route.
 """
-from .api import APIError, V3API
+import re
+import sqlite3
+
+from ..db import Conflict
+from .api import APIError, API_VERSION, V3API, _RUN, fields
 from .caption_hold import public_timing_hold
 from .motion_capabilities import (
     PROFILE_ID, REVISION, offline_rejection, prompt_rejection, snapshot, source_seconds,
@@ -12,12 +16,105 @@ from .motion_capabilities import (
 from .speech import CAPTION_COMPILER_VERSION
 
 
+_REPAIR = re.compile(rf"/api/v3/runs/({_RUN})/repair-selection")
+_REPAIR_ASSET = re.compile(r"asset_[a-f0-9]{32}")
+_REPAIR_SESSION = re.compile(r"review_session_[a-f0-9]{32}")
+_REPAIR_SHA = re.compile(r"[0-9a-f]{64}")
+_BOUND_ADMIT = re.compile(r"/api/v3/continuity-bindings/(asset_[a-f0-9]{32})/admit")
+_REPAIR_PREPARE = re.compile(rf"/api/v3/runs/({_RUN})/repair-proposals")
+
+
 class MotionPreviewAPI(V3API):
+    def __init__(self, *args, repair_selection_enabled=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.repair_selection_enabled = repair_selection_enabled is True
+
+    def _repair_selection(self, run_id, data=None):
+        if not self.repair_selection_enabled or self.scope.account_id != "owner":
+            raise APIError(404, "REPAIR_SELECTION_UNAVAILABLE", "Offline repair selection is unavailable.")
+        # Late imports preserve the pinned V3API and avoid circular import.
+        from .continuity import ContinuityError
+        from .repair_selection_journal import RepairSelectionVersion
+        from .repair_selection_service import RepairSelectionService
+        from .repair_selection_store import MAX_EVENTS
+        from .review_service import ReviewError
+
+        parameters = None
+        if data is not None:
+            fields(data, {"api_version", "action", "expected_version"}, {"repair_revision", "session_id"})
+            action = data["action"]
+            keys = {"repair_revision", "session_id"}
+            selected = {k: data[k] for k in keys & data.keys()}
+            if ((action == "clear" and selected) or (action == "select" and
+                    (selected.keys() != keys or type(selected["repair_revision"]) is not str
+                     or not _REPAIR_ASSET.fullmatch(selected["repair_revision"])
+                     or type(selected["session_id"]) is not str
+                     or not _REPAIR_SESSION.fullmatch(selected["session_id"])))
+                    or action not in ("select", "clear")):
+                raise APIError(400, "REQUEST_FIELDS", "Choose an exact saved repair and review, or clear the selection.")
+            version = data["expected_version"]
+            if (type(version) is not dict or version.keys() != {"generation", "event_sha256"}
+                    or type(version["generation"]) is not int or not 0 <= version["generation"] <= MAX_EVENTS
+                    or (version["event_sha256"] is not None if version["generation"] == 0 else
+                        type(version["event_sha256"]) is not str or not _REPAIR_SHA.fullmatch(version["event_sha256"]))):
+                raise APIError(400, "REQUEST_FIELDS", "Use the exact repair selection version returned by Studio.")
+            parameters = {"expected": RepairSelectionVersion(**version), **selected}
+        try:
+            service = RepairSelectionService(self.store)
+            value = service.read(run_id) if parameters is None else service.change(run_id, **parameters)
+            return {"api_version": API_VERSION, **value}
+        except (ContinuityError, ReviewError) as error:
+            if error.code in {"REPAIR_SELECTION_UNAVAILABLE", "REVIEW_UNAVAILABLE", "CONTINUITY_RECORD_UNAVAILABLE"}:
+                raise APIError(404, "REPAIR_SELECTION_UNAVAILABLE", "The saved repair or review is unavailable in this workspace.") from None
+            if error.code == "REPAIR_SELECTION_STALE":
+                raise APIError(409, error.code, "Selection changed. Reload its saved version before trying again.") from None
+            if error.code == "REPAIR_SELECTION_LIMIT":
+                raise APIError(409, error.code, "This saved repair selection reached its history limit.") from None
+            raise APIError(409, "REPAIR_SELECTION_HELD", "The saved repair, review or its authority could not be verified.") from None
+        except (ValueError, TypeError, KeyError, Conflict):
+            raise APIError(409, "REPAIR_SELECTION_HELD", "The saved repair evidence is unavailable or unsupported.") from None
+        except sqlite3.Error:
+            raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
+
     def get(self, path):
+        repair = _REPAIR.fullmatch(path)
+        if repair:
+            return self._repair_selection(repair.group(1))
         result = super().get(path)
         if path == "/api/v3/capabilities":
             return {**result, "motion_contract": snapshot()}
         return result
+
+    def post(self, path, data):
+        repair = _REPAIR.fullmatch(path)
+        if repair:
+            return 200, self._repair_selection(repair.group(1), data)
+        admit, prepare = _BOUND_ADMIT.fullmatch(path), _REPAIR_PREPARE.fullmatch(path)
+        if admit or prepare:
+            if not self.repair_selection_enabled or self.scope.account_id != "owner":
+                raise APIError(404, "REPAIR_SELECTION_UNAVAILABLE", "Offline repair selection is unavailable.")
+            from .continuity import ContinuityError
+            from .repair_origin import BoundRepairProducer
+            from .review_service import ReviewError
+            try:
+                if admit:
+                    fields(data, {"api_version", "request_id", "confirmed_offline"})
+                    value = BoundRepairProducer(self).admit(admit.group(1), request_id=data["request_id"],
+                                                            confirmed_offline=data["confirmed_offline"])
+                    return (200 if value["replayed"] else 201), value
+                fields(data, {"api_version", "session_id", "proposed_binding"})
+                if (type(data["session_id"]) is not str or not _REPAIR_SESSION.fullmatch(data["session_id"])
+                        or type(data["proposed_binding"]) is not str
+                        or not _REPAIR_ASSET.fullmatch(data["proposed_binding"])):
+                    raise APIError(400, "REQUEST_FIELDS", "Select a saved proposed binding and submitted review.")
+                value = BoundRepairProducer(self).prepare(prepare.group(1),
+                    session_id=data["session_id"], proposed_binding=data["proposed_binding"])
+                return (200 if value["replayed"] else 201), value
+            except (ContinuityError, ReviewError, Conflict, ValueError, KeyError, TypeError):
+                raise APIError(409, "REPAIR_ORIGIN_HELD", "The original binding, saved review, or proposed evidence is unavailable.") from None
+            except sqlite3.Error:
+                raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
+        return super().post(path, data)
 
     def run(self, run_id):
         value = super().run(run_id)

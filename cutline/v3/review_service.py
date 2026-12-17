@@ -129,6 +129,10 @@ def _load(raw, *, limit=MAX_DOCUMENT_BYTES):
     return value
 
 
+def _principal_id(scope):
+    return "reviewer_" + hashlib.sha256(("cutline.reviewer.v1\0" + scope.account_id).encode()).hexdigest()
+
+
 class ReviewService:
     """The principal is the server-authenticated account in V3Store.scope.
 
@@ -137,16 +141,15 @@ class ReviewService:
     authenticated server code; no request can select a principal or human kind.
     """
 
-    def __init__(self, store: V3Store, *, clock=time.time):
+    def __init__(self, store: V3Store, *, clock=time.time, initialize=True):
         if type(store) is not V3Store:
             raise TypeError("A trusted authenticated V3Store is required.")
         self.store, self.scope, self.clock = store, store.scope, clock
         self.assets = AssetStore(store)
-        self.principal_id = "reviewer_" + hashlib.sha256(
-            ("cutline.reviewer.v1\0" + self.scope.account_id).encode()).hexdigest()
+        self.principal_id = _principal_id(self.scope)
         self.scope_json = canonical(self.scope.to_dict())
-        with self.store.tx() as cx:
-            self._schema(cx, initialize=True)
+        with self.store.tx(initialize) as cx:
+            self._schema(cx, initialize=initialize)
 
     def _schema(self, cx, *, initialize=False):
         found = {row["name"]: (row["type"], _sql(row["sql"] or "")) for row in cx.execute(
