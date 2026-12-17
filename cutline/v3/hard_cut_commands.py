@@ -3,11 +3,12 @@ from dataclasses import asdict, dataclass
 import hashlib
 
 from .execution import canonical
-from .measured_render_plan import plan_measured_render
+from .measured_render_plan import _plan_private_long_silent_render, plan_measured_render
 from .media_probe import DEFAULT_LIMITS, MediaError, MediaLimits
 
 
 COMMAND_PROFILE = "offline-vertical-hard-cut-argv-v1"
+_PRIVATE_LONG_COMMAND_PROFILE = "offline-vertical-private-silent-61s-hard-cut-argv-v1"
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,15 @@ def plan_hard_cuts(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
     Its digest is identity only, not a grant to render, approve or publish.
     """
     measured = plan_measured_render(edit, revision_sizes=revision_sizes, limits=limits)
+    return _hard_cut_commands(measured, limits, COMMAND_PROFILE)
+
+
+def _plan_private_long_silent_hard_cuts(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
+    measured = _plan_private_long_silent_render(edit, revision_sizes=revision_sizes, limits=limits)
+    return _hard_cut_commands(measured, limits, _PRIVATE_LONG_COMMAND_PROFILE)
+
+
+def _hard_cut_commands(measured, limits, command_profile):
     data = measured.to_dict()
     segments = data["normalize"]
     if not 2 <= len(segments) <= 5 or any(join["kind"] != "cut" or join["overlap_frames"] for join in data["joins"]):
@@ -127,7 +137,7 @@ def plan_hard_cuts(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
             "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4", candidate)
     mux = Command(args, candidate, output["duration_frames"],
                   min(120, resources["process_timeout_seconds"]), stages["candidate_mp4"])
-    return HardCutRecipe(COMMAND_PROFILE, measured.digest, snapshots, tuple(normalize), audio_name, mix_windows,
+    return HardCutRecipe(command_profile, measured.digest, snapshots, tuple(normalize), audio_name, mix_windows,
                          output["planned_audio_samples"], stages["mixed_pcm"], stages["resampled_pcm"],
                          stages["decoded_verification_pcm"], mux, resources["reserved_scratch_bytes"],
                          resources["minimum_free_bytes"], resources["operation_timeout_seconds"], limits)

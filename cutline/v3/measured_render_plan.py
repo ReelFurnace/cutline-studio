@@ -13,6 +13,8 @@ from .media_probe import DEFAULT_LIMITS, MediaError, MediaLimits
 SCHEMA = "cutline.measured-render-plan.v1"
 PROFILE = "offline-vertical-v1"
 MIN_PROGRAM_FRAMES, MAX_PROGRAM_FRAMES = 450, 1800
+_PRIVATE_LONG_MAX_FRAMES = 61 * FPS
+_PRIVATE_LONG_PROFILE = "offline-vertical-private-silent-61s-v1"
 WIDTH, HEIGHT = 720, 1280
 AUDIO_CHANNELS, AUDIO_SAMPLE_BYTES = 2, 2
 _CONTAINER_RESERVE = 16384
@@ -230,9 +232,35 @@ def plan_measured_render(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
     check, not proof of provenance. Neither this function nor its returned
     document grants permission to resolve sources, run a tool, or publish.
     """
+    return _plan_measured_render(edit, revision_sizes, limits, long_silent=False)
+
+
+def _plan_private_long_silent_render(edit, *, revision_sizes, limits):
+    """A fixed minimum-only 61-second lab without any public authority."""
+    return _plan_measured_render(edit, revision_sizes, limits, long_silent=True)
+
+
+def _plan_measured_render(edit, revision_sizes, limits, *, long_silent):
     _limits(limits)
     data, frames, used = _edit_data(edit)
-    _require(MIN_PROGRAM_FRAMES <= frames <= min(MAX_PROGRAM_FRAMES, limits.max_duration_seconds * FPS, limits.max_frames)
+    minimum, maximum, profile = MIN_PROGRAM_FRAMES, MAX_PROGRAM_FRAMES, PROFILE
+    program_limit = limits.max_duration_seconds * FPS
+    if long_silent:
+        minimum, maximum, profile = MAX_PROGRAM_FRAMES + 1, _PRIVATE_LONG_MAX_FRAMES, _PRIVATE_LONG_PROFILE
+        # Extend the program only. Every source and tighter supplied envelope
+        # still obeys the original media limits.
+        if limits.max_duration_seconds == DEFAULT_LIMITS.max_duration_seconds:
+            program_limit = _PRIVATE_LONG_MAX_FRAMES
+        duration = data["request"]["duration"]
+        captions = data["captions"]
+        _require(type(duration["minimum_frames"]) is int and duration["maximum_frames"] is None
+                 and duration["target_frames"] is None and data["audio_policy"] == "fully_silent"
+                 and len(data["audio"]) == 1 and data["audio"][0]["kind"] == "silence"
+                 and data["request"]["caption_run_id"] is None and captions["status"] == "not_applicable"
+                 and captions["proof"] is None and not captions["cues"],
+                 "RENDER_PLAN_LONG_SILENT", "The 61-second lab needs a minimum-only edit with explicit full silence.",
+                 "Use the supported profile for other duration policies, narration or captions.")
+    _require(minimum <= frames <= min(maximum, program_limit, limits.max_frames)
              and WIDTH <= limits.max_width and HEIGHT <= limits.max_height and WIDTH * HEIGHT <= limits.max_pixels
              and FPS <= limits.max_fps,
              "RENDER_PLAN_PROFILE", "The edit falls outside the existing vertical render envelope.",
@@ -246,11 +274,12 @@ def plan_measured_render(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
         raise MediaError("RENDER_PLAN_EDIT", "A measured placement or source is incomplete.",
                          "Reopen the exact compatible measured-edit revision.") from None
     resources = _resources(frames, sources, shots, joins, audio, limits)
-    result = {"schema_version": SCHEMA, "profile": PROFILE, "measured_edit_sha256": edit.digest,
+    result = {"schema_version": SCHEMA, "profile": profile, "measured_edit_sha256": edit.digest,
               "output": {"duration_frames": frames, "video_timebase": [1, FPS], "width": WIDTH, "height": HEIGHT,
                          "video_codec": "h264", "audio_codec": "aac", "audio_rate": AUDIO_RATE,
                          "audio_channels": AUDIO_CHANNELS, "planned_audio_samples": frames * _OUTPUT_SAMPLES_PER_FRAME,
-                         "visual_source_audio": "discard", "captions": "separate_verified_webvtt"},
+                         "visual_source_audio": "discard", "captions": "not_applicable" if long_silent
+                             else "separate_verified_webvtt"},
               "source_slots": sources, "normalize": shots, "joins": joins, "audio": audio, "resources": resources,
               "command_policy": {"extra_filters_to_preflight": ["xfade"] if any(j["overlap_frames"] for j in joins) else [],
                                  "protocols": ["file", "pipe"], "external_mov_references": False,
