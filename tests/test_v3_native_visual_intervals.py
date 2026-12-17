@@ -30,7 +30,8 @@ def _source(directory, name, marker):
     white = {0, 2, 3, 6 + marker, *(11 + i for i in range(5) if i != marker)}
     cells = [f"drawbox=x={352 + (i % 4) * 4}:y={632 + (i // 4) * 4}:"
              f"w=4:h=4:color={'white' if i in white else 'black'}:t=fill" for i in range(16)]
-    cells.append("drawbox=x=80:y=80:w=320:h=640:color=white:t=fill:enable='lt(mod(n,12),6)'")
+    # Keep high-contrast motion spatially separate from the calibrated center code.
+    cells.append("drawbox=x=32:y=80:w=288:h=640:color=white:t=fill:enable='lt(mod(n,12),6)'")
     return _candidate(directory, name, color="gray", motion=",".join(cells))
 
 
