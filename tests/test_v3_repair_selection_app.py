@@ -13,11 +13,12 @@ from cutline.db import Conflict, Store
 from cutline.server import Studio
 from cutline.v3.api import API_VERSION
 from cutline.v3.assets import AssetStore
-from cutline.v3.continuity import ContinuityService, ReviewPrincipal
+from cutline.v3.continuity import ContinuityError, ContinuityService, ReviewPrincipal
 from cutline.v3.continuity_repair import ContinuityRepairService
-from cutline.v3.execution import TrustedScope
+from cutline.v3.execution import TrustedScope, digest_json
 from cutline.v3.integration import WorkspaceWorker
-from cutline.v3.repair_selection_journal import EMPTY_SELECTION_VERSION
+from cutline.v3.repair_quote_basis import RepairQuoteReader
+from cutline.v3.repair_selection_journal import EMPTY_SELECTION_VERSION, RepairSelectionVersion
 from cutline.v3.review_service import ReviewService
 from cutline.v3.store import V3Store
 from tools.v3_render_fixture import fixture_manifest
@@ -170,6 +171,64 @@ class RepairSelectionAppTests(unittest.TestCase):
         with self.store.tx(False) as cx:
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_runs").fetchone()[0], 1)
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_events WHERE kind='continuity_repair_prepared_v1'").fetchone()[0], 1)
+        self.assert_uncharged()
+
+    def test_repair_quote_basis_exact_history_request_and_aba_hold(self):
+        basis_url = self.path.removesuffix("repair-selection") + "repair-quote-basis"
+        self.assertEqual(self.call(basis_url)[0], 409)
+        self.assertEqual(self.call(basis_url, headers={"HTTP_AUTHORIZATION": ""})[0], 401)
+        selected = self.assert_selection(self.call(self.path, data=self.selection()), "selected", generation=1)
+        checked = self.call(basis_url)
+        self.assertEqual(checked[0], 200, checked[2])
+        self.assertEqual(checked[1]["Cache-Control"], "private, no-store")
+        value = checked[2]
+        self.assertIsNone(value["maximum_provider_cost_cents"])
+        self.assertFalse(value["is_paid_quote"])
+        self.assertFalse(value["consent_available"])
+        self.assertFalse(value["provider_dispatch_authorized"])
+        self.assertEqual(self.call(basis_url, data={"api_version": API_VERSION, "confirmed": True})[0], 404)
+        report = self.repair.read_impact(self.impact.revision_id)
+        self.assertEqual(value["graph_digest"], digest_json({"before": report["before"], "after": report["after"]}))
+        self.assertEqual(value["selection_version"], selected["version"])
+        self.assertEqual([item["shot_id"] for item in value["replacement_candidates"]], ["shot_0"])
+        replacement = value["replacement_candidates"][0]
+        self.assertEqual(replacement["effective_request_sha256"], report["after"]["shot_0"]["request_digest"])
+        capability = replacement["capability"]
+        _, saved = self.service._load(report["proposed_binding"]["revision_id"], "binding")
+        self.assertEqual(saved["capabilities"][capability["id"]],
+                         {"revision": capability["revision"], "sha256": capability["sha256"]})
+        self.assertEqual(capability["provider"], "fixture")
+        self.assertEqual(capability["model"], "moving-test-pattern")
+        old = {item["shot_id"]: item for item in value["historical_sources"]}
+        for shot in ("shot_0", "shot_1"):
+            self.assertEqual(old[shot]["asset"]["revision_id"], self.store.artifact_for_run(self.run_id, shot))
+            self.assertIsNone(old[shot]["receipt_sha256"])
+        self.assertEqual(old["shot_0"]["status"], "reassess")
+        self.assertEqual(old["shot_1"]["status"], "preserve")
+        reopened_store = V3Store(Store(self.legacy.root, require_existing=True), self.scope, initialize=False)
+        reader = RepairQuoteReader(reopened_store)
+        version = RepairSelectionVersion(**selected["version"])
+        basis = reader.recheck(self.run_id, expected_selection=version, expected_basis_sha256=value["basis_sha256"])
+        self.assertEqual(basis.digest, value["basis_sha256"])
+        with self.assertRaises(ContinuityError) as stale:
+            reader.recheck(self.run_id, expected_selection=version, expected_basis_sha256="0" * 64)
+        self.assertEqual(stale.exception.code, "REPAIR_QUOTE_BASIS_STALE")
+        source = self.assets.path(self.assets.get(old["shot_1"]["asset"]["revision_id"]), verify=True)
+        original = source.read_bytes()
+        try:
+            source.write_bytes(b"Hosted fixture changes one preserved asset.")
+            self.assertEqual(self.call(basis_url)[0], 409)
+        finally:
+            source.write_bytes(original)
+        self.assertEqual(self.call(basis_url)[2]["basis_sha256"], value["basis_sha256"])
+        cleared = self.assert_selection(self.call(self.path, data={"api_version": API_VERSION, "action": "clear",
+            "expected_version": selected["version"]}), "cleared", generation=2)
+        self.assertEqual(self.call(basis_url)[0], 409)
+        self.assert_selection(self.call(self.path, data=self.selection(cleared["version"])), "selected", generation=3)
+        self.assertNotEqual(self.call(basis_url)[2]["basis_sha256"], value["basis_sha256"])
+        with self.assertRaises(ContinuityError) as stale:
+            reader.recheck(self.run_id, expected_selection=version, expected_basis_sha256=value["basis_sha256"])
+        self.assertEqual(stale.exception.code, "REPAIR_QUOTE_BASIS_STALE")
         self.assert_uncharged()
 
     def test_real_selection_restart_hold_clear_and_preserved_review(self):

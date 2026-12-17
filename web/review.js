@@ -443,6 +443,7 @@
     $("repair-prepare").disabled = repair.busy || !repair.selection || !session?.review || !session.current_binding;
     $("repair-select").disabled = repair.busy || !repair.selection || !repair.proposal;
     $("repair-clear").disabled = repair.busy || !repair.selection || !["selected", "held"].includes(repair.selection.status);
+    $("repair-quote-check").disabled = repair.busy || repair.selection?.status !== "selected";
   }
   const repairRequest = (path, payload, signal) => request(path,
     payload === undefined ? undefined : JSON.stringify({api_version: version, ...payload}), signal);
@@ -454,6 +455,7 @@
       throw new Error("The saved repair selection could not be verified.");
     }
     repair.selection = value;
+    $("repair-quote-status").textContent = "";
     $("repair-selection-status").textContent = {
       empty: "No proposal selected.", selected: "One proposal is selected for offline review.",
       held: "The selected evidence is held. It no longer verifies.",
@@ -528,6 +530,7 @@
       if (!accepts() || failure.name === "AbortError") return;
       if (failure.code === "REPAIR_SELECTION_STALE") {
         repair.selection = null; repair.proposal = null; repairImpact(null);
+        $("repair-quote-status").textContent = "";
       }
       repairError(failure.message); repairStatus("No new selection confirmed.");
     } finally { repair.busy = false; repairButtons(); }
@@ -605,6 +608,30 @@
   }
   $("repair-select").addEventListener("click", () => changeRepair("select"));
   $("repair-clear").addEventListener("click", () => changeRepair("clear"));
+  $("repair-quote-check").addEventListener("click", () => void repairAction(async accepts => {
+    if (repair.selection?.status !== "selected") return;
+    const target = $("repair-quote-status"), expected = repair.selection.version;
+    target.textContent = "Checking the exact selected repair…";
+    try {
+      const value = await repairRequest(api + "/repair-quote-basis", undefined, repair.controller?.signal);
+      if (!accepts()) return;
+      if (value.schema_version !== "cutline.repair-quote-basis.v1" || value.run_id !== runID
+          || value.selection_version?.generation !== expected.generation
+          || value.selection_version?.event_sha256 !== expected.event_sha256
+          || value.maximum_provider_cost_cents !== null || value.is_paid_quote !== false
+          || value.provider_dispatch_authorized !== false || value.quote_status !== "held"
+          || !Array.isArray(value.replacement_candidates) || !Array.isArray(value.unchanged_shots)) {
+        repair.selection = null; repair.proposal = null;
+        throw new Error("The selected repair changed or no longer verifies. Refresh saved state.");
+      }
+      target.textContent = "No verified maximum cost. " + value.replacement_candidates.length
+        + " replacement candidates; " + value.unchanged_shots.length
+        + " unchanged shots kept. Paid replacements cannot start from this workspace.";
+    } catch (failure) {
+      if (accepts()) target.textContent = "";
+      throw failure;
+    }
+  }));
 
   async function refresh() {
     if (halted || busy) return;
