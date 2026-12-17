@@ -193,7 +193,12 @@ class RepairSelectionAppTests(unittest.TestCase):
         self.assertEqual([item["shot_id"] for item in value["replacement_candidates"]], ["shot_0"])
         replacement = value["replacement_candidates"][0]
         self.assertEqual(replacement["effective_request_sha256"], report["after"]["shot_0"]["request_digest"])
-        self.assertTrue(replacement["capability"]["revision"])
+        capability = replacement["capability"]
+        _, saved = self.service._load(report["proposed_binding"]["revision_id"], "binding")
+        self.assertEqual(saved["capabilities"][capability["id"]],
+                         {"revision": capability["revision"], "sha256": capability["sha256"]})
+        self.assertEqual(capability["provider"], "fixture")
+        self.assertEqual(capability["model"], "moving-test-pattern")
         old = {item["shot_id"]: item for item in value["historical_sources"]}
         for shot in ("shot_0", "shot_1"):
             self.assertEqual(old[shot]["asset"]["revision_id"], self.store.artifact_for_run(self.run_id, shot))
