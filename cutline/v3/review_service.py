@@ -181,7 +181,7 @@ class ReviewService:
         if not isinstance(run_id, str) or not _RUN.fullmatch(run_id):
             raise ReviewError(404, "REVIEW_UNAVAILABLE", "The review is unavailable in this workspace.")
         run = cx.execute("SELECT * FROM v3_runs WHERE id=?", (run_id,)).fetchone()
-        if run is None:
+        if run is None or V3Store._is_private_native_run(cx, run_id):
             raise ReviewError(404, "REVIEW_UNAVAILABLE", "The review is unavailable in this workspace.")
         return run
 
