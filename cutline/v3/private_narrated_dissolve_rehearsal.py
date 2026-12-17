@@ -68,13 +68,17 @@ class PrivateNarratedDissolveMedia:
 
 def _receipt(store, assets, run_id, attempt_id, expected_class, expected_scope):
     with store.tx(False, share_reads=True, timeout=.25) as cx:
-        revision = store._read_revision(cx, run_id)
-        receipt = reopen_completed_private_export_snapshot(store, cx, run_id, attempt_id, assets=assets)
-        if (type(revision) is not expected_class or not receipt
-                or receipt["technical_scope"] != expected_scope or not receipt["native_same_attempt_verified"]
-                or receipt["technical_verdict"] != "pass" or receipt["publication_authorized"] is not False):
-            raise Conflict("An exact completed private native proof is required.")
-        return revision, receipt
+        return _receipt_in_snapshot(store, assets, cx, run_id, attempt_id, expected_class, expected_scope)
+
+
+def _receipt_in_snapshot(store, assets, cx, run_id, attempt_id, expected_class, expected_scope):
+    revision = store._read_revision(cx, run_id)
+    receipt = reopen_completed_private_export_snapshot(store, cx, run_id, attempt_id, assets=assets)
+    if (type(revision) is not expected_class or not receipt
+            or receipt["technical_scope"] != expected_scope or not receipt["native_same_attempt_verified"]
+            or receipt["technical_verdict"] != "pass" or receipt["publication_authorized"] is not False):
+        raise Conflict("An exact completed private native proof is required.")
+    return revision, receipt
 
 
 def _asset(assets, receipt, key, kind, limit):
@@ -134,6 +138,43 @@ def _crossing_cue(timeline, wire, receipt):
     return crossing[0]
 
 
+def _pair_media(bound, video_assets, audio_assets):
+    (visual_revision, visual_receipt), (_, audio_receipt) = bound
+    video = _asset(video_assets, visual_receipt, "_render", "video", _MP4_LIMIT)
+    audio = _asset(audio_assets, audio_receipt, "_render", "video", _MP4_LIMIT)
+    vtt = _asset(audio_assets, audio_receipt, "_captions", "captions", _VTT_LIMIT)
+    timeline_asset = _asset(audio_assets, audio_receipt, "_timeline", "json", 262_144)
+    timeline = validate_timeline(json.loads(_read_verified(audio_assets, timeline_asset, limit=262_144)))
+    wire = _read_verified(audio_assets, vtt, limit=_VTT_LIMIT)
+    crossing = _crossing_cue(timeline, wire, audio_receipt)
+    if (timeline["duration_frames"] != _FRAMES or timeline["audio_policy"] != "external_narration"
+            or visual_revision.manifest["source_placements"] != [[0, _END], [_START, _FRAMES]]
+            or visual_revision.manifest["sources"] != _source_projection(timeline, audio_receipt)
+            or audio_receipt["measurements"]["waveform"] != "pinned_waveform_verified"):
+        raise Conflict("The private narration does not match the dissolve's exact ordered sources and clock.")
+
+    return video, audio, vtt, wire, crossing
+
+
+def _inspect_combined(runner, cwd, audio_receipt):
+    _same_native_stream_profile(runner, cwd, _OUTPUT, _FRAMES, _SAMPLES)
+    visual_digest = _native_video_frames(runner, cwd, _VIDEO, _FRAMES)
+    _check(visual_digest == _native_video_frames(runner, cwd, _OUTPUT, _FRAMES),
+           "NARRATED_DISSOLVE_VIDEO", "The actual decoded transition frames or timestamps changed.")
+    parent_clock, parent_pcm = _actual_audio(runner, cwd, _AUDIO)
+    clock, pcm = _actual_audio(runner, cwd, _OUTPUT)
+    expected_audio = audio_receipt["measurements"]
+    _check(parent_clock == clock and parent_pcm == pcm and clock.audio_first_sample == 0
+           and clock.audio_clock == "continuous" and clock.decoded_peak > 0
+           and clock.audio_samples == expected_audio["decoded_samples"]
+           and _SAMPLES <= clock.audio_samples <= _SAMPLES + 1024
+           and clock.decoded_pcm_sha256 == expected_audio["decoded_pcm_sha256"]
+           and all(any(pcm[frame * _FRAME_PCM_BYTES:(frame + 1) * _FRAME_PCM_BYTES])
+                   for frame in (_START, (_START + _END) // 2, _END - 1)),
+           "NARRATED_DISSOLVE_AUDIO", "The remux did not preserve the exact narrated sample clock and bytes across the blend.")
+    return clock, visual_digest
+
+
 @contextmanager
 def open_verified_private_narrated_dissolve(*, visual_store, visual_run, visual_verify,
                                            narrated_store, narrated_run, narrated_verify,
@@ -159,19 +200,8 @@ def open_verified_private_narrated_dissolve(*, visual_store, visual_run, visual_
 
     _live(runner)
     bound = proofs()
-    (visual_revision, visual_receipt), (_, audio_receipt) = bound
-    video = _asset(video_assets, visual_receipt, "_render", "video", _MP4_LIMIT)
-    audio = _asset(audio_assets, audio_receipt, "_render", "video", _MP4_LIMIT)
-    vtt = _asset(audio_assets, audio_receipt, "_captions", "captions", _VTT_LIMIT)
-    timeline_asset = _asset(audio_assets, audio_receipt, "_timeline", "json", 262_144)
-    timeline = validate_timeline(json.loads(_read_verified(audio_assets, timeline_asset, limit=262_144)))
-    wire = _read_verified(audio_assets, vtt, limit=_VTT_LIMIT)
-    crossing = _crossing_cue(timeline, wire, audio_receipt)
-    if (timeline["duration_frames"] != _FRAMES or timeline["audio_policy"] != "external_narration"
-            or visual_revision.manifest["source_placements"] != [[0, _END], [_START, _FRAMES]]
-            or visual_revision.manifest["sources"] != _source_projection(timeline, audio_receipt)
-            or audio_receipt["measurements"]["waveform"] != "pinned_waveform_verified"):
-        raise Conflict("The private narration does not match the dissolve's exact ordered sources and clock.")
+    video, audio, vtt, wire, crossing = _pair_media(bound, video_assets, audio_assets)
+    (_, visual_receipt), (_, audio_receipt) = bound
 
     with TemporaryDirectory(prefix="private-narrated-dissolve-", dir=root) as name:
         cwd = Path(name)
@@ -183,21 +213,7 @@ def open_verified_private_narrated_dissolve(*, visual_store, visual_run, visual_
         _same_native_stream_profile(runner, cwd, _AUDIO, _FRAMES, _SAMPLES)
         runner.run("ffmpeg", _ARGV, cwd=cwd, timeout=45, file_limit=_MP4_LIMIT)
         candidate = _sealed_bytes(cwd / _OUTPUT, _MP4_LIMIT, runner, seal_private_source=True)
-        _same_native_stream_profile(runner, cwd, _OUTPUT, _FRAMES, _SAMPLES)
-        visual_digest = _native_video_frames(runner, cwd, _VIDEO, _FRAMES)
-        _check(visual_digest == _native_video_frames(runner, cwd, _OUTPUT, _FRAMES),
-               "NARRATED_DISSOLVE_VIDEO", "The actual decoded transition frames or timestamps changed.")
-        parent_clock, parent_pcm = _actual_audio(runner, cwd, _AUDIO)
-        clock, pcm = _actual_audio(runner, cwd, _OUTPUT)
-        expected_audio = audio_receipt["measurements"]
-        _check(parent_clock == clock and parent_pcm == pcm and clock.audio_first_sample == 0
-               and clock.audio_clock == "continuous" and clock.decoded_peak > 0
-               and clock.audio_samples == expected_audio["decoded_samples"]
-               and _SAMPLES <= clock.audio_samples <= _SAMPLES + 1024
-               and clock.decoded_pcm_sha256 == expected_audio["decoded_pcm_sha256"]
-               and all(any(pcm[frame * _FRAME_PCM_BYTES:(frame + 1) * _FRAME_PCM_BYTES])
-                       for frame in (_START, (_START + _END) // 2, _END - 1)),
-               "NARRATED_DISSOLVE_AUDIO", "The remux did not preserve the exact narrated sample clock and bytes across the blend.")
+        clock, visual_digest = _inspect_combined(runner, cwd, audio_receipt)
         sidecar = cwd / _VTT
         with sidecar.open("xb") as output:
             output.write(wire)
