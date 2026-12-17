@@ -1,7 +1,8 @@
 """Real browser + authenticated, read-only loopback Studio with synthetic saved runs.
 
-Setup writes synthetic records before inspection. No worker, provider, live
-account, caption render, or media playback is part of this reader check.
+The baseline uses saved synthetic state. The ordinary export check also runs the
+real offline worker and downloads its verified media. Neither uses a provider
+or evaluates creative quality.
 """
 import base64
 from contextlib import ExitStack
@@ -33,6 +34,7 @@ from test_v3_routes import V3Routes
 from settings_key_feedback_browser import check_key_feedback, check_lifecycle
 from workspace_names_browser import check_workspace_names, prepare_local_cert
 from repair_workbench_browser import check_repair_workbench
+from review_export_browser import check_owner_export
 
 
 def seed(f):
@@ -160,6 +162,8 @@ def run():
         assert not writes, writes
         print("PASS: 10 real Chrome visits at 320/390 CSS pixels; empty, partially populated/held, typed speech hold, "
               "unsupported revision, and legacy. No HTTP mutations or external interfaces.")
+        check_owner_export(f, command, api, cdp, js, home, page)
+        assert not writes, writes
         check_workspace_names(command, api, cdp, js, home)
         check_key_feedback(command,api,cdp,js)
         check_lifecycle(command,api,cdp,js)

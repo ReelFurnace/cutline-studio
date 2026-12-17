@@ -7,6 +7,7 @@ on:
       - 'cutline/**'
       - 'tests/test_v3_routes.py'
       - 'tools/saved_reader_browser.py'
+      - 'tools/review_export_browser.py'
       - 'tools/workspace_names_browser.py'
       - 'tools/settings_key_feedback_browser.py'
       - '.github/workflows/saved-reader-browser.yml'
@@ -15,7 +16,7 @@ permissions:
 jobs:
   saved-reader-browser:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Ensure local test certificate tooling
         run: |
@@ -28,13 +29,15 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Check native Chrome and exercise offline saved readers
+      - name: Check native Chrome, saved readers, and ordinary export downloads
         shell: bash
         run: |
           set -eu
           git rev-parse HEAD
           google-chrome --version
           chromedriver --version
+          ffmpeg -version | sed -n '1p'
+          ffprobe -version | sed -n '1p'
           fixture_home="$(mktemp -d)"
           trap 'rm -rf "$fixture_home"' EXIT
           # Only loopback exists here. Drop root before executing any project or
@@ -43,5 +46,5 @@ jobs:
             /usr/sbin/ip link set lo up
             exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups /usr/bin/env -i \
               HOME="$3" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
-              /usr/bin/timeout 120 /usr/bin/python3 tools/saved_reader_browser.py
+              /usr/bin/timeout 300 /usr/bin/python3 tools/saved_reader_browser.py
           ' _ "$(id -u)" "$(id -g)" "$fixture_home"
