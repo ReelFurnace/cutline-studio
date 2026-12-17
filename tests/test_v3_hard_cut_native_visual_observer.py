@@ -11,8 +11,11 @@ from cutline.v3.assets import AssetStore
 from cutline.v3.execution import TrustedScope
 from cutline.v3.hard_cut_commands import plan_hard_cuts
 from cutline.v3.hard_cut_final_evidence import BoundaryMarker
-from cutline.v3.hard_cut_native_mux import _rehearse_native_hard_cut_visual_markers
-from cutline.v3.hard_cut_native_visual_observer import _native_ticks
+from cutline.v3.hard_cut_native_audio_observer import _collect_retained_aac_clock
+from cutline.v3.hard_cut_native_mux import (
+    _rehearse_native_hard_cut_av_witness, _rehearse_native_hard_cut_visual_markers,
+)
+from cutline.v3.hard_cut_native_visual_observer import _crop_args, _native_ticks
 from cutline.v3.measured_edit import REQUEST_SCHEMA, persist_measured_edit, reopen_measured_edit
 from cutline.v3.media_probe import MediaError, ToolRunner, probe_video
 from cutline.v3.store import V3Store
@@ -45,7 +48,7 @@ class PrivateNativeCutMarkersHosted(unittest.TestCase):
         self.store = V3Store(Store(self.root / "workspace"), TrustedScope("owner", "default"))
         self.assets = AssetStore(self.store)
 
-    def visual(self, name, code, *, tail=None):
+    def visual(self, name, code, *, tail=None, duration=7.5):
         # Completely separate source authorship at 30fps; classification
         # never receives these code numbers or the intended mutations.
         def boxes(tag, *, ending=False):
@@ -61,7 +64,7 @@ class PrivateNativeCutMarkersHosted(unittest.TestCase):
             filters.extend(boxes(tail, ending=True))
         path = self.root / f"{name}.mp4"
         ToolRunner().run("ffmpeg", ["-nostdin", "-v", "error", "-n", "-f", "lavfi", "-i",
-            "color=c=gray:size=720x1280:rate=30:duration=7.5", "-an", "-vf", ",".join(filters),
+            f"color=c=gray:size=720x1280:rate=30:duration={duration}", "-an", "-vf", ",".join(filters),
             "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "18", "-bf", "0",
             "-pix_fmt", "yuv420p", "-video_track_timescale", "15360", path.name], cwd=self.root)
         return self.assets.ingest(path, asset_id=name, kind="video", metadata=probe_video(path),
@@ -104,3 +107,93 @@ class PrivateNativeCutMarkersHosted(unittest.TestCase):
         self.assertEqual(result.wrong_ticks, (224 * 512,))
         self.assertEqual(result.unknown_ticks, (449 * 512,))
         self.assertEqual(result.missing_ticks, ())
+
+    def joint_fixture(self):
+        lengths = (121, 159, 170)
+        assets = {f"part_{slot}": self.visual(f"part_{slot}", code, duration=6)
+                  for slot, code in enumerate((4, 0, 2))}
+        video = _track(lengths)
+        for row, name in zip(video, assets, strict=True):
+            row.update(source_id=name, repeat_of=None)
+        request = {"schema_version": REQUEST_SCHEMA,
+                   "duration": {"minimum_frames": 450, "maximum_frames": None, "target_frames": None},
+                   "video": video, "audio": [_audio("quiet", 0, 450)],
+                   "sources": {name: _pin(asset) for name, asset in assets.items()}, "caption_run_id": None}
+        saved, compiled = persist_measured_edit(request, asset_store=self.assets)
+        edit = reopen_measured_edit(saved.revision_id, compiled.digest, asset_store=self.assets)
+        recipe = plan_hard_cuts(edit, revision_sizes={a.revision_id: a.size_bytes for a in assets.values()})
+        return edit, recipe, tuple(assets.values())
+
+    def joint_rehearsal(self, edit, recipe, assets):
+        scratch = self.assets.private_directory("work")
+        before = set(scratch.iterdir())
+        try:
+            return _rehearse_native_hard_cut_av_witness(edit, asset_store=self.assets,
+                                                       expected_recipe_sha256=recipe.sha256)
+        finally:
+            self.assertEqual(set(scratch.iterdir()), before)
+            self.assertEqual(self.store.list_runs(), [])
+            for asset in assets:
+                self.assets.path(asset, verify=True)
+            self.network.assert_not_called()
+
+    def test_joint_witness_observes_one_owned_candidate_with_uneven_cuts_and_actual_aac(self):
+        witness = self.joint_rehearsal(*self.joint_fixture())
+        rehearsal, audio, markers = witness.rehearsal, witness.audio, witness.markers
+        self.assertEqual((rehearsal.video_frames, rehearsal.exclusive_video_end_ticks), (450, 230400))
+        self.assertEqual(rehearsal.audio_program_samples_per_channel, 720000)
+        self.assertEqual((audio.audio_codec, audio.audio_rate, audio.audio_channels), ("aac", 48000, 2))
+        self.assertEqual((audio.audio_clock, audio.audio_first_sample, audio.decoded_peak), ("continuous", 0, 0))
+        self.assertEqual(audio.audio_samples, rehearsal.decoded_audio_samples_per_channel)
+        self.assertLessEqual(720000, audio.audio_samples)
+        self.assertLessEqual(audio.audio_samples, 721024)
+        self.assertEqual(audio.decoded_pcm_sha256, hashlib.sha256(bytes(audio.audio_samples * 4)).hexdigest())
+        self.assertEqual((markers.candidate_sha256, markers.candidate_bytes),
+                         (rehearsal.candidate.sha256, rehearsal.candidate.size_bytes))
+        self.assertEqual(markers.status, "classified")
+        self.assertEqual(markers.samples, tuple(BoundaryMarker(tick, slot) for tick, slot in
+                         ((0, 0), (61440, 0), (61952, 1), (142848, 1), (143360, 2), (229888, 2))))
+        self.assertEqual((markers.missing_ticks, markers.unknown_ticks, markers.wrong_ticks), ((), (), ()))
+        self.assertFalse(hasattr(witness, "path"))
+
+    def test_joint_witness_rejects_a_real_one_frame_observation_shift(self):
+        fixture = self.joint_fixture()
+        actual = []
+
+        def shifted(name, frames, threads):
+            if name == "candidate.mp4":
+                frames = tuple(122 if frame == 121 else frame for frame in frames)
+            return _crop_args(name, frames, threads)
+
+        def record_observed_pts(framehash, pixels, requested):
+            if 121 in requested:
+                rows = [line for line in framehash.splitlines() if line and not line.startswith(b"#")]
+                actual.extend(int(row.split(b",")[2]) for row in rows)
+            return _native_ticks(framehash, pixels, requested)
+
+        with patch("cutline.v3.hard_cut_native_visual_observer._crop_args", side_effect=shifted), \
+             patch("cutline.v3.hard_cut_native_visual_observer._native_ticks", side_effect=record_observed_pts), \
+             self.assertRaises(MediaError) as error:
+            self.joint_rehearsal(*fixture)
+        self.assertEqual(error.exception.code, "FINAL_MARKER_NATIVE_CLOCK")
+        self.assertEqual(actual, [0, 61440, 62464, 142848, 143360, 229888])
+
+    def test_joint_witness_rejects_byte_identical_replacement_between_observers(self):
+        fixture = self.joint_fixture()
+        original_audio = []
+
+        def replace_after_audio(attempt, candidate, pcm):
+            audio = _collect_retained_aac_clock(attempt, candidate, pcm)
+            original_audio.append(audio.decoded_pcm_sha256)
+            path = attempt.cwd / attempt.recipe.mux.output_name
+            replacement = path.with_suffix(".replacement")
+            shutil.copyfile(path, replacement)
+            self.assertEqual(hashlib.sha256(replacement.read_bytes()).hexdigest(), candidate.sha256)
+            replacement.replace(path)
+            return audio
+
+        with patch("cutline.v3.hard_cut_native_audio_observer._collect_retained_aac_clock",
+                   side_effect=replace_after_audio), self.assertRaises(MediaError) as error:
+            self.joint_rehearsal(*fixture)
+        self.assertEqual(error.exception.code, "FINAL_AV_CUSTODY")
+        self.assertEqual(len(original_audio), 1)
