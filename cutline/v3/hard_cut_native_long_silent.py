@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import hashlib
 import os
+from pathlib import Path
 import time
 
 from ..db import Conflict
@@ -52,7 +53,7 @@ def _write_serial_join(attempt):
 
 
 def _rehearse_private_long_silent(edit, *, asset_store, expected_recipe_sha256,
-                                  limits=DEFAULT_LIMITS, cancelled=None):
+                                  limits=DEFAULT_LIMITS, cancelled=None, worker_destination=None):
     """Run the separate long-silence profile in a single owned native attempt."""
     _check(cancelled is None or callable(cancelled), "LONG_SILENT_SCOPE", "The cancellation guard is invalid.")
     if cancelled is not None and cancelled():
@@ -119,6 +120,23 @@ def _rehearse_private_long_silent(edit, *, asset_store, expected_recipe_sha256,
             sealed, frames, end, decoded, strict_pcm = _inspect_candidate(attempt, candidate, silent=True)
             recheck()
             stop()
+            if worker_destination is not None:
+                # Only the worker's private, exclusive node output is
+                # eligible. The worker, not this native handler, later
+                # commits immutable media and technical evidence.
+                destination = Path(worker_destination)
+                _check(destination.name == "output.mp4" and destination.parent.name.startswith("node-")
+                       and destination.parent.parent == work and destination.parent.resolve() == destination.parent,
+                       "LONG_SILENT_PUBLICATION", "The verified native bytes require the original private worker slot.")
+                _check(recipe.total_scratch_bytes + sealed.size_bytes <= limits.max_temporary_bytes,
+                       "LONG_SILENT_PUBLICATION", "Retaining the sealed output exceeds the temporary-byte limit.")
+                disk_preflight(work, required_bytes=sealed.size_bytes, limits=limits)
+                copied = _sealed_bytes(candidate, recipe.mux.file_limit_bytes, attempt.runner, copy_to=destination)
+                destination_seal = _sealed_bytes(destination, recipe.mux.file_limit_bytes, attempt.runner)
+                _check(copied == sealed and (destination_seal.sha256, destination_seal.size_bytes)
+                           == (sealed.sha256, sealed.size_bytes),
+                       "LONG_SILENT_PUBLICATION", "The private worker copy differs from the exact verified export.")
+                stop()
             return _PrivateLongSilentFacts(edit.digest, recipe.sha256,
                 tuple(stage.expected_video_frames for stage in recipe.normalize),
                 sealed.sha256, sealed.size_bytes, frames, end, program, decoded, strict_pcm.sha256)

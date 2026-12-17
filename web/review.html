@@ -40,6 +40,30 @@
 <h2 id="review-index-title">Saved videos</h2><p>Open a completed video to record your observations and review its quality.</p>
 <ul id="review-runs" class="review-list"></ul>
 </section>
+<section id="long-silent-workbench" class="panel" aria-labelledby="long-silent-title" hidden>
+<h2 id="long-silent-title">61-second offline test render</h2>
+<p class="small">Create five moving test clips and one fully silent 1,801–1,830 frame edit at 30 fps. The minimum is separate from the finished duration. No narration, captions, provider calls, or charges.</p>
+<form id="long-silent-form">
+<label for="long-silent-minimum">Minimum frames (1,801–1,830)</label>
+<input id="long-silent-minimum" type="number" min="1801" max="1830" value="1801" required>
+<fieldset>
+<legend>Five cut lengths in frames (90–450 each)</legend>
+<label for="long-silent-shot-0">Shot 1</label><input id="long-silent-shot-0" type="number" min="90" max="450" value="315" required>
+<label for="long-silent-shot-1">Shot 2</label><input id="long-silent-shot-1" type="number" min="90" max="450" value="390" required>
+<label for="long-silent-shot-2">Shot 3</label><input id="long-silent-shot-2" type="number" min="90" max="450" value="333" required>
+<label for="long-silent-shot-3">Shot 4</label><input id="long-silent-shot-3" type="number" min="90" max="450" value="372" required>
+<label for="long-silent-shot-4">Shot 5</label><input id="long-silent-shot-4" type="number" min="90" max="450" value="420" required>
+</fieldset>
+<button id="long-silent-preview" type="submit">Preview offline cut</button>
+</form>
+<div id="long-silent-confirm" hidden>
+<label class="check"><input id="long-silent-ack" type="checkbox"> Queue this exact offline test cut.</label>
+<button id="long-silent-queue" type="button" disabled>Render offline</button>
+</div>
+<p id="long-silent-status" role="status" class="small"></p>
+<p id="long-silent-error" role="alert" class="notice" hidden></p>
+<div id="long-silent-result"></div>
+</section>
 <section id="repair-workbench" class="panel" aria-labelledby="repair-title" hidden>
 <h2 id="repair-title">Offline repair workbench</h2>
 <p class="small">Works with local test media only. Changes here don’t replace a saved video, approve its quality, or call a paid provider.</p>

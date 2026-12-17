@@ -29,9 +29,11 @@ _REPAIR_PREPARE = re.compile(rf"/api/v3/runs/({_RUN})/repair-proposals")
 
 
 class MotionPreviewAPI(V3API):
-    def __init__(self, *args, repair_selection_enabled=False, **kwargs):
+    def __init__(self, *args, repair_selection_enabled=False, long_silent_enabled=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.repair_selection_enabled = repair_selection_enabled is True
+        self.long_silent_enabled = long_silent_enabled is True and self.scope.account_id == "owner"
+        self.store._long_silent_resume = self.long_silent_enabled
 
     def _repair_selection(self, run_id, data=None):
         if not self.repair_selection_enabled or self.scope.account_id != "owner":
@@ -129,10 +131,22 @@ class MotionPreviewAPI(V3API):
             return self._repair_selection(repair.group(1))
         result = super().get(path)
         if path == "/api/v3/capabilities":
+            if self.long_silent_enabled:
+                from .long_silent_admission import describe
+                return {**result, "motion_contract": snapshot(), "long_silent_render": describe()}
             return {**result, "motion_contract": snapshot()}
         return result
 
     def post(self, path, data):
+        if not self.long_silent_enabled:
+            resume = re.fullmatch(rf"/api/v3/runs/({_RUN})/resume", path)
+            if resume:
+                try:
+                    with self.store.tx(False) as cx:
+                        self.store._require_long_silent_resume(cx, resume.group(1))
+                except Conflict:
+                    raise APIError(409, "LONG_SILENT_WORKER_UNAVAILABLE",
+                        "The compatible private offline long-render worker is not enabled.") from None
         workbench = _WORKBENCH.fullmatch(path)
         if path == _WORKBENCH_IMPORT or workbench:
             value = self._workbench(run=workbench.group(1) if workbench else None, data=data)
@@ -174,7 +188,18 @@ class MotionPreviewAPI(V3API):
             return {**value, "speech_timing_hold": hold}
         return value
 
+    def admit(self, data):
+        from . import long_silent_admission
+        plan = long_silent_admission.candidate(self, data)
+        if plan is not None:
+            return long_silent_admission.admit(self, data, plan)
+        return super().admit(data)
+
     def preview(self, data):
+        from .long_silent_execution import requests_long_silent
+        if type(data) is dict and data.get("mode") == "offline" and requests_long_silent(data.get("manifest")):
+            from . import long_silent_admission
+            return long_silent_admission.preview(self, data)
         try:
             return super().preview(data)
         except APIError as error:
