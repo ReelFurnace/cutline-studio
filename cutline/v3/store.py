@@ -10,7 +10,7 @@ import uuid
 
 from ..db import Conflict
 from .execution import EXECUTION_SCHEMA, ExecutionRevision, TrustedScope, canonical, digest_json
-from .speech_execution import SUPPORTED_COMPILERS, read_supported_revision
+from .speech_execution import LONG_SILENT_COMPILER, SUPPORTED_COMPILERS, read_supported_revision
 from .speech import SPEECH_COMPILERS, matches_raw_speech
 from . import asset_history
 
@@ -107,11 +107,13 @@ class Claim:
 
 class V3Store:
     def __init__(self, legacy_store, scope: TrustedScope, *, fixture_plan_digest=None, fixture_receipt=None,
-                 fixture_poll_ready=None, initialize=True):
+                 fixture_poll_ready=None, initialize=True, long_silent_worker=False):
         if not isinstance(scope, TrustedScope):
             raise ValueError("A trusted workspace scope is required.")
         self.legacy, self.scope, self.root = legacy_store, scope, legacy_store.root
         self._shared_read_snapshot = ContextVar("v3_shared_read_snapshot", default=None)
+        self._long_silent_worker = long_silent_worker is True and fixture_plan_digest is None
+        self._long_silent_resume = False
         self._fixture_plan_digest = fixture_plan_digest
         self._fixture_receipt = fixture_receipt
         if fixture_poll_ready is not None and (not fixture_plan_digest or not callable(fixture_receipt)
@@ -337,9 +339,11 @@ class V3Store:
             return {names[row["node_id"]]: row["asset_revision_id"] for row in cx.execute(
                 "SELECT node_id,asset_revision_id FROM v3_nodes WHERE run_id=? AND state='done'", (run_id,))}
 
-    def _verified_graph_rows(self,cx,rid):
+    def _verified_graph_rows(self,cx,rid, *, worker_claim=False):
         """The reader, durable revision and materialized queue must agree before mutation."""
         revision = self._read_revision(cx,rid)
+        if (worker_claim and revision.compiler_version == LONG_SILENT_COMPILER and not self._long_silent_worker):
+            raise UnsupportedSavedRevision("This worker does not accept the saved private long-silence profile.")
         rows = cx.execute("SELECT * FROM v3_nodes WHERE run_id=? ORDER BY ordinal",(rid,)).fetchall()
         expected = {node.node_id:node for node in revision.nodes}
         try:
@@ -364,9 +368,9 @@ class V3Store:
             compatible = set()
             for rid in {row["run_id"] for row in rows}:
                 try:
-                    self._verified_graph_rows(cx, rid)
+                    self._verified_graph_rows(cx, rid, worker_claim=True)
                 except Conflict:
-                    continue  # Never reset attempts on an opaque or unverified graph.
+                    continue  # Never reset attempts on an opaque, disabled or unverified graph.
                 compatible.add(rid)
             for row in rows:
                 rid, nid = row["run_id"], row["node_id"]
@@ -513,7 +517,7 @@ class V3Store:
                 if (plan[0] if plan else None) != self._fixture_plan_digest:
                     continue
                 try:
-                    rows = self._verified_graph_rows(cx,run["id"])
+                    rows = self._verified_graph_rows(cx,run["id"], worker_claim=True)
                 except UnsupportedSavedRevision:
                     continue  # Preserve future records; the versioned API reports the explicit safe hold.
                 except (Conflict, ValueError, TypeError, KeyError, IndexError, RecursionError):
@@ -829,11 +833,21 @@ class V3Store:
             self._event(cx, run_id, "cancel_requested", "New work cancelled. Completed assets and outstanding receipts are retained.")
             self._finish(cx, run_id)
 
+    def _require_long_silent_resume(self, cx, run_id):
+        if self._long_silent_resume:
+            return
+        compiler = cx.execute("SELECT CASE WHEN json_valid(e.document) "
+            "THEN json_extract(e.document,'$.compiler_version') END "
+            "FROM v3_runs r JOIN v3_execution_revisions e ON e.id=r.revision_id WHERE r.id=?", (run_id,)).fetchone()
+        if compiler and compiler[0] == LONG_SILENT_COMPILER:
+            raise Conflict("The compatible private offline long-render worker is not enabled.")
+
     def resume(self, run_id):
         with self.tx() as cx:
             row = cx.execute("SELECT state FROM v3_runs WHERE id=?", (run_id,)).fetchone()
             if row is None or row["state"] not in ("hold", "cancelled"):
                 raise Conflict("Only a held or cancelled offline execution can resume.")
+            self._require_long_silent_resume(cx, run_id)
             if barrier := self._plan_barrier(cx, run_id):
                 raise Conflict(barrier)
             if cx.execute("SELECT 1 FROM v3_nodes WHERE run_id=? AND state IN ('dispatching','accepted','uncertain')", (run_id,)).fetchone():

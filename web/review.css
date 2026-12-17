@@ -9,3 +9,7 @@
 #repair-workbench label { display: block; margin-block: .65rem .25rem; }
 #repair-binding-id, #repair-impact { overflow-wrap: anywhere; }
 #repair-queue-controls, #repair-selection-controls { margin-block-start: .75rem; }
+
+#long-silent-workbench { margin-block: 1rem; }
+#long-silent-workbench fieldset { min-width: 0; display: grid; gap: .4rem; grid-template-columns: minmax(5rem, 1fr) minmax(0, 1fr); }
+#long-silent-workbench input[type="number"] { min-width: 0; max-width: 100%; }

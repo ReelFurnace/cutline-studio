@@ -63,6 +63,7 @@
   function stopForScope() {
     halted = true; generation++; controller?.abort(); resetCosts(); unloadMedia();
     repair.controller?.abort(); $("repair-workbench").hidden = true;
+    $("long-silent-workbench").hidden = true;
     closeConfirmation(); $("review-detail").hidden = true; $("review-index").hidden = true;
     status("Review paused: the signed-in account or workspace changed.");
     error("Return to Video reviews in the current account and workspace. Notes and the exact unfinished save are retained in this tab under the original account and workspace.");
@@ -633,6 +634,93 @@
     }
   }));
 
+  let longCapability, longPlan, longBusy = false;
+  const longStatus = text => { $("long-silent-status").textContent = text; };
+  const longError = text => { $("long-silent-error").textContent = text; $("long-silent-error").hidden = !text; };
+  function longButtons() {
+    $("long-silent-preview").disabled = longBusy || halted;
+    $("long-silent-queue").disabled = longBusy || halted || !longPlan || !$("long-silent-ack").checked;
+  }
+  async function syncLongSilent() {
+    if (runID || halted || account !== "owner") return;
+    if (!longCapability) longCapability = request("/api/v3/capabilities", undefined, undefined, true)
+      .then(data => {
+        const value = data.long_silent_render;
+        return value?.profile === "long-silent-1801-1830-v1" && value.fps === 30
+          && value.minimum_frames === 1801 && value.maximum_profile_frames === 1830
+          && value.required_shots === 5 && value.minimum_only === true && value.full_silence === true
+          && value.mode === "synthetic_offline" && value.provider_dispatch_authorized === false;
+      }, () => false);
+    if (await longCapability && !halted) $("long-silent-workbench").hidden = false;
+  }
+  function longDraft() {
+    const floor = $("long-silent-minimum").valueAsNumber;
+    const lengths = Array.from({length: 5}, (_, index) => $("long-silent-shot-" + index).valueAsNumber);
+    const total = lengths.reduce((a, b) => a + b, 0);
+    if (!Number.isSafeInteger(floor) || floor < 1801 || floor > 1830
+        || lengths.some(n => !Number.isSafeInteger(n) || n < 90 || n > 450) || total < floor || total > 1830)
+      throw new Error("The five cuts must cover the chosen minimum, with a total no greater than 1,830 frames.");
+    const events = lengths.map((_, i) => ({id: "event_" + i, description: "Moving local test pattern for cut " + (i + 1),
+      repeat_of: null, repeat_reason: null}));
+    let cursor = 0;
+    return {schema_version: "cutline.v3", stage: "draft", revision_id: "private_long_silent",
+      duration_policy: {minimum_frames: floor, target_frames: null, maximum_frames: null},
+      entities: [], events, scenes: [{id: "scene_0", event_ids: events.map(e => e.id), description: "Moving local test cuts"}],
+      shots: lengths.map((frames, i) => ({id: "shot_" + i, scene_id: "scene_0", event_ids: [events[i].id],
+        purpose: "Inspect synthetic test movement in cut " + (i + 1), prompt: "Distinct local calibration pattern " + (i + 1),
+        entity_states: [], generation: {capability_id: "fixture-video", mode: "text_to_video",
+          duration_frames: Math.ceil(frames / 30) * 30, width: 720, height: 1280, reference_asset_ids: []},
+        depends_on: [], repeat_of: null, repeat_reason: null})),
+      audio: [{id: "quiet", kind: "silence", text: "", planned_duration_frames: total, measured_duration_frames: null,
+        depends_on: []}], assets: [], timeline: {duration_frames: total,
+        video: lengths.map((frames, i) => {const start = cursor; cursor += frames; return {id: "cut_" + i,
+          shot_id: "shot_" + i, start_frame: start, duration_frames: frames, source_in_frame: 0};}),
+        audio: [{id: "silence", audio_id: "quiet", start_frame: 0, duration_frames: total, source_in_frame: 0}]}};
+  }
+  function longClear() {
+    longPlan = null; $("long-silent-ack").checked = false; $("long-silent-confirm").hidden = true; longButtons();
+  }
+  $("long-silent-form").addEventListener("input", longClear);
+  $("long-silent-ack").addEventListener("change", longButtons);
+  $("long-silent-form").addEventListener("submit", e => {
+    e.preventDefault();
+    if (longBusy || halted) return;
+    void (async () => {
+      const pixels = Array.from($("long-silent-form").querySelectorAll("input"));
+      longBusy = true; longClear(); longError(""); $("long-silent-result").replaceChildren();
+      pixels.forEach(n => { n.disabled = true; });
+      try {
+        const manifest = longDraft();
+        const value = await repairRequest("/api/v3/plans", {mode: "offline", manifest});
+        if (halted) return;
+        const total = manifest.timeline.duration_frames;
+        if (!/^plan_[a-f0-9]{32}$/.test(value.plan_id || "") || value.summary?.duration_frames !== total
+            || value.long_silent_render?.profile !== "long-silent-1801-1830-v1" || value.provider_dispatch_authorized !== false)
+          throw new Error("The exact offline preview could not be checked.");
+        longPlan = {id: value.plan_id, request: "long_" + value.plan_id, frames: total};
+        $("long-silent-confirm").hidden = false;
+        longStatus("Preview saved: " + total + " frames (" + (total / 30).toFixed(3) + " s). Nothing queued yet.");
+      } catch (failure) { if (!halted) longError(failure.message); }
+      finally { longBusy = false; pixels.forEach(n => { n.disabled = false; }); longButtons(); }
+    })();
+  });
+  $("long-silent-queue").addEventListener("click", () => {
+    if (!longPlan || longBusy || halted || !$("long-silent-ack").checked) return;
+    void (async () => {
+      const plan = longPlan;
+      longBusy = true; longError(""); longButtons();
+      try {
+        const value = await repairRequest("/api/v3/runs", {plan_id: plan.id, request_id: plan.request, confirmed_offline: true});
+        if (halted) return;
+        if (!repairRun.test(value.id || "")) throw new Error("The queued local run could not be checked.");
+        const current = longPlan === plan;
+        if (current) longClear();
+        $("long-silent-result").replaceChildren(link("Open saved offline run", pin("/reviews/" + value.id)));
+        longStatus("The offline test is queued. Its saved video appears only after native checks pass.");
+      } catch (failure) { if (!halted) longError(failure.message + " Retry only the same saved preview to recover its run."); }
+      finally { longBusy = false; longButtons(); }
+    })();
+  });
   async function refresh() {
     if (halted || busy) return;
     const epoch = scopeEpoch; costScopeChecked = false;
@@ -648,7 +736,7 @@
           const row = el("li"); row.append(link(`Video ${item.id.slice(0, 8)}`, pin(`/reviews/${item.id}`)), el("span", item.state === "review" ? "Ready for review" : "Not ready for review")); return row;
         }));
         if (!data.runs.length) $("review-runs").append(el("li", "No saved videos in this workspace yet.", "review-empty"));
-        checked = true; status("Saved video list checked."); void syncRepair(); return;
+        checked = true; status("Saved video list checked."); void syncRepair(); void syncLongSilent(); return;
       }
       const id = selectedSession || session?.session_id || saved.selected;
       const values = await Promise.all([request(api, undefined, controller.signal), request(`${api}/reviews`, undefined, controller.signal),
