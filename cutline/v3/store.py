@@ -12,6 +12,7 @@ from ..db import Conflict
 from .execution import EXECUTION_SCHEMA, ExecutionRevision, TrustedScope, canonical, digest_json
 from .private_claimed_revision import CLAIMED_EXPORT_COMPILER, PrivateClaimedRevision
 from .private_narrated_revision import NARRATED_EXPORT_COMPILER, PrivateNarratedRevision
+from .private_dissolve_revision import DISSOLVE_COMPILER, PrivateDissolveRevision
 from .speech_execution import LONG_SILENT_COMPILER, SUPPORTED_COMPILERS, read_supported_revision
 from .speech import SPEECH_COMPILERS, matches_raw_speech
 from . import asset_history
@@ -35,6 +36,7 @@ MAX_LOCAL_ATTEMPTS = 3
 _PRIVATE_NATIVE_READERS = {
     CLAIMED_EXPORT_COMPILER: PrivateClaimedRevision,
     NARRATED_EXPORT_COMPILER: PrivateNarratedRevision,
+    DISSOLVE_COMPILER: PrivateDissolveRevision,
 }
 # An acquired poll counts even if the process dies before the callback returns.
 # Only synthetic adapters use this policy. It authorizes no live reads.
@@ -114,23 +116,24 @@ class Claim:
 class V3Store:
     def __init__(self, legacy_store, scope: TrustedScope, *, fixture_plan_digest=None, fixture_receipt=None,
                  fixture_poll_ready=None, initialize=True, long_silent_worker=False, private_claimed_worker=False,
-                 private_narrated_worker=False):
+                 private_narrated_worker=False, private_dissolve_worker=False):
         if not isinstance(scope, TrustedScope):
             raise ValueError("A trusted workspace scope is required.")
         self.legacy, self.scope, self.root = legacy_store, scope, legacy_store.root
         self._shared_read_snapshot = ContextVar("v3_shared_read_snapshot", default=None)
         self._long_silent_worker = long_silent_worker is True and fixture_plan_digest is None
         self._long_silent_resume = False
-        if (type(private_claimed_worker) is not bool or type(private_narrated_worker) is not bool
-                or (private_claimed_worker and private_narrated_worker)
-                or ((private_claimed_worker or private_narrated_worker) and
+        private_workers = (private_claimed_worker, private_narrated_worker, private_dissolve_worker)
+        if (any(type(flag) is not bool for flag in private_workers) or sum(private_workers) > 1
+                or (any(private_workers) and
                     (scope != TrustedScope("owner", "default") or long_silent_worker is not False
                  or fixture_plan_digest is not None or fixture_receipt is not None or fixture_poll_ready is not None
                  or legacy_store.allow_legacy_key is not False or legacy_store.account_budget is not None))):
             raise Conflict("The private native worker requires a separate owner offline scope.")
         self._private_claimed_worker = private_claimed_worker
         self._private_compiler = (CLAIMED_EXPORT_COMPILER if private_claimed_worker else
-                                  NARRATED_EXPORT_COMPILER if private_narrated_worker else None)
+                                  NARRATED_EXPORT_COMPILER if private_narrated_worker else
+                                  DISSOLVE_COMPILER if private_dissolve_worker else None)
         self._fixture_plan_digest = fixture_plan_digest
         self._fixture_receipt = fixture_receipt
         if fixture_poll_ready is not None and (not fixture_plan_digest or not callable(fixture_receipt)
@@ -235,6 +238,18 @@ class V3Store:
                     if not matches_raw_speech(asset, node.request["speech"]):
                         raise Conflict("The saved narration is not the raw artifact for this pinned speech request.")
                 assets.path(asset, verify=True)
+        if revision.compiler_version == DISSOLVE_COMPILER:
+            from .private_dissolve_revision import compile_private_dissolve_execution
+
+            # Even an internally constructed, self-consistent envelope is
+            # not an authority for a new transition. Reopen/probe the actual
+            # pinned edit and recompute its recipe before the SQLite writer.
+            saved_edit = revision.manifest["measured_edit"]
+            verified = compile_private_dissolve_execution(saved_edit["revision_id"],
+                edit_sha256=saved_edit["sha256"], expected_recipe_sha256=revision.manifest["recipe_sha256"],
+                asset_store=assets)
+            if verified != revision:
+                raise Conflict("The proposed private dissolve does not match the actual retained edit and recipe.")
         rid, document = str(uuid.uuid4()), canonical(revision.to_dict())
         with self.tx() as cx:
             previous = cx.execute("SELECT id,request_digest FROM v3_runs WHERE request_id=?", (request_id,)).fetchone()
@@ -244,6 +259,10 @@ class V3Store:
                 if verify_replay is not None:
                     verify_replay(cx, previous["id"])
                 return previous["id"]
+            if revision.compiler_version == DISSOLVE_COMPILER:
+                from .private_dissolve_revision import _guard_dissolve_input_rows
+
+                _guard_dissolve_input_rows(cx, revision)
             if precondition is not None:
                 precondition(cx)
             cx.execute("INSERT OR IGNORE INTO v3_execution_revisions(id,digest,document) VALUES (?,?,?)",
@@ -783,6 +802,10 @@ class V3Store:
                                                 claim.node_id, claim.request_digest, claim.revision_id)
             if not explicitly_bound and not matching_producer:
                 raise Conflict("The output was not produced for this exact node request or explicitly bound as an input.")
+            if revision.compiler_version == DISSOLVE_COMPILER and not explicitly_bound:
+                # This admission slice may materialize only the pinned input
+                # nodes. A distinct scoped native output writer is required.
+                raise Conflict("The compatible private dissolve output writer is not installed.")
             if revision.compiler_version == NARRATED_EXPORT_COMPILER and node.kind == "render":
                 from .private_claimed_export import _require_narrated_render_output
 
