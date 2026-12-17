@@ -20,11 +20,19 @@ private native success receipt and grants no delivery or release authority.
 
 A recorded Verify failure is shown only if the immutable Verify artifact
 actually recorded it. A worker that stopped before producing Verify evidence
-instead leaves the run on hold. For a known portrait/video-clock or AAC
-track rejection, the panel gives suggested checks only when the current
+instead leaves the run on hold. For a known portrait/video-clock, AAC-track or caption-sidecar
+rejection, the panel gives suggested checks only when the current
 failed local Verify node, latest failed attempt, pinned inputs, and saved
 failure event agree. Otherwise it keeps the generic hold. Tool messages,
 paths and internal attempt identifiers are never returned.
 This panel does not change download behavior.
 The hosted regression uses real authenticated WSGI and an isolated DOM
 harness; it is not a Chrome playback or browser-rendering qualification.
+
+The hosted caption fixture retains a real worker output whose last WebVTT cue
+ends one millisecond after its exact 24-second video. The ordinary Verify
+claim rejects the retained caption bytes; no media is offered for that run
+and Review displays an actionable, scoped caption hold. An independent
+same-length byte error in a previously verified sidecar is denied on GET,
+HEAD and range reads; the technical status holds until original bytes are
+restored. This does not establish word alignment or caption creative quality.

@@ -948,7 +948,8 @@
   };
   const verifyHoldCopy = {
     EXPORT_VIDEO_PROFILE: "The saved video does not match the expected portrait size, frame rate or duration. Check those settings before trying again.",
-    EXPORT_AUDIO_PROFILE: "The saved video is missing its required 48 kHz stereo AAC audio track or the track format is wrong. Check the soundtrack before trying again."
+    EXPORT_AUDIO_PROFILE: "The saved video is missing its required 48 kHz stereo AAC audio track or the track format is wrong. Check the soundtrack before trying again.",
+    CAPTION_REVISION: "The saved captions do not match this video’s timeline. Check the caption timings before trying again."
   };
   function resetTechnical() {
     technicalRequest?.abort(); technicalRequest = null;
