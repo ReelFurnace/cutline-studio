@@ -162,6 +162,14 @@ def run():
         assert not writes, writes
         print("PASS: 10 real Chrome visits at 320/390 CSS pixels; empty, partially populated/held, typed speech hold, "
               "unsupported revision, and legacy. No HTTP mutations or external interfaces.")
+        # The archived/read-only baseline deliberately seeds incomplete saved
+        # records. Do not mix it with real shared-queue admission.
+        command(api+"/url", {"url": "about:blank"})
+        f = V3Routes()
+        f.root = Store(home / "ordinary-export-data")
+        f.studio = Studio(f.root, "browser-fixture")
+        f.auth = f.studio.credential
+        assert f.studio.worker is None and f.studio.supervisor is None
         check_owner_export(f, command, api, cdp, js, home, page)
         assert not writes, writes
         check_workspace_names(command, api, cdp, js, home)

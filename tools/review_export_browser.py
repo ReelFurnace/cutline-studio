@@ -38,7 +38,7 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
     planned_audio = synthesize_offline(SCRIPT, home / "review-export-planning.wav")
     plan = fixture.plan(manifest=fixture_manifest(7, speech_metadata=planned_audio))
     status, _, admitted = fixture.admit(plan, request_id="ordinary-owner-export-browser")
-    assert status == 201, status
+    assert status == 201, (status, admitted.get("code", "NO_API_CODE"))
     run = admitted["id"]
     assert re.fullmatch(r"[a-f0-9-]{36}", run)
     run_url = "/api/v3/runs/" + run
