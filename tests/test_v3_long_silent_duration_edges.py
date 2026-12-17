@@ -1,9 +1,11 @@
-"""Hosted-only #84 lower-edge/interior app evidence; no capability expansion."""
+"""Hosted-only #84 duration and #86 resource/recovery evidence; no capability expansion."""
 from fractions import Fraction
 import hashlib
 import json
 import shutil
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from cutline.db import Store
 from cutline.server import Studio
@@ -12,6 +14,7 @@ from cutline.v3.assets import AssetStore
 from cutline.v3.integration import WorkspaceWorker
 from cutline.v3.long_silent_execution import LONG_SILENT_COMPILER
 from cutline.v3.long_silent_run import SIDECAR
+from cutline.v3.media_probe import disk_preflight
 from cutline.v3.store import V3Store
 
 import test_v3_long_silent_app as existing
@@ -88,8 +91,8 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
     offer = existing.LongSilentAppTests.offer
     admission = existing.LongSilentAppTests.admission
 
-    def test_actual_1801_frame_floor_reopens_without_filling_to_1830(self):
-        self._check_native_edge(_LOWER, floor=1801, frames=1801)
+    def test_actual_1801_frame_floor_recovers_low_disk_without_filling_to_1830(self):
+        self._check_native_edge(_LOWER, floor=1801, frames=1801, low_disk=True)
 
     def test_actual_1817_frame_interior_retains_1811_minimum_after_restart(self):
         self._check_native_edge(_INTERIOR, floor=1811, frames=1817)
@@ -104,7 +107,57 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
         return {logical: (asset_id, self.assets.get(asset_id).sha256)
                 for logical, asset_id in self.graph.completed_assets(run).items()}
 
-    def _check_native_edge(self, lengths, *, floor, frames):
+    def _check_low_disk_resume(self, worker, run, revision):
+        observed = []
+        work = self.assets.private_directory("work")
+
+        def with_exhausted_volume(directory, *, required_bytes, limits):
+            self.assertEqual(directory, work)
+            self.assertGreater(required_bytes, 0)
+            pins = self._pins(run)
+            shots = {key for key in pins if key.startswith("shot_")}
+            self.assertEqual(len(shots), 5)
+            self.assertIn("_timeline", pins)
+            self.assertNotIn("_render", pins)
+            self.assertNotIn("_verification", pins)
+            observed.append(pins)
+            # Simulate only free space. Run the real native preflight, which
+            # must reject insufficient capacity before creating a candidate.
+            with patch("cutline.v3.media_probe.shutil.disk_usage", return_value=SimpleNamespace(free=0)):
+                return disk_preflight(directory, required_bytes=required_bytes, limits=limits)
+
+        baseline_work = set(work.iterdir())
+        with patch("cutline.v3.hard_cut_native_long_silent.disk_preflight", side_effect=with_exhausted_volume):
+            for _ in range(len(revision.nodes)):
+                self.assertTrue(worker.tick(), self.graph.get_run(run))
+                if self.graph.get_run(run)["state"] == "hold":
+                    break
+        expected, = observed
+        held = self.graph.get_run(run)
+        self.assertEqual(held["state"], "hold", held)
+        self.assertIn("MEDIA_DISK_SPACE", held["public_error"])
+        self.assertEqual(self._pins(run), expected)
+        self.assertEqual(set(work.iterdir()), baseline_work)
+        self.assertEqual(self.call(f"/api/v3/runs/{run}")[2]["exports"], [])
+        with self.graph.tx(False) as cx:
+            attempts = cx.execute("SELECT a.state,a.transport,a.receipt,a.asset_revision_id "
+                                  "FROM v3_attempts a JOIN v3_nodes n USING (run_id,node_id) "
+                                  "WHERE a.run_id=? AND n.kind='render'", (run,)).fetchall()
+            self.assertEqual([tuple(row) for row in attempts], [("failed", "local", None, None)])
+
+        self._restart()
+        self.assertEqual(self.graph.get_run(run)["state"], "hold")
+        self.assertEqual(self.graph.get_run(run)["attempt_count"], held["attempt_count"])
+        self.assertEqual(self._pins(run), expected)
+        for asset_id, _ in expected.values():
+            self.assets.path(self.assets.get(asset_id), verify=True)
+        self.assertEqual(self.call(f"/api/v3/runs/{run}")[2]["exports"], [])
+        status, _, resumed = self.call(f"/api/v3/runs/{run}/resume", data={"api_version": API_VERSION})
+        self.assertEqual(status, 200, resumed)
+        self.assertEqual(self._pins(run), expected)
+        return expected
+
+    def _check_native_edge(self, lengths, *, floor, frames, low_disk=False):
         self.assertEqual(sum(lengths), frames)
         draft = existing.draft(lengths, minimum=floor)
         status, _, plan = self.offer(draft)
@@ -122,6 +175,10 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
                                                                "target_frames": None, "maximum_frames": None})
 
         worker = WorkspaceWorker(self.studio, None, "default", self.legacy)
+        retained = {}
+        if low_disk:
+            retained = self._check_low_disk_resume(worker, run, revision)
+            worker = WorkspaceWorker(self.studio, None, "default", self.legacy)
         for _ in range(len(revision.nodes)):
             before = self._pins(run)
             if {"_render", "_timeline", "_captions"} <= before.keys():
@@ -129,6 +186,12 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
             self.assertTrue(worker.tick(), self.graph.get_run(run))
         else:
             self.fail("The real worker did not reach the pre-Verify native custody boundary.")
+        self.assertEqual({key: before[key] for key in retained}, retained)
+        if low_disk:
+            with self.graph.tx(False) as cx:
+                render_states = cx.execute("SELECT a.state FROM v3_attempts a JOIN v3_nodes n USING (run_id,node_id) "
+                                           "WHERE a.run_id=? AND n.kind='render' ORDER BY a.rowid", (run,)).fetchall()
+                self.assertEqual([row[0] for row in render_states], ["failed", "completed"])
         before_attempts = self.graph.get_run(run)["attempt_count"]
         self.assertNotIn("_verification", before)
         self.assertEqual(len({before[n][0] for n in before if n.startswith("shot_")}), 5)
