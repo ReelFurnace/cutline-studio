@@ -16,6 +16,7 @@ from .motion_capabilities import (
 from .speech import CAPTION_COMPILER_VERSION
 
 
+_REPAIR_QUOTE_BASIS = re.compile(rf"/api/v3/runs/({_RUN})/repair-quote-basis")
 _REPAIR = re.compile(rf"/api/v3/runs/({_RUN})/repair-selection")
 _REPAIR_ASSET = re.compile(r"asset_[a-f0-9]{32}")
 _REPAIR_SESSION = re.compile(r"review_session_[a-f0-9]{32}")
@@ -102,6 +103,20 @@ class MotionPreviewAPI(V3API):
             raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
 
     def get(self, path):
+        quote_basis = _REPAIR_QUOTE_BASIS.fullmatch(path)
+        if quote_basis:
+            if not self.repair_selection_enabled or self.scope.account_id != "owner":
+                raise APIError(404, "REPAIR_SELECTION_UNAVAILABLE", "Offline repair quote evidence is unavailable.")
+            from .continuity import ContinuityError
+            from .repair_quote_basis import RepairQuoteReader
+            from .review_service import ReviewError
+            try:
+                basis = RepairQuoteReader(self.store).read(quote_basis.group(1))
+                return {"api_version": API_VERSION, **basis.public()}
+            except (ContinuityError, ReviewError, Conflict, ValueError, KeyError, TypeError):
+                raise APIError(409, "REPAIR_QUOTE_BASIS_HELD", "No current, verified repair quote basis is available.") from None
+            except (sqlite3.Error, OSError):
+                raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
         if path == _WORKBENCH_CAPABILITY:
             if not self.repair_selection_enabled or self.scope.account_id != "owner":
                 raise APIError(404, "REPAIR_SELECTION_UNAVAILABLE", "Offline repair authoring is unavailable.")
