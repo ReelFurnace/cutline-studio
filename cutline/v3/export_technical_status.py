@@ -65,6 +65,32 @@ def _read(api, asset):
     return raw
 
 
+def _observed_coverage(timeline, verification, *, native_long, pinned_captions):
+    """Presentation only: absence of a summary cannot change the verdict."""
+    if native_long:
+        # The native record has already matched both observed frames per cut
+        # against the exact retained timeline, and its decoded silence proof.
+        visual = {"method": "per_cut_samples", "sample_count": 2 * len(verification["motion_samples"])}
+        return {"visual": visual, "audio": "declared_silence_checked"}
+    motion = verification.get("motion_evidence")
+    visual = None
+    if type(motion) is dict and motion.get("sample_rate") == 5:
+        count, unique = motion.get("sample_count"), motion.get("unique_samples")
+        if type(count) is int and type(unique) is int and 2 <= unique <= count <= 301:
+            visual = {"method": "whole_video_samples", "sample_count": count}
+
+    audio = "not_reported"
+    if pinned_captions and verification["pinned_audio_timing"]["status"] == "sampled_waveform_verified":
+        audio = "selected_waveform_windows_matched"
+    elif type(levels := verification.get("audio")) is dict:
+        peak, nonzero = levels.get("peak_sample"), levels.get("nonzero_samples")
+        if timeline["audio_policy"] == "fully_silent" and type(peak) is int and 0 <= peak <= 1:
+            audio = "declared_silence_checked"
+        elif timeline["audio_policy"] == "external_narration" and type(nonzero) is int and nonzero > 0:
+            audio = "sound_present_only"
+    return {"visual": visual, "audio": audio}
+
+
 def _assess(api, cx, run, revision):
     logical = _assets(api, cx, run, revision)
     render, checked, timeline_asset, captions = (logical[role] for role in ("_render", "_verification", "_timeline", "_captions"))
@@ -111,7 +137,10 @@ def _assess(api, cx, run, revision):
              and all(measured.get(field) == video[field] for field in
                      ("width", "height", "fps_num", "fps_den", "frame_count", "duration_num", "duration_den")))
     reason = {"pass": "VERIFY_PASSED", "fail": "VERIFY_FAILED", "inconclusive": "VERIFY_INCONCLUSIVE"}[decision]
-    return {"status": "hold" if decision == "fail" else decision, "reason": reason,
+    coverage = (_observed_coverage(timeline, verification, native_long=native_long,
+                                  pinned_captions=revision.compiler_version == CAPTION_COMPILER_VERSION)
+                if decision == "pass" else None)
+    return {"status": "hold" if decision == "fail" else decision, "reason": reason, "coverage": coverage,
             "evidence": {"render_revision_id": render.revision_id, "render_sha256": render.sha256,
                          "verification_revision_id": checked.revision_id, "verification_sha256": checked.sha256,
                          "frame_count": frames, "fps": 30}}

@@ -173,6 +173,9 @@ async function run() {
     await until(() => /passed for this exact saved export/.test(status.textContent), "retained technical pass");
     assert.match(proof.textContent, /Assessed executionexecution_[a-f0-9]{64}/);
     assert.match(proof.textContent, /Verify revisionasset_[a-f0-9]{32}/);
+    assert.match(proof.textContent, /Visual sampling\d+ samples across the video, not a continuous check/);
+    assert.match(proof.textContent, /Audio coverageSound detected.*final words were not checked/);
+    assert.match(proof.textContent, /Not establishedContinuous black or frozen footage checks/);
     assert.equal(postCount(p), 0);
     p.wrongTechnicalRevision = true;
     button.click();

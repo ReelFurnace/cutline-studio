@@ -96,11 +96,20 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
             assert (actual[4:8] == b"ftyp" if name == "video.mp4"
                     else actual.startswith(b"WEBVTT") and b" --> " in actual)
         assert {item.name for item in directory.iterdir()} == {name for _, name in expected.values()}
+        _click(command, api, "#review-technical-read")
+        _wait(lambda: js("return document.querySelector('#review-technical-status').textContent"
+                         ".includes('checks passed for this exact saved export')"),
+              "current owner technical coverage")
+        summary = js("return document.querySelector('#review-technical-evidence').innerText")
+        assert f"{proof['motion_evidence']['sample_count']} samples across the video" in summary
+        assert "final words were not checked" in summary and "Continuous black or frozen footage checks" in summary
+        assert js("return document.documentElement.scrollWidth <= innerWidth")
 
     assert fixture.call(run_url + "/reviews")[2]["sessions"] == []
     with fixture.root.tx(False) as cx:
         assert cx.execute("SELECT count(*) FROM budget_records").fetchone()[0] == 0
         assert cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0] == 0
     print("PASS: ordinary owner Review saved MP4 and nonempty VTT via real Chrome at 320/390 CSS pixels; "
-          "saved local file sizes and SHA-256s match the committed worker output. No creative rating or spend.",
+          "saved file sizes and SHA-256s match the committed output; coverage limits are visible. "
+          "No creative rating or spend.",
           flush=True)
