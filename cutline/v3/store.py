@@ -267,6 +267,9 @@ class V3Store:
             return self._read_revision(cx, run_id)
 
     def _read_revision(self, cx, run_id):
+        # Restore's read-only graph facade intentionally borrows this method
+        # without constructing a worker. Only the concrete store opts in.
+        private_compiler = self._private_compiler if type(self) is V3Store else None
         row = cx.execute("SELECT e.id,e.document,e.digest,r.request_digest FROM v3_execution_revisions e JOIN v3_runs r "
                          "ON r.revision_id=e.id WHERE r.id=?", (run_id,)).fetchone()
         if row is None:
@@ -278,7 +281,7 @@ class V3Store:
                 versions_identified = all(isinstance(v, str) and v.strip() for v in versions)
                 if (versions_identified and (versions[0] != EXECUTION_SCHEMA or (
                         versions[1] not in SUPPORTED_COMPILERS
-                        and not (self._private_compiler is not None and versions[1] == self._private_compiler)))):
+                        and not (private_compiler is not None and versions[1] == private_compiler)))):
                     # Do not interpret unknown graphs. Only classify records whose
                     # shared immutable envelope and tenant binding we can verify.
                     # Keep the supported reader's semantics unchanged. A key
@@ -293,9 +296,9 @@ class V3Store:
                             and digest_json({k: v for k, v in document.items() if k not in metadata}) == row["digest"]):
                         raise UnsupportedSavedRevision("A compatible reader is required for this saved execution revision.")
                     raise ValueError()
-            if (self._private_compiler is not None and isinstance(document, dict)
-                    and document.get("compiler_version") == self._private_compiler):
-                revision = _PRIVATE_NATIVE_READERS[self._private_compiler].from_dict(document)
+            if (private_compiler is not None and isinstance(document, dict)
+                    and document.get("compiler_version") == private_compiler):
+                revision = _PRIVATE_NATIVE_READERS[private_compiler].from_dict(document)
             else:
                 revision = read_supported_revision(document)
             if (revision.digest != row["digest"] or row["request_digest"] != revision.digest
