@@ -1,4 +1,5 @@
 """Hosted product-Worker proof parents and one actual native narrated dissolve."""
+from contextlib import contextmanager
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
@@ -13,10 +14,14 @@ from cutline.v3.execution import digest_json
 from cutline.v3.hard_cut_commands import plan_private_dissolve
 from cutline.v3.measured_edit import REQUEST_SCHEMA, persist_measured_edit
 from cutline.v3.media_probe import MediaError, ToolRunner
-from cutline.v3.private_claimed_export import reopen_private_claimed_export
+from cutline.v3.private_claimed_export import _load, reopen_private_claimed_export
 from cutline.v3.private_dissolve_export import private_dissolve_handlers
 from cutline.v3.private_dissolve_revision import compile_private_dissolve_execution
+from cutline.v3.private_gain_vault import enroll_private_gain_vault
+from cutline.v3.private_narrated_dissolve_execution import reopen_private_narrated_dissolve
 from cutline.v3.private_narrated_dissolve_rehearsal import PROFILE, open_verified_private_narrated_dissolve
+from cutline.v3.private_narrated_dissolve_revision import compile_private_narrated_dissolve
+from cutline.v3.private_narrated_dissolve_worker import PrivateNarratedDissolveWorker
 from cutline.v3.store import V3Store
 from cutline.v3.worker import Worker
 from test_v3_private_gain_admission import _SCOPE, _parent
@@ -44,6 +49,16 @@ def _attempt(store, run, kind):
                           "AND n.node_id=a.node_id WHERE a.run_id=? AND n.kind=? AND a.state='completed' "
                           "AND a.transport='local' AND a.receipt IS NULL", (run, kind)).fetchall()
     return tuple(row[0] for row in rows)
+
+
+@contextmanager
+def _park_file(path):
+    saved = path.with_name(path.name + ".test-retained")
+    path.rename(saved)
+    try:
+        yield
+    finally:
+        saved.replace(path)
 
 
 def _snapshot(legacy):
@@ -139,4 +154,136 @@ class PrivateNarratedDissolveHostedTests(unittest.TestCase):
             self.assertEqual(_snapshot(legacy), before)
             self.assertEqual(reopen_private_claimed_export(speech_store, narration, narration_attempt), narration_receipt)
             self.assertEqual(reopen_private_claimed_export(visual_store, visual, verify), dissolve_receipt)
+            with self.assertRaises(Conflict):
+                V3Store(reopened, _SCOPE, initialize=False, private_narrated_dissolve_worker=True)
+            enroll_private_gain_vault(reopened)
+            child = V3Store(reopened, _SCOPE, initialize=False, private_narrated_dissolve_worker=True)
+            parent_ids = dict(visual_run=visual, visual_verify=verify,
+                              narrated_run=narration, narrated_verify=narration_attempt)
+            with self.assertRaises(Conflict):
+                compile_private_narrated_dissolve(store=child, **{**parent_ids, "visual_verify": render})
+            compiled = compile_private_narrated_dissolve(store=child, **parent_ids)
+            selected = child.create(compiled, request_id="durable-narrated-dissolve")
+            self.assertEqual(child.create(compiled, request_id="durable-narrated-dissolve"), selected)
+            ordinary = V3Store(reopened, _SCOPE, initialize=False)
+            self.assertIsNone(ordinary.get_run(selected))
+            self.assertIsNone(ordinary.claim_next(selected))
+            self.assertFalse(Worker(child, handlers={}).tick(selected))
+            self.assertEqual(child.get_run(selected)["attempt_count"], 0)
+            new_work = PrivateNarratedDissolveWorker(child)
+            self.assertTrue(new_work.tick(selected))  # Actual Captions.
+            self.assertTrue(new_work.tick(selected))  # Actual Render.
+            with self.assertRaises(Conflict):
+                reopen_private_narrated_dissolve(child, selected)
+            self.assertEqual(set(child.completed_assets(selected)), {"_captions", "_render"})
+            verify_store = V3Store(Store(reopened.root, allow_legacy_key=False, require_existing=True), _SCOPE,
+                                   initialize=False, private_narrated_dissolve_worker=True)
+            self.assertTrue(PrivateNarratedDissolveWorker(verify_store).tick(selected))
+            receipt = reopen_private_narrated_dissolve(verify_store, selected)
+            selected_assets = AssetStore(verify_store)
+            caption = selected_assets.get(receipt["caption"]["asset"]["revision_id"])
+            self.assertEqual(selected_assets.path(caption, verify=True).read_bytes(), expected_vtt)
+            self.assertNotEqual(caption.revision_id, parent_vtt.revision_id)
+            candidates = {receipt["render_attempt_id"], receipt["attempt_id"], receipt["caption"]["attempt_id"]}
+            self.assertEqual(len(candidates), 3)
+            self.assertFalse(candidates & {render, verify, narration_attempt})
+            self.assertEqual(receipt["measurements"]["decoded_pcm_sha256"],
+                             narration_receipt["measurements"]["decoded_pcm_sha256"])
+            self.assertEqual(receipt["technical_scope"], "fixed_synthetic_narrated_dissolve")
+            self.assertFalse(receipt["publication_authorized"])
+            restart = V3Store(Store(reopened.root, allow_legacy_key=False, require_existing=True), _SCOPE,
+                              initialize=False, private_narrated_dissolve_worker=True)
+            self.assertEqual(reopen_private_narrated_dissolve(restart, selected), receipt)
+            self.assertIsNone(ordinary.get_run(selected))
+
+            parent_assets = AssetStore(speech_store)
+            retained_dependencies = {
+                "timeline": narration_receipt["assets"]["_timeline"]["asset_revision_id"],
+                "measured_edit": narration_receipt["edit_revision_id"],
+            }
+            for role, revision_id in retained_dependencies.items():
+                with self.subTest(missing_original=role):
+                    path = parent_assets.path(parent_assets.get(revision_id), verify=True)
+                    with _park_file(path):
+                        cold = V3Store(Store(reopened.root, allow_legacy_key=False, require_existing=True), _SCOPE,
+                                       initialize=False, private_narrated_dissolve_worker=True)
+                        with self.assertRaises((Conflict, MediaError)):
+                            reopen_private_claimed_export(speech_store, narration, narration_attempt)
+                        with self.assertRaises((Conflict, MediaError)):
+                            reopen_private_narrated_dissolve(cold, selected)
+                    self.assertEqual(reopen_private_narrated_dissolve(cold, selected), receipt)
+
+            # Reuse one genuine independent decoder run for two terminal
+            # writer adverses. Both failed writes must leave Verify uncommitted.
+            affected = restart.create(compiled, request_id="durable-narrated-dissolve-late-custody")
+            fault_worker = PrivateNarratedDissolveWorker(restart)
+            self.assertTrue(fault_worker.tick(affected))
+            self.assertTrue(fault_worker.tick(affected))
+            voice_id = narration_receipt["narration_handoff"]["narration"]["asset_revision_id"]
+            voice_path = parent_assets.path(parent_assets.get(voice_id), verify=True)
+            media = fault_worker.assets.get(restart.completed_assets(affected)["_render"])
+            media_path = fault_worker.assets.path(media, verify=True)
+            self.assertLess(media.size_bytes, 12 * 1024 * 1024)
+            complete = fault_worker._complete
+            rejected = []
+
+            def break_terminal_closure(context, verification_id):
+                self.assertEqual(context.node.kind, "verify")
+                self.assertEqual(fault_worker.assets.get(verification_id).kind, "json")
+                with _park_file(voice_path):
+                    # Prove the original exact parent and the attempted child
+                    # both reject the same disappearance after real decode.
+                    with self.assertRaises((Conflict, MediaError)):
+                        reopen_private_claimed_export(speech_store, narration, narration_attempt)
+                    with self.assertRaises((Conflict, MediaError)):
+                        complete(context, verification_id)
+                    rejected.append("missing original narration")
+                self.assertEqual(reopen_private_claimed_export(speech_store, narration, narration_attempt),
+                                 narration_receipt)
+                with restart.tx(False) as cx:
+                    self.assertIsNone(_load(cx, context.claim.attempt_id))
+                with _park_file(media_path):
+                    media_path.write_bytes(bytes(media.size_bytes))  # New inode, same length.
+                    with self.assertRaises((Conflict, MediaError)):
+                        complete(context, verification_id)
+                    rejected.append("replaced committed child MP4")
+                with restart.tx(False) as cx:
+                    self.assertIsNone(_load(cx, context.claim.attempt_id))
+                rejected.append("no receipt from either terminal rollback")
+                raise Conflict("Controlled test stop after both rejected terminal writes.")
+
+            with patch.object(fault_worker, "_complete", side_effect=break_terminal_closure) as guarded:
+                self.assertTrue(fault_worker.tick(affected))
+            guarded.assert_called_once()
+            self.assertEqual(rejected, ["missing original narration", "replaced committed child MP4",
+                                        "no receipt from either terminal rollback"])
+            self.assertEqual(_attempt(restart, affected, "verify"), ())
+            with self.assertRaises(Conflict):
+                reopen_private_narrated_dissolve(restart, affected)
+            self.assertEqual(reopen_private_narrated_dissolve(restart, selected), receipt)
+
+            # A real additional Render and independent decode/review of its
+            # actual MP4 cannot finish if cancellation wins at the writer.
+            cancelled_run = restart.create(compiled, request_id="durable-narrated-dissolve-cancel")
+            cancelled_worker = PrivateNarratedDissolveWorker(restart)
+            self.assertTrue(cancelled_worker.tick(cancelled_run))
+            self.assertTrue(cancelled_worker.tick(cancelled_run))
+            real_complete = cancelled_worker._complete
+
+            def cancel_before_completion(context, asset_revision_id):
+                self.assertEqual(context.node.kind, "verify")
+                restart.cancel(cancelled_run)
+                return real_complete(context, asset_revision_id)
+
+            with patch.object(cancelled_worker, "_complete", side_effect=cancel_before_completion) as at_writer:
+                self.assertTrue(cancelled_worker.tick(cancelled_run))
+            at_writer.assert_called_once()
+            with self.assertRaises(Conflict):
+                reopen_private_narrated_dissolve(restart, cancelled_run)
+            self.assertEqual(_attempt(restart, cancelled_run, "verify"), ())
+            self.assertEqual(restart.get_run(cancelled_run)["state"], "cancelled")
+            self.assertEqual(reopen_private_narrated_dissolve(restart, selected), receipt)
+            self.assertEqual(reopen_private_claimed_export(speech_store, narration, narration_attempt), narration_receipt)
+            self.assertEqual(reopen_private_claimed_export(visual_store, visual, verify), dissolve_receipt)
+            self.assertEqual(_snapshot(legacy)[-1], before[-1])
             network.assert_not_called()
