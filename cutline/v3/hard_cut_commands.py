@@ -11,6 +11,7 @@ from .media_probe import DEFAULT_LIMITS, MediaError, MediaLimits
 
 
 COMMAND_PROFILE = "offline-vertical-hard-cut-argv-v1"
+PRIVATE_DISSOLVE_PROFILE = "offline-vertical-private-dissolve-230-10-230-argv-v1"
 _PRIVATE_LONG_COMMAND_PROFILE = "offline-vertical-private-silent-61s-hard-cut-argv-v2"
 _PRIVATE_LONG_EXACT_MOVIE_PROFILE = "offline-vertical-private-silent-61s-exact-movie-argv-v3"
 _VIDEO_TRACK_TIMESCALE = 15_360
@@ -94,6 +95,31 @@ def plan_hard_cuts(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
     return _hard_cut_commands(measured, limits, COMMAND_PROFILE)
 
 
+def plan_private_dissolve(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
+    """Plan one exact private 15-second calibration, not a rollout capability."""
+    measured = plan_measured_render(edit, revision_sizes=revision_sizes, limits=limits)
+    data = measured.to_dict()
+    original = edit.to_dict()
+    if not (data["output"]["duration_frames"] == 450
+            and [segment["program_frames"] for segment in data["normalize"]] == [[0, 230], [220, 450]]
+            and [segment["source_frames_at_output_rate"] for segment in data["normalize"]] == [[0, 230], [0, 230]]
+            and len(data["source_slots"]) == 2 and all(source["kind"] == "video" for source in data["source_slots"])
+            and len({source["revision_id"] for source in data["source_slots"]}) == 2
+            and data["joins"] == [{"kind": "crossfade", "input_slot": 1, "boundary_frame": 220,
+                                   "overlap_frames": 10, "expected_composite_end_frame": 450}]
+            and len(data["audio"]) == 1 and data["audio"][0]["kind"] == "silence"
+            and data["audio"][0]["program_samples"] == [0, 720_000]
+            and original["audio_policy"] == "fully_silent" and original["request"]["caption_run_id"] is None
+            and original["captions"]["status"] == "not_applicable"
+            and original["captions"]["proof"] is None and original["captions"]["cues"] == []):
+        raise MediaError("DISSOLVE_PROFILE", "This private dissolve requires the exact two-slot 15-second silent profile.",
+                         "Keep the measured edit for another profile. Do not drop cues or replace the transition.")
+    if limits.max_memory_bytes < 256 * 1024 * 1024:
+        raise MediaError("DISSOLVE_RESOURCE", "The exact private dissolve cannot fit the process memory envelope.",
+                         "Use a supported bounded renderer without bypassing its process limit.")
+    return _hard_cut_commands(measured, limits, PRIVATE_DISSOLVE_PROFILE)
+
+
 def _private_long_profile_for_frames(frames):
     if type(frames) is not int or not MAX_PROGRAM_FRAMES < frames <= _PRIVATE_LONG_MAX_FRAMES:
         return None
@@ -110,7 +136,9 @@ def _plan_private_long_silent_hard_cuts(edit, *, revision_sizes, limits=DEFAULT_
 def _hard_cut_commands(measured, limits, command_profile):
     data = measured.to_dict()
     segments = data["normalize"]
-    if not 2 <= len(segments) <= 5 or any(join["kind"] != "cut" or join["overlap_frames"] for join in data["joins"]):
+    dissolve = command_profile == PRIVATE_DISSOLVE_PROFILE
+    if not dissolve and (not 2 <= len(segments) <= 5 or
+                         any(join["kind"] != "cut" or join["overlap_frames"] for join in data["joins"])):
         raise MediaError("HARD_CUT_PROFILE", "The first fixed profile requires two to five video placements with no overlap.",
                          "Keep this edit for a compatible renderer rather than dropping a transition.")
     resources, output = data["resources"], data["output"]
@@ -150,6 +178,13 @@ def _hard_cut_commands(measured, limits, command_profile):
     zero = "".join(f"[{i}:v:0]setpts=PTS-STARTPTS[v{i}];" for i in range(count))
     labels = "".join(f"[v{i}]" for i in range(count))
     join = f"{zero}{labels}concat=n={count}:v=1:a=0,settb=1/30,setpts=N[outv]"
+    if dissolve:
+        # The literal, private shape was checked above. FFmpeg v6.1.1
+        # maps these microseconds to 220 and 10 at exact 1/30; no arbitrary
+        # transition name, expression, input string or path is interpolated.
+        join = ("[0:v:0]settb=1/30,setpts=PTS-STARTPTS,format=yuv444p[v0];"
+                "[1:v:0]settb=1/30,setpts=PTS-STARTPTS,format=yuv444p[v1];"
+                "[v0][v1]xfade=transition=fade:duration=0.333333:offset=7.333333,format=yuv420p[outv]")
     wav_input = ("-threads", threads, "-err_detect", "explode", "-protocol_whitelist", "file", "-f", "wav", "-i", audio_name)
     frames = output["duration_frames"]
     result_profile, movie_clock = command_profile, ()
