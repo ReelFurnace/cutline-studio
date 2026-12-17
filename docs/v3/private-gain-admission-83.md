@@ -17,17 +17,25 @@ cannot change after admission. Any future worker must check current
 proof and material bytes again before producing output. An identical
 request replays only the existing child and rechecks the parent; no
 callbacks, mutable guessed references or implicit source replacement.
-The read path requires existing schema and asset directories. The
+The read path requires existing schema and asset directories and does
+not modify the historical pinned AssetStore or create a missing directory. The
 opt-in reader and writer reject installed app/admission authorities,
 including a marker left by interrupted installation. A preexisting
-dedicated standalone workspace is required. The shared workspace
-admission file lock covers the final gain writer and exact replay, from
-before the SQLite transaction through its commit/rollback. Preflight
-stays outside that lock and outside the writer. A compatible installer
-also refuses an already persisted gain compiler under the same lock,
-before creating its authority marker. Never mount this private vault into
-an older app: older binaries do not honor the private compiler guard.
-No rollback compatibility is claimed.
+dedicated standalone workspace is required. Its operator must explicitly
+call the trusted local `enroll_private_gain_vault(legacy)` once before
+opt-in. That private marker binds the owner-only root and database device
+and inode: a copied marker, repointed SQLite main file or interrupted
+enrollment does not authorize a write. Exact-mode reads also check this
+on each new snapshot. There is no route or implicit enrollment.
+
+The separate private guard takes the unchanged app installer's exact
+physical `admission.lock` before SQLite, through the final gain writer's
+commit/rollback (including replay). Media preflight stays outside it.
+The historical installer code remains byte-identical and does not honor
+the new private marker: **never mount this root in any ordinary app or
+older worker**. It can be installed later if this operator boundary is
+violated; that causes all further gain access to fail closed, not an
+automatic rollback/migration or an ordinary app compatibility guarantee.
 
 The distinct compiler is opaque to normal app/worker modes. Even its
 opted-in reader can only admit/read a held, explicitly non-runnable child; this change

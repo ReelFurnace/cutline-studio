@@ -1,11 +1,11 @@
 """Admission-only binding for one private offline narration attenuation."""
 from dataclasses import replace
 import json
-import os
 import re
 
 from ..db import Conflict
 from .execution import EXECUTION_SCHEMA, ExecutionRevision, NodeSpec, TrustedScope, canonical, digest_json
+from .private_gain_vault import existing_private_gain_assets, require_separate_gain_vault
 
 
 GAIN_COMPILER = "offline-native-narration-gain-admission-1"
@@ -91,19 +91,6 @@ class PrivateGainRevision(ExecutionRevision):
                 or self.revision_id != "execution_" + self.digest):
             raise ValueError("The private gain admission cannot verify the exact saved request.")
         return self
-
-
-def require_separate_gain_vault(cx, root):
-    """Refuse a configured app vault, including an interrupted install.
-
-    Read the reserved marker's existence, never its contents. A clean
-    workspace is not permission to mount this private vault in an older
-    app; old capacity readers do not understand the parked record.
-    """
-    if os.path.lexists(root / "admission-authority.id") or cx.execute(
-            "SELECT 1 FROM main.sqlite_schema WHERE name IN "
-            "('admission_authority','admission_slots','admission_requests','admission_events') LIMIT 1").fetchone():
-        raise Conflict("Private gain admission requires a dedicated workspace without installed app authority.")
 
 
 def _guard_gain_parent_rows(cx, revision, *, root):
@@ -200,7 +187,7 @@ def compile_private_gain_execution(*, parent_run_id, parent_verify_attempt_id, p
     # nodes report a child/current producer. The parent gets its own exact
     # already-configured private reader on the same legacy workspace.
     parent_store = V3Store(asset_store.store.legacy, _SCOPE, initialize=False, private_narrated_worker=True)
-    access = AssetStore(parent_store, require_existing=True)
+    access = existing_private_gain_assets(parent_store)
     with parent_store.tx(False, share_reads=True, timeout=.25) as cx:
         require_separate_gain_vault(cx, parent_store.root)
         receipt = reopen_completed_private_export_snapshot(parent_store, cx, parent_run_id,

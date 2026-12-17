@@ -133,8 +133,12 @@ class V3Store:
                  or fixture_plan_digest is not None or fixture_receipt is not None or fixture_poll_ready is not None
                  or legacy_store.allow_legacy_key is not False or legacy_store.account_budget is not None))):
             raise Conflict("The private native worker requires a separate owner offline scope.")
-        if private_gain_admission and initialize is not False:
-            raise Conflict("Private gain requires an existing dedicated workspace; no bootstrap is permitted.")
+        if private_gain_admission:
+            from .private_gain_vault import require_gain_legacy_layout
+
+            if initialize is not False:
+                raise Conflict("Private gain requires an existing dedicated workspace; no bootstrap is permitted.")
+            require_gain_legacy_layout(legacy_store)
         self._private_claimed_worker = private_claimed_worker
         self._private_compiler = (CLAIMED_EXPORT_COMPILER if private_claimed_worker else
                                   NARRATED_EXPORT_COMPILER if private_narrated_worker else
@@ -191,7 +195,15 @@ class V3Store:
             yield connection
             return
         options = {} if timeout is None else {"timeout": timeout}
+        # A latched private reader still loses access if this vault was
+        # (unsupported) mounted as an app or its physical DB was replaced.
+        if self._private_compiler == GAIN_COMPILER:
+            from .private_gain_vault import require_gain_legacy_layout
+
+            require_gain_legacy_layout(self.legacy)
         with self.legacy.tx(write, **options) as cx:
+            if self._private_compiler == GAIN_COMPILER:
+                require_separate_gain_vault(cx, self.root)
             asset_history.validate(cx)
             token = self._shared_read_snapshot.set((cx, get_ident())) if share_reads else None
             try:
@@ -229,8 +241,7 @@ class V3Store:
         gain_admission = revision.compiler_version == GAIN_COMPILER
         admission_guard = nullcontext()
         if gain_admission:
-            from ..admission import workspace_admission_file_guard
-            from .assets import AssetStore
+            from .private_gain_vault import existing_private_gain_assets, private_gain_admission_file_guard
             from .private_gain_revision import _guard_gain_parent_rows, compile_private_gain_execution
 
             if any(hook is not None for hook in (precondition, on_new_run, verify_replay)):
@@ -238,10 +249,10 @@ class V3Store:
             parent = revision.manifest["parent"]
             actual = compile_private_gain_execution(parent_run_id=parent["run_id"],
                 parent_verify_attempt_id=parent["attempt_id"], parent_receipt_sha256=parent["receipt_sha256"],
-                asset_store=AssetStore(self, require_existing=True))
+                asset_store=existing_private_gain_assets(self))
             if actual != revision:
                 raise Conflict("The proposed gain does not match the exact completed private narrated parent.")
-            admission_guard = workspace_admission_file_guard(self.root)
+            admission_guard = private_gain_admission_file_guard(self.root)
         else:
             with self.tx(False) as cx:
                 previous = cx.execute("SELECT id,request_digest FROM v3_runs WHERE request_id=?", (request_id,)).fetchone()
@@ -252,7 +263,7 @@ class V3Store:
                         verify_replay(cx, previous["id"])
                     return previous["id"]
         from .assets import AssetStore
-        assets = AssetStore(self, require_existing=True) if gain_admission else AssetStore(self)
+        assets = existing_private_gain_assets(self) if gain_admission else AssetStore(self)
         for node in revision.nodes:
             source = node.request.get("source_revision_id")
             if source:

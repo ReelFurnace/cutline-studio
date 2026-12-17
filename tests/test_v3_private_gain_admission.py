@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from cutline.admission import AdmissionIndex, AuthorityUnavailable, TABLES, workspace_admission_file_guard
+from cutline.admission import AdmissionIndex, TABLES
 from cutline.db import Conflict, Store
 from cutline.v3.api import APIError, V3API
 from cutline.v3.assets import AssetStore
@@ -20,6 +20,8 @@ from cutline.v3.integration import capacity_snapshot
 from cutline.v3.media_probe import probe_video
 from cutline.v3.private_claimed_export import private_narrated_native_handlers, reopen_private_claimed_export
 from cutline.v3.private_gain_revision import GAIN_COMPILER, _graph, compile_private_gain_execution
+from cutline.v3.private_gain_vault import (_MARKER, enroll_private_gain_vault, existing_private_gain_assets,
+                                           private_gain_admission_file_guard)
 from cutline.v3.private_narrated_revision import compile_private_narrated_export
 from cutline.v3.registry import offline_profiles
 from cutline.v3.speech import compile_speech
@@ -83,9 +85,14 @@ class PrivateGainAdmissionHostedTests(unittest.TestCase):
             old_assets = AssetStore(native)
             old_pins = {logical: old_assets.get(ident) for logical, ident in old_outputs.items()}
 
+            with self.assertRaisesRegex(Conflict, "dedicated workspace"):
+                V3Store(legacy, _SCOPE, initialize=False, private_gain_admission=True)
+            enroll_private_gain_vault(legacy)
+            enroll_private_gain_vault(legacy)  # Explicit same-vault enrollment is idempotent.
             gain = V3Store(legacy, _SCOPE, initialize=False, private_gain_admission=True)
             ordinary = V3Store(legacy, _SCOPE, initialize=False)
-            source_store = AssetStore(gain, require_existing=True)
+            with patch.object(Path, "mkdir", side_effect=AssertionError("Gain reads must not create folders")):
+                source_store = existing_private_gain_assets(gain)
             base = {"parent_run_id": parent, "parent_verify_attempt_id": verify,
                     "parent_receipt_sha256": digest_json(receipt), "asset_store": source_store}
 
@@ -104,9 +111,33 @@ class PrivateGainAdmissionHostedTests(unittest.TestCase):
                 # Same textual account/scope, different physical workspace.
                 foreign = Store(root / "foreign", allow_legacy_key=False)
                 V3Store(foreign, _SCOPE)
-                foreign_assets = AssetStore(V3Store(foreign, _SCOPE, initialize=False, private_gain_admission=True))
+                copied = foreign.root / _MARKER
+                copied.write_bytes((legacy.root / _MARKER).read_bytes())
+                copied.chmod(0o600)
+                with self.assertRaisesRegex(Conflict, "dedicated workspace"):
+                    V3Store(foreign, _SCOPE, initialize=False, private_gain_admission=True)
+                copied.unlink()
+                enroll_private_gain_vault(foreign)
+                foreign_gain = V3Store(foreign, _SCOPE, initialize=False, private_gain_admission=True)
+                with self.assertRaisesRegex(Conflict, "dedicated workspace"):
+                    existing_private_gain_assets(foreign_gain)  # It has no asset directory, and none is created.
+                self.assertFalse((foreign.root / "v3" / "assets").exists())
+                AssetStore(V3Store(foreign, _SCOPE, initialize=False))  # Fixture provisions its own empty asset directory.
+                foreign_assets = existing_private_gain_assets(foreign_gain)
                 with self.assertRaises(Conflict):
                     compile_private_gain_execution(**{**base, "asset_store": foreign_assets})
+                # A real Store facade repointed to another physical DB cannot
+                # borrow this vault's marker/root, including a cached handle.
+                same = Store(legacy.root, allow_legacy_key=False, require_existing=True)
+                cached = V3Store(same, _SCOPE, initialize=False, private_gain_admission=True)
+                same.db = foreign.db
+                with patch.object(same, "tx", side_effect=AssertionError("Reject repointed DB before opening it")):
+                    with self.assertRaisesRegex(Conflict, "dedicated workspace"):
+                        V3Store(same, _SCOPE, initialize=False, private_gain_admission=True)
+                    with self.assertRaisesRegex(Conflict, "dedicated workspace"):
+                        cached.list_runs()
+                    with self.assertRaisesRegex(Conflict, "dedicated workspace"):
+                        enroll_private_gain_vault(same)
 
                 exact = compile_private_gain_execution(**base)
                 self.assertEqual(exact.compiler_version, GAIN_COMPILER)
@@ -147,11 +178,11 @@ class PrivateGainAdmissionHostedTests(unittest.TestCase):
                         with real_legacy_tx(False) as cx:
                             self.assertFalse(TABLES & {r[0] for r in cx.execute(
                                 "SELECT name FROM main.sqlite_schema WHERE type='table'")})
-                    with workspace_admission_file_guard(workspace_root):
+                    with private_gain_admission_file_guard(workspace_root):
                         yield
 
                 try:
-                    with patch("cutline.admission.workspace_admission_file_guard", install_first):
+                    with patch("cutline.v3.private_gain_vault.private_gain_admission_file_guard", install_first):
                         with self.assertRaisesRegex(Conflict, "dedicated workspace"):
                             gain.create(exact, request_id="app-marker-after-preflight")
                     self.assertEqual(interleaves, [True])
@@ -174,9 +205,11 @@ class PrivateGainAdmissionHostedTests(unittest.TestCase):
                     return installed_tx(write, **kwargs)
 
                 with patch.object(installed, "tx", side_effect=only_read_installed), patch(
-                        "cutline.admission.workspace_admission_file_guard", side_effect=AssertionError("No file lock")):
+                        "cutline.v3.private_gain_vault.private_gain_admission_file_guard", side_effect=AssertionError("No file lock")):
                     with self.assertRaisesRegex(Conflict, "dedicated workspace"):
                         V3Store(installed, _SCOPE, initialize=False, private_gain_admission=True)
+                    with self.assertRaisesRegex(Conflict, "dedicated workspace"):
+                        enroll_private_gain_vault(installed)
                 self.assertEqual({path.name: path.read_bytes() for path in installed.root.iterdir() if path.is_file()},
                                  before_authority)
                 doc = exact.manifest
@@ -259,12 +292,7 @@ class PrivateGainAdmissionHostedTests(unittest.TestCase):
                     saved = gain.create(exact, request_id="private-gain-admitted")
                     self.assertEqual(gain.create(exact, request_id="private-gain-admitted"), saved)
                 self.assertEqual(locks_held, [True, True])
-                with self.assertRaises(AuthorityUnavailable):
-                    AdmissionIndex(legacy, lambda: ())
                 self.assertFalse(marker.exists())
-                with real_legacy_tx(False) as cx:
-                    self.assertFalse(TABLES & {r[0] for r in cx.execute(
-                        "SELECT name FROM main.sqlite_schema WHERE type='table'")})
                 self.assertNotEqual(saved, parent)
                 restarted = V3Store(Store(legacy.root, allow_legacy_key=False, require_existing=True), _SCOPE,
                                     initialize=False, private_gain_admission=True)
@@ -313,5 +341,21 @@ class PrivateGainAdmissionHostedTests(unittest.TestCase):
                 self.assertEqual(reopen_private_claimed_export(native, parent, verify), receipt)
                 for pin in old_pins.values():
                     old_assets.path(pin, verify=True)
+                # A later app mount is explicitly unsupported, not silently
+                # made rollback-compatible. In this synthetic vault the exact
+                # legacy installer can mount; private gain then refuses even
+                # the old open handle, leaving the existing admission alone.
+                AdmissionIndex(legacy, lambda: ())
+                self.assertTrue(marker.is_file())
+                for access in (lambda: gain.create(exact, request_id="no-gain-after-legacy-mount"),
+                               lambda: gain.get_run(saved), lambda: gain.load_revision(saved), gain.list_runs,
+                               lambda: source_store.get(old_pins["voice"].revision_id),
+                               lambda: V3Store(legacy, _SCOPE, initialize=False, private_gain_admission=True)):
+                    with self.assertRaisesRegex(Conflict, "dedicated workspace"):
+                        access()
+                with real_legacy_tx(False) as cx:
+                    self.assertIsNone(cx.execute("SELECT id FROM v3_runs WHERE request_id=?",
+                        ("no-gain-after-legacy-mount",)).fetchone())
+                    self.assertEqual(cx.execute("SELECT state FROM v3_runs WHERE id=?", (saved,)).fetchone()[0], "hold")
                 tools.assert_not_called()
             network.assert_not_called()

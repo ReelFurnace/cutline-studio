@@ -89,29 +89,6 @@ class Ticket:
         self.confirmed=True
 
 
-@contextmanager
-def workspace_admission_file_guard(root):
-    """Share the physical admission lock without installing an authority.
-
-    Take this lock outside every workspace DB writer. Only the AdmissionIndex
-    wrapper supplies reentrancy and optional authority validation.
-    """
-    fd = None
-    try:
-        fd = os.open(root / "admission.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError("Invalid admission lock")
-        fcntl.flock(fd, fcntl.LOCK_EX)
-    except (OSError, sqlite3.Error):
-        if fd is not None:
-            os.close(fd)
-        raise AuthorityUnavailable(UNAVAILABLE) from None
-    try:
-        yield
-    finally:
-        os.close(fd)
-
-
 class AdmissionIndex:
     def __init__(self,root,inventory):
         self.root,self.inventory=root,inventory
@@ -137,30 +114,29 @@ class AdmissionIndex:
                 finally:
                     self._local.depth-=1
                 return
-            with workspace_admission_file_guard(self.root.root):
-                self._local.depth=1
-                try:
-                    if validate:
-                        self.validate()
-                    yield
-                finally:
-                    self._local.depth=0
+            fd=None
+            try:
+                fd=os.open(self.root.root/"admission.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError("Invalid admission lock")
+                fcntl.flock(fd,fcntl.LOCK_EX)
+            except (OSError,sqlite3.Error):
+                if fd is not None:
+                    os.close(fd)
+                raise AuthorityUnavailable(UNAVAILABLE) from None
+            self._local.depth=1
+            try:
+                if validate:
+                    self.validate()
+                yield
+            finally:
+                self._local.depth=0
+                os.close(fd)
 
     def _install(self):
         marker=self.root.root/"admission-authority.id"
         with self.root.tx(False) as cx:
-            tables={r[0] for r in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            present=tables&TABLES
-            if not present and not marker.exists() and "v3_execution_revisions" in tables:
-                # The constructor already holds the same workspace file lock as
-                # the gain writer. Reject this private-use vault before creating
-                # the marker, including a malformed/non-parked known gain row.
-                from .v3.private_gain_revision import GAIN_COMPILER
-
-                if cx.execute("SELECT 1 FROM v3_execution_revisions WHERE "
-                              "CASE WHEN json_valid(document) THEN json_extract(document,'$.compiler_version') "
-                              "END = ? LIMIT 1", (GAIN_COMPILER,)).fetchone():
-                    raise AuthorityUnavailable(UNAVAILABLE)
+            present={r[0] for r in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}&TABLES
         if present or marker.exists():
             self.validate()
             return
