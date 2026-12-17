@@ -48,7 +48,6 @@ def predecessor_long_silent(case):
         store = load("store")
         patched.enter_context(patch.object(api, "V3Store", store.V3Store))
         patched.enter_context(patch.object(api, "UnsupportedSavedRevision", store.UnsupportedSavedRevision))
-        patched.enter_context(patch.object(api, "read_supported_revision", reader.read_supported_revision))
         load("motion_preview")
         bridge = load("integration")
         case.assertIs(bridge.V3Store, store.V3Store)
