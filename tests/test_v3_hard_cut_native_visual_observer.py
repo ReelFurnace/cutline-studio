@@ -13,7 +13,8 @@ from cutline.v3.hard_cut_commands import plan_hard_cuts
 from cutline.v3.hard_cut_final_evidence import BoundaryMarker
 from cutline.v3.hard_cut_native_audio_observer import _collect_retained_aac_clock
 from cutline.v3.hard_cut_native_mux import (
-    _rehearse_native_hard_cut_av_witness, _rehearse_native_hard_cut_visual_markers,
+    _rehearse_native_hard_cut_av_witness, _rehearse_native_hard_cut_paired_witness,
+    _rehearse_native_hard_cut_visual_markers,
 )
 from cutline.v3.hard_cut_native_visual_observer import _crop_args, _native_ticks
 from cutline.v3.measured_edit import REQUEST_SCHEMA, persist_measured_edit, reopen_measured_edit
@@ -124,12 +125,12 @@ class PrivateNativeCutMarkersHosted(unittest.TestCase):
         recipe = plan_hard_cuts(edit, revision_sizes={a.revision_id: a.size_bytes for a in assets.values()})
         return edit, recipe, tuple(assets.values())
 
-    def joint_rehearsal(self, edit, recipe, assets):
+    def joint_rehearsal(self, edit, recipe, assets, *, paired=False):
         scratch = self.assets.private_directory("work")
         before = set(scratch.iterdir())
         try:
-            return _rehearse_native_hard_cut_av_witness(edit, asset_store=self.assets,
-                                                       expected_recipe_sha256=recipe.sha256)
+            rehearse = _rehearse_native_hard_cut_paired_witness if paired else _rehearse_native_hard_cut_av_witness
+            return rehearse(edit, asset_store=self.assets, expected_recipe_sha256=recipe.sha256)
         finally:
             self.assertEqual(set(scratch.iterdir()), before)
             self.assertEqual(self.store.list_runs(), [])
@@ -155,6 +156,17 @@ class PrivateNativeCutMarkersHosted(unittest.TestCase):
                          ((0, 0), (61440, 0), (61952, 1), (142848, 1), (143360, 2), (229888, 2))))
         self.assertEqual((markers.missing_ticks, markers.unknown_ticks, markers.wrong_ticks), ((), (), ()))
         self.assertFalse(hasattr(witness, "path"))
+
+    def test_paired_witness_binds_explicit_zero_wave_and_vtt_to_the_same_native_candidate(self):
+        report = self.joint_rehearsal(*self.joint_fixture(), paired=True)
+        av, captions, wave = report.av, report.captions, report.waveform
+        self.assertEqual((wave.outcome, wave.reason, wave.active_windows),
+                         ("declared_silence_verified", "zero_program_and_tail", 0))
+        self.assertEqual((wave.reference_pcm_sha256, wave.decoded_pcm_sha256, wave.decoded_samples_per_channel),
+                         (av.rehearsal.mixed_pcm_sha256, av.audio.decoded_pcm_sha256, av.audio.audio_samples))
+        self.assertEqual((captions.coverage, captions.cue_count, captions.last_cue_end_ms), ("not_applicable", 0, 0))
+        self.assertEqual((av.markers.status, av.markers.candidate_sha256), ("classified", av.rehearsal.candidate.sha256))
+        self.assertFalse(hasattr(report, "path"))
 
     def test_joint_witness_rejects_a_real_one_frame_observation_shift(self):
         fixture = self.joint_fixture()

@@ -51,7 +51,7 @@ class LongSilentAppTests(unittest.TestCase):
         root = Path(stack.enter_context(TemporaryDirectory()))
         stack.enter_context(patch.dict("os.environ", {"CUTLINE_V3_OFFLINE": "1",
             "CUTLINE_V3_LONG_SILENT_RENDER": "1", "CUTLINE_V3_REVIEW_UI": "1"}, clear=True))
-        self.no_socket = stack.enterContext(patch("socket.socket", side_effect=AssertionError("Offline only")))
+        self.no_socket = stack.enter_context(patch("socket.socket", side_effect=AssertionError("Offline only")))
         self.legacy = Store(root / "studio")
         self.studio = Studio(self.legacy, "offline-long-app-fixture")
         self.auth = self.studio.credential
