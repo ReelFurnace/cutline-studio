@@ -3,6 +3,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from threading import get_ident
 from dataclasses import dataclass
+from os import getpid
 import json
 import re
 import time
@@ -13,8 +14,10 @@ from .execution import EXECUTION_SCHEMA, ExecutionRevision, TrustedScope, canoni
 from .private_claimed_revision import CLAIMED_EXPORT_COMPILER, PrivateClaimedRevision
 from .private_narrated_revision import NARRATED_EXPORT_COMPILER, PrivateNarratedRevision
 from .private_dissolve_revision import DISSOLVE_COMPILER, PrivateDissolveRevision
+from .private_gain_execution_revision import GAIN_EXEC_COMPILER, PrivateGainExecutionRevision
 from .private_gain_revision import (GAIN_COMPILER, GAIN_PARK_EVENT, GAIN_PARK_REASON, PrivateGainRevision,
-                                    is_parked_gain_admission, require_separate_gain_vault)
+                                    is_parked_gain_admission)
+from .private_gain_vault import existing_private_gain_assets, require_separate_gain_vault
 from .speech_execution import LONG_SILENT_COMPILER, SUPPORTED_COMPILERS, read_supported_revision
 from .speech import SPEECH_COMPILERS, matches_raw_speech
 from . import asset_history
@@ -40,6 +43,7 @@ _PRIVATE_NATIVE_READERS = {
     NARRATED_EXPORT_COMPILER: PrivateNarratedRevision,
     DISSOLVE_COMPILER: PrivateDissolveRevision,
     GAIN_COMPILER: PrivateGainRevision,
+    GAIN_EXEC_COMPILER: PrivateGainExecutionRevision,
 }
 # An acquired poll counts even if the process dies before the callback returns.
 # Only synthetic adapters use this policy. It authorizes no live reads.
@@ -119,21 +123,25 @@ class Claim:
 class V3Store:
     def __init__(self, legacy_store, scope: TrustedScope, *, fixture_plan_digest=None, fixture_receipt=None,
                  fixture_poll_ready=None, initialize=True, long_silent_worker=False, private_claimed_worker=False,
-                 private_narrated_worker=False, private_dissolve_worker=False, private_gain_admission=False):
+                 private_narrated_worker=False, private_dissolve_worker=False, private_gain_admission=False,
+                 private_gain_execution=False):
         if not isinstance(scope, TrustedScope):
             raise ValueError("A trusted workspace scope is required.")
         self.legacy, self.scope, self.root = legacy_store, scope, legacy_store.root
         self._shared_read_snapshot = ContextVar("v3_shared_read_snapshot", default=None)
+        self._gain_write_owner = ContextVar("v3_gain_write_owner", default=None)
+        self._gain_tick_owner = ContextVar("v3_gain_tick_owner", default=None)
         self._long_silent_worker = long_silent_worker is True and fixture_plan_digest is None
         self._long_silent_resume = False
-        private_workers = (private_claimed_worker, private_narrated_worker, private_dissolve_worker, private_gain_admission)
+        private_workers = (private_claimed_worker, private_narrated_worker, private_dissolve_worker,
+                           private_gain_admission, private_gain_execution)
         if (any(type(flag) is not bool for flag in private_workers) or sum(private_workers) > 1
                 or (any(private_workers) and
                     (scope != TrustedScope("owner", "default") or long_silent_worker is not False
                  or fixture_plan_digest is not None or fixture_receipt is not None or fixture_poll_ready is not None
                  or legacy_store.allow_legacy_key is not False or legacy_store.account_budget is not None))):
             raise Conflict("The private native worker requires a separate owner offline scope.")
-        if private_gain_admission:
+        if private_gain_admission or private_gain_execution:
             from .private_gain_vault import require_gain_legacy_layout
 
             if initialize is not False:
@@ -143,7 +151,8 @@ class V3Store:
         self._private_compiler = (CLAIMED_EXPORT_COMPILER if private_claimed_worker else
                                   NARRATED_EXPORT_COMPILER if private_narrated_worker else
                                   DISSOLVE_COMPILER if private_dissolve_worker else
-                                  GAIN_COMPILER if private_gain_admission else None)
+                                  GAIN_COMPILER if private_gain_admission else
+                                  GAIN_EXEC_COMPILER if private_gain_execution else None)
         self._fixture_plan_digest = fixture_plan_digest
         self._fixture_receipt = fixture_receipt
         if fixture_poll_ready is not None and (not fixture_plan_digest or not callable(fixture_receipt)
@@ -160,7 +169,7 @@ class V3Store:
         # altered asset guard is an explicit offline-upgrade hold, never a hint
         # to silently recreate immutable history protection.
         with self.legacy.tx(initialize) as cx:
-            if private_gain_admission:
+            if private_gain_admission or private_gain_execution:
                 require_separate_gain_vault(cx, self.root)
             existing_graph = asset_history.existing_graph(cx)
             if existing_graph:
@@ -178,6 +187,40 @@ class V3Store:
             for statement in _GRAPH_GUARDS:
                 cx.execute(statement)
             asset_history.install_fresh(cx)
+
+    def _owns_private_gain_tick(self):
+        return (self._private_compiler == GAIN_EXEC_COMPILER
+                and self._gain_tick_owner.get() == (getpid(), get_ident()))
+
+    @contextmanager
+    def _private_gain_tick(self):
+        """Bind the dedicated adapter to one synchronous worker tick."""
+        if self._private_compiler != GAIN_EXEC_COMPILER or self._gain_tick_owner.get() is not None:
+            raise Conflict("The dedicated private gain worker is unavailable.")
+        token = self._gain_tick_owner.set((getpid(), get_ident()))
+        try:
+            yield
+        finally:
+            self._gain_tick_owner.reset(token)
+
+    @contextmanager
+    def _gain_file_write_guard(self):
+        """One reentrant gain-only locker for this store/process/thread."""
+        from .private_gain_vault import private_gain_admission_file_guard, require_gain_legacy_layout
+
+        if self._private_compiler not in (GAIN_COMPILER, GAIN_EXEC_COMPILER):
+            raise Conflict("This workspace is not a private gain writer.")
+        require_gain_legacy_layout(self.legacy)
+        owner = (getpid(), get_ident())
+        if self._gain_write_owner.get() == owner:
+            yield
+            return
+        with private_gain_admission_file_guard(self.root):
+            token = self._gain_write_owner.set(owner)
+            try:
+                yield
+            finally:
+                self._gain_write_owner.reset(token)
 
     @contextmanager
     def tx(self, write=True, *, share_reads=False, timeout=None):
@@ -197,12 +240,19 @@ class V3Store:
         options = {} if timeout is None else {"timeout": timeout}
         # A latched private reader still loses access if this vault was
         # (unsupported) mounted as an app or its physical DB was replaced.
-        if self._private_compiler == GAIN_COMPILER:
+        gain_tx = self._private_compiler in (GAIN_COMPILER, GAIN_EXEC_COMPILER)
+        guard = nullcontext()
+        if gain_tx:
             from .private_gain_vault import require_gain_legacy_layout
 
-            require_gain_legacy_layout(self.legacy)
-        with self.legacy.tx(write, **options) as cx:
-            if self._private_compiler == GAIN_COMPILER:
+            if write:
+                guard = self._gain_file_write_guard()
+            else:
+                require_gain_legacy_layout(self.legacy)
+        # Serialize both gain writers with the frozen app installer. Under
+        # trusted Worker ingestion this joins the exact held file guard.
+        with guard, self.legacy.tx(write, **options) as cx:
+            if gain_tx:
                 require_separate_gain_vault(cx, self.root)
             asset_history.validate(cx)
             token = self._shared_read_snapshot.set((cx, get_ident())) if share_reads else None
@@ -239,9 +289,17 @@ class V3Store:
         if not isinstance(request_id, str) or not _SUBMISSION.fullmatch(request_id):
             raise ValueError("Use a bounded submission identifier.")
         gain_admission = revision.compiler_version == GAIN_COMPILER
-        admission_guard = nullcontext()
-        if gain_admission:
-            from .private_gain_vault import existing_private_gain_assets, private_gain_admission_file_guard
+        gain_execution = revision.compiler_version == GAIN_EXEC_COMPILER
+        if gain_execution:
+            from .private_gain_execution_revision import (compile_private_gain_render_revision,
+                require_parked_gain_predecessor, require_parked_gain_bytes)
+
+            if any(hook is not None for hook in (precondition, on_new_run, verify_replay)):
+                raise Conflict("Private gain execution does not accept admission callbacks.")
+            actual = compile_private_gain_render_revision(revision.manifest["parked_run_id"], execution_store=self)
+            if actual != revision:
+                raise Conflict("The proposed gain execution does not match its exact parked predecessor.")
+        elif gain_admission:
             from .private_gain_revision import _guard_gain_parent_rows, compile_private_gain_execution
 
             if any(hook is not None for hook in (precondition, on_new_run, verify_replay)):
@@ -252,7 +310,6 @@ class V3Store:
                 asset_store=existing_private_gain_assets(self))
             if actual != revision:
                 raise Conflict("The proposed gain does not match the exact completed private narrated parent.")
-            admission_guard = private_gain_admission_file_guard(self.root)
         else:
             with self.tx(False) as cx:
                 previous = cx.execute("SELECT id,request_digest FROM v3_runs WHERE request_id=?", (request_id,)).fetchone()
@@ -263,7 +320,7 @@ class V3Store:
                         verify_replay(cx, previous["id"])
                     return previous["id"]
         from .assets import AssetStore
-        assets = existing_private_gain_assets(self) if gain_admission else AssetStore(self)
+        assets = existing_private_gain_assets(self) if (gain_admission or gain_execution) else AssetStore(self)
         for node in revision.nodes:
             source = node.request.get("source_revision_id")
             if source:
@@ -287,11 +344,15 @@ class V3Store:
             if verified != revision:
                 raise Conflict("The proposed private dissolve does not match the actual retained edit and recipe.")
         rid, document = str(uuid.uuid4()), canonical(revision.to_dict())
-        # Shared with app authority installation. The outside context spans
-        # BEGIN through commit/rollback; no media preflight runs under it.
-        with admission_guard, self.tx() as cx:
+        # Gain writers hold the app installer flock through commit. Only
+        # bounded file hashes (no media tools) recheck custody in this writer.
+        admission_guard = self._gain_file_write_guard() if (gain_admission or gain_execution) else nullcontext()
+        with admission_guard, self.tx(share_reads=gain_execution) as cx:
             if gain_admission:
                 _guard_gain_parent_rows(cx, revision, root=self.root)
+            elif gain_execution:
+                parked = require_parked_gain_predecessor(cx, self.root, revision)
+                require_parked_gain_bytes(assets, parked)
             previous = cx.execute("SELECT id,request_digest FROM v3_runs WHERE request_id=?", (request_id,)).fetchone()
             if previous:
                 if previous["request_digest"] != revision.digest:
@@ -455,6 +516,12 @@ class V3Store:
             raise UnsupportedSavedRevision("Private gain has an admission record only.")
         if worker_claim and not self._compiler_visible(revision.compiler_version):
             raise UnsupportedSavedRevision("The private claimed-export worker cannot claim an ordinary execution.")
+        if worker_claim and revision.compiler_version == GAIN_EXEC_COMPILER:
+            if not self._owns_private_gain_tick():
+                raise UnsupportedSavedRevision("The dedicated private gain worker is unavailable.")
+            from .private_gain_execution_revision import require_parked_gain_predecessor
+
+            require_parked_gain_predecessor(cx, self.root, revision)
         if (worker_claim and revision.compiler_version == LONG_SILENT_COMPILER and not self._long_silent_worker):
             raise UnsupportedSavedRevision("This worker does not accept the saved private long-silence profile.")
         rows = cx.execute("SELECT * FROM v3_nodes WHERE run_id=? ORDER BY ordinal",(rid,)).fetchall()
@@ -832,7 +899,7 @@ class V3Store:
         if self._private_compiler == GAIN_COMPILER:
             raise Conflict("Private gain has no compatible output writer.")
         from .assets import AssetStore
-        assets = AssetStore(self)
+        assets = existing_private_gain_assets(self) if self._private_compiler == GAIN_EXEC_COMPILER else AssetStore(self)
         asset = assets.get(asset_revision_id)
         revision = self.load_revision(claim.run_id)
         if revision.compiler_version == GAIN_COMPILER:
@@ -845,6 +912,10 @@ class V3Store:
                 and not matches_raw_speech(asset, node.request["speech"])):
             raise Conflict("The completed narration does not match its pinned raw speech request.")
         assets.path(asset, verify=True)
+        if revision.compiler_version == GAIN_EXEC_COMPILER:
+            from .private_gain_execution import gain_completion_preflight
+
+            gain_completion_preflight(self, claim, revision, assets)
         with self.tx(share_reads=revision.compiler_version in _PRIVATE_NATIVE_READERS) as cx:
             current = self._current(cx, claim, ("running", "dispatching", "accepted"))
             if revision.compiler_version in _PRIVATE_NATIVE_READERS and current["cancel_requested"]:
@@ -867,7 +938,11 @@ class V3Store:
                 from .private_claimed_export import _require_narrated_render_output
 
                 _require_narrated_render_output(cx, claim, asset)
-            if revision.compiler_version in _PRIVATE_NATIVE_READERS and node.kind == "verify":
+            if revision.compiler_version == GAIN_EXEC_COMPILER:
+                from .private_gain_execution import require_gain_completion
+
+                require_gain_completion(self, cx, claim, revision, assets, asset)
+            elif revision.compiler_version in _PRIVATE_NATIVE_READERS and node.kind == "verify":
                 from .private_claimed_export import _require_verified_output
 
                 _require_verified_output(self, cx, claim, assets, asset)
@@ -900,6 +975,8 @@ class V3Store:
         if not isinstance(code, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", code):
             code = "LOCAL_PROCESSING_FAILED"
         with self.tx() as cx:
+            if self._saved_compiler(cx, claim.run_id) == GAIN_EXEC_COMPILER and self._private_compiler != GAIN_EXEC_COMPILER:
+                raise Conflict("Private gain execution cannot be changed by an ordinary worker.")
             row = self._current(cx, claim, ("running", "dispatching", "accepted"))
             unknown = row["state"] == "dispatching"
             state = "uncertain" if unknown else "accepted" if row["state"] == "accepted" else "failed"
@@ -931,6 +1008,8 @@ class V3Store:
             self._record_fixture_dispatch(cx, claim)
 
     def _record_fixture_dispatch(self, cx, claim):
+        if self._saved_compiler(cx, claim.run_id) == GAIN_EXEC_COMPILER:
+            raise Conflict("Private gain execution has no dispatch transport.")
         row = self._current(cx, claim, ("running",))
         if row["cancel_requested"]:
             raise Conflict("Cancellation prevents a new submission.")
@@ -942,6 +1021,8 @@ class V3Store:
         if not isinstance(receipt, str) or not _RECEIPT.fullmatch(receipt):
             raise ValueError("The synthetic operation receipt is invalid.")
         with self.tx() as cx:
+            if self._saved_compiler(cx, claim.run_id) == GAIN_EXEC_COMPILER:
+                raise Conflict("Private gain execution has no receipt transport.")
             self._current(cx, claim, ("dispatching", "accepted"))
             old = cx.execute("SELECT receipt,transport FROM v3_attempts WHERE id=?", (claim.attempt_id,)).fetchone()
             if old["transport"] != "synthetic_offline" or (old["receipt"] is not None and old["receipt"] != receipt):
@@ -953,6 +1034,8 @@ class V3Store:
             self._finish(cx, claim.run_id)
 
     def _save_receipt(self, cx, rid, nid, aid, receipt):
+        if self._saved_compiler(cx, rid) == GAIN_EXEC_COMPILER:
+            raise Conflict("Private gain execution has no receipt transport.")
         # Retire the just-finished callback's authority even before the next poll.
         token = "parked:" + uuid.uuid4().hex
         cx.execute("UPDATE v3_nodes SET state='accepted',claim_token=?,reason=NULL WHERE run_id=? AND node_id=?",
