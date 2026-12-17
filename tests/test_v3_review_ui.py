@@ -10,6 +10,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import selectors
 import shutil
 import subprocess
@@ -213,6 +214,114 @@ class HumanReviewUI(unittest.TestCase):
             self.assertTrue(all(r["method"] == "GET" for r in self.dom("technical_verify_hold")))
         self.assertEqual(json.loads(self.call(self.api + "/export-technical-status")["body"]), old_value)
         self.assertEqual(assets.path(old_video, verify=True).read_bytes(), prior)
+
+    def test_ordinary_captions_late_endpoint_and_corrupt_owner_sidecar(self):
+        graph = V3Store(self.store, TrustedScope("owner", "default"))
+        assets = AssetStore(graph)
+        prior_status_url = self.api + "/export-technical-status"
+        original_status = json.loads(self.call(prior_status_url)["body"])
+        self.assertEqual(original_status["reason"], "VERIFY_PASSED")
+        original_exports = {item["label"]: item for item in json.loads(self.call(self.api)["body"])["exports"]}
+        original_caption = original_exports["Captions"]
+        original_video = assets.get(original_exports["Clean video"]["revision_id"])
+        original_video_path = assets.path(original_video, verify=True)
+        original_video_bytes = original_video_path.read_bytes()
+        self.assertEqual(original_status["evidence"]["frame_count"], 720)
+
+        # Ordinary WSGI admission of a distinct edit; genuine Worker
+        # renders/claims/ingests everything, including the caption fault.
+        edited = graph.load_revision(self.run_id).manifest
+        edited["shots"][0]["purpose"] += " Revised framing for the late-caption fixture."
+        offer = self.post("/api/v3/plans", {"mode": "offline", "manifest": edited})
+        run_id = self.post("/api/v3/runs", {"plan_id": offer["plan_id"], "request_id": "actual-verify-caption-hold",
+                                          "confirmed_offline": True})["id"]
+        api = "/api/v3/runs/" + run_id
+        handlers = offline_handlers()
+        produce_captions = handlers["captions"]
+        modified = []
+
+        def captions_with_late_endpoint(context, destination):
+            metadata = produce_captions(context, destination)
+            good = destination.read_bytes()
+            # A syntactically valid millisecond WebVTT endpoint one millisecond
+            # after the actual 720-frame video. Only the last end changes.
+            pattern = rb"(?m)^00:[0-9]{2}:[0-9]{2}\.[0-9]{3} --> (00:[0-9]{2}:[0-9]{2}\.[0-9]{3})$"
+            endings = list(re.finditer(pattern, good))
+            self.assertGreater(len(endings), 0)
+            start, end = endings[-1].span(1)
+            bad_end = b"00:00:24.001"
+            self.assertLess(good[start:end], bad_end)
+            bad = good[:start] + bad_end + good[end:]
+            self.assertEqual(len(bad), len(good))
+            destination.write_bytes(bad)
+            modified.append(bad)
+            return metadata
+
+        handlers["captions"] = captions_with_late_endpoint
+        Worker(graph, handlers=handlers).run_until_idle(run_id)
+        self.assertEqual(len(modified), 1)
+        held = graph.get_run(run_id)
+        self.assertEqual(held["state"], "hold", held["public_error"])
+        self.assertTrue(held["public_error"].startswith("CAPTION_REVISION:"))
+        candidate = assets.get(graph.artifact_for_run(run_id, "_render"))
+        candidate_caption = assets.get(graph.artifact_for_run(run_id, "_captions"))
+        self.assertEqual(candidate.metadata["frame_count"], 720)
+        self.assertEqual(assets.path(candidate_caption, verify=True).read_bytes(), modified[0])
+        self.assertIsNone(graph.artifact_for_run(run_id, "_verification"))
+        self.assertEqual(json.loads(self.call(api)["body"])["exports"], [])
+        for asset in (candidate, candidate_caption):
+            target = api + "/exports/" + asset.revision_id
+            self.assertEqual(self.call(target)["status"], 404)
+            self.assertEqual(self.call(target, method="HEAD")["status"], 404)
+            self.assertEqual(self.call(target, headers={"Range": "bytes=0-3"})["status"], 404)
+        before = self.store.db.read_bytes()
+        evidence = self.call(api + "/export-technical-status")
+        self.assertEqual(evidence["status"], 200)
+        value = json.loads(evidence["body"])
+        self.assertEqual((value["status"], value["reason"], value["verify_hold"], value["evidence"]),
+                         ("hold", "RUN_HELD", "CAPTION_REVISION", None))
+        self.assertEqual(value["execution_revision_id"], held["revision_id"])
+        self.assertNotEqual(value["execution_revision_id"], original_status["execution_revision_id"])
+        self.assertNotIn("00:00:24.001", evidence["body"])
+        self.assertEqual(self.store.db.read_bytes(), before)
+        with patch.object(self, "run_id", run_id):
+            self.assertTrue(all(r["method"] == "GET" for r in self.dom("technical_caption_hold")))
+        self.assertEqual(json.loads(self.call(prior_status_url)["body"]), original_status)
+        self.assertEqual(original_video_path.read_bytes(), original_video_bytes)
+
+        # Separately simulate an on-disk byte error in the previously valid
+        # fixture. Its immutable rows and asset length stay unchanged.
+        old_caption_path = assets.path(assets.get(original_caption["revision_id"]), verify=True)
+        old_caption = old_caption_path.read_bytes()
+        self.assertTrue(old_caption.startswith(b"WEBVTT"))
+        self.assertEqual(self.call(original_caption["url"])["body"].encode(), old_caption)
+        permissions = old_caption_path.stat().st_mode & 0o777
+        before = self.store.db.read_bytes()
+        try:
+            old_caption_path.chmod(0o600)
+            damaged = b"X" + old_caption[1:]
+            self.assertEqual(len(damaged), len(old_caption))
+            old_caption_path.write_bytes(damaged)
+            old_caption_path.chmod(permissions)
+            for method, headers in (("GET", {}), ("HEAD", {}), ("GET", {"Range": "bytes=0-3"})):
+                reply = self.call(original_caption["url"], method=method, headers=headers)
+                self.assertEqual(reply["status"], 409)
+                self.assertNotIn("Content-Disposition", reply["headers"])
+                self.assertNotIn("XEBVTT", reply["body"])
+            result = json.loads(self.call(prior_status_url)["body"])
+            self.assertEqual((result["status"], result["reason"], result["evidence"]),
+                             ("hold", "EVIDENCE_MISMATCH", None))
+            self.assertEqual(self.store.db.read_bytes(), before)
+        finally:
+            old_caption_path.chmod(0o600)
+            old_caption_path.write_bytes(old_caption)
+            old_caption_path.chmod(permissions)
+        self.assertEqual(self.call(original_caption["url"])["body"].encode(), old_caption)
+        self.assertEqual(json.loads(self.call(prior_status_url)["body"]), original_status)
+        self.assertEqual(original_video_path.read_bytes(), original_video_bytes)
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM budget_records").fetchone()[0], 0)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0], 0)
 
     def test_technical_export_needs_private_owner_offline_review_startup(self):
         endpoint = self.api + "/export-technical-status"

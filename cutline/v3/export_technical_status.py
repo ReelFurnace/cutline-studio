@@ -16,7 +16,7 @@ from .timeline import validate_timeline, webvtt
 
 SCHEMA = "cutline.export-technical-status.v1"
 OUTPUTS = {"_render": "video", "_timeline": "json", "_captions": "captions", "_verification": "json"}
-_VERIFY_HOLDS = ("EXPORT_VIDEO_PROFILE", "EXPORT_AUDIO_PROFILE")
+_VERIFY_HOLDS = ("EXPORT_VIDEO_PROFILE", "EXPORT_AUDIO_PROFILE", "CAPTION_REVISION")
 
 
 def unavailable():
