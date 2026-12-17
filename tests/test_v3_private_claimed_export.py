@@ -238,4 +238,7 @@ class PrivateClaimedExportHostedTests(unittest.TestCase):
         self.assertIsNone(restarted.artifact_for_run(cancelled, "_verification"))
         self.assertIsNone(reopen_private_claimed_export(restarted, cancelled, cancelled_ids[0]))
         self.assertEqual(reopen_private_claimed_export(restarted, run, first), receipt)
+        from private_native_readback_cases import exercise_private_readback
+        exercise_private_readback(self, root / "readback-app", legacy, receipt, profile="silent",
+                                  held_verify=(cancelled, cancelled_ids[0]))
         network.assert_not_called()

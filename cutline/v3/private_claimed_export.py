@@ -242,19 +242,21 @@ def private_claimed_render(context, destination):
             "native_pair_receipt_sha256": digest_json(proof)}
 
 
-def _paired_document(store, cx, run_id, verify_attempt_id, *, claim=None, context=None):
+def _paired_document(store, cx, run_id, verify_attempt_id, *, claim=None, context=None, assets=None):
     # This existing inspection loads the real graph and local producer rows
     # and rechecks the actual retained MP4, timeline and canonical VTT bytes.
     revision = store._read_revision(cx, run_id)
     _require(store._private_compiler == revision.compiler_version
              and type(revision) in (PrivateClaimedRevision, PrivateNarratedRevision))
     narrated = type(revision) is PrivateNarratedRevision
-    prior = _document(store, cx, run_id, verify_attempt_id, claim=claim, context=context)
+    assets = AssetStore(store) if assets is None else assets
+    _require(isinstance(assets, AssetStore) and assets.store is store)
+    prior = _document(store, cx, run_id, verify_attempt_id, claim=claim, context=context, assets=assets)
     render, timeline, captions = (prior["assets"][name] for name in ("_render", "_timeline", "_captions"))
     original = _load(cx, render["producer_attempt_id"])
     if original is None:
         raise MediaError("NATIVE_ATTEMPT_EVIDENCE_UNAVAILABLE", "The retained Render has no matching private native pair.")
-    asset = AssetStore(store).get(render["asset_revision_id"])
+    asset = assets.get(render["asset_revision_id"])
     expected = {"stage": "render_pair", "scope": prior["scope"], "run_id": run_id,
                 "execution_revision_id": prior["execution_revision_id"], "execution_sha256": prior["execution_sha256"],
                 "node_id": asset.producer_node_id, "attempt_id": render["producer_attempt_id"],
@@ -267,9 +269,8 @@ def _paired_document(store, cx, run_id, verify_attempt_id, *, claim=None, contex
     if narrated:
         from .private_narrated_handoff import completed_narrated_handoff
 
-        actual = completed_narrated_handoff(cx, store, run_id, render["producer_attempt_id"])
+        actual = completed_narrated_handoff(cx, store, run_id, render["producer_attempt_id"], assets=assets)
         _require(actual.receipt_pins() == original.get("narration_handoff"))
-    assets = AssetStore(store)
     # Render already rebuilt/re-probed this exact edit. Reopen sealed edit
     # and sources by bytes here, avoiding child work under Verify's DB lock.
     try:
@@ -371,31 +372,40 @@ def _require_verified_output(store, cx, claim, assets, asset):
     _check_retained_verification(cx, assets, asset, claim.attempt_id, claim.node_id, staged)
 
 
+def reopen_completed_private_export_snapshot(store, cx, run_id, attempt_id, *, assets=None):
+    """Reopen under the caller's exact shared scoped transaction, not a later DB snapshot."""
+    _key(store, run_id, attempt_id)
+    snapshot = store._shared_read_snapshot.get()
+    _require(snapshot is not None and snapshot[0] is cx
+             and store._private_compiler in (CLAIMED_EXPORT_COMPILER, NARRATED_EXPORT_COMPILER))
+    saved = _load(cx, attempt_id)
+    if saved is None or saved.get("stage") != "verified_pair":
+        return None
+    # The exact original Verify and its same-attempt evidence must really
+    # have completed. A crash/exception after staging cannot reopen success.
+    attempt = _attempt(cx, attempt_id, run_id)
+    _require(attempt is not None and saved["run_id"] == run_id)
+    if attempt["state"] != "completed":
+        return None
+    node = cx.execute("SELECT state,asset_revision_id FROM v3_nodes WHERE run_id=? AND node_id=?",
+                      (run_id, attempt["node_id"])).fetchone()
+    run = cx.execute("SELECT state,cancel_requested FROM v3_runs WHERE id=?", (run_id,)).fetchone()
+    assets = AssetStore(store) if assets is None else assets
+    _require(isinstance(assets, AssetStore) and assets.store is store)
+    _require(node is not None and node["state"] == "done" and node["asset_revision_id"]
+             and attempt["asset_revision_id"] == node["asset_revision_id"]
+             and run is not None and run["state"] == "review" and not run["cancel_requested"]
+             and saved == _paired_document(store, cx, run_id, attempt_id, assets=assets))
+    _check_retained_verification(cx, assets, assets.get(node["asset_revision_id"]),
+                                 attempt_id, attempt["node_id"], saved)
+    return saved
+
+
+
 def reopen_private_claimed_export(store, run_id, attempt_id):
     _key(store, run_id, attempt_id)
-    _require(store._private_compiler in (CLAIMED_EXPORT_COMPILER, NARRATED_EXPORT_COMPILER))
     with store.tx(False, share_reads=True, timeout=.25) as cx:
-        saved = _load(cx, attempt_id)
-        if saved is None or saved.get("stage") != "verified_pair":
-            return None
-        # The exact original Verify and its same-attempt evidence must really
-        # have completed. A crash/exception after staging cannot reopen success.
-        attempt = _attempt(cx, attempt_id, run_id)
-        _require(attempt is not None and saved["run_id"] == run_id)
-        if attempt["state"] != "completed":
-            return None
-        node = cx.execute("SELECT state,asset_revision_id FROM v3_nodes WHERE run_id=? AND node_id=?",
-                          (run_id, attempt["node_id"])).fetchone()
-        run = cx.execute("SELECT state,cancel_requested FROM v3_runs WHERE id=?", (run_id,)).fetchone()
-        _require(node is not None and node["state"] == "done" and node["asset_revision_id"]
-                 and attempt["asset_revision_id"] == node["asset_revision_id"]
-                 and run is not None and run["state"] == "review" and not run["cancel_requested"]
-                 and saved == _paired_document(store, cx, run_id, attempt_id))
-        assets = AssetStore(store)
-        _check_retained_verification(cx, assets, assets.get(node["asset_revision_id"]),
-                                     attempt_id, attempt["node_id"], saved)
-        return saved
-
+        return reopen_completed_private_export_snapshot(store, cx, run_id, attempt_id)
 
 def _timeline(context, destination):
     _context(context)

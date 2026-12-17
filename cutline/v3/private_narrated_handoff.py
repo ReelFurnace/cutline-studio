@@ -238,7 +238,7 @@ class CurrentNarratedRender:
         return checked[1:]  # bounded plan and owned raw/VTT byte copies
 
 
-def completed_narrated_handoff(cx, store, run_id, render_attempt_id):
+def completed_narrated_handoff(cx, store, run_id, render_attempt_id, *, assets=None):
     """Rebind all original local inputs only for the exact completed Render."""
     run = cx.execute("SELECT id,revision_id,state,cancel_requested FROM v3_runs WHERE id=?", (run_id,)).fetchone()
     revision = store._read_revision(cx, run_id)
@@ -247,7 +247,8 @@ def completed_narrated_handoff(cx, store, run_id, render_attempt_id):
     graph, by_id = {n.asset_id: n for n in revision.nodes}, {r["node_id"]: r for r in rows}
     speech = [node for node in revision.nodes if node.kind == "audio"]
     _require(len(speech) == 1)
-    assets = AssetStore(store)
+    assets = AssetStore(store) if assets is None else assets
+    _require(isinstance(assets, AssetStore) and assets.store is store)
     render, timeline, narration, captions = (
         _producer(cx, store, assets, run, revision, rows, spec, by_id[spec.node_id])
         for spec in (graph["_render"], graph["_timeline"], speech[0], graph["_captions"]))

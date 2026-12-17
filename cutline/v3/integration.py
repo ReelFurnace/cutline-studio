@@ -52,6 +52,13 @@ def install(studio):
     studio.v3_long_silent_enabled = (studio.v3_offline_enabled
         and os.getenv("CUTLINE_V3_LONG_SILENT_RENDER") == "1" and not studio.accounts.public_signup
         and not studio.live.deployment_enabled)
+    studio.v3_private_native_readback = None
+    if (studio.v3_review_ui_enabled and not studio.accounts.public_signup
+            and not studio.live.deployment_enabled and os.getenv("CUTLINE_V3_PRIVATE_EXPORT_VAULT")):
+        from .private_native_readback import PrivateNativeReadback, install_private_stream_lifetime
+        studio.v3_private_native_readback = PrivateNativeReadback.from_startup(os.environ, studio.store.root)
+        if studio.v3_private_native_readback is not None:
+            install_private_stream_lifetime(studio)
     studio.tenants.admission.register_kind("v3", 1, capacity_snapshot)
 
 
@@ -92,7 +99,11 @@ def api_for(studio, member, workspace_id, store):
                  director_enabled=studio.v3_director_journal_enabled,
                  repair_selection_enabled=(getattr(studio, "v3_repair_selection_enabled", False) and member is None
                      and not studio.accounts.public_signup and not studio.live.deployment_enabled),
-                 long_silent_enabled=_long_silent_worker(studio, member))
+                 long_silent_enabled=_long_silent_worker(studio, member),
+                 private_native_readback=(getattr(studio, "v3_private_native_readback", None)
+                     if member is None and workspace_id == "default" and studio.v3_review_ui_enabled
+                     and studio.v3_offline_enabled and not studio.accounts.public_signup
+                     and not studio.live.deployment_enabled else None))
 
 
 def _long_silent_worker(studio, member):

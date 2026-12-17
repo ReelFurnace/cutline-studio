@@ -221,6 +221,9 @@ class PrivateNarratedActiveHandoffTest(unittest.TestCase):
             finally:
                 raw_path.write_bytes(raw_bytes)
             self.assertEqual(reopen_private_claimed_export(restarted, run, exact_attempt), receipt)
+            from private_native_readback_cases import exercise_private_readback
+            exercise_private_readback(self, root / "readback-app", legacy, receipt,
+                                      profile="narrated", probe_custody=False, original_narration=raw_path)
         api = V3API(legacy, scope, enabled=True)
         with self.assertRaises(APIError):
             api.run(run)
