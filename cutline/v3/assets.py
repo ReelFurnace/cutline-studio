@@ -46,16 +46,17 @@ class AssetRevision:
 
 
 class AssetStore:
-    def __init__(self, store):
+    def __init__(self, store, *, require_existing=False):
         from .store import V3Store
         if type(store) is not V3Store:
             raise Conflict("A trusted scoped execution store is required for artifacts.")
         self.store, self.root = store, store.root
         with self.store.tx(False):
             pass
-        self.directory = self.private_directory("assets")
+        self.directory = (self.private_directory("assets", require_existing=True) if require_existing
+                          else self.private_directory("assets"))
 
-    def private_directory(self, name):
+    def private_directory(self, name, *, require_existing=False):
         if name not in ("assets", "work"):
             raise ValueError("Unknown private artifact directory.")
         current = self.root
@@ -65,7 +66,8 @@ class AssetStore:
             current = current / part
             if current.is_symlink():
                 raise Conflict("The workspace asset directory is unavailable.")
-            current.mkdir(mode=0o700, exist_ok=True)
+            if not require_existing:
+                current.mkdir(mode=0o700, exist_ok=True)
             if not current.is_dir() or current.resolve() != current:
                 raise Conflict("The workspace asset directory is unavailable.")
         return current
