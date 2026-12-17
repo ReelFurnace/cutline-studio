@@ -24,8 +24,12 @@ from .timeline import validate_timeline
 
 
 SCHEMA = "cutline.offline-mix-evidence.v1"
+TRUE_PEAK_SCHEMA = "cutline.offline-mix-evidence.v2"
 _LOUDNESS_FRAME = SAMPLE_RATE // 10
 _MAX_LOUDNESS_BYTES = 65_536
+_MAX_TRUE_PEAK_BYTES = 393_216
+_METER_BLOCK = re.compile(rb"frame:\s*(\d{1,4})\s+pts:\s*(\d{1,9})\s+pts_time:\s*[0-9.e+-]+\s*")
+_TRUE_PEAK = re.compile(rb"lavfi\.r128\.true_peaks_ch([01])=([0-9]{1,2})\.([0-9]{3})")
 _LOUDNESS = re.compile(rb"lavfi\.r128\.I=(-?[0-9]{1,3}\.[0-9]{1,6})")
 _EDGE_SAMPLES = 1_440
 _QUIET_CEILING = 256  # Exclusive; not a psychoacoustic silence verdict.
@@ -154,6 +158,61 @@ def _measure_loudness(path, mix, runner, limits):
     return {"status": "measured", "integrated_milli_lufs": int(round(integrated * 1000))}
 
 
+def _parse_true_peak(raw, expected_blocks, program_samples):
+    code = "MIX_TRUE_PEAK_METADATA"
+    message = "The local true-peak meter did not cover the exact decoded program."
+    _require(0 < len(raw) <= _MAX_TRUE_PEAK_BYTES, code, message)
+    blocks = []
+    for line in raw.splitlines():
+        if match := _METER_BLOCK.fullmatch(line):
+            index, pts = map(int, match.groups())
+            _require(index == len(blocks) < expected_blocks and pts == index * _LOUDNESS_FRAME,
+                     code, message)
+            blocks.append({})
+        elif match := _TRUE_PEAK.fullmatch(line):
+            channel = int(match[1])
+            _require(blocks and channel not in blocks[-1], code, message)
+            blocks[-1][channel] = int(match[2]) * 1000 + int(match[3])
+        elif line.startswith((b"frame:", b"lavfi.r128.true_peaks_ch")):
+            raise MediaError(code, message)
+    _require(len(blocks) == expected_blocks and all(set(b) == {0, 1} for b in blocks), code, message)
+    _require(all(right[ch] >= left[ch] for left, right in zip(blocks, blocks[1:]) for ch in (0, 1)),
+             code, message)
+    milli = [blocks[-1][ch] for ch in (0, 1)]
+    maximum = max(milli)
+    return {
+        "method": "ffmpeg-ebur128-native-audio-true-peak-v1",
+        "program_samples_per_channel": program_samples,
+        "meter_flush_samples_per_channel": expected_blocks * _LOUDNESS_FRAME - program_samples,
+        "per_channel_linear_milli_full_scale": milli,
+        "per_channel_milli_dbtp": [round(20_000 * math.log10(value / 1000)) if value else None for value in milli],
+        "full_scale_status": ("above_full_scale" if maximum > 1000 else
+                              "at_full_scale_to_meter_precision" if maximum == 1000 else
+                              "below_full_scale" if maximum else "below_meter_resolution"),
+    }
+
+
+def _measure_native_true_peak(snapshot, program_samples, runner):
+    # Measure the native decoded stream, not the clipped/quantized s16 analysis WAV.
+    # Extra silence exists only inside this meter, ensures the final partial
+    # 100ms block and delayed oversampling samples are assessed, and never enters
+    # the MP4, duration evidence, placement checks, or original loudness report.
+    _require(type(program_samples) is int and 0 < program_samples <= _MAX_FRAMES * SAMPLES_PER_FRAME,
+             "MIX_TRUE_PEAK_METADATA", "The local true-peak meter requires a bounded program sample clock.")
+    blocks = (program_samples + _LOUDNESS_FRAME - 1) // _LOUDNESS_FRAME + 1
+    padding = blocks * _LOUDNESS_FRAME - program_samples
+    filters = (f"atrim=end_sample={program_samples},apad=pad_len={padding},"
+               f"asettb=expr=1/{SAMPLE_RATE},asetpts=N,ebur128=metadata=1:peak=true:framelog=verbose,"
+               "ametadata=mode=print:file=mix-true-peak.txt")
+    runner.run("ffmpeg", ["-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1",
+               "-xerror", "-err_detect", "explode", "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0",
+               "-use_absolute_path", "0", "-i", str(snapshot), "-map", "0:a:0",
+               "-af", filters, "-f", "null", "-"], cwd=snapshot.parent, timeout=30,
+               file_limit=_MAX_TRUE_PEAK_BYTES)
+    with (snapshot.parent / "mix-true-peak.txt").open("rb") as source:
+        return _parse_true_peak(source.read(_MAX_TRUE_PEAK_BYTES + 1), blocks, program_samples)
+
+
 def _document(asset_store, asset):
     raw = _read_verified(asset_store, asset, limit=_MAX_DOCUMENT)
     return json.loads(raw)
@@ -207,13 +266,15 @@ def _completed_mix_snapshot(store, run_id):
         return revision, complete, artifacts, producer_requests
 
 
-def inspect_scoped_offline_mix(run_id, *, asset_store, limits=DEFAULT_LIMITS):
+def inspect_scoped_offline_mix(run_id, *, asset_store, limits=DEFAULT_LIMITS, include_true_peak=False):
     """Inspect exact retained output bytes without changing any execution or asset.
 
     This is a trusted fixture entry point, not a public route or certification.
     Duration, streams, speech evidence, and renderer pins remain historical.
-    Sample peaks are not true peaks; loudness is measured, not a quality grade.
+    Opt-in v2 adds native decoded true peak; default v1 remains unchanged.
+    Neither loudness nor true peak is a creative grade or a publication decision.
     """
+    _require(type(include_true_peak) is bool, "MIX_EVIDENCE_OPTION", "Select a valid true-peak measurement option.")
     limits = _bounded_limits(limits)
     _require(type(asset_store) is AssetStore, "MIX_EVIDENCE_SCOPE", "Existing authorized offline scope is required.")
     store = asset_store.store
@@ -253,6 +314,8 @@ def inspect_scoped_offline_mix(run_id, *, asset_store, limits=DEFAULT_LIMITS):
         root = asset_store.private_directory("work")
         decode_reserve = (timeline["duration_frames"] * SAMPLES_PER_FRAME + _AAC_TAIL_MAX) * 4 + 16_384
         scratch = render.size_bytes + decode_reserve + _MAX_LOUDNESS_BYTES
+        if include_true_peak:
+            scratch += _MAX_TRUE_PEAK_BYTES
         _require(0 < render.size_bytes <= limits.max_input_bytes
                  and scratch <= limits.max_temporary_bytes, "TEMPORARY_LIMIT",
                  "Offline audio measurement exceeds its bounded source or scratch envelope.")
@@ -281,13 +344,16 @@ def inspect_scoped_offline_mix(run_id, *, asset_store, limits=DEFAULT_LIMITS):
                 return None
             measured = validate_export(snapshot, timeline, runner=tools, limits=measurement_limits,
                                        verify_decoded_audio=assess_pcm)
+            if include_true_peak and mix is not None:
+                mix["true_peak"] = _measure_native_true_peak(snapshot, mix["program_samples_per_channel"], tools)
+                mix["true_peak_measured"] = True
         current_revision, *current_bindings = _completed_mix_snapshot(store, run_id)
         _require(mix is not None and measured["artifact_sha256"] == render.sha256
                  and current_revision.digest == revision.digest
                  and tuple(current_bindings) == (complete, artifacts, producer_requests),
                  "MIX_EVIDENCE_PIN",
                  "The offline run or its retained render changed during measurement.")
-        result = {"schema_version": SCHEMA, "execution_sha256": revision.digest, "timeline_sha256": timeline_digest,
+        result = {"schema_version": TRUE_PEAK_SCHEMA if include_true_peak else SCHEMA, "execution_sha256": revision.digest, "timeline_sha256": timeline_digest,
                   "artifacts": {name: {"revision_id": a.revision_id, "sha256": a.sha256,
                                         "producer_request_sha256": producer_requests[name]}
                                 for name, a in artifacts.items()},
