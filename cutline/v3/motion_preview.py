@@ -27,13 +27,18 @@ _WORKBENCH_CAPABILITY = "/api/v3/repair-workbench"
 _WORKBENCH = re.compile(rf"/api/v3/runs/({_RUN})/repair-workbench")
 _WORKBENCH_IMPORT = "/api/v3/repair-workbench/bindings"
 _REPAIR_PREPARE = re.compile(rf"/api/v3/runs/({_RUN})/repair-proposals")
+_REPAIR_REHEARSAL = re.compile(rf"/api/v3/runs/({_RUN})/repair-quote-rehearsal(?:/(prepare|acknowledge))?")
 
 
 class MotionPreviewAPI(V3API):
     def __init__(self, *args, repair_selection_enabled=False, long_silent_enabled=False,
-                 private_native_readback=None, export_technical_status_enabled=False, **kwargs):
+                 private_native_readback=None, export_technical_status_enabled=False,
+                 repair_quote_rehearsal_epoch=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.repair_selection_enabled = repair_selection_enabled is True
+        self.repair_quote_rehearsal_epoch = (repair_quote_rehearsal_epoch if type(repair_quote_rehearsal_epoch) is str
+            and _REPAIR_SHA.fullmatch(repair_quote_rehearsal_epoch) and self.repair_selection_enabled
+            and self.scope.account_id == "owner" else None)
         self.long_silent_enabled = long_silent_enabled is True and self.scope.account_id == "owner"
         self.store._long_silent_resume = self.long_silent_enabled
         self.private_native_readback = private_native_readback if self.scope.to_dict() == {
@@ -109,6 +114,45 @@ class MotionPreviewAPI(V3API):
         except (sqlite3.Error, OSError):
             raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
 
+    def _repair_rehearsal(self, run_id, action=None, data=None):
+        if self.repair_quote_rehearsal_epoch is None:
+            raise APIError(404, "REPAIR_REHEARSAL_UNAVAILABLE", "The offline repair rehearsal is unavailable.")
+        from .continuity import ContinuityError
+        from .repair_quote_rehearsal import RepairQuoteRehearsal
+        from .repair_selection_journal import RepairSelectionVersion
+        from .review_service import ReviewError
+
+        if action == "prepare":
+            fields(data, {"api_version", "request_id", "expected_version", "basis_sha256"})
+            version = data["expected_version"]
+            if type(version) is not dict or version.keys() != {"generation", "event_sha256"}:
+                raise APIError(400, "REQUEST_FIELDS", "Use the exact saved selection and quote basis.")
+        if action == "acknowledge":
+            fields(data, {"api_version", "receipt_id", "receipt_sha256", "synthetic_work_units",
+                          "acknowledgement", "confirmed"})
+        if action is not None and data["api_version"] != API_VERSION:
+            raise APIError(400, "REQUEST_FIELDS", "Use this Studio's current rehearsal API version.")
+        try:
+            service = RepairQuoteRehearsal(self.store, startup_epoch=self.repair_quote_rehearsal_epoch)
+            if action is None:
+                value = service.read(run_id)
+            elif action == "prepare":
+                value = service.prepare(run_id, request_id=data["request_id"],
+                    expected_version=RepairSelectionVersion(**version), basis_sha256=data["basis_sha256"])
+            else:
+                value = service.acknowledge(run_id, **{key: item for key, item in data.items() if key != "api_version"})
+            return {"api_version": API_VERSION, **value}
+        except (ContinuityError, ReviewError, Conflict, ValueError, KeyError, TypeError) as error:
+            code = getattr(error, "code", None)
+            if code in {"REPAIR_SELECTION_UNAVAILABLE", "REVIEW_UNAVAILABLE", "CONTINUITY_RECORD_UNAVAILABLE"}:
+                raise APIError(404, "REPAIR_REHEARSAL_UNAVAILABLE", "The offline repair rehearsal is unavailable.") from None
+            if code in {"REPAIR_REHEARSAL_STALE", "REPAIR_QUOTE_BASIS_STALE", "REPAIR_SELECTION_REQUIRED"}:
+                raise APIError(409, "REPAIR_REHEARSAL_STALE",
+                    "The test receipt is no longer current. Recheck this exact selected repair.") from None
+            raise APIError(409, "REPAIR_REHEARSAL_HELD", "This synthetic record or its exact saved inputs cannot be checked.") from None
+        except (sqlite3.Error, OSError):
+            raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
+
     def get(self, path):
         if path.startswith("/api/v3/private-native-export"):
             from .private_native_readback import PrivateNativeReadback, available_path, unavailable
@@ -121,6 +165,9 @@ class MotionPreviewAPI(V3API):
             if not self.export_technical_status_enabled:
                 raise unavailable()
             return current_status(self, technical.group(1))
+        rehearsal = _REPAIR_REHEARSAL.fullmatch(path)
+        if rehearsal and rehearsal.group(2) is None:
+            return self._repair_rehearsal(rehearsal.group(1))
         quote_basis = _REPAIR_QUOTE_BASIS.fullmatch(path)
         if quote_basis:
             if not self.repair_selection_enabled or self.scope.account_id != "owner":
@@ -138,7 +185,10 @@ class MotionPreviewAPI(V3API):
         if path == _WORKBENCH_CAPABILITY:
             if not self.repair_selection_enabled or self.scope.account_id != "owner":
                 raise APIError(404, "REPAIR_SELECTION_UNAVAILABLE", "Offline repair authoring is unavailable.")
-            return {"api_version": API_VERSION, "enabled": True, "provider_dispatch_authorized": False}
+            result = {"api_version": API_VERSION, "enabled": True, "provider_dispatch_authorized": False}
+            if self.repair_quote_rehearsal_epoch is not None:
+                result["quote_rehearsal"] = True
+            return result
         workbench = _WORKBENCH.fullmatch(path)
         if workbench:
             return self._workbench(run=workbench.group(1))
@@ -154,6 +204,10 @@ class MotionPreviewAPI(V3API):
         return result
 
     def post(self, path, data):
+        rehearsal = _REPAIR_REHEARSAL.fullmatch(path)
+        if rehearsal and rehearsal.group(2) is not None:
+            value = self._repair_rehearsal(*rehearsal.groups(), data=data)
+            return (200 if value["replayed"] else 201), value
         if not self.long_silent_enabled:
             resume = re.fullmatch(rf"/api/v3/runs/({_RUN})/resume", path)
             if resume:

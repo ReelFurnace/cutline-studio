@@ -316,10 +316,10 @@ class HumanReviewUI(unittest.TestCase):
         for query in ("&".join("x=" + str(i) for i in range(6)), "session=outside", "session=&session="):
             self.assertEqual(self.call("/reviews/" + self.run_id + "?" + query)["status"], 400)
 
-    def dom(self, scenario):
+    def dom(self, scenario, *, caller=None, session_id=""):
         # Requests travel via JSON lines over pipes to the real WSGI app. No
         # socket, browser, profile, credentials from user sessions or HTTP server.
-        child = subprocess.Popen(["node", "tests/review-ui.cjs", scenario, self.run_id],
+        child = subprocess.Popen(["node", "tests/review-ui.cjs", scenario, self.run_id, session_id],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  text=True, bufsize=1)
         requests = []
@@ -367,7 +367,7 @@ class HumanReviewUI(unittest.TestCase):
                     response = {"status": 200, "headers": {}, "body": "{}"}
                 else:
                     requests.append(message)
-                    response = self.call(message["path"], method=message.get("method", "GET"),
+                    response = (caller or self.call)(message["path"], method=message.get("method", "GET"),
                                          body=message.get("body"), headers=message.get("headers"))
                 try:
                     child.stdin.write(json.dumps({"id": message["id"], **response}) + "\n")

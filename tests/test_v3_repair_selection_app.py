@@ -1,6 +1,8 @@
 """Hosted WSGI tests of the real offline selection boundary; no provider calls."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
+import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
@@ -35,6 +37,7 @@ class RepairSelectionAppTests(unittest.TestCase):
     assert_uncharged = repair_fixtures.ContinuityRepairTests.assert_uncharged
 
     def setUp(self):
+        self.hosted_tools_path = os.environ.get("PATH", os.defpath)
         self.temp = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.dict("os.environ", {"CUTLINE_V3_OFFLINE": "1",
             "CUTLINE_V3_REPAIR_SELECTION": "1"}, clear=True))
@@ -279,6 +282,158 @@ class RepairSelectionAppTests(unittest.TestCase):
         fresh = restored.issue(self.run_id, now=12)
         self.assertEqual(receipt.graph_sha256, fresh.graph_sha256)
         self.assertNotEqual(receipt.digest, fresh.digest)
+        self.assert_uncharged()
+
+    def test_private_app_binds_offline_quote_and_ack_without_spend_or_aba(self):
+        from cutline.v3.repair_quote_rehearsal import ACKNOWLEDGEMENT, RepairQuoteRehearsal
+
+        route = self.path.removesuffix("repair-selection")
+        endpoint = route + "repair-quote-rehearsal"
+        preview = endpoint + "/prepare"
+        acknowledge = endpoint + "/acknowledge"
+        clock = self.enterContext(patch.object(RepairQuoteRehearsal, "_now", return_value=100))
+        self.assertEqual(self.call(endpoint)[0], 404)
+        settings = {"CUTLINE_V3_REPAIR_QUOTE_REHEARSAL": "1", "CUTLINE_V3_REVIEW_UI": "1"}
+        with patch.dict("os.environ", settings):
+            self.studio = Studio(self.legacy, "local-offline-fixture")
+        self.assertEqual(self.call(endpoint, headers={"HTTP_AUTHORIZATION": ""})[0], 401)
+        self.assertEqual(self.call(endpoint)[2]["status"], "empty")
+        self.assertTrue(self.call("/api/v3/repair-workbench")[2]["quote_rehearsal"])
+        with patch.dict("os.environ", {"CUTLINE_ENABLE_LIVE": "1"}):
+            self.assertEqual(self.call(endpoint)[0], 404)
+
+        def prepare(selection, request_id):
+            evidence = self.call(route + "repair-quote-basis")[2]
+            body = {"api_version": API_VERSION, "request_id": request_id,
+                    "expected_version": selection["version"], "basis_sha256": evidence["basis_sha256"]}
+            response = self.call(preview, data=body)
+            self.assertEqual(response[0], 201, response[2])
+            return body, response[2], evidence
+
+        def approval(value):
+            receipt = value["receipt"]
+            return {"api_version": API_VERSION, "receipt_id": receipt["receipt_id"],
+                    "receipt_sha256": value["receipt_sha256"], "synthetic_work_units": receipt["synthetic_work_units"],
+                    "acknowledgement": ACKNOWLEDGEMENT, "confirmed": True}
+
+        selected = self.assert_selection(self.call(self.path, data=self.selection()), "selected", generation=1)
+        initial, first, basis = prepare(selected, "initial-rehearsal")
+        self.assertEqual(self.call(preview, data=initial)[0], 200)
+        self.assertEqual(self.call(preview, data={**initial, "maximum_provider_cost_cents": 1})[0], 400)
+        receipt = first["receipt"]
+        self.assertEqual(first["receipt_sha256"], digest_json(receipt))
+        self.assertEqual(receipt["graph_sha256"], basis["graph_digest"])
+        self.assertEqual(receipt["historical_sources"], basis["historical_sources"])
+        self.assertEqual(receipt["affected_shots"], basis["affected_shots"])
+        self.assertEqual(receipt["unchanged_shots"], basis["unchanged_shots"])
+        self.assertEqual([{key: item for key, item in line.items() if key != "synthetic_work_units"}
+                          for line in receipt["replacement_candidates"]], basis["replacement_candidates"])
+        self.assertIsNone(receipt["maximum_provider_cost_cents"])
+        self.assertFalse(receipt["is_paid_quote"])
+        self.assertFalse(receipt["real_consent"])
+        self.assertFalse(receipt["provider_dispatch_authorized"])
+        consent = approval(first)
+        for stale in ({**consent, "confirmed": False}, {**consent, "acknowledgement": "Different statement"},
+                      {**consent, "receipt_sha256": "0" * 64}, {**consent, "synthetic_work_units": 9999}):
+            self.assertEqual(self.call(acknowledge, data=stale)[0], 409)
+        foreign_workspace = self.studio.workspaces.create("Separate rehearsal")
+        cookie = self.studio.workspaces.cookie(foreign_workspace).split(";", 1)[0]
+        self.assertEqual(self.call(endpoint, scope=foreign_workspace, cookie=cookie)[0], 404)
+        self.assertEqual(self.call(acknowledge, data=consent, scope=foreign_workspace, cookie=cookie)[0], 404)
+        with self.store.tx(False) as cx:
+            before = {table: cx.execute("SELECT count(*) FROM " + table).fetchone()[0] for table in
+                      ("v3_runs", "v3_attempts", "v3_spend_reservations", "v3_spend_holds", "budget_records")}
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_acknowledgements").fetchone()[0], 0)
+
+        preserve = next(item for item in receipt["historical_sources"] if item["status"] == "preserve")
+        file = self.assets.path(self.assets.get(preserve["asset"]["revision_id"]), verify=True)
+        bytes_ = file.read_bytes()
+        try:
+            file.write_bytes(b"The preserved local output changed.")
+            self.assertEqual(self.call(acknowledge, data=consent)[0], 409)
+        finally:
+            file.write_bytes(bytes_)
+        producer_id = preserve["producer_attempt_id"]
+        with self.store.tx() as cx:
+            self.assertEqual(tuple(cx.execute("SELECT transport,receipt FROM v3_attempts WHERE id=?",
+                                             (producer_id,)).fetchone()), ("local", None))
+            cx.execute("UPDATE v3_attempts SET transport='synthetic_offline' WHERE id=?", (producer_id,))
+        try:
+            # Synchronous fixture dispatch may leave no receipt. The old
+            # quote basis alone does not distinguish it from a local writer.
+            self.assertEqual(self.call(route + "repair-quote-basis")[2]["basis_sha256"], basis["basis_sha256"])
+            self.assertEqual(self.call(preview, data={**initial, "request_id": "must-be-real-local"})[0], 409)
+            self.assertEqual(self.call(acknowledge, data=consent)[0], 409)
+        finally:
+            with self.store.tx() as cx:
+                cx.execute("UPDATE v3_attempts SET transport='local' WHERE id=?", (producer_id,))
+        with ThreadPoolExecutor(max_workers=2) as contenders:
+            attempts = [contenders.submit(self.call, acknowledge, data=consent) for _ in range(2)]
+            outcomes = [result.result() for result in attempts]
+        self.assertEqual(sum(result[0] == 201 for result in outcomes), 1, outcomes)
+        self.assertTrue(all(result[0] in (200, 201, 409) for result in outcomes), outcomes)
+        confirmed = next(result for result in outcomes if result[0] == 201)
+        verdict = confirmed[2]["acknowledgement"]
+        self.assertEqual(verdict["receipt_sha256"], first["receipt_sha256"])
+        self.assertFalse(verdict["real_consent"])
+        self.assertFalse(verdict["provider_dispatch_authorized"])
+        self.assertEqual(self.call(acknowledge, data=consent)[0], 200)
+        self.assertEqual(self.call(endpoint)[2]["status"], "acknowledged")
+        clock.return_value = receipt["expires_at"]
+        self.assertEqual(self.call(acknowledge, data=consent)[2]["code"], "REPAIR_REHEARSAL_STALE")
+        clock.return_value = 101
+        _, pending, _ = prepare(selected, "replace-same-selection")
+        self.assertNotEqual(pending["receipt_sha256"], first["receipt_sha256"])
+        self.assertEqual(self.call(acknowledge, data=consent)[2]["code"], "REPAIR_REHEARSAL_STALE")
+
+        cleared = self.assert_selection(self.call(self.path, data={"api_version": API_VERSION, "action": "clear",
+            "expected_version": selected["version"]}), "cleared", generation=2)
+        current = self.assert_selection(self.call(self.path, data=self.selection(cleared["version"])), "selected", generation=3)
+        self.assertEqual(self.call(acknowledge, data=approval(pending))[2]["code"], "REPAIR_REHEARSAL_STALE")
+        _, pre_restart, new_basis = prepare(current, "after-aba")
+        self.assertEqual(new_basis["graph_digest"], basis["graph_digest"])
+        self.assertNotEqual(pre_restart["receipt"]["basis_sha256"], first["receipt"]["basis_sha256"])
+        with patch.dict("os.environ", settings):
+            self.studio = Studio(Store(self.legacy.root, require_existing=True), "local-offline-fixture")
+        self.assertEqual(self.call(endpoint)[2]["code"], "REPAIR_REHEARSAL_STALE")
+        self.assertEqual(self.call(acknowledge, data=approval(pre_restart))[2]["code"], "REPAIR_REHEARSAL_STALE")
+        _, restarted, _ = prepare(current, "after-restart")
+        self.assertNotEqual(pre_restart["receipt"]["startup_epoch"], restarted["receipt"]["startup_epoch"])
+        self.assertEqual(self.call(acknowledge, data=approval(restarted))[0], 201)
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_quotes").fetchone()[0], 4)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_acknowledgements").fetchone()[0], 2)
+            self.assertEqual({table: cx.execute("SELECT count(*) FROM " + table).fetchone()[0] for table in before}, before)
+        self.assert_uncharged()
+
+    def test_dom_rehearsal_scope_loss_discards_late_result_until_fresh_check(self):
+        from shutil import which
+        from test_v3_review_ui import HumanReviewUI
+
+        with patch.dict("os.environ", {"CUTLINE_V3_REPAIR_QUOTE_REHEARSAL": "1", "CUTLINE_V3_REVIEW_UI": "1"}):
+            self.studio = Studio(self.legacy, "local-offline-fixture")
+        self.assertEqual(self.call(self.path, data=self.selection())[0], 200)
+
+        def caller(path, *, method, body, headers):
+            wsgi = {"HTTP_" + key.upper().replace("-", "_"): value for key, value in headers.items()
+                    if key.lower() != "content-type"}
+            raw = None if body is None else body.encode("utf-8")
+            status, returned_headers, value = self.call(path, method=method, raw=raw, headers=wsgi)
+            return {"status": status, "headers": returned_headers,
+                    "body": value.decode() if isinstance(value, bytes) else json.dumps(value)}
+
+        # Keep the fixture environment scrubbed. Only the Node DOM scenario
+        # needs the hosted runner's tool search path, as HumanReviewUI does.
+        with patch.dict("os.environ", {"PATH": self.hosted_tools_path}):
+            self.assertIsNotNone(which("node"), "The hosted Review DOM harness requires Node")
+            calls = HumanReviewUI.dom(
+                self, "repair_rehearsal_scope", caller=caller, session_id=self.review["session_id"])
+        writes = [record for record in calls if record["method"] == "POST"]
+        self.assertEqual(len(writes), 2)
+        self.assertTrue(all(row["path"].endswith("/repair-quote-rehearsal/prepare") for row in writes))
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_quotes").fetchone()[0], 2)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_acknowledgements").fetchone()[0], 0)
         self.assert_uncharged()
 
     def test_real_selection_restart_hold_clear_and_preserved_review(self):
