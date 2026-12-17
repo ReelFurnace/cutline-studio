@@ -1,6 +1,6 @@
 """Hosted WSGI tests of the real offline selection boundary; no provider calls."""
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
@@ -224,6 +224,56 @@ class RepairSelectionAppTests(unittest.TestCase):
         with self.assertRaises(ContinuityError) as stale:
             reader.recheck(self.run_id, expected_selection=version, expected_basis_sha256=value["basis_sha256"])
         self.assertEqual(stale.exception.code, "REPAIR_QUOTE_BASIS_STALE")
+        self.assert_uncharged()
+
+    def test_unwired_synthetic_consumer_reuses_only_exact_graph_and_terms(self):
+        from tools.synthetic_repair_quote_receipt import (
+            ACKNOWLEDGEMENT, FixtureConsent, SyntheticRepairQuoteConsumer,
+        )
+        selected = self.assert_selection(self.call(self.path, data=self.selection()), "selected", generation=1)
+        reader = SyntheticRepairQuoteConsumer(self.store)
+        counts = self.counts()
+        receipt = reader.issue(self.run_id, now=10)
+        self.assertEqual([item.shot_id for item in receipt.replacements], ["shot_0"])
+        self.assertFalse(receipt.is_paid_quote)
+        route = self.path.removesuffix("repair-selection") + "repair-quote-basis"
+        basis = self.call(route)[2]
+        self.assertEqual(receipt.basis_sha256, basis["basis_sha256"])
+        self.assertEqual(receipt.graph_sha256, basis["graph_digest"])
+        self.assertEqual(receipt.replacements[0].request_sha256,
+                         basis["replacement_candidates"][0]["effective_request_sha256"])
+        consent = FixtureConsent(receipt.digest, receipt.synthetic_maximum_cents, ACKNOWLEDGEMENT, True)
+        reopened = V3Store(Store(self.legacy.root, require_existing=True), self.scope, initialize=False)
+        restored = SyntheticRepairQuoteConsumer(reopened)
+        receipt_match = restored.verify(receipt, consent, now=11)
+        self.assertEqual(receipt_match.result, "synthetic_match")
+        self.assertFalse(receipt_match.real_consent)
+        self.assertFalse(receipt_match.ledger_mutated)
+        self.assertFalse(receipt_match.provider_dispatch_authorized)
+        self.assertEqual(self.counts(), counts)
+        mutations = [
+            (receipt, replace(consent, confirmed=False), 11),
+            (receipt, replace(consent, acknowledgement="not exact"), 11),
+            (receipt, replace(consent, synthetic_ceiling_cents=receipt.synthetic_maximum_cents + 1), 11),
+            (receipt, replace(consent, receipt_sha256="a" * 64), 11),
+            (replace(receipt, scope=TrustedScope("different_owner", "default")), consent, 11),
+            (replace(receipt, run_id=str(uuid4())), consent, 11),
+            (replace(receipt, replacements=()), consent, 11),
+            (replace(receipt, graph_sha256="b" * 64), consent, 11),
+            (receipt, consent, 130),  # Exact expiry is not acceptable.
+        ]
+        for potential, claimed, at in mutations:
+            with self.subTest(candidate=potential, consent=claimed, now=at), self.assertRaises(ContinuityError):
+                restored.verify(potential, claimed, now=at)
+        cleared = self.assert_selection(self.call(self.path, data={"api_version": API_VERSION, "action": "clear",
+            "expected_version": selected["version"]}), "cleared", generation=2)
+        self.assert_selection(self.call(self.path, data=self.selection(cleared["version"])), "selected", generation=3)
+        with self.assertRaises(ContinuityError) as stale:
+            restored.verify(receipt, consent, now=12)
+        self.assertEqual(stale.exception.code, "REPAIR_QUOTE_BASIS_STALE")
+        fresh = restored.issue(self.run_id, now=12)
+        self.assertEqual(receipt.graph_sha256, fresh.graph_sha256)
+        self.assertNotEqual(receipt.digest, fresh.digest)
         self.assert_uncharged()
 
     def test_real_selection_restart_hold_clear_and_preserved_review(self):
