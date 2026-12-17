@@ -114,6 +114,7 @@ function page(shared = new Map(), options = {}) {
         if (state.wrongTechnicalRevision && path.endsWith("/export-technical-status")) {
           value.execution_digest = "0".repeat(64); value.execution_revision_id = "execution_" + value.execution_digest;
         }
+        if (state.unknownVerifyHold && path.endsWith("/export-technical-status")) value.verify_hold = "unsanitized-private-path";
         if (state.invalidCosts && path.endsWith("/cost-projection")) value.revision_id = "different-revision";
         if (scenario === "future_envelope") value.api_version = "cutline.api.future";
         else if (scenario === "absent_envelope") delete value.api_version;
@@ -227,6 +228,20 @@ async function run() {
     p.windowListeners.get("pagehide")();
     assert.equal(section.hidden, true);
     process.stderr.write("PASS rehearsal scope: actual WSGI with delayed client acknowledgment.\n");
+    return;
+  }
+  if (scenario === "technical_verify_hold") {
+    const button = p.n("review-technical-read"), note = p.n("review-technical-status"), proof = p.n("review-technical-evidence");
+    button.click();
+    await until(() => /48 kHz stereo AAC audio track/.test(note.textContent), "actual Verify rejection reason");
+    assert.match(proof.textContent, /Assessed executionexecution_[a-f0-9]{64}/);
+    assert.doesNotMatch(proof.textContent, /Verify revision|Saved video revision/);
+    p.unknownVerifyHold = true;
+    button.click();
+    await until(() => /run is on hold/.test(note.textContent), "unrecognised Verify reason is not displayed");
+    assert.doesNotMatch(note.textContent, /unsanitized-private-path/);
+    assert.equal(postCount(p), 0);
+    process.stderr.write("PASS actual Verify hold remains read-only and revision-scoped.\n");
     return;
   }
   if (["costs", "fixture_holds", "unavailable_holds"].includes(scenario)) {
