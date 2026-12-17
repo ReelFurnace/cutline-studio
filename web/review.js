@@ -64,6 +64,7 @@
     clearPrivateNative();
     halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia();
     repair.controller?.abort(); $("repair-workbench").hidden = true;
+    clearRepairRehearsal(true);
     $("long-silent-workbench").hidden = true;
     closeConfirmation(); $("review-detail").hidden = true; $("review-index").hidden = true;
     status("Review paused: the signed-in account or workspace changed.");
@@ -426,11 +427,19 @@
     }
     media(); updateControls();
   }
-  let repairEnabled = false, repairCapability = null;
+  let repairEnabled = false, repairCapability = null, repairRehearsalEnabled = false;
+  let repairQuoteBasis = null, repairRehearsal = null, repairRehearsalGate = null;
+  let repairRehearsalRequest = null, repairRehearsalCapability = null;
+  const repairRehearsalEndpoint = api + "/repair-quote-rehearsal";
+  const repairRehearsalAck = "I acknowledge this exact offline rehearsal. This does not authorize a purchase.";
   function repairAvailable() {
     if (account !== "owner") return Promise.resolve(false);
     if (!repairCapability) repairCapability = request("/api/v3/repair-workbench", undefined, undefined, true)
-      .then(value => value.enabled === true && value.provider_dispatch_authorized === false, () => false);
+      .then(value => {
+        const allowed = value.enabled === true && value.provider_dispatch_authorized === false;
+        repairRehearsalEnabled = allowed && value.quote_rehearsal === true;
+        return allowed;
+      }, () => false);
     return repairCapability;
   }
   const repair = {busy: false, controller: null, selection: null, proposal: null, binding: "", run: "", shots: []};
@@ -446,9 +455,55 @@
     $("repair-select").disabled = repair.busy || !repair.selection || !repair.proposal;
     $("repair-clear").disabled = repair.busy || !repair.selection || !["selected", "held"].includes(repair.selection.status);
     $("repair-quote-check").disabled = repair.busy || repair.selection?.status !== "selected";
+    const eligible = rehearsalScopeCurrent(repairRehearsalGate)
+      && repair.selection?.status === "selected" && !!repairQuoteBasis;
+    const canStart = eligible && !repair.busy && !repairRehearsalRequest;
+    $("repair-rehearsal").hidden = !eligible;
+    $("repair-rehearsal-prepare").disabled = !canStart;
+    const needsAck = canStart && repairRehearsal?.status === "prepared";
+    $("repair-rehearsal-confirm").disabled = !needsAck;
+    $("repair-rehearsal-ack").disabled = !needsAck || !$("repair-rehearsal-confirm").checked;
   }
-  const repairRequest = (path, payload, signal) => request(path,
-    payload === undefined ? undefined : JSON.stringify({api_version: version, ...payload}), signal);
+  const repairRequest = (path, payload, signal, optional = false) => request(path,
+    payload === undefined ? undefined : JSON.stringify({api_version: version, ...payload}), signal, optional);
+  function clearRepairRehearsal(revokeScope = false) {
+    repairRehearsalRequest?.abort(); repairRehearsalRequest = null;
+    if (revokeScope) {
+      repairRehearsalCapability?.abort(); repairRehearsalCapability = null;
+      repairRehearsalGate = null;
+    }
+    repairRehearsal = null; repairQuoteBasis = null;
+    $("repair-rehearsal").hidden = true;
+    $("repair-rehearsal-confirm").checked = false;
+    $("repair-rehearsal-status").textContent = "";
+  }
+  function rehearsalScopeCurrent(pin) {
+    return !!pin && checked && !busy && !halted && account === "owner" && pin.run === run && run?.id === runID
+      && run.scope?.account_id === account && run.scope?.workspace_id === workspace
+      && pin.epoch === scopeEpoch && pin.generation === generation && pin.controller === repair.controller
+      && pin.session === session;
+  }
+
+  async function verifyRepairRehearsalScope(active) {
+    if (!repairRehearsalEnabled || !runID || !checked || busy || halted || repair.controller !== active) return;
+    clearRepairRehearsal(true);
+    const owner = new AbortController();
+    repairRehearsalCapability = owner;
+    const pin = {run, epoch: scopeEpoch, generation, controller: active, session};
+    try {
+      const value = await request("/api/v3/repair-workbench", undefined, owner.signal, true);
+      if (repairRehearsalCapability === owner && rehearsalScopeCurrent(pin) && value.enabled === true
+          && value.quote_rehearsal === true && value.provider_dispatch_authorized === false) {
+        repairRehearsalGate = pin;
+      }
+    } catch (_) {
+      if (repairRehearsalCapability === owner) clearRepairRehearsal(true);
+    } finally {
+      if (repairRehearsalCapability === owner) repairRehearsalCapability = null;
+      repairButtons();
+    }
+  }
+
   function repairView(value) {
     if (!value || !["empty", "selected", "held", "cleared"].includes(value.status)
         || typeof value.version !== "object" || !Number.isSafeInteger(value.version?.generation)
@@ -457,6 +512,7 @@
       throw new Error("The saved repair selection could not be verified.");
     }
     repair.selection = value;
+    clearRepairRehearsal();
     $("repair-quote-status").textContent = "";
     $("repair-selection-status").textContent = {
       empty: "No proposal selected.", selected: "One proposal is selected for offline review.",
@@ -486,6 +542,7 @@
       $("repair-author-form").hidden = false; $("repair-workbench").hidden = false; repairButtons(); return;
     }
     repair.controller?.abort();
+    clearRepairRehearsal(true);
     const active = new AbortController(), currentSession = session?.session_id;
     repair.controller = active;
     $("repair-workbench").hidden = true;
@@ -519,7 +576,10 @@
         repairError(failure.message); $("repair-workbench").hidden = false;
       }
     } finally {
-      if (repair.controller === active) repairButtons();
+      if (repair.controller === active) {
+        repairButtons();
+        if (current() && repair.selection) void verifyRepairRehearsalScope(active);
+      }
     }
   }
   async function repairAction(work) {
@@ -530,9 +590,16 @@
     try { await work(accepts); }
     catch (failure) {
       if (!accepts() || failure.name === "AbortError") return;
+      if (failure.code === "REPAIR_REHEARSAL_STALE") {
+        clearRepairRehearsal();
+        repairStatus("Test receipt no longer current. Recheck the selected repair.");
+        repairError(failure.message);
+        return;
+      }
       if (failure.code === "REPAIR_SELECTION_STALE") {
         repair.selection = null; repair.proposal = null; repairImpact(null);
         $("repair-quote-status").textContent = "";
+        clearRepairRehearsal();
       }
       repairError(failure.message); repairStatus("No new selection confirmed.");
     } finally { repair.busy = false; repairButtons(); }
@@ -613,6 +680,8 @@
   $("repair-quote-check").addEventListener("click", () => void repairAction(async accepts => {
     if (repair.selection?.status !== "selected") return;
     const target = $("repair-quote-status"), expected = repair.selection.version;
+    const gate = repairRehearsalGate, selection = repair.selection;
+    clearRepairRehearsal();
     target.textContent = "Checking the exact selected repair…";
     try {
       const value = await repairRequest(api + "/repair-quote-basis", undefined, repair.controller?.signal);
@@ -620,6 +689,7 @@
       if (value.schema_version !== "cutline.repair-quote-basis.v1" || value.run_id !== runID
           || value.selection_version?.generation !== expected.generation
           || value.selection_version?.event_sha256 !== expected.event_sha256
+          || !/^[a-f0-9]{64}$/.test(value.basis_sha256 || "")
           || value.maximum_provider_cost_cents !== null || value.is_paid_quote !== false
           || value.provider_dispatch_authorized !== false || value.quote_status !== "held"
           || !Array.isArray(value.replacement_candidates) || !Array.isArray(value.unchanged_shots)) {
@@ -629,11 +699,97 @@
       target.textContent = "No verified maximum cost. " + value.replacement_candidates.length
         + " replacement candidates; " + value.unchanged_shots.length
         + " unchanged shots kept. Paid replacements cannot start from this workspace.";
+      if (gate === repairRehearsalGate && rehearsalScopeCurrent(gate) && repair.selection === selection
+          && value.scope?.account_id === account && value.scope?.workspace_id === workspace
+          && value.selection?.repair_set_digest === selection.selection?.repair_set_digest) repairQuoteBasis = value;
     } catch (failure) {
       if (accepts()) target.textContent = "";
       throw failure;
     }
   }));
+
+  function viewRepairRehearsal(value, basis, displayed = null) {
+    const receipt = value.receipt, version = repair.selection?.version, ack = value.acknowledgement;
+    if (value.schema_version !== "cutline.repair-quote-rehearsal.v1" || !["prepared", "acknowledged"].includes(value.status)
+        || value.real_consent !== false || value.provider_dispatch_authorized !== false
+        || value.production_qualified !== false || value.acknowledgement_text !== repairRehearsalAck
+        || receipt?.scope?.account_id !== account || receipt?.scope?.workspace_id !== workspace || receipt.run_id !== runID
+        || receipt.selection_version?.generation !== version?.generation
+        || receipt.selection_version?.event_sha256 !== version?.event_sha256
+        || receipt.basis_sha256 !== basis.basis_sha256 || receipt.graph_sha256 !== basis.graph_digest
+        || receipt.edit_id !== basis.edit_id || receipt.principal_id !== basis.principal_id
+        || receipt.selected_repair?.repair_set_digest !== repair.selection?.selection?.repair_set_digest
+        || receipt.terms_version !== "cutline.synthetic-repair-work-units.v1" || receipt.is_paid_quote !== false
+        || receipt.maximum_provider_cost_cents !== null || receipt.real_consent !== false
+        || receipt.provider_dispatch_authorized !== false || receipt.production_qualified !== false
+        || !/^repair_rehearsal_[a-f0-9]{32}$/.test(receipt.receipt_id || "")
+        || !/^[a-f0-9]{64}$/.test(value.receipt_sha256 || "") || !Number.isSafeInteger(receipt.synthetic_work_units)
+        || receipt.synthetic_work_units <= 0
+        || (displayed === null ? (value.status !== "prepared" || ack !== null) : (
+          value.status !== "acknowledged" || receipt.receipt_id !== displayed.receipt.receipt_id
+          || value.receipt_sha256 !== displayed.receipt_sha256 || receipt.synthetic_work_units !== displayed.receipt.synthetic_work_units
+          || ack?.kind !== "offline_rehearsal_acknowledgement" || ack.receipt_id !== receipt.receipt_id
+          || ack.receipt_sha256 !== value.receipt_sha256 || ack.synthetic_work_units !== receipt.synthetic_work_units
+          || ack.run_id !== runID || ack.scope?.account_id !== account || ack.scope?.workspace_id !== workspace
+          || ack.edit_id !== receipt.edit_id || ack.principal_id !== receipt.principal_id
+          || ack.selection_version?.generation !== version?.generation || ack.selection_version?.event_sha256 !== version?.event_sha256
+          || ack.basis_sha256 !== basis.basis_sha256 || ack.graph_sha256 !== basis.graph_digest
+          || ack.terms_version !== receipt.terms_version || ack.acknowledgement !== repairRehearsalAck
+          || ack.real_consent !== false || ack.provider_dispatch_authorized !== false || ack.production_qualified !== false))) {
+      clearRepairRehearsal();
+      throw new Error("This test receipt does not match the current repair selection.");
+    }
+    repairRehearsal = value;
+    $("repair-rehearsal-confirm").checked = false;
+    $("repair-rehearsal-status").textContent = value.status === "acknowledged"
+      ? "Offline acknowledgment recorded. No purchase or regeneration authorized."
+      : `Exact test receipt prepared: ${receipt.synthetic_work_units} synthetic work units. Not a payment quote.`;
+  }
+
+  async function runRepairRehearsal(action) {
+    const gate = repairRehearsalGate, basis = repairQuoteBasis, selection = repair.selection, current = repairRehearsal;
+    if (!rehearsalScopeCurrent(gate) || repair.busy || repairRehearsalRequest || !basis
+        || selection?.status !== "selected" || (action === "acknowledge"
+            && (current?.status !== "prepared" || !$("repair-rehearsal-confirm").checked))) return;
+    const owner = new AbortController();
+    repairRehearsalRequest = owner;
+    repairRehearsal = null;
+    $("repair-rehearsal-confirm").checked = false;
+    $("repair-rehearsal-status").textContent = action === "prepare"
+      ? "Preparing the exact offline test receipt…" : "Matching only this offline test receipt…";
+    repairButtons();
+    const accept = () => repairRehearsalRequest === owner && !owner.signal.aborted
+      && repairRehearsalGate === gate && rehearsalScopeCurrent(gate)
+      && repairQuoteBasis === basis && repair.selection === selection;
+    try {
+      const payload = action === "prepare" ? {request_id: crypto.randomUUID(),
+        expected_version: selection.version, basis_sha256: basis.basis_sha256} : {
+        receipt_id: current.receipt.receipt_id, receipt_sha256: current.receipt_sha256,
+        synthetic_work_units: current.receipt.synthetic_work_units, acknowledgement: repairRehearsalAck, confirmed: true};
+      // Scope/auth errors from an obsolete rehearsal response may not
+      // displace unrelated Review/repair work from a newer checked scope.
+      const value = await repairRequest(repairRehearsalEndpoint + "/" + action, payload, owner.signal, true);
+      if (accept()) viewRepairRehearsal(value, basis, action === "acknowledge" ? current : null);
+    } catch (failure) {
+      if (accept() && failure.name !== "AbortError") {
+        if (failure.code === "REPAIR_REHEARSAL_STALE") {
+          clearRepairRehearsal();
+          repairStatus("Test receipt no longer current. Recheck the selected repair.");
+        } else if (failure.code === "REPAIR_REHEARSAL_HELD") {
+          $("repair-rehearsal-status").textContent = "No current offline record could be verified.";
+        } else {
+          clearRepairRehearsal(true);
+          repairStatus("The offline rehearsal could not be verified. Refresh saved Review state before continuing.");
+        }
+      }
+    } finally {
+      if (repairRehearsalRequest === owner) repairRehearsalRequest = null;
+      repairButtons();
+    }
+  }
+  $("repair-rehearsal-confirm").addEventListener("change", repairButtons);
+  $("repair-rehearsal-prepare").addEventListener("click", () => { void runRepairRehearsal("prepare"); });
+  $("repair-rehearsal-ack").addEventListener("click", () => { void runRepairRehearsal("acknowledge"); });
 
   let longCapability, longPlan, longBusy = false;
   const longStatus = text => { $("long-silent-status").textContent = text; };
@@ -835,6 +991,7 @@
 
   async function refresh() {
     clearPrivateNative();
+    clearRepairRehearsal(true);
     if (halted || busy) return;
     const epoch = scopeEpoch; costScopeChecked = false;
     captureDraft(); resetCosts(); resetTechnical(); controller?.abort(); controller = new AbortController(); const token = ++generation;
@@ -1008,6 +1165,7 @@
       // An old canonical response, a pending save or a later successful
       // capability read cannot restore costs. Only a fresh scoped load can.
       scopeEpoch++; costScopeChecked = false; checked = false;
+      clearRepairRehearsal(true); repairButtons();
       clearPrivateNative();
       resetCosts(); resetTechnical(); unloadMedia(); updateControls();
       status("Saved state could not be checked. Your notes are retained.");
@@ -1016,7 +1174,7 @@
   }
   window.addEventListener("focus", () => { void checkActiveScope(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void checkActiveScope(); });
-  window.addEventListener("pagehide", () => { clearPrivateNative(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
+  window.addEventListener("pagehide", () => { clearRepairRehearsal(true); clearPrivateNative(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
   window.addEventListener("pageshow", event => { if (event.persisted) { halted = false; busy = false; void refresh(); } });
   $("review-list-link").href = "/reviews";
   $("review-separate-tab").href = pin(`/reviews/${runID}`);

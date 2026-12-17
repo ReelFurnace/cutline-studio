@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm"), readline = require("node:readline");
 const {webcrypto} = require("node:crypto");
-const [scenario, rid] = process.argv.slice(2), api = `/api/v3/runs/${rid}`;
+const [scenario, rid, selectedSession] = process.argv.slice(2), api = `/api/v3/runs/${rid}`;
 let counter = 0;
 const waiting = new Map(), allRequests = [];
 const input = readline.createInterface({input: process.stdin});
@@ -90,7 +90,14 @@ function page(shared = new Map(), options = {}) {
     if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
     const hold = state.delayNextRead && message.method === "GET" && (path === api || path.endsWith("/cost-projection"));
     if (hold) state.delayNextRead = false;
+    const holdRehearsal = state.delayNextRehearsal && message.method === "POST" && path.endsWith("/repair-quote-rehearsal/prepare");
+    if (holdRehearsal) state.delayNextRehearsal = false;
     const response = await rpc(message);
+    if (holdRehearsal) {
+      assert.equal(response.status, 201, "delayed response came from actual WSGI commit");
+      state.rehearsalSignal = opts.signal;
+      await new Promise(resolve => state.releases.push(resolve));
+    }
     if (hold) await new Promise(resolve => state.releases.push(resolve));
     if (state.loseNextWrite && message.method === "POST") { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
@@ -153,7 +160,7 @@ async function run() {
     assert.equal(p.n("review-start").disabled, true); assert.equal(postCount(p), 0);
     process.stderr.write("PASS version refusal\n"); return;
   }
-  const p = page(); await loaded(p);
+  const p = page(new Map(), {session: selectedSession}); await loaded(p);
   if (scenario === "technical_export") {
     const button = p.n("review-technical-read"), status = p.n("review-technical-status"), proof = p.n("review-technical-evidence");
     assert.equal(p.n("review-technical").hidden, false);
@@ -177,6 +184,46 @@ async function run() {
     assert.equal(p.n("review-technical").hidden, true);
     assert.equal(postCount(p), 0);
     process.stderr.write("PASS technical export: real WSGI/Verify, refused obsolete proof and scope change.\n");
+    return;
+  }
+  if (scenario === "repair_rehearsal_scope") {
+    const section = p.n("repair-rehearsal"), check = p.n("repair-quote-check"), prep = p.n("repair-rehearsal-prepare"),
+      ack = p.n("repair-rehearsal-ack"), note = p.n("repair-rehearsal-status");
+    const workbenchChecks = () => p.requests.filter(r => r.path === "/api/v3/repair-workbench").length;
+    await until(() => !check.disabled && workbenchChecks() >= 2, "base and fresh scoped workbench capabilities");
+    await tick(); check.click();
+    await until(() => !section.hidden && !prep.disabled, "rehearsal is available for the exact selected basis");
+    p.delayNextRehearsal = true;
+    const before = postCount(p);
+    prep.click();
+    await until(() => p.releases.length && p.rehearsalSignal, "delayed actual saved receipt");
+    p.unavailableMotion = true;
+    p.windowListeners.get("focus")();
+    await until(() => /Saved state could not be checked/.test(p.n("review-status").textContent), "transient capability failure");
+    assert.equal(p.rehearsalSignal.aborted, true, "only the rehearsal fetch was cancelled");
+    assert.equal(section.hidden, true);
+    p.releases.shift()(); await tick(); await tick();
+    assert.equal(postCount(p), before + 1);
+    assert.equal(section.hidden, true); assert.equal(note.textContent, "");
+    // Force entry callbacks as well as checking the disabled controls.
+    prep.dispatch("click"); ack.dispatch("click"); await tick();
+    assert.equal(postCount(p), before + 1);
+    p.unavailableMotion = false;
+    p.windowListeners.get("focus")(); await tick(); await tick();
+    prep.dispatch("click"); ack.dispatch("click"); await tick();
+    assert.equal(postCount(p), before + 1, "a later successful generic capability response is not a scoped refresh");
+    const previousChecks = workbenchChecks();
+    p.n("review-refresh").click(); await loaded(p);
+    await until(() => workbenchChecks() > previousChecks && !check.disabled, "fresh Review and scoped quote capability");
+    await tick(); check.click();
+    await until(() => !prep.disabled && !section.hidden, "selected basis revalidated");
+    prep.click();
+    await until(() => /Exact test receipt prepared/.test(note.textContent), "new receipt after refresh");
+    assert.equal(postCount(p), before + 2);
+    assert.equal(ack.disabled, true, "no automatic acknowledgment");
+    p.windowListeners.get("pagehide")();
+    assert.equal(section.hidden, true);
+    process.stderr.write("PASS rehearsal scope: actual WSGI with delayed client acknowledgment.\n");
     return;
   }
   if (["costs", "fixture_holds", "unavailable_holds"].includes(scenario)) {
