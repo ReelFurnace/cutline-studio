@@ -53,8 +53,10 @@ def _digest(value):
 
 def _plans(revision):
     from .private_claimed_revision import PrivateClaimedRevision
+    from .private_narrated_revision import PrivateNarratedRevision
 
-    if revision.compiler_version != CAPTION_COMPILER_VERSION and type(revision) is not PrivateClaimedRevision:
+    if (revision.compiler_version != CAPTION_COMPILER_VERSION
+            and type(revision) not in (PrivateClaimedRevision, PrivateNarratedRevision)):
         raise MediaError("CAPTION_POLICY", "Pinned caption evidence requires a pinned offline speech revision.")
     return {node.asset_id: node.request["speech"] for node in revision.nodes if node.kind == "audio"}
 
