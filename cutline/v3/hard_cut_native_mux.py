@@ -6,6 +6,7 @@ import os
 import re
 import struct
 import time
+from typing import TYPE_CHECKING
 
 from ..db import Conflict
 from .execution import digest_json
@@ -20,6 +21,9 @@ from .offline_mix_plan import compile_offline_mix_plan
 from .offline_native_speech import _LIMITS as _SPEECH_PREP_LIMITS
 from .offline_native_speech import _SOURCE_BYTES, _prepare_native
 from .offline_pcm_assembly import assemble_offline_fixture_pcm
+
+if TYPE_CHECKING:
+    from .hard_cut_final_audio_clock import PrivateDecodedAudioClock
 
 
 _PER_FRAME = 512
@@ -44,6 +48,12 @@ class RehearsedHardCut:
     exclusive_video_end_ticks: int
     audio_program_samples_per_channel: int
     decoded_audio_samples_per_channel: int
+
+
+@dataclass(frozen=True)
+class _RehearsedNativeAudioClock:
+    rehearsal: RehearsedHardCut
+    audio: "PrivateDecodedAudioClock"
 
 
 def _require_speech_envelope(limits):
@@ -193,7 +203,7 @@ def _inspect_candidate(attempt, candidate, silent):
                "NATIVE_MUX_UNEXPECTED_AUDIO", "A fully silent candidate contains decoded sound.")
     _check(seal == _sealed_bytes(candidate, command.file_limit_bytes, runner), "NATIVE_MUX_BYTES",
            "The sealed candidate changed during native checks.")
-    return seal, len(frames), _tick(frames[-1]["best_effort_timestamp"]) + durations[0], count
+    return seal, len(frames), _tick(frames[-1]["best_effort_timestamp"]) + durations[0], count, proof
 
 
 def _silent_pcm_sha256(count, runner):
@@ -214,6 +224,21 @@ def rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, speec
     unchanged in absolute placement and full source identity. Return no path,
     output bytes, approval, review record, worker handoff or public side effect.
     """
+    return _rehearse_native_hard_cut(edit, asset_store=asset_store,
+        expected_recipe_sha256=expected_recipe_sha256, speech_origin_run_id=speech_origin_run_id,
+        limits=limits, cancelled=cancelled, observe_audio=False)
+
+
+def _rehearse_native_hard_cut_audio_clock(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id=None,
+                                         limits=DEFAULT_LIMITS, cancelled=None):
+    """Rehearse the same synthetic render; privately retain measured AAC clock facts only."""
+    return _rehearse_native_hard_cut(edit, asset_store=asset_store,
+        expected_recipe_sha256=expected_recipe_sha256, speech_origin_run_id=speech_origin_run_id,
+        limits=limits, cancelled=cancelled, observe_audio=True)
+
+
+def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id,
+                             limits, cancelled, observe_audio):
     _check(cancelled is None or callable(cancelled), "NATIVE_MUX_SCOPE", "The local cancellation guard is invalid.")
     if cancelled is not None and cancelled():
         raise MediaError("MEDIA_CANCELLED", "The local mux rehearsal was cancelled.")
@@ -282,16 +307,29 @@ def rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, speec
             attempt.runner.run("ffmpeg", command.argv, cwd=attempt.cwd, timeout=command.timeout_seconds,
                                file_limit=command.file_limit_bytes)
             recheck_inputs()
-            sealed, frames, endpoint, decoded = _inspect_candidate(attempt, candidate, speech is None)
+            sealed, frames, endpoint, decoded, pcm_seal = _inspect_candidate(attempt, candidate, speech is None)
             recheck_inputs()
             if origin is not None:
                 _check(_origin(asset_store, speech_origin_run_id) == origin, "NATIVE_MUX_ORIGIN",
                        "The completed speech binding changed during the private rehearsal.")
             stop()
-            return RehearsedHardCut(edit.digest, recipe.sha256, plan["plan_sha256"],
-                                   None if speech is None else speech["source"]["sha256"], attempt.slots,
-                                   pcm.pcm_sha256, wave_seal, sealed, frames, endpoint,
-                                   recipe.planned_audio_samples, decoded)
+            report = RehearsedHardCut(edit.digest, recipe.sha256, plan["plan_sha256"],
+                                     None if speech is None else speech["source"]["sha256"], attempt.slots,
+                                     pcm.pcm_sha256, wave_seal, sealed, frames, endpoint,
+                                     recipe.planned_audio_samples, decoded)
+            if not observe_audio:
+                return report
+            from .hard_cut_native_audio_observer import _collect_retained_aac_clock
+
+            audio = _collect_retained_aac_clock(attempt, sealed, pcm_seal)
+            _check(audio.audio_samples == decoded, "FINAL_AUDIO_PCM_COUNT",
+                   "The observed decoded clock does not match the original strict PCM count.")
+            recheck_inputs()
+            if origin is not None:
+                _check(_origin(asset_store, speech_origin_run_id) == origin, "NATIVE_MUX_ORIGIN",
+                       "The completed speech binding changed during the private clock observation.")
+            stop()
+            return _RehearsedNativeAudioClock(report, audio)
     except MediaError:
         raise
     except (Conflict, OSError, TypeError, KeyError, ValueError, RecursionError):
