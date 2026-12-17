@@ -1,8 +1,9 @@
-"""Opt-in offline #86 mux rehearsal. Never publishes a file or admits a render."""
+"""Opt-in offline #86 mux rehearsal; no public publication or render admission."""
 from dataclasses import dataclass, fields
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import stat
 import struct
@@ -145,6 +146,49 @@ def _assemble(timeline, plan, speech, origin, run_id, asset_store, attempt, guar
            "NATIVE_MUX_ORIGIN", "The prepared narration is not the exact completed take.")
     guard()
     return assemble_offline_fixture_pcm(timeline, {speech["placement_id"]: take.prepared})
+
+
+def _assemble_claimed_narration(timeline, plan, speech, active, attempt, guard):
+    guard()
+    source_plan, raw, _ = active.read()
+    asset = active.expected.pin.narration.asset
+    source = next((slot for slot in attempt.recipe.inputs if slot.revision_id == asset.revision_id), None)
+    _check(source is not None and source_plan == plan and speech["source"]["revision_id"] == asset.revision_id
+           and source.sha256 == asset.sha256 and source.size_bytes == asset.size_bytes == len(raw)
+           and 0 < len(raw) <= _SOURCE_BYTES, "NATIVE_MUX_CLAIMED_SOURCE",
+           "The active raw narration does not match its exact retained mix window.")
+    disk_preflight(attempt.cwd, required_bytes=source.size_bytes + attempt.recipe.resampled_take_limit_bytes,
+                   limits=attempt.recipe.media_limits)
+    take = _prepare_native(attempt.cwd, source_plan, speech, asset, raw, guard)
+    del raw
+    guard()
+    active.read()
+    _check((take.plan_sha256, take.timeline_sha256) == (plan["plan_sha256"], plan["timeline_sha256"]),
+           "NATIVE_MUX_CLAIMED_SOURCE", "The prepared narration does not match the active timeline.")
+    guard()
+    return assemble_offline_fixture_pcm(timeline, {speech["placement_id"]: take.prepared})
+
+
+def _prepare_claimed_vtt(edit, timeline, plan, active, limits):
+    from .hard_cut_native_vtt import _PrivateVttPlan, _VTT_LIMIT
+
+    source_plan, _, wire = active.read()
+    checked = active.expected
+    pin = checked.pin
+    proof = (pin.timeline.asset.revision_id, pin.timeline.asset.sha256,
+             checked.caption_report_sha256, pin.execution_sha256)
+    document = edit.to_dict()
+    caption = document["captions"]
+    cues = timeline["captions"]
+    _check(document["request"]["caption_run_id"] == pin.run_id and source_plan == plan
+           and caption["status"] == "complete" and bool(cues)
+           and (len(cues), cues[-1]["end_ms"]) == (checked.cue_count, checked.last_cue_end_ms)
+           and caption["proof"] == dict(zip(("timeline_revision_id", "timeline_sha256", "report_sha256",
+                                            "execution_sha256"), proof, strict=True))
+           and 0 < len(wire) <= min(_VTT_LIMIT, limits.max_input_bytes, limits.max_output_bytes),
+           "FINAL_VTT_PROOF", "The active completed Captions producer does not match this measured edit.")
+    return _PrivateVttPlan(wire, "complete", checked.cue_count, checked.last_cue_end_ms,
+                           digest_json(timeline), proof)
 
 
 def _write_mix(attempt, pcm, plan):
@@ -293,8 +337,28 @@ def _owned_witness_identity(path):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def _claimed_spool_preflight(recipe, directory, *, candidate_bytes=None):
+    """Bound the extra verified spool and later ordinary ingestion copy."""
+    cap = recipe.mux.file_limit_bytes
+    limits = recipe.media_limits
+    if candidate_bytes is None:
+        # Native intermediate files coexist with the worker spool. After the
+        # native directory is gone, normal AssetStore ingestion temporarily
+        # holds the same bytes in both the worker spool and its assets temp.
+        required = max(recipe.total_scratch_bytes + cap, 2 * cap)
+        _check(required <= limits.max_temporary_bytes, "CLAIMED_SPOOL_STORAGE",
+               "The retained worker candidate would exceed the cumulative scratch envelope.")
+    else:
+        _check(type(candidate_bytes) is int and 0 < candidate_bytes <= cap,
+               "CLAIMED_SPOOL_STORAGE", "The sealed candidate size exceeds its spool envelope.")
+        # Recheck measured free space while the native intermediates are still
+        # on disk, conservatively allowing space for the later ingestion copy.
+        required = 2 * candidate_bytes
+    disk_preflight(directory, required_bytes=required, limits=limits)
+
+
 def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority, caption_plan=None, *,
-                               waveform_source=None):
+                               waveform_source=None, worker_destination=None):
     from .hard_cut_native_audio_observer import _PCM_NAME, _collect_retained_aac_clock
     from .hard_cut_native_visual_observer import _collect_retained_visual_boundaries
 
@@ -343,6 +407,17 @@ def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority
 
     captions = _inspect_private_vtt(attempt, caption_plan, vtt)
     if waveform_source is not None:
+        if worker_destination is not None:
+            # The caller already fenced the exact worker claim and destination.
+            # Check the same source descriptor while copying, never re-encode.
+            _claimed_spool_preflight(recipe, worker_destination.parent,
+                                     candidate_bytes=report.candidate.size_bytes)
+            _check(_sealed_bytes(attempt.cwd / recipe.mux.output_name, recipe.mux.file_limit_bytes,
+                                 runner, copy_to=worker_destination) == report.candidate,
+                   "FINAL_AV_CUSTODY", "The worker spool did not receive the exact native candidate.")
+            recheck_authority()
+            _inspect_private_vtt(attempt, caption_plan, vtt)
+            recheck()
         return _RehearsedNativePairedWitness(av, captions, waveform)
     return _RehearsedNativeAVVttWitness(av, captions)
 
@@ -371,9 +446,36 @@ def _rehearse_native_hard_cut_paired_witness(edit, *, asset_store, expected_reci
         cancelled=cancelled, observe_audio=True, observe_visual=True, observe_vtt=True, observe_waveform=True)
 
 
+def _rehearse_native_hard_cut_to_claimed_spool(edit, *, asset_store, expected_recipe_sha256, destination,
+                                               cancelled, current_narration=None):
+    """Internal paired render for a verified local worker destination."""
+    if current_narration is not None:
+        from .private_narrated_handoff import CurrentNarratedRender
+
+        _check(type(current_narration) is CurrentNarratedRender
+               and current_narration.context.assets is asset_store,
+               "NATIVE_MUX_CLAIMED_SOURCE", "An exact active private Render authority is required.")
+    _check(isinstance(destination, Path) and destination.name == "output.mp4"
+           and destination.parent.name.startswith("node-") and destination.parent.is_dir()
+           and destination.parent.resolve() == destination.parent
+           and destination.parent.parent == asset_store.private_directory("work"),
+           "FINAL_AV_CUSTODY", "A current private worker spool is required.")
+    try:
+        devices = {path.stat().st_dev for path in (destination.parent, destination.parent.parent,
+                                                   asset_store.directory)}
+    except OSError:
+        raise MediaError("CLAIMED_SPOOL_STORAGE", "The private candidate storage cannot be measured.") from None
+    _check(len(devices) == 1, "CLAIMED_SPOOL_STORAGE",
+           "The native attempt, worker spool and retained assets must share measured storage.")
+    return _rehearse_native_hard_cut(edit, asset_store=asset_store,
+        expected_recipe_sha256=expected_recipe_sha256, speech_origin_run_id=None, limits=DEFAULT_LIMITS,
+        cancelled=cancelled, observe_audio=True, observe_visual=True, observe_vtt=True,
+        observe_waveform=True, worker_destination=destination, current_narration=current_narration)
+
+
 def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id,
                              limits, cancelled, observe_audio, observe_visual=False, observe_vtt=False,
-                             observe_waveform=False):
+                             observe_waveform=False, worker_destination=None, current_narration=None):
     _check(not observe_waveform or (observe_audio and observe_visual and observe_vtt), "FINAL_WAVEFORM_INPUT",
            "A paired waveform requires all private observations.")
     _check(cancelled is None or callable(cancelled), "NATIVE_MUX_SCOPE", "The local cancellation guard is invalid.")
@@ -391,12 +493,22 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
 
     try:
         stop()
-        timeline = legacy_cut_projection(edit)
+        if current_narration is None:
+            timeline = legacy_cut_projection(edit)
+        else:
+            from .private_narrated_handoff import project_claimed_narrated_edit
+
+            timeline = project_claimed_narrated_edit(edit)
         plan = compile_offline_mix_plan(timeline)
         speech_slots = [item for item in plan["windows"] if item["kind"] == "narration"]
-        _check(len(speech_slots) <= 1 and (speech_origin_run_id is None if not speech_slots else
-               type(speech_origin_run_id) is str and _RUN_ID.fullmatch(speech_origin_run_id)),
-               "NATIVE_MUX_ORIGIN", "Select exactly one completed speech origin or no origin for silence.")
+        if current_narration is None:
+            _check(len(speech_slots) <= 1 and (speech_origin_run_id is None if not speech_slots else
+                   type(speech_origin_run_id) is str and _RUN_ID.fullmatch(speech_origin_run_id)),
+                   "NATIVE_MUX_ORIGIN", "Select exactly one completed speech origin or no origin for silence.")
+        else:
+            _check(len(speech_slots) == 1 and speech_origin_run_id is None and worker_destination is not None
+                   and observe_waveform and observe_vtt, "NATIVE_MUX_CLAIMED_SOURCE",
+                   "The current claimed speech requires one paired native worker rehearsal.")
         _check(plan["program_samples_per_channel"] == recipe.planned_audio_samples
                and len(plan["windows"]) == len(recipe.mix_windows)
                and all(tuple(p["output_samples"]) == r.program_samples and
@@ -407,16 +519,20 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
         if speech_slots:
             _require_speech_envelope(recipe.media_limits)
             speech, = speech_slots
-            origin = _origin(asset_store, speech_origin_run_id)
-            original_plan = origin[1]
-            original = [w for w in original_plan["windows"] if w["kind"] == "narration"]
-            _check(original == [speech] and original_plan["gain_policy"] == plan["gain_policy"],
-                   "NATIVE_MUX_ORIGIN", "The completed whole take does not match this exact speech placement.")
+            if current_narration is None:
+                origin = _origin(asset_store, speech_origin_run_id)
+                original_plan = origin[1]
+                original = [w for w in original_plan["windows"] if w["kind"] == "narration"]
+                _check(original == [speech] and original_plan["gain_policy"] == plan["gain_policy"],
+                       "NATIVE_MUX_ORIGIN", "The completed whole take does not match this exact speech placement.")
         caption_plan = None
         if observe_vtt:
-            from .hard_cut_native_vtt import _prepare_private_vtt
+            if current_narration is None:
+                from .hard_cut_native_vtt import _prepare_private_vtt
 
-            caption_plan = _prepare_private_vtt(edit, timeline, asset_store, speech_origin_run_id, origin, limits)
+                caption_plan = _prepare_private_vtt(edit, timeline, asset_store, speech_origin_run_id, origin, limits)
+            else:
+                caption_plan = _prepare_claimed_vtt(edit, timeline, plan, current_narration, limits)
         # The recipe caps native files separately. Account for Python assembly
         # buffers and immutable source handoff, not only child address space.
         speech_source_bytes = sum(slot.size_bytes for slot in recipe.inputs if slot.name.endswith(".wav"))
@@ -425,14 +541,20 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
         _check(python_envelope <= limits.max_memory_bytes, "NATIVE_MUX_MIX",
                "The exact retained PCM would exceed the local assembly envelope.")
         work = asset_store.private_directory("work")
-        disk_preflight(work, required_bytes=recipe.total_scratch_bytes, limits=limits)
+        if worker_destination is None:
+            disk_preflight(work, required_bytes=recipe.total_scratch_bytes, limits=limits)
+        else:
+            _claimed_spool_preflight(recipe, work)
         stop()
         with _open_normalized_attempt(edit, asset_store=asset_store,
                 expected_recipe_sha256=expected_recipe_sha256, limits=limits, cancelled=stop) as attempt:
             _check(tuple(s.ordinal for s in attempt.slots) == tuple(range(len(recipe.normalize))),
                    "NATIVE_MUX_SOURCE", "All exact normalized slots must be retained in recipe order.")
             attempt.runner.deadline = min(attempt.runner.deadline, deadline)
-            pcm = _assemble(timeline, plan, speech, origin, speech_origin_run_id, asset_store, attempt, stop)
+            if current_narration is None:
+                pcm = _assemble(timeline, plan, speech, origin, speech_origin_run_id, asset_store, attempt, stop)
+            else:
+                pcm = _assemble_claimed_narration(timeline, plan, speech, current_narration, attempt, stop)
             wave_seal = _write_mix(attempt, pcm, plan)
             command = recipe.mux
             candidate = attempt.cwd / command.output_name
@@ -451,7 +573,9 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
             recheck_inputs()
             sealed, frames, endpoint, decoded, pcm_seal = _inspect_candidate(attempt, candidate, speech is None)
             recheck_inputs()
-            if origin is not None:
+            if current_narration is not None:
+                current_narration.read()
+            elif origin is not None:
                 _check(_origin(asset_store, speech_origin_run_id) == origin, "NATIVE_MUX_ORIGIN",
                        "The completed speech binding changed during the private rehearsal.")
             stop()
@@ -462,14 +586,17 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
             if observe_audio and observe_visual:
                 def recheck_authority():
                     recheck_inputs()
-                    if origin is not None:
+                    if current_narration is not None:
+                        current_narration.read()
+                    elif origin is not None:
                         _check(_origin(asset_store, speech_origin_run_id) == origin, "NATIVE_MUX_ORIGIN",
                                "The completed speech binding changed during the private joint observation.")
                     stop()
 
                 if observe_waveform:
                     return _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority,
-                        caption_plan, waveform_source=(pcm, timeline["audio_policy"]))
+                        caption_plan, waveform_source=(pcm, timeline["audio_policy"]),
+                        worker_destination=worker_destination)
                 return _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority, caption_plan)
             if observe_visual:
                 from .hard_cut_native_visual_observer import _collect_retained_visual_boundaries

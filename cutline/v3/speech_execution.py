@@ -8,12 +8,13 @@ from dataclasses import replace
 
 from .execution import (COMPILER_VERSION, ExecutionCompilation, ExecutionRevision,
                         canonical, compile_execution, digest_json)
+from .long_silent_execution import LONG_SILENT_COMPILER, LongSilentRevision
 from .manifest import Limits, ValidationIssue
 from .media_probe import MediaError
 from .speech import (CAPTION_COMPILER_VERSION, CAPTION_METHOD, SPEECH_COMPILERS, SPEECH_COMPILER_VERSION,
                      VOICE, compile_speech, verify_speech)
 
-SUPPORTED_COMPILERS = SPEECH_COMPILERS | {COMPILER_VERSION}
+SUPPORTED_COMPILERS = SPEECH_COMPILERS | {COMPILER_VERSION, LONG_SILENT_COMPILER}
 _CAPTION_TIMELINE = {"schema_version": "cutline.timeline.v1", "caption_method": CAPTION_METHOD}
 
 
@@ -64,6 +65,8 @@ class PinnedSpeechRevision(ExecutionRevision):
 
 
 def read_supported_revision(document):
+    if type(document) is dict and document.get("compiler_version") == LONG_SILENT_COMPILER:
+        return LongSilentRevision.from_dict(document)
     if type(document) is dict and isinstance(document.get("compiler_version"), str) and document["compiler_version"] in SPEECH_COMPILERS:
         return PinnedSpeechRevision.from_dict(document)
     return ExecutionRevision.from_dict(document)

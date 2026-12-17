@@ -15,7 +15,7 @@ from test_v3_continuity import entity_records
 
 def check_repair_workbench(command, api, cdp, js, home):
     with patch.dict(os.environ, {"CUTLINE_V3_OFFLINE": "1", "CUTLINE_V3_REVIEW_UI": "1",
-            "CUTLINE_V3_REPAIR_SELECTION": "1", "CUTLINE_ENABLE_LIVE": "0"}):
+            "CUTLINE_V3_REPAIR_SELECTION": "1", "CUTLINE_V3_LONG_SILENT_RENDER": "1", "CUTLINE_ENABLE_LIVE": "0"}):
         storage = Store(Path(home) / "repair-browser")
         studio = Studio(storage, "private-repair-browser-fixture")
         writes = []
@@ -74,6 +74,15 @@ def check_repair_workbench(command, api, cdp, js, home):
                     assert cx.execute("SELECT count(*) FROM v3_events WHERE kind='continuity_origin_v1'").fetchone()[0] == 1
                     assert cx.execute("SELECT count(*) FROM budget_records").fetchone()[0] == 0
                     assert cx.execute("SELECT count(*) FROM v3_attempts").fetchone()[0] == 0
+                wait("document.getElementById('long-silent-workbench').offsetHeight > 0")
+                assert js("return document.documentElement.scrollWidth <= innerWidth")
+                js("document.getElementById('long-silent-preview').click()")
+                wait("document.getElementById('long-silent-status').innerText.includes('1830 frames (61.000 s)')")
+                assert writes[-1] == "/api/v3/plans" and len(writes) == 3
+                assert js("return document.getElementById('long-silent-queue').disabled")
+                with storage.tx(False) as cx:
+                    assert cx.execute("SELECT count(*) FROM v3_runs").fetchone()[0] == 1
+                print("PASS: real browser private long-silence preview shows 1830 frames and does not queue without explicit consent.", flush=True)
                 print("PASS: private repair workbench is readable at 320/390 CSS pixels; saves a real offline binding "
                       "and waits for explicit queue consent; one bound local run, no retry or spend.", flush=True)
             finally:

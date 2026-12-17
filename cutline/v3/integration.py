@@ -49,6 +49,16 @@ def install(studio):
     studio.v3_repair_selection_enabled = (studio.v3_offline_enabled
         and os.getenv("CUTLINE_V3_REPAIR_SELECTION") == "1" and not studio.accounts.public_signup
         and not studio.live.deployment_enabled)
+    studio.v3_long_silent_enabled = (studio.v3_offline_enabled
+        and os.getenv("CUTLINE_V3_LONG_SILENT_RENDER") == "1" and not studio.accounts.public_signup
+        and not studio.live.deployment_enabled)
+    studio.v3_private_native_readback = None
+    if (studio.v3_review_ui_enabled and not studio.accounts.public_signup
+            and not studio.live.deployment_enabled and os.getenv("CUTLINE_V3_PRIVATE_EXPORT_VAULT")):
+        from .private_native_readback import PrivateNativeReadback, install_private_stream_lifetime
+        studio.v3_private_native_readback = PrivateNativeReadback.from_startup(os.environ, studio.store.root)
+        if studio.v3_private_native_readback is not None:
+            install_private_stream_lifetime(studio)
     studio.tenants.admission.register_kind("v3", 1, capacity_snapshot)
 
 
@@ -88,7 +98,17 @@ def api_for(studio, member, workspace_id, store):
                  enabled=studio.v3_offline_enabled, admission=admission,
                  director_enabled=studio.v3_director_journal_enabled,
                  repair_selection_enabled=(getattr(studio, "v3_repair_selection_enabled", False) and member is None
-                     and not studio.accounts.public_signup and not studio.live.deployment_enabled))
+                     and not studio.accounts.public_signup and not studio.live.deployment_enabled),
+                 long_silent_enabled=_long_silent_worker(studio, member),
+                 private_native_readback=(getattr(studio, "v3_private_native_readback", None)
+                     if member is None and workspace_id == "default" and studio.v3_review_ui_enabled
+                     and studio.v3_offline_enabled and not studio.accounts.public_signup
+                     and not studio.live.deployment_enabled else None))
+
+
+def _long_silent_worker(studio, member):
+    return (getattr(studio, "v3_long_silent_enabled", False) and member is None
+            and not studio.accounts.public_signup and not studio.live.deployment_enabled)
 
 
 class WorkspaceWorker:
@@ -104,8 +124,15 @@ class WorkspaceWorker:
                 raise Conflict("The receipt fixture needs its original offline workspace.")
             self.v3 = receipt_fixture
         else:
-            self.v3 = (Worker(V3Store(store, TrustedScope(member or "owner", workspace_id)),
-                              handlers=offline_handlers()) if studio.v3_offline_enabled else None)
+            self.v3 = None
+            if studio.v3_offline_enabled:
+                scope = TrustedScope(member or "owner", workspace_id)
+                long_silent = _long_silent_worker(studio, member)
+                handlers = offline_handlers()
+                if long_silent:
+                    from .long_silent_run import with_long_silent_handlers
+                    handlers = with_long_silent_handlers(handlers)
+                self.v3 = Worker(V3Store(store, scope, long_silent_worker=long_silent), handlers=handlers)
         self.prefer_v3 = True
 
     def set_dispatch_guard(self, guard):
