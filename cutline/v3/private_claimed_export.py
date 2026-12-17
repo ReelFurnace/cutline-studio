@@ -171,7 +171,7 @@ def _edit(context):
                                                     for p in request["sources"].values()})
 
 
-def private_claimed_render(context, destination):
+def private_claimed_render(context, destination, *, visual_intervals=False):
     _context(context)
     with context.store.tx(False, share_reads=True, timeout=.25) as cx:
         pin = _render_pin(cx, context)
@@ -183,7 +183,7 @@ def private_claimed_render(context, destination):
         current_narration = CurrentNarratedRender(context, observe_current_narrated_handoff(context))
     witnessed = _rehearse_native_hard_cut_to_claimed_spool(edit, asset_store=context.assets,
         expected_recipe_sha256=recipe.sha256, destination=destination, cancelled=context.cancelled,
-        current_narration=current_narration)
+        current_narration=current_narration, observe_intervals=visual_intervals)
     av, vtt, wave = witnessed.av, witnessed.captions, witnessed.waveform
     media = av.rehearsal
     # Only the actual installed native Render handler, after real verification
@@ -222,6 +222,13 @@ def private_claimed_render(context, destination):
                                "last_cue_end_ms": vtt.last_cue_end_ms},
              "video_frames": media.video_frames, "video_end_ticks": media.exclusive_video_end_ticks,
              "cut_markers": [[m.presentation_tick, m.slot_ordinal] for m in av.markers.samples]}
+    if visual_intervals:
+        from .hard_cut_native_intervals import valid_private_visual_interval_record
+
+        _require(witnessed.visual_intervals is not None)
+        interval_data = witnessed.visual_intervals.to_dict()
+        _require(valid_private_visual_interval_record(interval_data, media.video_frames))
+        proof["visual_intervals"] = interval_data
     if current_narration is not None:
         current_narration.read()
         proof["narration_handoff"] = current_narration.expected.receipt_pins()
@@ -310,6 +317,12 @@ def _paired_document(store, cx, run_id, verify_attempt_id, *, claim=None, contex
                 "waveform", "video_frames", "video_end_ticks", "cut_markers")},
             "edit_revision_id": original["edit_revision_id"], "edit_sha256": original["edit_sha256"],
             "render_receipt_sha256": digest_json(original), "render_recipe_sha256": original["recipe_sha256"]}
+    if "visual_intervals" in original:
+        from .hard_cut_native_intervals import valid_private_visual_interval_record
+
+        intervals = original["visual_intervals"]
+        _require(valid_private_visual_interval_record(intervals, original["video_frames"]))
+        success["measurements"]["visual_intervals"] = intervals
     if narrated:
         success["narration_handoff"] = original["narration_handoff"]
     return success
@@ -428,18 +441,29 @@ def _captions(context, destination):
             "caption_delivery": caption_delivery(timeline, evidence, sidecar)}
 
 
-def private_claimed_export_handlers():
+def _private_interval_render(enabled):
+    if type(enabled) is not bool:
+        raise ValueError("The private visual interval mode requires an explicit Boolean.")
+    if not enabled:
+        return private_claimed_render
+
+    def render(context, destination):
+        return private_claimed_render(context, destination, visual_intervals=True)
+    return render
+
+
+def private_claimed_export_handlers(*, visual_intervals=False):
     """Explicit trusted fixture registry. No server or default caller installs it."""
     handlers = offline_handlers()
-    handlers.update(timeline=_timeline, render=private_claimed_render, captions=_captions,
+    handlers.update(timeline=_timeline, render=_private_interval_render(visual_intervals), captions=_captions,
                     verify=private_claimed_verify)
     return handlers
 
 
-def private_narrated_native_handlers():
+def private_narrated_native_handlers(*, visual_intervals=False):
     """Exact owner-only native profile; no normal caller enables this registry."""
     from .private_narrated_handoff import private_narrated_handoff_handlers
 
     handlers = private_narrated_handoff_handlers()
-    handlers.update(render=private_claimed_render, verify=private_claimed_verify)
+    handlers.update(render=_private_interval_render(visual_intervals), verify=private_claimed_verify)
     return handlers
