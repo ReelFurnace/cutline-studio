@@ -900,7 +900,7 @@
       const valid = (entry, kind) => entry?.path === `${privateNativeURL}/${value.receipt_sha256}/${kind}`
         && asset.test(entry.revision_id) && sha.test(entry.sha256)
         && Number.isSafeInteger(entry.bytes) && entry.bytes > 0;
-      if (value.schema_version !== "cutline.private-native-readback.v1" || !["narrated", "silent"].includes(value.profile)
+      if (value.schema_version !== "cutline.private-native-readback.v1" || !["narrated", "silent", "dissolve"].includes(value.profile)
           || value.scope?.account_id !== account || value.scope?.workspace_id !== workspace
           || !uuid.test(value.run_id) || !uuid.test(value.verify_attempt_id)
           || !/^execution_[a-f0-9]{64}$/.test(value.execution_revision_id) || !sha.test(value.receipt_sha256)
@@ -908,8 +908,10 @@
           || value.production_qualified !== false || value.publication_authorized !== false
           || value.provider_dispatch_authorized !== false || value.native_same_attempt_verified !== true
           || !Number.isSafeInteger(value.measured_frames) || value.measured_frames < 450 || value.measured_frames > 1800
+          || (value.profile === "dissolve" && value.measured_frames !== 450)
           || !valid(value.downloads?.mp4, "mp4") || !valid(value.downloads?.vtt, "vtt")) return;
-      $("private-native-status").textContent = `Native technical verification passed · ${value.profile} synthetic test · ${value.measured_frames} frames`;
+      const profileLabel = value.profile === "dissolve" ? "Fixed silent dissolve" : `${value.profile} synthetic test`;
+      $("private-native-status").textContent = `Native technical verification passed · ${profileLabel} · ${value.measured_frames} frames`;
       pairs($("private-native-receipt"), [["Assessed execution", value.execution_revision_id],
         ["Verify attempt", value.verify_attempt_id], ["Receipt SHA-256", value.receipt_sha256]]);
       $("private-native-downloads").replaceChildren(link("Download exact MP4", pin(value.downloads.mp4.path)),

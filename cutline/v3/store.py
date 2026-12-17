@@ -802,10 +802,10 @@ class V3Store:
                                                 claim.node_id, claim.request_digest, claim.revision_id)
             if not explicitly_bound and not matching_producer:
                 raise Conflict("The output was not produced for this exact node request or explicitly bound as an input.")
-            if revision.compiler_version == DISSOLVE_COMPILER and not explicitly_bound:
-                # This admission slice may materialize only the pinned input
-                # nodes. A distinct scoped native output writer is required.
-                raise Conflict("The compatible private dissolve output writer is not installed.")
+            if revision.compiler_version == DISSOLVE_COMPILER and node.kind == "render":
+                from .private_dissolve_export import require_dissolve_render_output
+
+                require_dissolve_render_output(cx, claim, asset)
             if revision.compiler_version == NARRATED_EXPORT_COMPILER and node.kind == "render":
                 from .private_claimed_export import _require_narrated_render_output
 

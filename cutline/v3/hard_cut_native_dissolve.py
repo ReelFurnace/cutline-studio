@@ -2,10 +2,11 @@
 from dataclasses import dataclass
 import hashlib
 import os
+from pathlib import Path
 import wave
 
 from .assets import AssetStore
-from .hard_cut_native_mux import _inspect_candidate
+from .hard_cut_native_mux import _claimed_spool_preflight, _inspect_candidate
 from .hard_cut_native_normalize import _check, _live, _open_normalized_attempt, _sealed_bytes
 from .hard_cut_normalized_evidence import CheckedNormalizedSlot, SealedIntermediate
 from .measured_edit import reopen_measured_edit
@@ -105,6 +106,39 @@ def _witness(attempt, verify_custody):
 def rehearse_private_dissolve(edit_revision_id, *, edit_sha256, expected_recipe_sha256,
                              asset_store, limits=DEFAULT_LIMITS, cancelled=None):
     """Reopen a saved scoped edit and return private ephemeral calibration facts."""
+    return _rehearse(edit_revision_id, edit_sha256=edit_sha256, expected_recipe_sha256=expected_recipe_sha256,
+                     asset_store=asset_store, limits=limits, cancelled=cancelled)
+
+
+def _claimed_dissolve_candidate(context, destination, recheck_claim):
+    """Only an exact live private Render may keep the validated file."""
+    from .private_dissolve_revision import DISSOLVE_COMPILER, PrivateDissolveRevision
+    from .worker import NodeContext
+
+    _check(type(context) is NodeContext and type(context.revision) is PrivateDissolveRevision
+           and context.store._private_compiler == DISSOLVE_COMPILER and context.assets.store is context.store
+           and context.node.kind == "render" and context.claim.node_id == context.node.node_id
+           and context.claim.run_id == context.run_id and isinstance(destination, Path) and callable(recheck_claim),
+           "DISSOLVE_SCOPE", "An active private dissolve Render is required.")
+    _check(destination.name == "output.mp4" and destination.parent.name.startswith("node-")
+           and destination.parent.is_dir() and destination.parent.resolve() == destination.parent
+           and destination.parent.parent == context.assets.private_directory("work"),
+           "DISSOLVE_CUSTODY", "The dissolve needs the exact private worker spool.")
+    try:
+        devices = {place.stat().st_dev for place in (destination.parent, destination.parent.parent,
+                                                    context.assets.directory)}
+    except OSError:
+        raise MediaError("DISSOLVE_CUSTODY", "The private dissolve storage cannot be measured.") from None
+    _check(len(devices) == 1, "DISSOLVE_CUSTODY", "The private dissolve spool and retained assets must share storage.")
+    doc = context.revision.manifest
+    return _rehearse(doc["measured_edit"]["revision_id"], edit_sha256=doc["measured_edit"]["sha256"],
+                     expected_recipe_sha256=doc["recipe_sha256"], asset_store=context.assets,
+                     limits=DEFAULT_LIMITS, cancelled=context.cancelled, destination=destination,
+                     recheck_claim=recheck_claim)
+
+
+def _rehearse(edit_revision_id, *, edit_sha256, expected_recipe_sha256, asset_store, limits,
+              cancelled, destination=None, recheck_claim=None):
     _check(type(asset_store) is AssetStore and (cancelled is None or callable(cancelled)),
            "DISSOLVE_SCOPE", "A trusted retained local asset scope is required.")
     if cancelled is not None and cancelled():
@@ -113,6 +147,8 @@ def rehearse_private_dissolve(edit_revision_id, *, edit_sha256, expected_recipe_
     with _open_normalized_attempt(edit, asset_store=asset_store, expected_recipe_sha256=expected_recipe_sha256,
                                   limits=limits, cancelled=cancelled, private_dissolve=True) as attempt:
         recipe, runner = attempt.recipe, attempt.runner
+        if destination is not None:
+            _claimed_spool_preflight(recipe, attempt.cwd)
         audio = _write_silence(attempt)
         command = recipe.mux
         candidate = attempt.cwd / command.output_name
@@ -147,6 +183,13 @@ def rehearse_private_dissolve(edit_revision_id, *, edit_sha256, expected_recipe_
             _check((live.sha256, live.size_bytes) == (pinned.sha256, pinned.size_bytes),
                    "DISSOLVE_CUSTODY", "A retained source no longer matches its exact admitted bytes.")
         custody()
+        if destination is not None:
+            recheck_claim()
+            _claimed_spool_preflight(recipe, destination.parent, candidate_bytes=sealed.size_bytes)
+            _check(_sealed_bytes(candidate, command.file_limit_bytes, runner, copy_to=destination) == sealed,
+                   "DISSOLVE_CUSTODY", "The claimed worker spool did not receive the validated candidate.")
+            recheck_claim()
+            custody()
         return RehearsedPrivateDissolve(recipe.profile, edit.digest, recipe.sha256, attempt.slots, sealed,
             frames, end, _SAMPLES, decoded, pcm.sha256, _SILENT_VTT, hashlib.sha256(_SILENT_VTT).hexdigest(),
             version.decode("ascii", errors="replace"), tuple(frame * 512 for frame in _POINTS), gray)

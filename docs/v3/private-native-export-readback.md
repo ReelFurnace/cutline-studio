@@ -17,8 +17,10 @@ with **all four** server-only settings:
   limited to 32 MiB and read from its pinned no-follow fd into a query-only
   SQLite deserialized connection. This requires Python SQLite deserialize
   and Linux proc-fd support, not a read path for a running writer.
-- `CUTLINE_V3_PRIVATE_EXPORT_PROFILE`: `silent` or `narrated`, matching
-  the original compiler.
+- `CUTLINE_V3_PRIVATE_EXPORT_PROFILE`: `silent`, `narrated`, or
+  `dissolve`, matching the exact original compiler. `dissolve` selects
+  only the fixed 450-frame silent native dissolve receipt, not a hard-cut,
+  narrated or transitional export still awaiting Verify.
 - `CUTLINE_V3_PRIVATE_EXPORT_RUN`: the exact original local run ID.
 - `CUTLINE_V3_PRIVATE_EXPORT_VERIFY_ATTEMPT`: the original **completed** Verify
   attempt ID. Staged, failed, cancelled or interrupted evidence is insufficient.
@@ -30,7 +32,12 @@ Studio modes never adopt it. Owner-selected files use the original read-only
 SQLite graph and revalidate the same exact Verify attempt, immutable measured
 edit, relevant sources, MP4, VTT and native pair receipts in a single snapshot.
 A receipt-specific download fails if that receipt has gone stale or no longer
-matches its bytes.
+matches its bytes. A completed `dissolve` receipt shows “Fixed silent
+dissolve” in the same read-only evidence panel. Its exact matching WebVTT
+contains only the deliberate-silence notice, not placeholder cues. A
+queued dissolve, Render-stage proof, or cancelled Verify has neither
+metadata nor downloadable bytes through this panel. The profile itself
+authorizes neither new rendering, ordinary approval, publishing nor live work.
 
 On Linux the app hashes the requested file into a sealed anonymous fd before
 giving it to the existing private range-response code. The download is bounded

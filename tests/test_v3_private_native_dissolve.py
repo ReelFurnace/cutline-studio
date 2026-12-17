@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 import wave
+from uuid import uuid4
 
 from cutline.db import Conflict, Store
 from cutline.v3.api import APIError, V3API
@@ -14,7 +15,9 @@ from cutline.v3.execution import TrustedScope, digest_json
 from cutline.v3.hard_cut_commands import PRIVATE_DISSOLVE_PROFILE, plan_hard_cuts, plan_private_dissolve
 from cutline.v3.hard_cut_native_dissolve import rehearse_private_dissolve
 from cutline.v3.measured_edit import REQUEST_SCHEMA, persist_measured_edit
-from cutline.v3.media_probe import MediaError, ToolRunner, probe_audio, probe_video
+from cutline.v3.media_probe import MediaError, ToolRunner, probe_audio, probe_video, sha256_file
+from cutline.v3.private_claimed_export import _load, reopen_private_claimed_export
+from cutline.v3.private_dissolve_export import private_dissolve_handlers
 from cutline.v3.private_dissolve_revision import (DISSOLVE_COMPILER, PrivateDissolveRevision, _graph,
                                                   compile_private_dissolve_execution)
 from cutline.v3.speech_execution import read_supported_revision
@@ -226,6 +229,135 @@ class PrivateDissolveHostedTest(unittest.TestCase):
             self.assertEqual([tuple(row) for row in cx.execute("SELECT id,state,transport FROM v3_attempts "
                 "WHERE run_id=? AND node_id=?", (run, stale.node_id))], [(stale.attempt_id, "interrupted", "local")])
         self._no_side_effects()
+
+    def test_real_private_worker_retains_verified_dissolve_across_reopen(self):
+        (stored_edit, edit), sizes = self._edit()
+        recipe = plan_private_dissolve(edit, revision_sizes=sizes)
+        store = V3Store(self.store.legacy, self.store.scope, private_dissolve_worker=True)
+        revision = compile_private_dissolve_execution(stored_edit.revision_id, edit_sha256=edit.digest,
+                                                       expected_recipe_sha256=recipe.sha256,
+                                                       asset_store=AssetStore(store))
+
+        def reopen():
+            return V3Store(Store(store.root, allow_legacy_key=False, require_existing=True),
+                           store.scope, initialize=False, private_dissolve_worker=True)
+
+        def render_before_verify(run):
+            worker = Worker(store, handlers=private_dissolve_handlers())
+            render_native = worker.handlers["render"]
+            seen = []
+
+            def render(context, destination):
+                result = render_native(context, destination)
+                attempt = context.claim.attempt_id
+                seen.append(attempt)
+                with store.tx(False) as cx:
+                    staged = _load(cx, attempt)
+                self.assertEqual(staged["stage"], "dissolve_pair")
+                self.assertEqual(sha256_file(destination), staged["candidate_sha256"])
+                self.assertIsNone(reopen_private_claimed_export(store, run, attempt))
+                return result
+
+            worker.handlers["render"] = render
+            for _ in range(12):
+                if store.artifact_for_run(run, "_render") is not None:
+                    break
+                self.assertTrue(worker.tick(run))
+            completed = store.artifact_for_run(run, "_render")
+            self.assertIsNotNone(completed, store.get_run(run)["public_error"])
+            self.assertEqual(len(seen), 1)
+            self.assertIsNone(store.artifact_for_run(run, "_verification"))
+            return completed, seen[0]
+
+        def finish_verify(run, *, cancel=False):
+            restarted = reopen()
+            worker = Worker(restarted, handlers=private_dissolve_handlers())
+            verify_native, attempts = worker.handlers["verify"], []
+
+            def verify(context, destination):
+                result = verify_native(context, destination)
+                attempt = context.claim.attempt_id
+                attempts.append(attempt)
+                with restarted.tx(False) as cx:
+                    staged = _load(cx, attempt)
+                self.assertEqual(staged["stage"], "verified_pair")
+                self.assertIsNone(reopen_private_claimed_export(restarted, run, attempt))
+                if cancel:
+                    restarted.cancel(run)
+                return result
+
+            worker.handlers["verify"] = verify
+            worker.run_until_idle(run)
+            state = restarted.get_run(run)
+            self.assertEqual(state["state"], "cancelled" if cancel else "review", state["public_error"])
+            self.assertEqual(len(attempts), 1)
+            return attempts[0]
+
+        run = store.create(revision, request_id="real-private-dissolve-render")
+        candidate, render_attempt = render_before_verify(run)
+        self.assertFalse(Worker(self.store, handlers={}).tick(run))
+        self.assertIsNone(self.store.get_run(run))
+        self.assertIsNone(reopen_private_claimed_export(reopen(), run, render_attempt))
+        attempt = finish_verify(run)
+        retained = reopen()
+        receipt = reopen_private_claimed_export(retained, run, attempt)
+        self.assertIsNotNone(receipt)
+        self.assertEqual(receipt["technical_scope"], "fixed_synthetic_silent_native_dissolve")
+        self.assertEqual(receipt["technical_verdict"], "pass")
+        self.assertEqual(receipt["creative_verdict"], "not_assessed")
+        self.assertFalse(receipt["publication_authorized"])
+        self.assertEqual(receipt["edit_revision_id"], stored_edit.revision_id)
+        self.assertEqual(receipt["edit_sha256"], edit.digest)
+        self.assertEqual(receipt["render_recipe_sha256"], recipe.sha256)
+        self.assertEqual(receipt["assets"]["_render"]["asset_revision_id"], candidate)
+        self.assertEqual(receipt["assets"]["_render"]["producer_attempt_id"], render_attempt)
+        self.assertNotEqual(attempt, render_attempt)
+        self.assertEqual(receipt["measurements"]["video_frames"], 450)
+        self.assertEqual(receipt["measurements"]["video_end_ticks"], 230_400)
+        self.assertEqual(receipt["measurements"]["caption_clock"],
+                         {"coverage": "not_applicable", "cue_count": 0, "last_cue_end_ms": 0})
+        for name in ("_render", "_timeline", "_captions"):
+            art = receipt["assets"][name]
+            assets = AssetStore(retained)
+            path = assets.path(assets.get(art["asset_revision_id"]), verify=True)
+            self.assertEqual(sha256_file(path), art["sha256"])
+        source_file = self.assets.path(self.originals["opening"], verify=True)
+        original = source_file.read_bytes()
+        try:
+            source_file.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+            with self.assertRaises(Conflict):
+                reopen_private_claimed_export(retained, run, attempt)
+        finally:
+            source_file.write_bytes(original)
+        self.assertEqual(reopen_private_claimed_export(retained, run, attempt), receipt)
+
+        cancelled = store.create(revision, request_id="cancel-staged-private-dissolve-verify")
+        render_before_verify(cancelled)
+        cancelled_attempt = finish_verify(cancelled, cancel=True)
+        self.assertIsNone(reopen_private_claimed_export(reopen(), cancelled, cancelled_attempt))
+        self.assertIsNone(reopen().artifact_for_run(cancelled, "_verification"))
+        with self.assertRaises(Conflict):
+            reopen_private_claimed_export(reopen(), cancelled, attempt)
+        with self.assertRaises(APIError) as hidden:
+            V3API(self.store.legacy, self.store.scope, enabled=True).artifact(run, candidate)
+        self.assertEqual(hidden.exception.code, "RUN_UNAVAILABLE")
+        self.assertEqual(reopen_private_claimed_export(reopen(), run, attempt), receipt)
+        # One exact complete receipt may be served from the quiescent vault.
+        # A stage-1 admission and even its real stage-2 Render proof must not.
+        admitted = store.create(revision, request_id="not-yet-rendered-private-dissolve")
+        exact_media = {}
+        assets = AssetStore(retained)
+        for kind, name in (("mp4", "_render"), ("vtt", "_captions")):
+            pinned = assets.get(receipt["assets"][name]["asset_revision_id"])
+            exact_media[kind] = assets.path(pinned, verify=True).read_bytes()
+        self.assertIn(b"Intentionally silent; captions do not apply.", exact_media["vtt"])
+        self.assertNotIn(b"-->", exact_media["vtt"])
+        self._no_side_effects()
+        from private_native_readback_cases import exercise_private_readback
+
+        exercise_private_readback(self, self.root / "dissolve-review-app", store.legacy, receipt,
+            profile="dissolve", exact_media=exact_media, held_verify=(cancelled, cancelled_attempt),
+            unready_attempts=((admitted, str(uuid4())), (run, render_attempt)))
 
     def _no_side_effects(self):
         self.assertEqual(self.store.list_runs(), [])
