@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import wave
@@ -17,6 +18,9 @@ from cutline.v3.assets import AssetStore
 from cutline.v3.caption_alignment import pinned_webvtt
 from cutline.v3.caption_audio_evidence import verify_rendered_speech, verify_saved_audio_timing
 from cutline.v3.execution import TrustedScope, canonical
+from cutline.v3.hard_cut_commands import plan_hard_cuts
+from cutline.v3.hard_cut_native_mux import _rehearse_native_hard_cut_av_vtt_witness
+from cutline.v3.hard_cut_native_vtt import _PrivateVttPlan, _identity, _inspect_private_vtt, _write_private_vtt
 from cutline.v3.measured_edit import (REQUEST_SCHEMA, affected_placements, compile_measured_edit,
     legacy_cut_projection, persist_measured_edit, reopen_measured_edit)
 from cutline.v3.media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, probe_audio, probe_video, sha256_file
@@ -50,6 +54,30 @@ def _audio(i, start, end, logical=None, *, repeat_of=None):
     return {"id": i, "kind": "narration" if logical else "silence", "source_id": logical,
             "start_frame": start, "end_frame": end, "repeat_of": repeat_of,
             "purpose": "Measured whole take" if logical else "Intentional silence"}
+
+
+class NativeVttByteWitnessTests(unittest.TestCase):
+    def test_actual_same_length_sidecar_edit_cannot_satisfy_its_canonical_byte_pin(self):
+        wire = b"WEBVTT\n\nNOTE Intended\n"
+        plan = _PrivateVttPlan(wire, "not_applicable", 0, 0, "1" * 64, None)
+        with tempfile.TemporaryDirectory() as work:
+            attempt = SimpleNamespace(cwd=Path(work), runner=ToolRunner(),
+                                      recipe=SimpleNamespace(media_limits=DEFAULT_LIMITS))
+            report = SimpleNamespace(exclusive_video_end_ticks=230400, audio_program_samples_per_channel=720000)
+            audio = SimpleNamespace(audio_clock="continuous", audio_first_sample=0, decoded_peak=0)
+            identity = _write_private_vtt(attempt, plan, report, audio)
+            observed = _inspect_private_vtt(attempt, plan, identity)
+            self.assertEqual((observed.sha256, observed.size_bytes, observed.coverage, observed.cue_count),
+                             (hashlib.sha256(wire).hexdigest(), len(wire), "not_applicable", 0))
+            self.assertIsNone(observed.source_caption_report_sha256)
+            path = attempt.cwd / "candidate.vtt"
+            path.chmod(0o600)
+            self.assertEqual(path.write_bytes(wire.replace(b"Intended", b"Tampered")), len(wire))
+            # Even if the retained stat has been rebound to the corrupt file,
+            # the expected wire digest must come from the trusted plan.
+            with self.assertRaises(MediaError) as error:
+                _inspect_private_vtt(attempt, plan, _identity(path.lstat()))
+            self.assertEqual(error.exception.code, "FINAL_VTT_BYTES")
 
 
 @unittest.skipUnless(all(shutil.which(x) for x in ("ffmpeg", "ffprobe", "prlimit")), "requires local media tools in hosted CI")
@@ -401,6 +429,84 @@ class MeasuredEditTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in restarted.store.list_runs()], [run])
         with restarted.store.tx(False) as cx:
             self.assertEqual(cx.execute("SELECT count(*) FROM budget_records").fetchone()[0], 0)
+
+    def test_joint_native_caption_witness_checks_new_vtt_across_an_actual_cut(self):
+        from tools.v3_caption_phrase_packet import PHRASES
+
+        _, phrase = PHRASES[0]
+        manifest, bindings, _, _, request = self._caption_fixture(phrase)
+        run = self._start_caption_fixture(manifest, bindings, "native-joint-vtt", offline_handlers())
+        run_view = self.store.get_run(run)
+        self.assertEqual(run_view["state"], "review", run_view["public_error"])
+        complete = self.store.completed_assets(run)
+        historical = {key: self.assets.get(complete[key]) for key in ("_timeline", "_captions", "_render")}
+        old_vtt = self.assets.path(historical["_captions"], verify=True).read_bytes()
+        cue, = read_timeline(self.assets.path(historical["_timeline"], verify=True))["captions"]
+        self.assertLess(cue["start_ms"], Fraction(224000, 30))
+        self.assertLess(Fraction(224000, 30), cue["end_ms"])
+
+        # Calibrate genuinely different native visual sources, not the legacy
+        # source used by the historical renderer. Speech remains unchanged.
+        runner = ToolRunner()
+        video_assets = {}
+        for name, code in (("vtt_first", 4), ("vtt_second", 1)):
+            bright = {0, 2, 3, 6 + code, *(11 + n for n in range(5) if n != code)}
+            filters = [f"drawbox=x={352 + (i % 4) * 4}:y={632 + (i // 4) * 4}:"
+                       f"w=4:h=4:color={'white' if i in bright else 'black'}:t=fill" for i in range(16)]
+            path = self.dir / f"{name}.mp4"
+            runner.run("ffmpeg", ["-nostdin", "-v", "error", "-n", "-f", "lavfi", "-i",
+                "color=c=gray:size=720x1280:rate=30:duration=8", "-an", "-vf", ",".join(filters),
+                "-c:v", "libx264", "-threads", "1", "-preset", "ultrafast", "-crf", "18", "-bf", "0",
+                "-pix_fmt", "yuv420p", "-video_track_timescale", "15360", path.name], cwd=self.dir)
+            video_assets[name] = self.assets.ingest(path, asset_id=name, kind="video", metadata=probe_video(path),
+                                                   provenance="synthetic_offline")
+        request["video"] = _track((224, 226))
+        for row, name in zip(request["video"], video_assets, strict=True):
+            row.update(source_id=name, repeat_of=None)
+        del request["sources"]["moving"]
+        request["sources"].update({name: _pin(asset) for name, asset in video_assets.items()})
+        sizes = {pin["revision_id"]: self.assets.get(pin["revision_id"]).size_bytes
+                 for pin in request["sources"].values()}
+        scratch = self.assets.private_directory("work")
+        before = set(scratch.iterdir())
+
+        def rehearsal(proof_run):
+            request["caption_run_id"] = proof_run
+            saved, edit = persist_measured_edit(request, asset_store=self.assets)
+            resumed = reopen_measured_edit(saved.revision_id, edit.digest, asset_store=self.assets)
+            recipe = plan_hard_cuts(resumed, revision_sizes=sizes)
+            report = _rehearse_native_hard_cut_av_vtt_witness(resumed, asset_store=self.assets,
+                expected_recipe_sha256=recipe.sha256, speech_origin_run_id=run)
+            return report, resumed
+
+        with patch("cutline.v3.hard_cut_native_mux._open_normalized_attempt",
+                   side_effect=AssertionError("Missing caption proof must hold before opening a mux attempt")), \
+             self.assertRaises(MediaError) as error:
+            rehearsal(None)
+        self.assertEqual(error.exception.code, "FINAL_VTT_PROOF")
+        report, resumed = rehearsal(run)
+        av, caption = report.av, report.captions
+        projection = legacy_cut_projection(resumed)
+        proof = resumed.to_dict()["captions"]["proof"]
+        self.assertEqual((caption.coverage, caption.cue_count, caption.last_cue_end_ms),
+                         ("complete", 1, cue["end_ms"]))
+        self.assertEqual((caption.sha256, caption.size_bytes), (hashlib.sha256(old_vtt).hexdigest(), len(old_vtt)))
+        self.assertEqual(caption.projected_timeline_sha256, hashlib.sha256(canonical(projection).encode()).hexdigest())
+        self.assertNotEqual(caption.projected_timeline_sha256, caption.source_timeline_sha256)
+        self.assertEqual((caption.source_timeline_revision_id, caption.source_timeline_sha256,
+                          caption.source_caption_report_sha256, caption.source_execution_sha256),
+                         (proof["timeline_revision_id"], proof["timeline_sha256"],
+                          proof["report_sha256"], proof["execution_sha256"]))
+        self.assertEqual(av.markers.status, "classified")
+        self.assertEqual(av.markers.candidate_sha256, av.rehearsal.candidate.sha256)
+        self.assertEqual((av.audio.audio_clock, av.audio.audio_first_sample), ("continuous", 0))
+        self.assertGreater(av.audio.decoded_peak, 0)
+        self.assertEqual(set(scratch.iterdir()), before)
+        self.assertEqual(self.store.completed_assets(run), complete)
+        self.assertEqual([row["id"] for row in self.store.list_runs()], [run])
+        for asset in historical.values():
+            self.assets.path(asset, verify=True)
+        self.assertFalse(hasattr(caption, "path"))
 
     def test_minimum_only_over_sixty_reopens_exact_edit_but_cannot_render(self):
         voice = self.speech()  # 39,600 at 16 kHz in a 75-frame placement.

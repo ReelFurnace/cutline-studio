@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import struct
 import time
 from typing import TYPE_CHECKING
@@ -25,6 +26,7 @@ from .offline_pcm_assembly import assemble_offline_fixture_pcm
 if TYPE_CHECKING:
     from .hard_cut_final_audio_clock import PrivateDecodedAudioClock
     from .hard_cut_final_markers import PrivateBoundaryCropFacts
+    from .hard_cut_native_vtt import _PrivateVttFacts
 
 
 _PER_FRAME = 512
@@ -61,6 +63,23 @@ class _RehearsedNativeAudioClock:
 class _RehearsedNativeVisualMarkers:
     rehearsal: RehearsedHardCut
     markers: "PrivateBoundaryCropFacts"
+
+
+@dataclass(frozen=True)
+class _RehearsedNativeAVWitness:
+    """Private observations made in one owned attempt, not a durable receipt."""
+
+    rehearsal: RehearsedHardCut
+    audio: "PrivateDecodedAudioClock"
+    markers: "PrivateBoundaryCropFacts"
+
+
+@dataclass(frozen=True)
+class _RehearsedNativeAVVttWitness:
+    """Private joint media and sidecar facts, not an export or receipt."""
+
+    av: _RehearsedNativeAVWitness
+    captions: "_PrivateVttFacts"
 
 
 def _require_speech_envelope(limits):
@@ -252,8 +271,79 @@ def _rehearse_native_hard_cut_visual_markers(edit, *, asset_store, expected_reci
         limits=limits, cancelled=cancelled, observe_audio=False, observe_visual=True)
 
 
+def _owned_witness_identity(path):
+    # Identity only during the private owning context. It is not an attempt
+    # receipt, and does not promise protection against a same-user writer.
+    try:
+        info = path.lstat()
+    except OSError:
+        raise MediaError("FINAL_AV_CUSTODY", "The exact private witness file is no longer present.") from None
+    _check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+           "FINAL_AV_CUSTODY", "The private witness file is not a singly linked regular file.")
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority, caption_plan=None):
+    from .hard_cut_native_audio_observer import _PCM_NAME, _collect_retained_aac_clock
+    from .hard_cut_native_visual_observer import _collect_retained_visual_boundaries
+
+    recipe, runner = attempt.recipe, attempt.runner
+    pinned = ((attempt.cwd / recipe.mux.output_name, report.candidate, recipe.mux.file_limit_bytes),
+              (attempt.cwd / _PCM_NAME, pcm_seal, recipe.verification_pcm_limit_bytes))
+    identity = tuple(_owned_witness_identity(path) for path, _, _ in pinned)
+
+    def recheck():
+        for (path, expected, limit), original in zip(pinned, identity, strict=True):
+            _live(runner)
+            _check(_owned_witness_identity(path) == original
+                   and _sealed_bytes(path, limit, runner) == expected
+                   and _owned_witness_identity(path) == original,
+                   "FINAL_AV_CUSTODY", "The retained candidate or strict PCM changed around joint observation.")
+        _live(runner)
+
+    recheck()
+    audio = _collect_retained_aac_clock(attempt, report.candidate, pcm_seal)
+    recheck()
+    markers = _collect_retained_visual_boundaries(edit, attempt, report.candidate)
+    if caption_plan is not None:
+        from .hard_cut_native_vtt import _write_private_vtt
+
+        # The marker collector removed its framehash. One bounded sidecar
+        # now uses the same reserved control space, not a second spool.
+        vtt = _write_private_vtt(attempt, caption_plan, report, audio)
+    recheck_authority()
+    recheck()
+    _check((audio.decoded_pcm_sha256, audio.audio_samples, audio.audio_samples * _FRAME_BYTES) ==
+           (pcm_seal.sha256, report.decoded_audio_samples_per_channel, pcm_seal.size_bytes)
+           and (markers.candidate_sha256, markers.candidate_bytes) ==
+           (report.candidate.sha256, report.candidate.size_bytes),
+           "FINAL_AV_BINDING", "Audio and visual observations are not bound to the same private candidate.")
+    av = _RehearsedNativeAVWitness(report, audio, markers)
+    if caption_plan is None:
+        return av
+    from .hard_cut_native_vtt import _inspect_private_vtt
+
+    return _RehearsedNativeAVVttWitness(av, _inspect_private_vtt(attempt, caption_plan, vtt))
+
+
+def _rehearse_native_hard_cut_av_witness(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id=None,
+                                       limits=DEFAULT_LIMITS, cancelled=None):
+    """Collect AAC and selected native frame facts from one owned synthetic attempt."""
+    return _rehearse_native_hard_cut(edit, asset_store=asset_store,
+        expected_recipe_sha256=expected_recipe_sha256, speech_origin_run_id=speech_origin_run_id,
+        limits=limits, cancelled=cancelled, observe_audio=True, observe_visual=True)
+
+
+def _rehearse_native_hard_cut_av_vtt_witness(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id=None,
+                                           limits=DEFAULT_LIMITS, cancelled=None):
+    """Rehearse a private canonical sidecar with the jointly observed synthetic candidate."""
+    return _rehearse_native_hard_cut(edit, asset_store=asset_store,
+        expected_recipe_sha256=expected_recipe_sha256, speech_origin_run_id=speech_origin_run_id, limits=limits,
+        cancelled=cancelled, observe_audio=True, observe_visual=True, observe_vtt=True)
+
+
 def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id,
-                             limits, cancelled, observe_audio, observe_visual=False):
+                             limits, cancelled, observe_audio, observe_visual=False, observe_vtt=False):
     _check(cancelled is None or callable(cancelled), "NATIVE_MUX_SCOPE", "The local cancellation guard is invalid.")
     if cancelled is not None and cancelled():
         raise MediaError("MEDIA_CANCELLED", "The local mux rehearsal was cancelled.")
@@ -290,6 +380,11 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
             original = [w for w in original_plan["windows"] if w["kind"] == "narration"]
             _check(original == [speech] and original_plan["gain_policy"] == plan["gain_policy"],
                    "NATIVE_MUX_ORIGIN", "The completed whole take does not match this exact speech placement.")
+        caption_plan = None
+        if observe_vtt:
+            from .hard_cut_native_vtt import _prepare_private_vtt
+
+            caption_plan = _prepare_private_vtt(edit, timeline, asset_store, speech_origin_run_id, origin, limits)
         # The recipe caps native files separately. Account for Python assembly
         # buffers and immutable source handoff, not only child address space.
         speech_source_bytes = sum(slot.size_bytes for slot in recipe.inputs if slot.name.endswith(".wav"))
@@ -332,6 +427,15 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
                                      None if speech is None else speech["source"]["sha256"], attempt.slots,
                                      pcm.pcm_sha256, wave_seal, sealed, frames, endpoint,
                                      recipe.planned_audio_samples, decoded)
+            if observe_audio and observe_visual:
+                def recheck_authority():
+                    recheck_inputs()
+                    if origin is not None:
+                        _check(_origin(asset_store, speech_origin_run_id) == origin, "NATIVE_MUX_ORIGIN",
+                               "The completed speech binding changed during the private joint observation.")
+                    stop()
+
+                return _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority, caption_plan)
             if observe_visual:
                 from .hard_cut_native_visual_observer import _collect_retained_visual_boundaries
 
