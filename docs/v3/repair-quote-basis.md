@@ -36,3 +36,27 @@ selection boundary. Existing #90 branching-reference fixtures cover transitive
 descendants. Graph sharing and stale-context refusal in this patch do not
 complete #93's actual paid-quote/consent integration, and do not by themselves
 satisfy that cross-card acceptance evidence.
+
+## Synthetic-only #93 consumer rehearsal
+
+The hosted tool consumes the same verified graph and current selection. It
+does not reinterpret shots or compute a second dependency graph. In an
+isolated no-receipt synthetic fixture, it keeps exactly one line per
+replacement candidate, with the original effective request, capability and
+conditioning pins. The receipt binds workspace/run, edit and selection
+generation, graph, exact line set, synthetic-only maximum, and expiry. Its
+fixed test tariff is invented and never reused as account pricing.
+
+The fixture declaration must match that exact detached receipt hash and
+synthetic amount. Verification reconstructs it under the same continuity
+lock and a query-only SQLite snapshot; a changed request, scope, price,
+graph, declaration, source or expired receipt cannot be reused. A clear
+followed by selecting the same proposal creates a different receipt, even
+though the graph hash remains identical. The returned result only says that
+fixture values match. It does not authenticate a person, bind real consent,
+reserve funds, mutate the ledger, or open a provider transport. There is no
+HTTP route or application/worker import for the fixture consumer.
+
+This is executable evidence for the #90→#93 same-graph handshake and stale
+selection refusal in offline rehearsal. It cannot close #93, nor substitute
+for real, separately authorized quote/consent and durable spend evidence.
