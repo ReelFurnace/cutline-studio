@@ -31,7 +31,7 @@ _MAX_DATABASE = 32 * 1024 * 1024
 _CUSTODY_SLOT = BoundedSemaphore(1)
 _DOWNLOAD_SLOT = BoundedSemaphore(1)
 _STREAM_CUSTODY = ContextVar("private_native_download_custody", default=None)
-_PROFILES = {"silent", "narrated"}
+_PROFILES = {"silent", "narrated", "dissolve"}
 
 
 def available_path(path):
@@ -121,7 +121,9 @@ class PrivateNativeReadback:
 
             standalone = _ExistingVault(self)
             store = V3Store(standalone, TrustedScope("owner", "default"), initialize=False,
-                            private_claimed_worker=self.profile == "silent", private_narrated_worker=self.profile == "narrated")
+                            private_claimed_worker=self.profile == "silent",
+                            private_narrated_worker=self.profile == "narrated",
+                            private_dissolve_worker=self.profile == "dissolve")
             with store.tx(False, share_reads=True, timeout=.25) as cx:
                 sizes = {row["kind"]: row["size_bytes"] for row in cx.execute(
                     "SELECT n.kind,a.size_bytes FROM v3_nodes n JOIN v3_assets a ON n.asset_revision_id=a.revision_id "
@@ -133,6 +135,11 @@ class PrivateNativeReadback:
                              and receipt["run_id"] == self.run_id and receipt["attempt_id"] == self.verify_attempt_id
                              and receipt["technical_verdict"] == "pass" and receipt["native_same_attempt_verified"] is True
                              and receipt["publication_authorized"] is False)
+                    if self.profile == "dissolve":
+                        _require(receipt["technical_scope"] == "fixed_synthetic_silent_native_dissolve"
+                                 and receipt["measurements"]["video_frames"] == 450
+                                 and receipt["measurements"]["caption_clock"] ==
+                                     {"coverage": "not_applicable", "cue_count": 0, "last_cue_end_ms": 0})
                     digest = digest_json(receipt)
                     video, vtt = (_asset(assets, receipt["assets"][key], kind, ceiling) for key, kind, ceiling in
                                   (("_render", "video", _MAX_MEDIA), ("_captions", "captions", _MAX_VTT)))

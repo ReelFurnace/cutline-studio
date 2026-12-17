@@ -16,7 +16,7 @@ from cutline.v3.execution import digest_json
 
 
 def exercise_private_readback(case, app_root, vault, receipt, *, profile, probe_custody=True,
-                              original_narration=None, held_verify=None):
+                              original_narration=None, held_verify=None, unready_attempts=(), exact_media=None):
     # These successful isolated fixtures have finished using that database.
     # Prepare the same immutable receipt/bytes as a quiescent serving copy.
     with closing(sqlite3.connect(vault.db, isolation_level=None)) as checkpoint:
@@ -53,6 +53,10 @@ def exercise_private_readback(case, app_root, vault, receipt, *, profile, probe_
         case.assertEqual(result["receipt_sha256"], digest_json(receipt))
         case.assertEqual(result["execution_revision_id"], receipt["execution_revision_id"])
         case.assertEqual(result["verify_attempt_id"], receipt["attempt_id"])
+        case.assertEqual((result["profile"], result["technical_status"], result["creative_status"]),
+                         (profile, "pass", "not_assessed"))
+        if profile == "dissolve":
+            case.assertEqual(result["measured_frames"], 450)
         case.assertFalse(result["production_qualified"])
         case.assertFalse(result["publication_authorized"])
         case.assertFalse(result["provider_dispatch_authorized"])
@@ -63,6 +67,8 @@ def exercise_private_readback(case, app_root, vault, receipt, *, profile, probe_
             status, headers, body = call(studio, item["path"])
             case.assertEqual(status, 200, body)
             case.assertEqual((sha256(body).hexdigest(), len(body)), (item["sha256"], item["bytes"]))
+            if exact_media is not None:
+                case.assertEqual(body, exact_media[kind])
             case.assertEqual(headers["ETag"], '"' + item["sha256"] + '"')
             case.assertEqual(headers["Cache-Control"], "private, no-store")
             head, headers, empty = call(studio, item["path"], method="HEAD")
@@ -83,6 +89,17 @@ def exercise_private_readback(case, app_root, vault, receipt, *, profile, probe_
         case.assertNotIn(receipt["run_id"].encode(), bad_digest[2])
         other = studio.workspaces.create("Other workspace")
         case.assertEqual(call(studio, endpoint, scope=other)[::2], bad_digest[::2])
+        if exact_media is not None:
+            for item in result["downloads"].values():
+                case.assertEqual(call(studio, item["path"], scope=other)[::2], bad_digest[::2])
+                case.assertEqual(call(studio, item["path"], auth=False)[0], 401)
+        for unready_run, unready_attempt in unready_attempts:
+            with patch.dict("os.environ", {"CUTLINE_V3_PRIVATE_EXPORT_RUN": unready_run,
+                    "CUTLINE_V3_PRIVATE_EXPORT_VERIFY_ATTEMPT": unready_attempt}):
+                unready = Studio(main, "private-native-readback-qa")
+                case.assertEqual(call(unready, endpoint)[::2], bad_digest[::2])
+                for item in result["downloads"].values():
+                    case.assertEqual(call(unready, item["path"])[::2], bad_digest[::2])
         if original_narration is not None:
             original = original_narration.read_bytes()
             try:

@@ -14,6 +14,7 @@ from .measured_edit import (MAX_DOCUMENT_BYTES, REQUEST_SCHEMA, SCHEMA as EDIT_S
 from .media_probe import MediaError, ToolRunner
 from .private_verify_hold import _attempt, _document, _key, _text
 from .private_claimed_revision import CLAIMED_EXPORT_COMPILER, PrivateClaimedRevision
+from .private_dissolve_revision import DISSOLVE_COMPILER, PrivateDissolveRevision
 from .private_narrated_revision import NARRATED_EXPORT_COMPILER, PrivateNarratedRevision
 from .render import _write, offline_handlers
 from .timeline import validate_timeline
@@ -92,7 +93,7 @@ def _context(context):
     _require(type(context) is NodeContext and context.run_id == context.claim.run_id
              and context.assets.store is context.store
              and context.store._private_compiler == context.revision.compiler_version
-             and type(context.revision) in (PrivateClaimedRevision, PrivateNarratedRevision))
+             and type(context.revision) in (PrivateClaimedRevision, PrivateNarratedRevision, PrivateDissolveRevision))
     _key(context.store, context.run_id, context.claim.attempt_id)
 
 
@@ -113,7 +114,7 @@ def _render_pin(cx, context):
     attempt = _attempt(cx, claim.attempt_id, claim.run_id)
     exact = store._materialize(cx, run, by_id[node.node_id], rows)
     _require(context.revision == revision and
-             revision.compiler_version in (CLAIMED_EXPORT_COMPILER, NARRATED_EXPORT_COMPILER)
+             revision.compiler_version in (CLAIMED_EXPORT_COMPILER, NARRATED_EXPORT_COMPILER, DISSOLVE_COMPILER)
              and context.node == node and node.kind == "render" and claim.state == "running"
              and claim.node_id == node.node_id and attempt is not None and attempt["transport"] == "local"
              and attempt["node_id"] == node.node_id and attempt["state"] == "running"
@@ -250,6 +251,10 @@ def private_claimed_render(context, destination, *, visual_intervals=False):
 
 
 def _paired_document(store, cx, run_id, verify_attempt_id, *, claim=None, context=None, assets=None):
+    if store._private_compiler == DISSOLVE_COMPILER:
+        from .private_dissolve_export import dissolve_paired_document
+
+        return dissolve_paired_document(store, cx, run_id, verify_attempt_id, claim=claim, context=context, assets=assets)
     # This existing inspection loads the real graph and local producer rows
     # and rechecks the actual retained MP4, timeline and canonical VTT bytes.
     revision = store._read_revision(cx, run_id)
@@ -390,7 +395,7 @@ def reopen_completed_private_export_snapshot(store, cx, run_id, attempt_id, *, a
     _key(store, run_id, attempt_id)
     snapshot = store._shared_read_snapshot.get()
     _require(snapshot is not None and snapshot[0] is cx
-             and store._private_compiler in (CLAIMED_EXPORT_COMPILER, NARRATED_EXPORT_COMPILER))
+             and store._private_compiler in (CLAIMED_EXPORT_COMPILER, NARRATED_EXPORT_COMPILER, DISSOLVE_COMPILER))
     saved = _load(cx, attempt_id)
     if saved is None or saved.get("stage") != "verified_pair":
         return None
