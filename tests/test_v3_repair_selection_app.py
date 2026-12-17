@@ -100,6 +100,59 @@ class RepairSelectionAppTests(unittest.TestCase):
         self.assertEqual(value["current_creative_status"], "inconclusive")
         return value
 
+    def test_workbench_authors_bound_origin_and_one_shot_edit_through_real_app(self):
+        self.studio.v3_review_ui_enabled = True
+        page = self.call("/reviews")
+        self.assertIn(b'id="repair-workbench" class="panel" aria-labelledby="repair-title" hidden', page[2])
+        capability = self.call("/api/v3/repair-workbench")
+        self.assertEqual((capability[0], capability[2]["enabled"]), (200, True))
+        self.assertFalse(capability[2]["provider_dispatch_authorized"])
+        self.assertEqual(self.call("/api/v3/repair-workbench", headers={"HTTP_AUTHORIZATION": ""})[0], 401)
+        with patch.dict("os.environ", {"CUTLINE_ENABLE_LIVE": "1"}):
+            self.assertEqual(self.call("/api/v3/repair-workbench")[0], 404)
+        endpoint = "/api/v3/repair-workbench/bindings"
+        body = {"api_version": API_VERSION, "manifest": fixture_manifest(2),
+                "entities": continuity_fixtures.entity_records(), "confirmed_offline": True}
+        for row in body["entities"]:
+            row["reference_requirement"] = "optional"
+        self.assertEqual(self.call(endpoint, data={**body, "credentials": "not-authorized"})[0], 400)
+        not_local = {**body["manifest"], "assets": [{"id": "not-a-trusted-reference"}]}
+        self.assertEqual(self.call(endpoint, data={**body, "manifest": not_local})[0], 400)
+        self.assertEqual(self.call(endpoint, data={**body, "confirmed_offline": False})[0], 409)
+        created = self.call(endpoint, data=body)
+        self.assertEqual(created[0], 201, created)
+        binding = created[2]["binding_revision"]
+        recovered = self.call(endpoint, data=body)
+        self.assertEqual((recovered[0], recovered[2]["binding_revision"]), (200, binding))
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_runs").fetchone()[0], 1)
+        response = self.call(f"/api/v3/continuity-bindings/{binding}/admit", data={
+            "api_version": API_VERSION, "request_id": "authored-workbench", "confirmed_offline": True})
+        self.assertEqual(response[0], 201, response)
+        run = response[2]["id"]
+        WorkspaceWorker(self.studio, None, "default", self.legacy).v3.run_until_idle(run)
+        prior = self.submit_review(run)
+        detail = f"/api/v3/runs/{run}/repair-workbench"
+        response = self.call(detail)
+        self.assertEqual(response[0], 200, response)
+        self.assertEqual([x["id"] for x in response[2]["shots"]], ["shot_0", "shot_1"])
+        edit = {"api_version": API_VERSION, "session_id": prior["session_id"],
+                "shot_id": "shot_1", "prompt": "A revised wide view of the local motion pattern."}
+        self.assertEqual(self.call(detail, data={**edit, "old_binding": self.proposed.asset.revision_id})[0], 400)
+        proposal = self.call(detail, data=edit)
+        self.assertEqual(proposal[0], 201, proposal)
+        self.assertEqual(proposal[2]["affected_shots"], ["shot_1"])
+        self.assertEqual(proposal[2]["unchanged_shots"], ["shot_0"])
+        self.assertEqual(self.call(detail, data=edit)[2]["repair_revision"], proposal[2]["repair_revision"])
+        selection_url = f"/api/v3/runs/{run}/repair-selection"
+        version = self.call(selection_url)[2]["version"]
+        selected = self.assert_selection(self.call(selection_url, data={"api_version": API_VERSION,
+            "action": "select", "repair_revision": proposal[2]["repair_revision"], "session_id": prior["session_id"],
+            "expected_version": version}), "selected", generation=1)
+        self.assertEqual(selected["impact"]["affected_shots"], ["shot_1"])
+        self.assertEqual(ReviewService(self.store).session(run, prior["session_id"]), prior | {"replayed": False})
+        self.assert_uncharged()
+
     def test_bound_admission_and_preparation_replay_exact_origin_only(self):
         replay = self.call(self.origin_path, data=self.origin_request)
         self.assertEqual(replay[0], 200, replay)

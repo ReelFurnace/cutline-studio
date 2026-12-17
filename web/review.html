@@ -40,6 +40,40 @@
 <h2 id="review-index-title">Saved videos</h2><p>Open a completed video to record your observations and review its quality.</p>
 <ul id="review-runs" class="review-list"></ul>
 </section>
+<section id="repair-workbench" class="panel" aria-labelledby="repair-title" hidden>
+<h2 id="repair-title">Offline repair workbench</h2>
+<p class="small">Works with local test media only. Changes here don’t replace a saved video, approve its quality, or call a paid provider.</p>
+<p id="repair-status" class="small" role="status"></p>
+<p id="repair-error" class="notice" role="alert" hidden></p>
+<form id="repair-author-form" hidden>
+<label for="repair-manifest">Offline draft manifest (JSON)</label>
+<textarea id="repair-manifest" rows="5" maxlength="100000" required aria-describedby="repair-author-help"></textarea>
+<label for="repair-entities">Entity declarations (JSON array)</label>
+<textarea id="repair-entities" rows="4" maxlength="30000" required aria-describedby="repair-author-help"></textarea>
+<p id="repair-author-help" class="small">Import a Cutline V3 text-only draft and optional-reference entity declarations. Do not paste keys, credentials, reference media, or rights data.</p>
+<label class="check"><input id="repair-author-confirm" type="checkbox" required> Save these inputs in this private offline workspace.</label>
+<button id="repair-author-save" type="submit">Save offline binding</button>
+</form>
+<div id="repair-queue-controls" hidden>
+<p id="repair-binding-id" class="small"></p>
+<label class="check"><input id="repair-queue-confirm" type="checkbox"> Queue a local synthetic video only.</label>
+<button id="repair-queue" type="button" disabled>Queue offline test</button>
+<div id="repair-run-link"></div>
+</div>
+<form id="repair-edit-form" hidden>
+<label for="repair-shot">Shot to revise</label><select id="repair-shot" required></select>
+<label for="repair-prompt">Revised shot prompt</label><textarea id="repair-prompt" rows="4" maxlength="1500" required></textarea>
+<button id="repair-prepare" type="submit">Prepare offline repair</button>
+</form>
+<div id="repair-selection-controls" hidden>
+<p id="repair-selection-status" class="small"></p>
+<p id="repair-impact" class="small"></p>
+<div class="buttons">
+<button id="repair-select" type="button" disabled>Select this proposal</button>
+<button id="repair-clear" type="button" class="secondary" disabled>Clear saved selection</button>
+</div>
+</div>
+</section>
 <div id="review-detail" hidden>
 <div class="review-layout">
 <section class="panel review-playback" aria-labelledby="playback-title">
