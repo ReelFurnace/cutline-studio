@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 import sqlite3
 import unittest
@@ -15,6 +16,7 @@ from cutline.v3.assets import AssetStore
 from cutline.v3.continuity import ContinuityService, ReviewPrincipal
 from cutline.v3.continuity_repair import ContinuityRepairService
 from cutline.v3.execution import TrustedScope
+from cutline.v3.integration import WorkspaceWorker
 from cutline.v3.repair_selection_journal import EMPTY_SELECTION_VERSION
 from cutline.v3.review_service import ReviewService
 from cutline.v3.store import V3Store
@@ -48,16 +50,27 @@ class RepairSelectionAppTests(unittest.TestCase):
         self.bible = self.service.publish_bible("story_entities", continuity_fixtures.entity_records(),
                                                principal=self.principal)
         self.previous = self.bind(fixture_manifest(2), ())
-        self.run_id = self.capture(self.previous)
+        self.origin_path = f"/api/v3/continuity-bindings/{self.previous.asset.revision_id}/admit"
+        self.origin_request = {"api_version": API_VERSION, "request_id": "offline-origin-test", "confirmed_offline": True}
+        status, _, admitted = self.call(self.origin_path, data=self.origin_request)
+        self.assertEqual(status, 201, admitted)
+        self.assertFalse(admitted["provider_dispatch_authorized"])
+        self.run_id = admitted["id"]
+        worker = WorkspaceWorker(self.studio, None, "default", self.legacy)
+        worker.v3.run_until_idle(self.run_id)
+        self.assertEqual(self.store.get_run(self.run_id)["state"], "review")
         self.review = self.submit_review(self.run_id)
         self.path = f"/api/v3/runs/{self.run_id}/repair-selection"
         draft = fixture_manifest(2)
         draft["shots"][0]["prompt"] += " Change the framing."
         self.proposed = self.bind(draft, ())
-        lineage = self.repair.register_lineage(source_binding=self.previous.asset.revision_id,
-            source_run=self.run_id, target_binding=self.proposed.asset.revision_id, principal=self.principal)
-        self.impact = self.repair.save_impact(previous_binding=self.previous.asset.revision_id,
-            proposed_binding=self.proposed.asset.revision_id, proposed_lineage=lineage.revision_id)
+        self.prepare_path = f"/api/v3/runs/{self.run_id}/repair-proposals"
+        self.prepare_request = {"api_version": API_VERSION, "session_id": self.review["session_id"],
+                                "proposed_binding": self.proposed.asset.revision_id}
+        status, _, proposal = self.call(self.prepare_path, data=self.prepare_request)
+        self.assertEqual(status, 201, proposal)
+        self.assertFalse(proposal["provider_dispatch_authorized"])
+        self.impact = SimpleNamespace(revision_id=proposal["repair_revision"])
 
     def submit_review(self, run_id):
         history = ReviewService(self.store)
@@ -86,6 +99,25 @@ class RepairSelectionAppTests(unittest.TestCase):
         self.assertFalse(value["quality_accepted"])
         self.assertEqual(value["current_creative_status"], "inconclusive")
         return value
+
+    def test_bound_admission_and_preparation_replay_exact_origin_only(self):
+        replay = self.call(self.origin_path, data=self.origin_request)
+        self.assertEqual(replay[0], 200, replay)
+        self.assertEqual(replay[2]["id"], self.run_id)
+        self.assertTrue(replay[2]["replayed"])
+        # A separate saved binding of the same manifest may not reuse the
+        # original submission or redirect the authoritative origin.
+        same = self.bind(fixture_manifest(2), ())
+        self.assertEqual(self.call(self.origin_path.replace(self.previous.asset.revision_id, same.asset.revision_id),
+                                   data=self.origin_request)[0], 409)
+        recovered = self.call(self.prepare_path, data=self.prepare_request)
+        self.assertEqual(recovered[0], 200, recovered)
+        self.assertEqual(recovered[2]["repair_revision"], self.impact.revision_id)
+        self.assertTrue(recovered[2]["replayed"])
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_runs").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_events WHERE kind='continuity_repair_prepared_v1'").fetchone()[0], 1)
+        self.assert_uncharged()
 
     def test_real_selection_restart_hold_clear_and_preserved_review(self):
         empty = self.assert_selection(self.call(self.path), "empty", generation=0)
@@ -132,6 +164,8 @@ class RepairSelectionAppTests(unittest.TestCase):
         self.assertEqual(other["binding"]["manifest_sha256"], self.review["binding"]["manifest_sha256"])
         self.assertEqual(self.call(self.path.replace(self.run_id, other_run), data={**self.selection(),
             "session_id": other["session_id"]})[0], 409)
+        self.assertEqual(self.call(self.prepare_path.replace(self.run_id, other_run),
+            data={**self.prepare_request, "session_id": other["session_id"]})[0], 409)
         no_lineage = self.repair.save_impact(previous_binding=self.previous.asset.revision_id,
                                              proposed_binding=self.proposed.asset.revision_id)
         self.assertEqual(self.call(self.path, data={**self.selection(), "repair_revision": no_lineage.revision_id})[0], 409)

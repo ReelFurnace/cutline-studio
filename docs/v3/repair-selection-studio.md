@@ -1,15 +1,15 @@
 # Private offline repair selection (#90)
 
 The existing V3 Studio WSGI boundary provides an opt-in
-\`GET|POST /api/v3/runs/{retained-run-id}/repair-selection\`. Both
-\`CUTLINE_V3_OFFLINE=1\` and \`CUTLINE_V3_REPAIR_SELECTION=1\` must be set in a
+`GET|POST /api/v3/runs/{retained-run-id}/repair-selection`. Both
+`CUTLINE_V3_OFFLINE=1` and `CUTLINE_V3_REPAIR_SELECTION=1` must be set in a
 private, authenticated, no-live environment. The route is unavailable for
 public signup, hosted members, and live-enabled Studio. No deployment enables it.
 
 GET returns the verified saved head (empty, selected, cleared, or held). POST
-takes the exact GET \`expected_version\` (\`generation\` and \`event_sha256\`),
-\`api_version\`, and \`action\`. Select also requires \`repair_revision\` and
-\`session_id\` as selectors only; clear takes neither. No request field supplies
+takes the exact GET `expected_version` (`generation` and `event_sha256`),
+`api_version`, and `action`. Select also requires `repair_revision` and
+`session_id` as selectors only; clear takes neither. No request field supplies
 a scope, reviewer identity, execution ID, lineage, binding, hash of historical
 evidence, quote, consent, or cost. Re-read the head after an uncertain client
 response instead of replaying an old generation.
@@ -24,7 +24,7 @@ saved hashes from that snapshot. Changed or withdrawn rights, stale evidence,
 or a changed historical pin holds the selected revision without rewriting it.
 Historical approvals never become current creative acceptance.
 
-The existing continuity file lock is acquired before a bounded \`V3Store\`
+The existing continuity file lock is acquired before a bounded `V3Store`
 transaction. Trusted nested read helpers reuse its exact SQLite connection;
 they cannot open a nested writer. Validate the complete journal shape and
 scope, then verify every bounded event and append one event plus head CAS
@@ -34,17 +34,32 @@ history limit is approached. Administrative deletion of the entire namespace
 is not supported; restore the workspace database from its approved backup
 rather than resetting or rebuilding a previously used journal.
 
-The route selects or clears persisted, inspected repair evidence. It does not
-produce bindings or repair proposals, change the previous export, enqueue
-regeneration, or expose controls in the Review UI. Hosted WSGI tests use the
-real binder, registered lineage, worker, Review service and real local database
-to prepare eligible records through existing internal services. This supports
-private offline app integration, not a complete browser authoring workflow.
+## Preparing eligible records in the app
 
-A future producer needs a server-owned origin mapping from an offline edit/run
-to the exact continuity binding that produced it (and the reviewed export),
-plus a saved proposed continuity binding and an explicit authenticated
-request to prepare a repair. It can then derive and store lineage/impact
-using the existing bounded continuity service. The browser must not be able
-to assert a historical mapping by presenting two similarly shaped manifests.
-Quote and consent remain separate #93 work.
+A private authenticated client can explicitly POST to
+`/api/v3/continuity-bindings/{saved-binding-revision}/admit` with
+`api_version`, `request_id`, and `confirmed_offline: true`. The server loads
+the scoped binding itself and compiles only through the current CPU/offline
+capability and resource policy. Conditioning that the offline worker does not
+support remains a hold. A new run and its immutable origin event (exact
+binding hash and execution identity) are recorded in the same SQLite
+transaction. Replay resolves the same origin or fails; an ordinary previous
+run with a matching manifest can never be retrofitted.
+
+After the bound run has its exact completed export and a submitted current
+review, POST to `/api/v3/runs/{run-id}/repair-proposals` with `api_version`,
+`session_id`, and `proposed_binding`. Studio derives the predecessor and prior
+review from their trusted records, creates only inert lineage and impact
+evidence, and publishes a bounded immutable proposal receipt after rechecking
+the original review. The same prepared key reuses the existing proposal rather
+than creating additional records. Interruption can leave unadvertised lineage
+or repair artifacts, never downstream authority or paid work. Selection now
+requires both that server-owned origin and prepared receipt. This changes no
+historical export and does not set current creative approval.
+
+Hosted WSGI tests call bound admission, run the real existing CPU worker,
+submit a review, prepare the repair via API, and select it. They use actual
+saved bindings from the scoped binder. An end-user browser authoring entry to
+create/import a bible and bindings is still separate; these routes consume
+existing saved bindings. They do not enable provider conditioning, paid
+regeneration, quote/consent (#93), or staging/production.

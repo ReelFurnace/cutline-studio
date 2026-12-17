@@ -20,6 +20,8 @@ _REPAIR = re.compile(rf"/api/v3/runs/({_RUN})/repair-selection")
 _REPAIR_ASSET = re.compile(r"asset_[a-f0-9]{32}")
 _REPAIR_SESSION = re.compile(r"review_session_[a-f0-9]{32}")
 _REPAIR_SHA = re.compile(r"[0-9a-f]{64}")
+_BOUND_ADMIT = re.compile(r"/api/v3/continuity-bindings/(asset_[a-f0-9]{32})/admit")
+_REPAIR_PREPARE = re.compile(rf"/api/v3/runs/({_RUN})/repair-proposals")
 
 
 class MotionPreviewAPI(V3API):
@@ -87,6 +89,31 @@ class MotionPreviewAPI(V3API):
         repair = _REPAIR.fullmatch(path)
         if repair:
             return 200, self._repair_selection(repair.group(1), data)
+        admit, prepare = _BOUND_ADMIT.fullmatch(path), _REPAIR_PREPARE.fullmatch(path)
+        if admit or prepare:
+            if not self.repair_selection_enabled or self.scope.account_id != "owner":
+                raise APIError(404, "REPAIR_SELECTION_UNAVAILABLE", "Offline repair selection is unavailable.")
+            from .continuity import ContinuityError
+            from .repair_origin import BoundRepairProducer
+            from .review_service import ReviewError
+            try:
+                if admit:
+                    fields(data, {"api_version", "request_id", "confirmed_offline"})
+                    value = BoundRepairProducer(self).admit(admit.group(1), request_id=data["request_id"],
+                                                            confirmed_offline=data["confirmed_offline"])
+                    return (200 if value["replayed"] else 201), value
+                fields(data, {"api_version", "session_id", "proposed_binding"})
+                if (type(data["session_id"]) is not str or not _REPAIR_SESSION.fullmatch(data["session_id"])
+                        or type(data["proposed_binding"]) is not str
+                        or not _REPAIR_ASSET.fullmatch(data["proposed_binding"])):
+                    raise APIError(400, "REQUEST_FIELDS", "Select a saved proposed binding and submitted review.")
+                value = BoundRepairProducer(self).prepare(prepare.group(1),
+                    session_id=data["session_id"], proposed_binding=data["proposed_binding"])
+                return (200 if value["replayed"] else 201), value
+            except (ContinuityError, ReviewError, Conflict, ValueError, KeyError, TypeError):
+                raise APIError(409, "REPAIR_ORIGIN_HELD", "The original binding, saved review, or proposed evidence is unavailable.") from None
+            except sqlite3.Error:
+                raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
         return super().post(path, data)
 
     def run(self, run_id):

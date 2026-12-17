@@ -5,7 +5,8 @@ from ..db import Conflict
 from .continuity import ContinuityError, ContinuityService
 from .continuity_repair import ContinuityRepairService
 from .continuity_review_projection import HistoricalReviewPin, SelectedRepairReview
-from .execution import digest_json
+from .execution import canonical, digest_json
+from .repair_origin import _origin, _prepared, _review_pin
 from .repair_selection_journal import (
     EMPTY_SELECTION_VERSION, RepairSelectionKey, _verify_version, prepare_clear, prepare_select,
 )
@@ -32,13 +33,17 @@ class RepairSelectionService:
         return RepairSelectionKey(self.store.scope, principal, "repair_edit_" + identity[:32])
 
     def _resolve(self, cx, key, run_id, repair_revision, session_id):
+        origin = _origin(cx, self.store.scope, run_id)
         report = self.repair.read_impact(repair_revision)
         proposed = report["proposed_binding"]["revision_id"]
         lineage = report["proposed_lineage"]
         # A matching manifest and identical export bytes do not prove that
         # this repair belongs to this retained run. Require recorded lineage.
         if (not lineage or lineage["predecessor"]["run_id"] != run_id
-                or lineage["predecessor"]["binding"] != report["previous_binding"]):
+                or lineage["predecessor"]["binding"] != report["previous_binding"]
+                or report["previous_binding"] != {"revision_id": origin.binding_revision, "sha256": origin.binding_sha256}
+                or lineage["predecessor"]["execution_revision_id"] != origin.execution_revision
+                or lineage["predecessor"]["execution_digest"] != origin.execution_digest):
             raise ContinuityError("REPAIR_SELECTION_LINEAGE_REQUIRED")
         digest = report["repair_set_digest"]
         lineage_revision = lineage["record"]["revision_id"]
@@ -52,6 +57,8 @@ class RepairSelectionService:
         if prior["current_binding"] is not True or prior["review"] is None:
             raise ContinuityError("REPAIR_SELECTION_REVIEW_HOLD")
         binding, decision = prior["binding"], prior["review"]
+        if _prepared(cx, run_id).get((proposed, canonical(_review_pin(prior)))) != repair_revision:
+            raise ContinuityError("REPAIR_SELECTION_PROPOSAL_REQUIRED")
         predecessor = lineage["predecessor"]
         if (binding["run_id"] != run_id or binding["execution_revision_id"] != predecessor["execution_revision_id"]
                 or binding["execution_digest"] != predecessor["execution_digest"]):

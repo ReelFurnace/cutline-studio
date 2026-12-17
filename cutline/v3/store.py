@@ -177,13 +177,15 @@ class V3Store:
         cx.execute("INSERT INTO v3_events(run_id,node_id,kind,detail) VALUES (?,?,?,?)",
                    (run_id, node_id, kind, detail))
 
-    def create(self, revision: ExecutionRevision, *, request_id: str, precondition=None) -> str:
+    def create(self, revision: ExecutionRevision, *, request_id: str, precondition=None,
+               on_new_run=None, verify_replay=None) -> str:
         """Admit through the existing immutable graph boundary.
 
         A trusted service may supply a database-only precondition, evaluated
         inside the final write transaction before any new run is inserted.
         It cannot be supplied by a public request. Identical admitted replays
         return their historical result without re-admitting cancelled parents.
+        Optional trusted callbacks atomically persist or verify the source binding.
         """
         if not isinstance(revision, ExecutionRevision) or revision.scope != self.scope:
             raise Conflict("The execution revision belongs to another workspace.")
@@ -192,10 +194,12 @@ class V3Store:
             raise ValueError("Use a bounded submission identifier.")
         with self.tx(False) as cx:
             previous = cx.execute("SELECT id,request_digest FROM v3_runs WHERE request_id=?", (request_id,)).fetchone()
-        if previous:
-            if previous["request_digest"] != revision.digest:
-                raise Conflict("That submission identifier was used for a different execution revision.")
-            return previous["id"]
+            if previous:
+                if previous["request_digest"] != revision.digest:
+                    raise Conflict("That submission identifier was used for a different execution revision.")
+                if verify_replay is not None:
+                    verify_replay(cx, previous["id"])
+                return previous["id"]
         from .assets import AssetStore
         assets = AssetStore(self)
         for node in revision.nodes:
@@ -214,6 +218,8 @@ class V3Store:
             if previous:
                 if previous["request_digest"] != revision.digest:
                     raise Conflict("That submission identifier was used for a different execution revision.")
+                if verify_replay is not None:
+                    verify_replay(cx, previous["id"])
                 return previous["id"]
             if precondition is not None:
                 precondition(cx)
@@ -229,6 +235,8 @@ class V3Store:
                            "VALUES (?,?,?,?,'pending',?,?)",
                            (rid, node.node_id, ordinal, node.kind, digest_json(node.to_dict()), canonical(node.dependencies)))
             self._event(cx, rid, "admitted", "Offline execution admitted; no provider purchase is authorized.")
+            if on_new_run is not None:
+                on_new_run(cx, rid)
         return rid
 
     def load_revision(self, run_id) -> ExecutionRevision:
