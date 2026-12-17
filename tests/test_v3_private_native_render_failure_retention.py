@@ -131,7 +131,7 @@ class PrivateRenderFailureRetentionHostedTest(unittest.TestCase):
             try:
                 return native_render(context, destination)
             except MediaError as error:
-                fault.append((context.claim.attempt_id, error.code))
+                fault.append((context.claim, error.code))
                 raise
 
         def simulate_disk(path, *, required_bytes=0, limits):
@@ -187,15 +187,19 @@ class PrivateRenderFailureRetentionHostedTest(unittest.TestCase):
         self.assertIsNotNone(store.artifact_for_run(run, "_timeline"))
         self.assertIsNone(store.artifact_for_run(run, "_render"))
         self.assertIsNone(store.artifact_for_run(run, "_verification"))
+        self.assertEqual(len(fault), 1)
+        claim, error_code = fault[0]
+        self.assertEqual((claim.run_id, claim.node_id, claim.state, error_code), (run, render_node, "running", code))
         with store.tx(False) as cx:
-            attempt, = cx.execute("SELECT id,state,asset_revision_id FROM v3_attempts WHERE run_id=? AND node_id=?",
-                                  (run, render_node)).fetchone()
-            self.assertEqual(tuple(attempt)[1:], ("failed", None))
-            self.assertEqual(fault, [(attempt[0], code)])
-            self.assertIsNone(_load(cx, attempt[0]))
-            self.assertIsNone(cx.execute("SELECT id FROM v3_attempts WHERE run_id=? AND node_id=?",
-                                         (run, verify_node)).fetchone())
-        self.assertIsNone(reopen_private_claimed_export(store, run, attempt[0]))
+            history = cx.execute("SELECT id,state,asset_revision_id,transport,receipt,revision_id,request_digest "
+                                 "FROM v3_attempts WHERE run_id=? AND node_id=? ORDER BY rowid",
+                                 (run, render_node)).fetchall()
+            self.assertEqual([tuple(row) for row in history], [
+                (claim.attempt_id, "failed", None, "local", None, claim.revision_id, claim.request_digest)])
+            self.assertIsNone(_load(cx, claim.attempt_id))
+            self.assertEqual(cx.execute("SELECT id FROM v3_attempts WHERE run_id=? AND node_id=?",
+                                        (run, verify_node)).fetchall(), [])
+        self.assertIsNone(reopen_private_claimed_export(store, run, claim.attempt_id))
         with self.assertRaises(APIError) as unlisted:
             V3API(store.legacy, store.scope, enabled=True).run(run)
         self.assertEqual(unlisted.exception.code, "RUN_UNAVAILABLE")
