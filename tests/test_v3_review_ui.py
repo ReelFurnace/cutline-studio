@@ -23,10 +23,14 @@ from uuid import uuid4
 from cutline.db import Store
 from cutline.server import Studio
 from cutline.v3.api import APIError, API_VERSION
+from cutline.v3.assets import AssetStore
 from cutline.v3.execution import TrustedScope, canonical, digest_json
 from cutline.v3.integration import api_for
+from cutline.v3.media_probe import ToolRunner, probe_video
 from cutline.v3.motion_preview import MotionPreviewAPI
+from cutline.v3.render import offline_handlers
 from cutline.v3.store import V3Store
+from cutline.v3.worker import Worker
 import test_v3_review_service as media_fixtures
 
 
@@ -125,6 +129,90 @@ class HumanReviewUI(unittest.TestCase):
             corrupted.write(b" ")
         result = json.loads(self.call(endpoint)["body"])
         self.assertEqual((result["status"], result["reason"], result["evidence"]), ("hold", "EVIDENCE_MISMATCH", None))
+
+    def test_real_verify_hold_names_current_failure_without_untrusted_detail(self):
+        graph = V3Store(self.store, TrustedScope("owner", "default"))
+        assets = AssetStore(graph)
+        old_value = json.loads(self.call(self.api + "/export-technical-status")["body"])
+        self.assertEqual(old_value["reason"], "VERIFY_PASSED")
+        old_video = assets.get(old_value["evidence"]["render_revision_id"])
+        prior = assets.path(old_video, verify=True).read_bytes()
+
+        # Real playable MP4 derived from its existing video frames, no AAC. Real
+        # Worker retains it as Render; only the genuine Verify emits the hold.
+        directory = Path(self.temp.name)
+        source = directory / "prior.mp4"
+        source.write_bytes(prior)
+        bad = directory / "candidate.mp4"
+        runner = ToolRunner()
+        original = probe_video(source, runner=runner)
+        self.assertEqual((original["native_audio_streams"], original["frame_count"]),
+                         (1, old_value["evidence"]["frame_count"]))
+        # Decode the exact previous video, with one output frame per input
+        # frame. Do not depend on packet-copy remuxing its concat edit list.
+        runner.run("ffmpeg", ["-nostdin", "-v", "error", "-n", "-xerror", "-err_detect", "explode",
+            "-threads", "1", "-filter_threads", "1", "-protocol_whitelist", "file", "-f", "mov",
+            "-enable_drefs", "0", "-use_absolute_path", "0", "-i", source.name,
+            "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", "settb=1/30,setpts=N",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-threads:v", "1", "-bf", "0",
+            "-pix_fmt", "yuv420p", "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:30",
+            "-video_track_timescale", "15360", "-f", "mp4", bad.name],
+            cwd=directory, timeout=60, file_limit=64 * 1024 * 1024)
+        measured = probe_video(bad, runner=runner)
+        self.assertEqual(measured["native_audio_streams"], 0)
+        for field in ("width", "height", "fps_num", "fps_den", "frame_count", "duration_num", "duration_den", "codec"):
+            self.assertEqual(measured[field], original[field], field)
+        edited = graph.load_revision(self.run_id).manifest
+        edited["shots"][0]["purpose"] += " Revised framing for the Verify hold fixture."
+        offer = self.post("/api/v3/plans", {"mode": "offline", "manifest": edited})
+        run_id = self.post("/api/v3/runs", {"plan_id": offer["plan_id"], "request_id": "actual-verify-audio-hold",
+                                          "confirmed_offline": True})["id"]
+        api = "/api/v3/runs/" + run_id
+        endpoint = api + "/export-technical-status"
+        handlers = offline_handlers()
+
+        def retain_without_audio(_context, destination):
+            shutil.copyfile(bad, destination)
+            return measured
+
+        handlers["render"] = retain_without_audio
+        Worker(graph, handlers=handlers).run_until_idle(run_id)
+        held = graph.get_run(run_id)
+        self.assertEqual(held["state"], "hold", held["public_error"])
+        self.assertIn("EXPORT_AUDIO_PROFILE", held["public_error"])
+        self.assertIsNone(graph.artifact_for_run(run_id, "_verification"))
+        self.assertEqual(json.loads(self.call(api)["body"])["exports"], [])
+        before = self.store.db.read_bytes()
+        response = self.call(endpoint)
+        self.assertEqual(response["status"], 200, response["body"])
+        value = json.loads(response["body"])
+        self.assertEqual((value["status"], value["reason"], value["verify_hold"], value["evidence"]),
+                         ("hold", "RUN_HELD", "EXPORT_AUDIO_PROFILE", None))
+        self.assertEqual(value["execution_revision_id"], held["revision_id"])
+        self.assertNotEqual(value["execution_revision_id"], old_value["execution_revision_id"])
+        self.assertNotIn(str(directory), response["body"])
+        self.assertEqual(self.store.db.read_bytes(), before)
+        self.assertEqual(self.call(endpoint, authenticated=False)["status"], 401)
+        self.assertEqual(self.call(endpoint, headers={"X-Cutline-Review-Scope": "other/default"})["status"], 409)
+        self.assertEqual(self.call("/api/v3/runs/" + str(uuid4()) + "/export-technical-status")["status"], 404)
+
+        # Retain the same append-only failure event but break the node's
+        # exact attempt token. A reason from a different claim cannot bleed in.
+        with graph.tx() as cx:
+            node = cx.execute("SELECT node_id,claim_token FROM v3_nodes WHERE run_id=? AND kind='verify'",
+                              (run_id,)).fetchone()
+            cx.execute("UPDATE v3_nodes SET claim_token=? WHERE run_id=? AND node_id=?",
+                       (uuid4().hex, run_id, node["node_id"]))
+        vague = json.loads(self.call(endpoint)["body"])
+        self.assertEqual((vague["status"], vague["reason"], vague["evidence"]), ("hold", "RUN_HELD", None))
+        self.assertNotIn("verify_hold", vague)
+        with graph.tx() as cx:
+            cx.execute("UPDATE v3_nodes SET claim_token=? WHERE run_id=? AND node_id=?",
+                       (node["claim_token"], run_id, node["node_id"]))
+        with patch.object(self, "run_id", run_id):
+            self.assertTrue(all(r["method"] == "GET" for r in self.dom("technical_verify_hold")))
+        self.assertEqual(json.loads(self.call(self.api + "/export-technical-status")["body"]), old_value)
+        self.assertEqual(assets.path(old_video, verify=True).read_bytes(), prior)
 
     def test_technical_export_needs_private_owner_offline_review_startup(self):
         endpoint = self.api + "/export-technical-status"

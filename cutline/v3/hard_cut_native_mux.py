@@ -91,6 +91,7 @@ class _RehearsedNativePairedWitness:
     av: _RehearsedNativeAVWitness
     captions: "_PrivateVttFacts"
     waveform: "PrivateWaveformFacts"
+    visual_intervals: "PrivateVisualIntervals | None" = None
 
 
 def _require_speech_envelope(limits):
@@ -358,7 +359,7 @@ def _claimed_spool_preflight(recipe, directory, *, candidate_bytes=None):
 
 
 def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority, caption_plan=None, *,
-                               waveform_source=None, worker_destination=None):
+                               waveform_source=None, worker_destination=None, observe_intervals=False):
     from .hard_cut_native_audio_observer import _PCM_NAME, _collect_retained_aac_clock
     from .hard_cut_native_visual_observer import _collect_retained_visual_boundaries
 
@@ -382,6 +383,15 @@ def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority
     audio = _collect_retained_aac_clock(attempt, report.candidate, pcm_seal)
     recheck()
     markers = _collect_retained_visual_boundaries(edit, attempt, report.candidate)
+    visual_intervals = None
+    if observe_intervals:
+        from .hard_cut_native_intervals import observe_private_visual_intervals
+
+        def recheck_visual_inputs():
+            recheck_authority()
+            recheck()
+
+        visual_intervals = observe_private_visual_intervals(attempt, report, recheck_visual_inputs)
     if caption_plan is not None:
         from .hard_cut_native_vtt import _write_private_vtt
 
@@ -418,7 +428,7 @@ def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority
             recheck_authority()
             _inspect_private_vtt(attempt, caption_plan, vtt)
             recheck()
-        return _RehearsedNativePairedWitness(av, captions, waveform)
+        return _RehearsedNativePairedWitness(av, captions, waveform, visual_intervals)
     return _RehearsedNativeAVVttWitness(av, captions)
 
 
@@ -447,7 +457,7 @@ def _rehearse_native_hard_cut_paired_witness(edit, *, asset_store, expected_reci
 
 
 def _rehearse_native_hard_cut_to_claimed_spool(edit, *, asset_store, expected_recipe_sha256, destination,
-                                               cancelled, current_narration=None):
+                                               cancelled, current_narration=None, observe_intervals=False):
     """Internal paired render for a verified local worker destination."""
     if current_narration is not None:
         from .private_narrated_handoff import CurrentNarratedRender
@@ -470,12 +480,17 @@ def _rehearse_native_hard_cut_to_claimed_spool(edit, *, asset_store, expected_re
     return _rehearse_native_hard_cut(edit, asset_store=asset_store,
         expected_recipe_sha256=expected_recipe_sha256, speech_origin_run_id=None, limits=DEFAULT_LIMITS,
         cancelled=cancelled, observe_audio=True, observe_visual=True, observe_vtt=True,
-        observe_waveform=True, worker_destination=destination, current_narration=current_narration)
+        observe_waveform=True, worker_destination=destination, current_narration=current_narration,
+        observe_intervals=observe_intervals)
 
 
 def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id,
                              limits, cancelled, observe_audio, observe_visual=False, observe_vtt=False,
-                             observe_waveform=False, worker_destination=None, current_narration=None):
+                             observe_waveform=False, worker_destination=None, current_narration=None,
+                             observe_intervals=False):
+    _check(type(observe_intervals) is bool and (not observe_intervals or
+           (worker_destination is not None and observe_waveform)), "FINAL_VISUAL_INTERVAL_SCOPE",
+           "The visual interval scan requires a trusted private paired worker destination.")
     _check(not observe_waveform or (observe_audio and observe_visual and observe_vtt), "FINAL_WAVEFORM_INPUT",
            "A paired waveform requires all private observations.")
     _check(cancelled is None or callable(cancelled), "NATIVE_MUX_SCOPE", "The local cancellation guard is invalid.")
@@ -596,7 +611,7 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
                 if observe_waveform:
                     return _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority,
                         caption_plan, waveform_source=(pcm, timeline["audio_policy"]),
-                        worker_destination=worker_destination)
+                        worker_destination=worker_destination, observe_intervals=observe_intervals)
                 return _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority, caption_plan)
             if observe_visual:
                 from .hard_cut_native_visual_observer import _collect_retained_visual_boundaries
