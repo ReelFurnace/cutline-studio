@@ -18,10 +18,15 @@ import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
+from uuid import uuid4
 
 from cutline.db import Store
 from cutline.server import Studio
-from cutline.v3.api import API_VERSION
+from cutline.v3.api import APIError, API_VERSION
+from cutline.v3.execution import TrustedScope, canonical, digest_json
+from cutline.v3.integration import api_for
+from cutline.v3.motion_preview import MotionPreviewAPI
+from cutline.v3.store import V3Store
 import test_v3_review_service as media_fixtures
 
 
@@ -92,6 +97,104 @@ class HumanReviewUI(unittest.TestCase):
         self.assertNotIn("Authorize purchase", detail["body"])
         with self.store.tx(False) as cx:
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0], 0)
+
+    def test_owner_technical_export_exact_evidence_read_and_stale_hold(self):
+        endpoint = self.api + "/export-technical-status"
+        run = json.loads(self.call(self.api)["body"])
+        db_before = self.store.db.read_bytes()
+        self.assertEqual(self.call(endpoint, authenticated=False)["status"], 401)
+        for override in ({"X-Cutline-Workspace": "foreign"}, {"X-Cutline-Review-Scope": "other/default"}):
+            self.assertEqual(self.call(endpoint, headers=override)["status"], 409)
+        response = self.call(endpoint)
+        self.assertEqual(response["status"], 200, response["body"])
+        result = json.loads(response["body"])
+        self.assertEqual((result["status"], result["reason"]), ("pass", "VERIFY_PASSED"))
+        self.assertEqual(result["execution_digest"], run["execution_digest"])
+        assets = {item["label"]: item["revision_id"] for item in run["exports"]}
+        self.assertEqual(result["evidence"]["render_revision_id"], assets["Clean video"])
+        self.assertEqual(result["evidence"]["verification_revision_id"], assets["Technical evidence"])
+        self.assertFalse(result["native_success_receipt"])
+        self.assertFalse(result["production_qualified"])
+        self.assertFalse(result["provider_dispatch_authorized"])
+        self.assertEqual(self.store.db.read_bytes(), db_before)
+        self.assertTrue(all(r["method"] == "GET" for r in self.dom("technical_export")))
+        self.cookie = ""  # Restore original request scope after DOM test switches workspace.
+        verify = self.store.root / "v3" / "assets" / (assets["Technical evidence"] + ".json")
+        verify.chmod(0o600)
+        with verify.open("ab") as corrupted:
+            corrupted.write(b" ")
+        result = json.loads(self.call(endpoint)["body"])
+        self.assertEqual((result["status"], result["reason"], result["evidence"]), ("hold", "EVIDENCE_MISMATCH", None))
+
+    def test_technical_export_needs_private_owner_offline_review_startup(self):
+        endpoint = self.api + "/export-technical-status"
+
+        def denies(api):
+            with self.assertRaises(APIError) as failure:
+                api.get(endpoint)
+            self.assertEqual((failure.exception.status, failure.exception.code),
+                             (404, "EXPORT_TECHNICAL_STATUS_UNAVAILABLE"))
+
+        owner = api_for(self.studio, None, "default", self.store)
+        self.assertEqual(owner.get(endpoint)["status"], "pass")
+        denies(MotionPreviewAPI(self.store, TrustedScope("owner", "default"), enabled=True))
+        member = "a" * 32
+        member_store = Store(Path(self.temp.name) / "member-workspace")
+        denies(api_for(self.studio, member, "default", member_store))
+
+        with patch.dict("os.environ", {"CUTLINE_V3_REVIEW_UI": "0"}):
+            no_review = Studio(self.store, "review-ui-fixture")
+        self.assertFalse(no_review.v3_review_ui_enabled)
+        with patch.object(self, "studio", no_review):
+            # Process environment now says Review on, but this Studio was
+            # initialized without owner Review. A request cannot enable it.
+            self.assertEqual(self.call(endpoint)["status"], 404)
+        with patch.dict("os.environ", {"CUTLINE_PUBLIC_SIGNUP": "1"}):
+            public = Studio(self.store, "public-review-fixture")
+        self.assertTrue(public.accounts.public_signup)
+        denies(api_for(public, None, "default", self.store))
+        with patch.dict("os.environ", {"CUTLINE_ENABLE_LIVE": "1"}):
+            live = Studio(self.store, "review-ui-fixture")
+            self.assertTrue(live.live.deployment_enabled)
+            denies(api_for(live, None, "default", self.store))
+        # Turning the env flag off without a private offline Studio restart
+        # does not convert a live-started application into an eligible one.
+        denies(api_for(live, None, "default", self.store))
+
+    def test_new_edited_run_and_opaque_revision_cannot_inherit_pass(self):
+        graph = V3Store(self.store, TrustedScope("owner", "default"))
+        original = graph.load_revision(self.run_id)
+        edited = original.manifest
+        edited["shots"][0]["purpose"] += " Revised offline framing."
+        offer = self.post("/api/v3/plans", {"mode": "offline", "manifest": edited})
+        new_run = self.post("/api/v3/runs", {"plan_id": offer["plan_id"], "request_id": "new-technical-graph",
+                                           "confirmed_offline": True})["id"]
+        run_status = f"/api/v3/runs/{new_run}/export-technical-status"
+        pending = json.loads(self.call(run_status)["body"])
+        self.assertNotEqual(pending["execution_digest"], original.digest)
+        self.assertEqual((pending["status"], pending["reason"], pending["evidence"]), ("inconclusive", "VERIFY_PENDING", None))
+        self.post(f"/api/v3/runs/{new_run}/cancel", {})
+        cancelled = json.loads(self.call(run_status)["body"])
+        self.assertEqual((cancelled["status"], cancelled["reason"], cancelled["evidence"]), ("hold", "RUN_CANCELLED", None))
+        private = {**original.content(), "compiler_version": "offline-private-unknown-77"}
+        pin = digest_json(private)
+        revision, opaque, unknown = "execution_" + pin, str(uuid4()), str(uuid4())
+        with graph.tx() as cx:
+            cx.execute("INSERT INTO v3_execution_revisions(id,digest,document) VALUES (?,?,?)",
+                       (revision, pin, canonical({**private, "revision_id": revision, "digest": pin,
+                         "provider_dispatch_authorized": False, "production_qualified": False})))
+            cx.execute("INSERT INTO v3_runs(id,revision_id,request_id,request_digest,state) VALUES (?,?,?,?,'review')",
+                       (opaque, revision, "opaque-technical-scope", pin))
+        hidden = self.call(f"/api/v3/runs/{opaque}/export-technical-status")
+        missing = self.call(f"/api/v3/runs/{unknown}/export-technical-status")
+        self.assertEqual((hidden["status"], hidden["body"]), (404, missing["body"]))
+        self.assertEqual(missing["status"], 404)
+        self.assertNotIn(pin, hidden["body"])
+        other = self.studio.workspaces.create("Different export status workspace")
+        self.cookie = "reelfurnace-workspace=" + other
+        foreign = self.call(self.api + "/export-technical-status",
+                           headers={"X-Cutline-Workspace": other, "X-Cutline-Review-Scope": "owner/" + other})
+        self.assertEqual((foreign["status"], foreign["body"]), (404, missing["body"]))
 
     def test_hold_preview_uses_the_same_read_and_clears_on_lost_scope(self):
         import test_v3_spending_preview as preview

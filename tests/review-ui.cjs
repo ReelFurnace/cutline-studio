@@ -101,6 +101,9 @@ function page(shared = new Map(), options = {}) {
           value.motion_contract.revision = "stale-motion-fixture";
           value.motion_contract.modes.text_to_video.size = [360, 640];
         }
+        if (state.wrongTechnicalRevision && path.endsWith("/export-technical-status")) {
+          value.execution_digest = "0".repeat(64); value.execution_revision_id = "execution_" + value.execution_digest;
+        }
         if (state.invalidCosts && path.endsWith("/cost-projection")) value.revision_id = "different-revision";
         if (scenario === "future_envelope") value.api_version = "cutline.api.future";
         else if (scenario === "absent_envelope") delete value.api_version;
@@ -151,6 +154,31 @@ async function run() {
     process.stderr.write("PASS version refusal\n"); return;
   }
   const p = page(); await loaded(p);
+  if (scenario === "technical_export") {
+    const button = p.n("review-technical-read"), status = p.n("review-technical-status"), proof = p.n("review-technical-evidence");
+    assert.equal(p.n("review-technical").hidden, false);
+    assert.equal(p.requests.some(r => r.path.endsWith("/export-technical-status")), false);
+    button.click();
+    await until(() => /passed for this exact saved export/.test(status.textContent), "retained technical pass");
+    assert.match(proof.textContent, /Assessed executionexecution_[a-f0-9]{64}/);
+    assert.match(proof.textContent, /Verify revisionasset_[a-f0-9]{32}/);
+    assert.equal(postCount(p), 0);
+    p.wrongTechnicalRevision = true;
+    button.click();
+    await until(() => /No pass is shown/.test(status.textContent), "stale technical proof refused");
+    assert.equal(proof.textContent, "");
+    p.wrongTechnicalRevision = false;
+    button.click();
+    await until(() => /passed for this exact saved export/.test(status.textContent), "current proof restored");
+    await rpc({control: "switch_workspace"});
+    p.windowListeners.get("focus")();
+    await until(() => /Review paused/.test(p.n("review-status").textContent), "technical evidence cleared on scope change");
+    assert.equal(proof.textContent, "");
+    assert.equal(p.n("review-technical").hidden, true);
+    assert.equal(postCount(p), 0);
+    process.stderr.write("PASS technical export: real WSGI/Verify, refused obsolete proof and scope change.\n");
+    return;
+  }
   if (["costs", "fixture_holds", "unavailable_holds"].includes(scenario)) {
     const button = p.n("review-cost-read"), note = p.n("review-cost-status"), amounts = p.n("review-costs");
     assert.equal(button.disabled, false); assert.equal(amounts.textContent, "");
