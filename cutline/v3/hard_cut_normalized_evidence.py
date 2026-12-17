@@ -7,7 +7,7 @@ grant in this module. #87 separately checks final exports.
 from dataclasses import dataclass
 import re
 
-from .hard_cut_commands import COMMAND_PROFILE, HardCutRecipe
+from .hard_cut_commands import COMMAND_PROFILE, HardCutRecipe, _PRIVATE_LONG_COMMAND_PROFILE
 from .media_probe import MediaError
 
 
@@ -65,7 +65,16 @@ def verify_normalized_slot(recipe, ordinal, *, sealed, observation):
     or authority: the open/decode and eventual mux consume those same checked
     immutable bytes in the executor's private scratch.
     """
-    _check(type(recipe) is HardCutRecipe and recipe.profile == COMMAND_PROFILE
+    return _verify_normalized_slot(recipe, ordinal, sealed, observation, COMMAND_PROFILE)
+
+
+def _verify_private_long_silent_slot(recipe, ordinal, *, sealed, observation):
+    # The new program length does not alter individual normalized slot limits.
+    return _verify_normalized_slot(recipe, ordinal, sealed, observation, _PRIVATE_LONG_COMMAND_PROFILE)
+
+
+def _verify_normalized_slot(recipe, ordinal, sealed, observation, expected_profile):
+    _check(type(recipe) is HardCutRecipe and recipe.profile == expected_profile
            and type(ordinal) is int and 0 <= ordinal < len(recipe.normalize),
            "NORMALIZED_SLOT_SCOPE", "A known normalization slot and command recipe are required.")
     stage = recipe.normalize[ordinal]
