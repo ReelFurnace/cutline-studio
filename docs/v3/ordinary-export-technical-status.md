@@ -36,3 +36,12 @@ and Review displays an actionable, scoped caption hold. An independent
 same-length byte error in a previously verified sidecar is denied on GET,
 HEAD and range reads; the technical status holds until original bytes are
 restored. This does not establish word alignment or caption creative quality.
+
+A separate coverage summary describes what the retained report observed, not
+what a pass implies about unmeasured media. Ordinary Review displays the actual
+count of reduced video samples, or the native long profile's two per cut. It
+distinguishes overall decoded sound presence, verified declared silence, and
+matched waveform windows for the pinned narration profile. Samples do not
+entitle the app to claim continuous black/freeze detection, individual spoken
+words, or creative quality. Missing coverage metadata leaves the existing
+technical verdict unchanged and is shown as unavailable.

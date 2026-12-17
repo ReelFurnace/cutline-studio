@@ -118,6 +118,11 @@ class HumanReviewUI(unittest.TestCase):
         assets = {item["label"]: item["revision_id"] for item in run["exports"]}
         self.assertEqual(result["evidence"]["render_revision_id"], assets["Clean video"])
         self.assertEqual(result["evidence"]["verification_revision_id"], assets["Technical evidence"])
+        report = json.loads(self.call(next(item["url"] for item in run["exports"]
+                                           if item["label"] == "Technical evidence"))["body"])
+        self.assertEqual(result["coverage"], {
+            "visual": {"method": "whole_video_samples", "sample_count": report["motion_evidence"]["sample_count"]},
+            "audio": "sound_present_only"})
         self.assertFalse(result["native_success_receipt"])
         self.assertFalse(result["production_qualified"])
         self.assertFalse(result["provider_dispatch_authorized"])
