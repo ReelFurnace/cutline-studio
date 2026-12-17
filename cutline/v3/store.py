@@ -256,6 +256,8 @@ class V3Store:
             return self._read_revision(cx, run_id)
 
     def _read_revision(self, cx, run_id):
+        # Restore's read-only graph facade has no worker admission settings.
+        private_claimed_worker = type(self) is V3Store and self._private_claimed_worker
         row = cx.execute("SELECT e.id,e.document,e.digest,r.request_digest FROM v3_execution_revisions e JOIN v3_runs r "
                          "ON r.revision_id=e.id WHERE r.id=?", (run_id,)).fetchone()
         if row is None:
@@ -267,7 +269,7 @@ class V3Store:
                 versions_identified = all(isinstance(v, str) and v.strip() for v in versions)
                 if (versions_identified and (versions[0] != EXECUTION_SCHEMA or (
                         versions[1] not in SUPPORTED_COMPILERS
-                        and not (versions[1] == CLAIMED_EXPORT_COMPILER and self._private_claimed_worker)))):
+                        and not (versions[1] == CLAIMED_EXPORT_COMPILER and private_claimed_worker)))):
                     # Do not interpret unknown graphs. Only classify records whose
                     # shared immutable envelope and tenant binding we can verify.
                     # Keep the supported reader's semantics unchanged. A key
@@ -283,7 +285,7 @@ class V3Store:
                         raise UnsupportedSavedRevision("A compatible reader is required for this saved execution revision.")
                     raise ValueError()
             if (isinstance(document, dict) and document.get("compiler_version") == CLAIMED_EXPORT_COMPILER
-                    and self._private_claimed_worker):
+                    and private_claimed_worker):
                 revision = PrivateClaimedRevision.from_dict(document)
             else:
                 revision = read_supported_revision(document)
