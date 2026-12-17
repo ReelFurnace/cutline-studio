@@ -4,7 +4,6 @@ No live provider adapter is constructed here. Explicit synthetic transport
 hooks exercise acknowledgement loss/recovery without claiming paid readiness.
 """
 from dataclasses import dataclass
-from contextlib import nullcontext
 import fcntl
 import json
 import os
@@ -18,7 +17,6 @@ from ..db import Conflict
 from .assets import AssetRevision, AssetStore
 from .caption_hold import PinnedSpeechWindowMismatch
 from .execution import ExecutionRevision, NodeSpec, canonical, digest_json
-from .private_gain_execution_revision import GAIN_EXEC_COMPILER
 from .store import Claim, V3Store
 
 
@@ -60,14 +58,8 @@ class Worker:
         self.poll_handlers = dict(poll_handlers or {})
         if any(not callable(h) for h in (*self.handlers.values(), *self.poll_handlers.values())):
             raise ValueError("Node handlers must be callable.")
-        if type(store) is V3Store and store._private_compiler == GAIN_EXEC_COMPILER:
-            from .private_gain_vault import existing_private_gain_assets, existing_private_gain_directory
-
-            self.assets = existing_private_gain_assets(store)
-            self.work_directory = existing_private_gain_directory(store.root, "work")
-        else:
-            self.assets = AssetStore(store)
-            self.work_directory = self.assets.private_directory("work")
+        self.assets = AssetStore(store)
+        self.work_directory = self.assets.private_directory("work")
 
     def _inputs(self, revision, node, run_id):
         nodes = {n.node_id: n for n in revision.nodes}
@@ -158,15 +150,9 @@ class Worker:
                         return True
                     if not isinstance(metadata, Mapping):
                         raise ValueError("The handler did not return measured output metadata.")
-                    guard = (self.store._gain_file_write_guard() if type(self.store) is V3Store
-                             and self.store._private_compiler == GAIN_EXEC_COMPILER else nullcontext())
-                    # The private installer cannot slip between the initial
-                    # read, retained blob link, short DB insert, and cleanup.
-                    # No decoder or long SQLite writer runs under this guard.
-                    with guard:
-                        asset = self.assets.ingest(destination, asset_id=node.asset_id, kind=node.artifact_kind,
-                            metadata=dict(metadata), provenance="synthetic_offline", producer_node_id=node.node_id,
-                            producer_attempt_id=claim.attempt_id)
+                    asset = self.assets.ingest(destination, asset_id=node.asset_id, kind=node.artifact_kind,
+                        metadata=dict(metadata), provenance="synthetic_offline", producer_node_id=node.node_id,
+                        producer_attempt_id=claim.attempt_id)
                     self._complete(context, asset.revision_id)
                 return True
             except OperationAccepted as accepted:

@@ -20,6 +20,7 @@ from cutline.v3.private_claimed_export import reopen_private_claimed_export
 from cutline.v3.private_gain_execution_revision import compile_private_gain_render_revision
 from cutline.v3.private_gain_revision import compile_private_gain_execution
 from cutline.v3.private_gain_vault import enroll_private_gain_vault, existing_private_gain_assets
+from cutline.v3.private_gain_worker import PrivateGainWorker
 from cutline.v3.store import V3Store
 from cutline.v3.worker import Worker
 from test_v3_private_gain_admission import _parent, _SCOPE
@@ -59,7 +60,7 @@ class PrivateGainExecutionHostedTests(unittest.TestCase):
             work.rename(moved_work)
             try:
                 with self.assertRaises(Conflict):
-                    Worker(store, handlers=runtime.private_gain_execution_handlers())
+                    PrivateGainWorker(store, handlers=runtime.private_gain_execution_handlers())
                 self.assertFalse(work.exists())
             finally:
                 moved_work.rename(work)
@@ -108,6 +109,14 @@ class PrivateGainExecutionHostedTests(unittest.TestCase):
             self.assertIsNone(ordinary.get_run(run))
             self.assertIsNone(ordinary.claim_next(run))
             self.assertIsNone(parked_store.claim_next(parked))
+            self.assertIsNone(store.claim_next(run))
+            self.assertFalse(Worker(store, handlers=runtime.private_gain_execution_handlers()).tick(run))
+            self.assertEqual(store.get_run(run)["attempt_count"], 0)
+            self.assertEqual(store.get_run(run)["state"], "queued")
+            with self.assertRaises(Conflict):
+                PrivateGainWorker(ordinary)
+            with self.assertRaises(Conflict):
+                PrivateGainWorker(parked_store)
             self.assertNotEqual(run, parked)
 
             handlers = runtime.private_gain_execution_handlers()
@@ -126,7 +135,7 @@ class PrivateGainExecutionHostedTests(unittest.TestCase):
             handlers["render"] = fenced_render
             with patch("cutline.v3.speech_media.synthesize_pinned_fixture",
                        side_effect=AssertionError("No synthesis in the gain child")) as no_tts:
-                worker = Worker(store, handlers=handlers)
+                worker = PrivateGainWorker(store, handlers=handlers)
                 self.assertTrue(worker.tick(run))
                 self.assertEqual(len(seen), 1)
                 self.assertEqual(set(store.completed_assets(run)), {"_render"})
@@ -162,7 +171,7 @@ class PrivateGainExecutionHostedTests(unittest.TestCase):
                 for phase in ("render", "verify"):
                     with self.subTest(late_swap=phase):
                         swapped = restarted.create(graph, request_id="gain-writer-swap-" + phase)
-                        gap_worker = Worker(restarted, handlers=runtime.private_gain_execution_handlers())
+                        gap_worker = PrivateGainWorker(restarted, handlers=runtime.private_gain_execution_handlers())
                         pinned_render = None
                         if phase == "verify":
                             self.assertTrue(gap_worker.tick(swapped))
@@ -228,7 +237,7 @@ class PrivateGainExecutionHostedTests(unittest.TestCase):
                     pass
 
                 incomplete = restarted.create(graph, request_id="gain-verify-interrupted")
-                crash_worker = Worker(restarted, handlers=runtime.private_gain_execution_handlers())
+                crash_worker = PrivateGainWorker(restarted, handlers=runtime.private_gain_execution_handlers())
                 self.assertTrue(crash_worker.tick(incomplete))
                 second_render = restarted.completed_assets(incomplete)["_render"]
 
@@ -250,8 +259,10 @@ class PrivateGainExecutionHostedTests(unittest.TestCase):
                 with self.assertRaises(Conflict):
                     runtime.reopen_private_gain_execution(restarted, incomplete)
                 ordinary.recover_interrupted()
-                self.assertEqual(restarted.get_run(incomplete)["state"], "running")
+                restarted.recover_interrupted()
                 self.assertFalse(Worker(restarted, handlers=handlers).tick(incomplete))
+                self.assertEqual(restarted.get_run(incomplete)["state"], "running")
+                self.assertFalse(PrivateGainWorker(restarted, handlers=handlers).tick(incomplete))
                 self.assertEqual(restarted.get_run(incomplete)["state"], "hold")
                 self.assertIn("PRIVATE_NATIVE_INTERRUPTED", restarted.get_run(incomplete)["public_error"])
                 with self.assertRaises(Conflict):
@@ -272,7 +283,7 @@ class PrivateGainExecutionHostedTests(unittest.TestCase):
             # link is present, then gets the flock only after failed-ingest
             # cleanup. The initial bounded asset copy stays outside SQLite.
             raced = restarted.create(graph, request_id="gain-ingest-installer-race")
-            race_worker = Worker(restarted, handlers=runtime.private_gain_execution_handlers())
+            race_worker = PrivateGainWorker(restarted, handlers=runtime.private_gain_execution_handlers())
             directory = race_worker.assets.directory
             original_files = {path.name for path in directory.iterdir()}
             identity = directory.stat()

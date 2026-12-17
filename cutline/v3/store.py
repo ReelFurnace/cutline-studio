@@ -130,6 +130,7 @@ class V3Store:
         self.legacy, self.scope, self.root = legacy_store, scope, legacy_store.root
         self._shared_read_snapshot = ContextVar("v3_shared_read_snapshot", default=None)
         self._gain_write_owner = ContextVar("v3_gain_write_owner", default=None)
+        self._gain_tick_owner = ContextVar("v3_gain_tick_owner", default=None)
         self._long_silent_worker = long_silent_worker is True and fixture_plan_digest is None
         self._long_silent_resume = False
         private_workers = (private_claimed_worker, private_narrated_worker, private_dissolve_worker,
@@ -186,6 +187,21 @@ class V3Store:
             for statement in _GRAPH_GUARDS:
                 cx.execute(statement)
             asset_history.install_fresh(cx)
+
+    def _owns_private_gain_tick(self):
+        return (self._private_compiler == GAIN_EXEC_COMPILER
+                and self._gain_tick_owner.get() == (getpid(), get_ident()))
+
+    @contextmanager
+    def _private_gain_tick(self):
+        """Bind the dedicated adapter to one synchronous worker tick."""
+        if self._private_compiler != GAIN_EXEC_COMPILER or self._gain_tick_owner.get() is not None:
+            raise Conflict("The dedicated private gain worker is unavailable.")
+        token = self._gain_tick_owner.set((getpid(), get_ident()))
+        try:
+            yield
+        finally:
+            self._gain_tick_owner.reset(token)
 
     @contextmanager
     def _gain_file_write_guard(self):
@@ -330,7 +346,8 @@ class V3Store:
         rid, document = str(uuid.uuid4()), canonical(revision.to_dict())
         # Gain writers hold the app installer flock through commit. Only
         # bounded file hashes (no media tools) recheck custody in this writer.
-        with self.tx(share_reads=gain_execution) as cx:
+        admission_guard = self._gain_file_write_guard() if (gain_admission or gain_execution) else nullcontext()
+        with admission_guard, self.tx(share_reads=gain_execution) as cx:
             if gain_admission:
                 _guard_gain_parent_rows(cx, revision, root=self.root)
             elif gain_execution:
@@ -500,6 +517,8 @@ class V3Store:
         if worker_claim and not self._compiler_visible(revision.compiler_version):
             raise UnsupportedSavedRevision("The private claimed-export worker cannot claim an ordinary execution.")
         if worker_claim and revision.compiler_version == GAIN_EXEC_COMPILER:
+            if not self._owns_private_gain_tick():
+                raise UnsupportedSavedRevision("The dedicated private gain worker is unavailable.")
             from .private_gain_execution_revision import require_parked_gain_predecessor
 
             require_parked_gain_predecessor(cx, self.root, revision)

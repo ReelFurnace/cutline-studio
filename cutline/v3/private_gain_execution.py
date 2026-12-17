@@ -34,7 +34,7 @@ def _require(value):
 
 
 def _active(store, cx, claim, revision):
-    _require(store._private_compiler == GAIN_EXEC_COMPILER and type(revision) is PrivateGainExecutionRevision
+    _require(store._owns_private_gain_tick() and type(revision) is PrivateGainExecutionRevision
              and store._read_revision(cx, claim.run_id) == revision)
     active = store._current(cx, claim, ("running",))
     run = cx.execute("SELECT id,revision_id,state,cancel_requested FROM v3_runs WHERE id=?", (claim.run_id,)).fetchone()
@@ -51,7 +51,10 @@ def _active(store, cx, claim, revision):
 
 
 def _context(context, destination, kind):
+    from .private_gain_worker import _PrivateGainWorkerAssets
+
     _require(type(context) is NodeContext and context.run_id == context.claim.run_id
+             and type(context.assets) is _PrivateGainWorkerAssets
              and context.assets.store is context.store and context.node.kind == kind
              and any(node == context.node and node.node_id == context.claim.node_id for node in context.revision.nodes)
              and isinstance(destination, Path) and destination.name == "output" + context.node.extension

@@ -24,7 +24,9 @@ Orderly failed-ingest cleanup is protected from the app installer; direct
 low-level ingest outside the trusted Worker, process loss before cleanup, and
 other filesystem writers are not an orphan-free guarantee.
 
-The normal local Worker performs two fenced claims. Render uses the exact
+The dedicated private gain Worker uses the unchanged local Worker state machine
+for two fenced claims. The ordinary Worker cannot claim or recover these runs
+even if mistakenly handed a private gain execution store. Render uses the exact
 parked media recipe and lends the private native output to the current
 claim's dedicated spool; scoped attempt evidence binds the resulting encoded
 candidate bytes. Verify independently reopens and strictly decodes that actual
