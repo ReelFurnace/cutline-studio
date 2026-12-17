@@ -938,7 +938,7 @@
   }
 
   const technicalCopy = {
-    VERIFY_PASSED: ["pass", "Technical check passed for this exact saved export."],
+    VERIFY_PASSED: ["pass", "The recorded technical checks passed for this exact saved export."],
     VERIFY_FAILED: ["hold", "The saved Verify result failed. This export is on hold."],
     VERIFY_INCONCLUSIVE: ["inconclusive", "The saved Verify result did not establish a pass."],
     VERIFY_PENDING: ["inconclusive", "This run has not finished its technical check."],
@@ -951,6 +951,24 @@
     EXPORT_AUDIO_PROFILE: "The saved video is missing its required 48 kHz stereo AAC audio track or the track format is wrong. Check the soundtrack before trying again.",
     CAPTION_REVISION: "The saved captions do not match this video’s timeline. Check the caption timings before trying again."
   };
+  const audioCoverageCopy = {
+    declared_silence_checked: "Decoded soundtrack checked against declared silence.",
+    selected_waveform_windows_matched: "Selected narration waveform windows matched the saved source; individual words were not checked.",
+    sound_present_only: "Sound detected in the decoded soundtrack; speech and the final words were not checked.",
+    not_reported: "No audio coverage summary is available for this saved check."
+  };
+  function technicalCoverage(value) {
+    const visual = value?.visual, count = visual?.sample_count;
+    let sampled = "No visual sampling summary is available for this saved check.";
+    if (Number.isSafeInteger(count) && count >= 2 && count <= 301) {
+      if (visual.method === "whole_video_samples") sampled = count + " samples across the video, not a continuous check.";
+      if (visual.method === "per_cut_samples") sampled = count + " samples, two per cut, not a continuous check.";
+    }
+    return [["Visual sampling", sampled],
+      ["Audio coverage", typeof value?.audio === "string" && Object.hasOwn(audioCoverageCopy, value.audio)
+        ? audioCoverageCopy[value.audio] : audioCoverageCopy.not_reported],
+      ["Not established", "Continuous black or frozen footage checks, individual spoken words, and creative quality."]];
+  }
   function resetTechnical() {
     technicalRequest?.abort(); technicalRequest = null;
     $("review-technical").hidden = true;
@@ -995,6 +1013,7 @@
         rows.push(["Saved video revision", r], ["Verify revision", v],
           ["Measured frames", String(checkedEvidence.frame_count)]);
       }
+      if (value.reason === "VERIFY_PASSED") rows.push(...technicalCoverage(value.coverage));
       const hold = value.verify_hold;
       output.textContent = value.reason === "RUN_HELD" && typeof hold === "string" && Object.hasOwn(verifyHoldCopy, hold)
         ? verifyHoldCopy[hold] : reason[1];
