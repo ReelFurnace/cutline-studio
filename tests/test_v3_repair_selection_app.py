@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
@@ -36,6 +37,7 @@ class RepairSelectionAppTests(unittest.TestCase):
     assert_uncharged = repair_fixtures.ContinuityRepairTests.assert_uncharged
 
     def setUp(self):
+        self.hosted_tools_path = os.environ.get("PATH", os.defpath)
         self.temp = self.enterContext(TemporaryDirectory())
         self.enterContext(patch.dict("os.environ", {"CUTLINE_V3_OFFLINE": "1",
             "CUTLINE_V3_REPAIR_SELECTION": "1"}, clear=True))
@@ -408,8 +410,6 @@ class RepairSelectionAppTests(unittest.TestCase):
         from shutil import which
         from test_v3_review_ui import HumanReviewUI
 
-        if which("node") is None:
-            self.skipTest("hosted Node DOM harness")
         with patch.dict("os.environ", {"CUTLINE_V3_REPAIR_QUOTE_REHEARSAL": "1", "CUTLINE_V3_REVIEW_UI": "1"}):
             self.studio = Studio(self.legacy, "local-offline-fixture")
         self.assertEqual(self.call(self.path, data=self.selection())[0], 200)
@@ -422,7 +422,12 @@ class RepairSelectionAppTests(unittest.TestCase):
             return {"status": status, "headers": returned_headers,
                     "body": value.decode() if isinstance(value, bytes) else json.dumps(value)}
 
-        calls = HumanReviewUI.dom(self, "repair_rehearsal_scope", caller=caller, session_id=self.review["session_id"])
+        # Keep the fixture environment scrubbed. Only the Node DOM scenario
+        # needs the hosted runner's tool search path, as HumanReviewUI does.
+        with patch.dict("os.environ", {"PATH": self.hosted_tools_path}):
+            self.assertIsNotNone(which("node"), "The hosted Review DOM harness requires Node")
+            calls = HumanReviewUI.dom(
+                self, "repair_rehearsal_scope", caller=caller, session_id=self.review["session_id"])
         writes = [record for record in calls if record["method"] == "POST"]
         self.assertEqual(len(writes), 2)
         self.assertTrue(all(row["path"].endswith("/repair-quote-rehearsal/prepare") for row in writes))

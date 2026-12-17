@@ -75,7 +75,7 @@ function dom() {
   return {doc, metadata, registry, windowListeners, docListeners, window: {addEventListener(type, fn) { windowListeners.set(type, fn); }}};
 }
 function page(shared = new Map(), options = {}) {
-  const state = dom(); state.storage = shared; state.requests = [];
+  const state = dom(); state.storage = shared; state.requests = []; state.rehearsalCapabilityReads = 0;
   state.failNextRead = false; state.loseNextWrite = false; state.delayNextRead = false; state.releases = [];
   const storage = {getItem: key => shared.get(key) || null, setItem(key, value) { if (state.storageBroken) throw new Error("Storage full"); shared.set(key, value); }};
   state.storageBroken = !!options.storageBroken;
@@ -103,6 +103,9 @@ function page(shared = new Map(), options = {}) {
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
       headers: {get: key => response.headers[key] || null}, json: async () => {
         const value = JSON.parse(response.body);
+        if (path === "/api/v3/repair-workbench" && response.status === 200 && value.quote_rehearsal === true) {
+          state.rehearsalCapabilityReads++;
+        }
         if (state.invalidHolds && value.fixture_holds) value.fixture_holds.groups[0].each_cents++;
         if (state.staleMotion && path === "/api/v3/capabilities" && value.motion_contract) {
           value.motion_contract.revision = "stale-motion-fixture";
@@ -189,7 +192,7 @@ async function run() {
   if (scenario === "repair_rehearsal_scope") {
     const section = p.n("repair-rehearsal"), check = p.n("repair-quote-check"), prep = p.n("repair-rehearsal-prepare"),
       ack = p.n("repair-rehearsal-ack"), note = p.n("repair-rehearsal-status");
-    const workbenchChecks = () => p.requests.filter(r => r.path === "/api/v3/repair-workbench").length;
+    const workbenchChecks = () => p.rehearsalCapabilityReads;
     await until(() => !check.disabled && workbenchChecks() >= 2, "base and fresh scoped workbench capabilities");
     await tick(); check.click();
     await until(() => !section.hidden && !prep.disabled, "rehearsal is available for the exact selected basis");

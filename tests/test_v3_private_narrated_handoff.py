@@ -13,7 +13,8 @@ from cutline.v3.api import APIError, V3API
 from cutline.v3.assets import AssetStore
 from cutline.v3.execution import TrustedScope, canonical, digest_json
 from cutline.v3.media_probe import MediaError, ToolRunner, probe_video
-from cutline.v3.private_claimed_export import (_require_narrated_render_output, private_narrated_native_handlers,
+from cutline.v3.private_claimed_export import (_load, _read_verified, _require_narrated_render_output,
+                                                 private_narrated_native_handlers,
                                                  reopen_private_claimed_export)
 from cutline.v3.private_narrated_handoff import (observe_current_narrated_handoff,
                                                   private_narrated_handoff_handlers)
@@ -65,7 +66,129 @@ class PrivateNarratedActiveHandoffTest(unittest.TestCase):
     def test_actual_narrated_mux_and_verify_reopen_exact_native_media(self):
         self._exercise(native=True)
 
-    def _exercise(self, *, native):
+    def test_actual_verify_interrupted_during_edit_validation_never_releases_a_receipt(self):
+        self._exercise(native=True, interrupt_verify=True)
+
+    def _check_interrupted_verify(self, store, run, worker):
+        # Drive the real native worker only through Render. Unlike the
+        # completed Verify and cancellation controls, the next tick will
+        # already hold a live Verify claim when validation is interrupted.
+        for _ in range(32):
+            if store.artifact_for_run(run, "_render") is not None:
+                break
+            self.assertTrue(worker.tick(run))
+        self.assertIsNotNone(store.artifact_for_run(run, "_render"))
+        self.assertIsNone(store.artifact_for_run(run, "_verification"))
+        revision = store.load_revision(run)
+        verify_node, = (node for node in revision.nodes if node.kind == "verify")
+        required = {"_timeline", "voice", "_captions", "_render"}
+
+        def retained_pins(current):
+            self.assertEqual(current.load_revision(run), revision)
+            completed = current.completed_assets(run)
+            self.assertTrue(required <= completed.keys())
+            assets = AssetStore(current)
+            result = {}
+            with current.tx(False, share_reads=True) as cx:
+                for name, revision_id in completed.items():
+                    asset = assets.get(revision_id)
+                    assets.path(asset, verify=True)
+                    producer, = cx.execute("SELECT producer_attempt_id FROM v3_assets WHERE revision_id=?",
+                                           (revision_id,)).fetchone()
+                    producer_digest = None
+                    if name in required:
+                        row = cx.execute("SELECT state,transport,request_digest,asset_revision_id FROM v3_attempts "
+                                         "WHERE id=? AND run_id=?", (producer, run)).fetchone()
+                        self.assertIsNotNone(row)
+                        self.assertEqual((row[0], row[1], row[3]), ("completed", "local", revision_id))
+                        producer_digest = row[2]
+                    result[name] = (revision_id, asset.sha256, asset.size_bytes, producer, producer_digest)
+                render_pair = _load(cx, result["_render"][3])
+            self.assertIsNotNone(render_pair)
+            self.assertEqual(render_pair["waveform"], "pinned_waveform_verified")
+            edit = assets.get(render_pair["edit_revision_id"])
+            assets.path(edit, verify=True)
+            self.assertEqual(edit.sha256, render_pair["edit_sha256"])
+            return result, render_pair
+
+        def verify_rows(current):
+            with current.tx(False) as cx:
+                return [tuple(row) for row in cx.execute("SELECT id,state,transport,revision_id,request_digest,"
+                    "asset_revision_id FROM v3_attempts WHERE run_id=? AND node_id=? ORDER BY rowid",
+                    (run, verify_node.node_id))]
+
+        before = retained_pins(store)
+        self.assertEqual(verify_rows(store), [])
+        old_attempts = []
+
+        class VerifyInterrupted(BaseException):
+            """Unwind locks like a lost worker rather than a handled media error."""
+
+        actual_verify = worker.handlers["verify"]
+
+        def interrupt_during_read(assets, asset, *, limit):
+            data = _read_verified(assets, asset, limit=limit)
+            if asset.asset_id != "_measured_edit":
+                return data
+            # Leave the real transaction *during* Verify revalidation,
+            # after an exact measured-edit read but before evidence staging.
+            self.assertEqual(asset.revision_id, before[1]["edit_revision_id"])
+            self.assertEqual(asset.sha256, before[1]["edit_sha256"])
+            raise VerifyInterrupted
+
+        def interrupted_handler(context, destination):
+            old_attempts.append(context.claim)
+            self.assertEqual(context.node, verify_node)
+            for name in ("_timeline", "_captions", "_render"):
+                self.assertEqual(context.inputs[name].revision_id, before[0][name][0])
+            with patch("cutline.v3.private_claimed_export._read_verified", side_effect=interrupt_during_read):
+                return actual_verify(context, destination)
+
+        worker.handlers["verify"] = interrupted_handler
+        with self.assertRaises(VerifyInterrupted):
+            worker.tick(run)
+        old, = old_attempts
+        active_row = (old.attempt_id, "running", "local", revision.revision_id, old.request_digest, None)
+        self.assertEqual(verify_rows(store), [active_row])
+        with store.tx(False) as cx:
+            self.assertIsNone(_load(cx, old.attempt_id))
+        self.assertIsNone(reopen_private_claimed_export(store, run, old.attempt_id))
+        self.assertEqual(retained_pins(store), before)
+
+        legacy = Store(store.root, allow_legacy_key=False, require_existing=True)
+        default = V3Store(legacy, store.scope, initialize=False)
+        self.assertFalse(Worker(default, handlers=offline_handlers()).tick(run))
+        self.assertEqual(verify_rows(store), [active_row])
+        self.assertIsNone(default.get_run(run))
+
+        restarted = V3Store(legacy, store.scope, initialize=False, private_narrated_worker=True)
+        recovery_worker = Worker(restarted, handlers=private_narrated_native_handlers())
+        self.assertFalse(recovery_worker.tick(run))
+        held = restarted.get_run(run)
+        self.assertEqual(held["state"], "hold")
+        self.assertIn("PRIVATE_NATIVE_INTERRUPTED", held["public_error"])
+        self.assertEqual(next(row["state"] for row in held["nodes"] if row["node_id"] == verify_node.node_id),
+                         "failed")
+        interrupted_row = (old.attempt_id, "interrupted", *active_row[2:])
+        self.assertEqual(verify_rows(restarted), [interrupted_row])
+        for current in (default, restarted):
+            with self.assertRaises(Conflict):
+                current.resume(run)
+        with self.assertRaises(Conflict):
+            restarted.fail(old)
+        self.assertFalse(recovery_worker.tick(run))
+        self.assertEqual(verify_rows(restarted), [interrupted_row])
+        self.assertEqual(retained_pins(restarted), before)
+        self.assertIsNone(restarted.artifact_for_run(run, "_verification"))
+        self.assertIsNone(reopen_private_claimed_export(restarted, run, old.attempt_id))
+        with restarted.tx(False) as cx:
+            self.assertIsNone(_load(cx, old.attempt_id))
+            self.assertEqual(cx.execute("SELECT count(*) FROM budget_records").fetchone()[0], 0)
+        with self.assertRaises(APIError) as not_public:
+            V3API(legacy, store.scope, enabled=True).artifact(run, before[0]["_render"][0])
+        self.assertEqual(not_public.exception.code, "RUN_UNAVAILABLE")
+
+    def _exercise(self, *, native, interrupt_verify=False):
         network = self.enterContext(patch("socket.socket", side_effect=AssertionError("Offline only")))
         root = Path(self.enterContext(TemporaryDirectory()))
         legacy = Store(root / "workspace", allow_legacy_key=False)
@@ -177,6 +300,16 @@ class PrivateNarratedActiveHandoffTest(unittest.TestCase):
             return gate(context, destination)
 
         handlers["render"] = capture
+        if interrupt_verify:
+            # This case captures the genuine interruption before Verify's
+            # normal postvalidation marker, without duplicating fixtures.
+            with patch("cutline.v3.hard_cut_native_mux._origin",
+                       side_effect=AssertionError("The current claim cannot use historical origin")):
+                self._check_interrupted_verify(store, run, Worker(store, handlers=handlers))
+            self.assertEqual(len(observed), 1)
+            self.assertEqual(verify_attempts, [])
+            network.assert_not_called()
+            return
         with patch("cutline.v3.hard_cut_native_mux._origin",
                    side_effect=AssertionError("The current claim cannot use historical origin")):
             Worker(store, handlers=handlers).run_until_idle(run)
