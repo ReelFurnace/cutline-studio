@@ -3,3 +3,9 @@
 @media(prefers-reduced-motion:reduce){.review-page *{scroll-behavior:auto!important}}
 
 .review-run-details{overflow-wrap:anywhere}
+
+#repair-workbench { margin-block: 1rem; }
+#repair-workbench textarea, #repair-workbench select { width: 100%; min-width: 0; }
+#repair-workbench label { display: block; margin-block: .65rem .25rem; }
+#repair-binding-id, #repair-impact { overflow-wrap: anywhere; }
+#repair-queue-controls, #repair-selection-controls { margin-block-start: .75rem; }

@@ -63,3 +63,34 @@ saved bindings from the scoped binder. An end-user browser authoring entry to
 create/import a bible and bindings is still separate; these routes consume
 existing saved bindings. They do not enable provider conditioning, paid
 regeneration, quote/consent (#93), or staging/production.
+
+## Browser workbench
+
+With the existing private Review UI and offline repair-selection flags enabled,
+open Video reviews. The workbench stays hidden unless its scoped capability
+GET confirms the private offline route is available. It accepts an owner-authored `cutline.v3` draft
+manifest and the scoped bible's entity declarations as JSON. The versioned
+manifest must use text-to-video, with empty assets and reference arrays.
+Entity declarations must use the existing continuity shape (`id`, `kind`,
+`identity`, `states`, `reference_requirement`, with the last set to
+`optional`). Owner notes are creative inputs, not review, provenance, or
+rights attestations. There is no upload field for media or existing approved
+records. Studio validates the draft through the current offline and
+continuity compilers and saves an immutable binding. Reauthoring an identical
+packet reuses the exact existing binding. A separate, explicit confirmation
+queues the bound synthetic test run; saving does not queue or call a provider.
+
+After the local worker completes, use the existing Review controls to submit
+a review. The workbench lets the owner revise one shot prompt using the
+original server-owned bound draft and its original saved bible. Prepare
+records a proposal for the exact current review; Select writes the versioned
+selection; Clear keeps the earlier history. The original video and review
+remain readable. If a version changed in another tab, refresh rather than
+retrying a stale selection. The workbench does not authorize provider use,
+publication, or regeneration.
+
+Hosted verification combines a Chrome smoke at 320/390 CSS pixels (labeled
+authoring inputs and save-versus-explicit-queue with real authenticated WSGI)
+and WSGI integration through author → local worker → submitted review →
+single-shot proposal → selection. These checks are offline workflow evidence,
+not quality acceptance.

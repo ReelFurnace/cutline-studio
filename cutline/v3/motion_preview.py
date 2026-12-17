@@ -21,6 +21,9 @@ _REPAIR_ASSET = re.compile(r"asset_[a-f0-9]{32}")
 _REPAIR_SESSION = re.compile(r"review_session_[a-f0-9]{32}")
 _REPAIR_SHA = re.compile(r"[0-9a-f]{64}")
 _BOUND_ADMIT = re.compile(r"/api/v3/continuity-bindings/(asset_[a-f0-9]{32})/admit")
+_WORKBENCH_CAPABILITY = "/api/v3/repair-workbench"
+_WORKBENCH = re.compile(rf"/api/v3/runs/({_RUN})/repair-workbench")
+_WORKBENCH_IMPORT = "/api/v3/repair-workbench/bindings"
 _REPAIR_PREPARE = re.compile(rf"/api/v3/runs/({_RUN})/repair-proposals")
 
 
@@ -76,7 +79,36 @@ class MotionPreviewAPI(V3API):
         except sqlite3.Error:
             raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
 
+    def _workbench(self, run=None, data=None):
+        if not self.repair_selection_enabled or self.scope.account_id != "owner":
+            raise APIError(404, "REPAIR_SELECTION_UNAVAILABLE", "Offline repair authoring is unavailable.")
+        from .continuity import ContinuityError
+        from .repair_workbench import RepairWorkbench
+        from .review_service import ReviewError
+        try:
+            workbench = RepairWorkbench(self)
+            if data is None:
+                return workbench.read(run)
+            if run is None:
+                fields(data, {"api_version", "manifest", "entities", "confirmed_offline"})
+                return workbench.baseline(data["manifest"], data["entities"], confirmed_offline=data["confirmed_offline"])
+            fields(data, {"api_version", "shot_id", "prompt", "session_id"})
+            if type(data["session_id"]) is not str or not _REPAIR_SESSION.fullmatch(data["session_id"]):
+                raise APIError(400, "REQUEST_FIELDS", "Use the exact submitted saved review session.")
+            return workbench.edit(run, data["session_id"], data["shot_id"], data["prompt"])
+        except (ContinuityError, ReviewError, Conflict, ValueError, KeyError, TypeError):
+            raise APIError(409, "REPAIR_WORKBENCH_HELD", "Offline authoring needs eligible saved evidence and a valid text-only draft.") from None
+        except (sqlite3.Error, OSError):
+            raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
+
     def get(self, path):
+        if path == _WORKBENCH_CAPABILITY:
+            if not self.repair_selection_enabled or self.scope.account_id != "owner":
+                raise APIError(404, "REPAIR_SELECTION_UNAVAILABLE", "Offline repair authoring is unavailable.")
+            return {"api_version": API_VERSION, "enabled": True, "provider_dispatch_authorized": False}
+        workbench = _WORKBENCH.fullmatch(path)
+        if workbench:
+            return self._workbench(run=workbench.group(1))
         repair = _REPAIR.fullmatch(path)
         if repair:
             return self._repair_selection(repair.group(1))
@@ -86,6 +118,10 @@ class MotionPreviewAPI(V3API):
         return result
 
     def post(self, path, data):
+        workbench = _WORKBENCH.fullmatch(path)
+        if path == _WORKBENCH_IMPORT or workbench:
+            value = self._workbench(run=workbench.group(1) if workbench else None, data=data)
+            return (200 if value["replayed"] else 201), value
         repair = _REPAIR.fullmatch(path)
         if repair:
             return 200, self._repair_selection(repair.group(1), data)

@@ -62,6 +62,7 @@
   }
   function stopForScope() {
     halted = true; generation++; controller?.abort(); resetCosts(); unloadMedia();
+    repair.controller?.abort(); $("repair-workbench").hidden = true;
     closeConfirmation(); $("review-detail").hidden = true; $("review-index").hidden = true;
     status("Review paused: the signed-in account or workspace changed.");
     error("Return to Video reviews in the current account and workspace. Notes and the exact unfinished save are retained in this tab under the original account and workspace.");
@@ -93,26 +94,29 @@
     }
   } catch (_) { storageOK = false; error("Saved notes in this tab could not be read safely. No request will be sent. Preserve any visible notes and use a new tab to review saved history."); }
 
-  async function request(path, body, signal) {
+  async function request(path, body, signal, optional = false) {
     const response = await fetch(path, {method: body === undefined ? "GET" : "POST", credentials: "same-origin",
       cache: "no-store", signal, redirect: "error", headers: {"X-Cutline-Workspace": scope,
         "X-Cutline-Review-Scope": identityScope,
         ...(body === undefined ? {} : {"Content-Type": "application/json", "X-Cutline-Intent": "studio"})},
       ...(body === undefined ? {} : {body})});
     if (response.status === 401 || response.status === 403) {
-      stopForScope(); throw new Error("This review's account or workspace is no longer active.");
+      if (!optional) stopForScope();
+      throw new Error("This review's account or workspace is no longer active.");
     }
     let value;
     try { value = await response.json(); } catch (_) { throw new Error("The server response could not be checked. Keep the same save and retry when available."); }
     if (value?.code === "WORKSPACE_CHANGED") {
-      stopForScope(); throw new Error("This review's account or workspace is no longer active.");
+      if (!optional) stopForScope();
+      throw new Error("This review's account or workspace is no longer active.");
     }
     if (!response.ok) {
       const failure = new Error(value.error || "Saved review data is unavailable. Your notes are retained.");
       failure.code = value.code; failure.status = response.status; throw failure;
     }
     if (response.headers.get("X-Cutline-Workspace") !== scope || response.headers.get("X-Cutline-Review-Scope") !== identityScope) {
-      stopForScope(); throw new Error("The response does not match this review's account and workspace.");
+      if (!optional) stopForScope();
+      throw new Error("The response does not match this review's account and workspace.");
     }
     const supported = path === "/api/v3/capabilities"
       ? value?.schema_version === "cutline.capabilities.v1" : value?.api_version === version;
@@ -420,6 +424,188 @@
     }
     media(); updateControls();
   }
+  let repairEnabled = false, repairCapability = null;
+  function repairAvailable() {
+    if (account !== "owner") return Promise.resolve(false);
+    if (!repairCapability) repairCapability = request("/api/v3/repair-workbench", undefined, undefined, true)
+      .then(value => value.enabled === true && value.provider_dispatch_authorized === false, () => false);
+    return repairCapability;
+  }
+  const repair = {busy: false, controller: null, selection: null, proposal: null, binding: "", run: "", shots: []};
+  const repairAsset = /^asset_[a-f0-9]{32}$/, repairRun = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const repairStatus = message => { $("repair-status").textContent = message; };
+  function repairError(message) {
+    $("repair-error").textContent = message; $("repair-error").hidden = !message;
+  }
+  function repairButtons() {
+    $("repair-author-save").disabled = repair.busy;
+    $("repair-queue").disabled = repair.busy || !repair.binding || !!repair.run || !$("repair-queue-confirm").checked;
+    $("repair-prepare").disabled = repair.busy || !repair.selection || !session?.review || !session.current_binding;
+    $("repair-select").disabled = repair.busy || !repair.selection || !repair.proposal;
+    $("repair-clear").disabled = repair.busy || !repair.selection || !["selected", "held"].includes(repair.selection.status);
+  }
+  const repairRequest = (path, payload, signal) => request(path,
+    payload === undefined ? undefined : JSON.stringify({api_version: version, ...payload}), signal);
+  function repairView(value) {
+    if (!value || !["empty", "selected", "held", "cleared"].includes(value.status)
+        || typeof value.version !== "object" || !Number.isSafeInteger(value.version?.generation)
+        || value.version.generation < 0 || (value.version.generation === 0 ? value.version.event_sha256 !== null
+          : !/^[a-f0-9]{64}$/.test(value.version.event_sha256 || "")) || value.provider_dispatch_authorized !== false) {
+      throw new Error("The saved repair selection could not be verified.");
+    }
+    repair.selection = value;
+    $("repair-selection-status").textContent = {
+      empty: "No proposal selected.", selected: "One proposal is selected for offline review.",
+      held: "The selected evidence is held. It no longer verifies.",
+      cleared: "The previous selection was cleared. Its history is retained."
+    }[value.status];
+    repairImpact(repair.proposal || value.impact);
+  }
+  function repairImpact(value) {
+    const target = $("repair-impact");
+    if (!value) { target.textContent = ""; return; }
+    const checkedShots = shots => Array.isArray(shots) && shots.length <= 96
+      && shots.every(s => typeof s === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(s));
+    if (!checkedShots(value.affected_shots) || !checkedShots(value.unchanged_shots))
+      throw new Error("The proposed shot evidence could not be checked.");
+    target.textContent = `Needs reassessment: ${value.affected_shots.join(", ") || "none"}. Preserved: ${value.unchanged_shots.join(", ") || "none"}.`;
+  }
+  function showRepairShot() {
+    const selected = repair.shots.find(shot => shot.id === $("repair-shot").value);
+    $("repair-prompt").value = selected?.prompt || "";
+  }
+  async function syncRepair() {
+    const checkedAt = generation;
+    if (halted || !await repairAvailable() || halted || checkedAt !== generation) return;
+    repairEnabled = true;
+    if (!runID) {
+      $("repair-author-form").hidden = false; $("repair-workbench").hidden = false; repairButtons(); return;
+    }
+    repair.controller?.abort();
+    const active = new AbortController(), currentSession = session?.session_id;
+    repair.controller = active;
+    $("repair-workbench").hidden = true;
+    $("repair-edit-form").hidden = true; $("repair-selection-controls").hidden = true;
+    repair.selection = null; repair.proposal = null;
+    const current = () => repair.controller === active && !halted && currentSession === session?.session_id;
+    try {
+      const state = await repairRequest(`${api}/repair-selection`, undefined, active.signal);
+      if (!current()) return;
+      repairView(state); repairError(""); repairStatus("");
+      if (state.status !== "empty") {
+        $("repair-workbench").hidden = false; $("repair-selection-controls").hidden = false;
+      }
+      if (!session?.review || !session.current_binding || run?.state !== "review") return;
+      const workbench = await repairRequest(`${api}/repair-workbench`, undefined, active.signal);
+      if (!current()) return;
+      if (workbench.run_id !== runID || workbench.provider_dispatch_authorized !== false
+          || !Array.isArray(workbench.shots) || !workbench.shots.length || workbench.shots.length > 96
+          || workbench.shots.some(s => !/^[a-zA-Z0-9_-]{1,80}$/.test(s.id) || typeof s.prompt !== "string"))
+        throw new Error("The saved offline draft could not be checked.");
+      repair.shots = workbench.shots;
+      $("repair-shot").replaceChildren(...repair.shots.map(shot => {
+        const option = el("option", shot.id); option.value = shot.id; return option;
+      }));
+      showRepairShot(); repairView(state); repairError(""); repairStatus("");
+      $("repair-edit-form").hidden = false; $("repair-selection-controls").hidden = false;
+      $("repair-workbench").hidden = false;
+    } catch (failure) {
+      if (failure.name === "AbortError" || halted || repair.controller !== active) return;
+      if (failure.code !== "REPAIR_WORKBENCH_HELD") {
+        repairError(failure.message); $("repair-workbench").hidden = false;
+      }
+    } finally {
+      if (repair.controller === active) repairButtons();
+    }
+  }
+  async function repairAction(work) {
+    if (!repairEnabled || repair.busy || halted) return;
+    const current = repair.controller, activeSession = session?.session_id;
+    const accepts = () => !halted && repair.controller === current && activeSession === session?.session_id;
+    repair.busy = true; repairButtons(); repairError("");
+    try { await work(accepts); }
+    catch (failure) {
+      if (!accepts() || failure.name === "AbortError") return;
+      if (failure.code === "REPAIR_SELECTION_STALE") {
+        repair.selection = null; repair.proposal = null; repairImpact(null);
+      }
+      repairError(failure.message); repairStatus("No new selection confirmed.");
+    } finally { repair.busy = false; repairButtons(); }
+  }
+  $("repair-author-form").addEventListener("input", () => {
+    repair.binding = ""; repair.run = ""; $("repair-queue-confirm").checked = false;
+    $("repair-queue-controls").hidden = true; $("repair-run-link").replaceChildren(); repairButtons();
+  });
+  $("repair-author-form").addEventListener("submit", e => {
+    e.preventDefault();
+    void repairAction(async accepts => {
+      let manifest, entities;
+      try {
+        manifest = JSON.parse($("repair-manifest").value);
+        entities = JSON.parse($("repair-entities").value);
+      } catch (_) { throw new Error("Enter valid JSON for the draft and entity declarations."); }
+      if (!manifest || typeof manifest !== "object" || Array.isArray(manifest) || !Array.isArray(entities))
+        throw new Error("Enter an offline draft object and an array of entities.");
+      const inputs = [$("repair-manifest"), $("repair-entities"), $("repair-author-confirm")];
+      inputs.forEach(n => { n.disabled = true; });
+      try {
+        const value = await repairRequest("/api/v3/repair-workbench/bindings",
+          {manifest, entities, confirmed_offline: $("repair-author-confirm").checked});
+        if (!accepts()) return;
+        if (!repairAsset.test(value.binding_revision) || value.provider_dispatch_authorized !== false)
+          throw new Error("The new binding could not be checked.");
+        repair.binding = value.binding_revision; repair.run = "";
+        $("repair-binding-id").textContent = `Saved binding: ${repair.binding}`;
+        $("repair-queue-confirm").checked = false; $("repair-queue-controls").hidden = false;
+        repairStatus("Offline binding saved. No run has started.");
+      } finally { inputs.forEach(n => { n.disabled = false; }); }
+    });
+  });
+  $("repair-queue-confirm").addEventListener("change", repairButtons);
+  $("repair-queue").addEventListener("click", () => void repairAction(async accepts => {
+    if (!repair.binding || repair.run || !$("repair-queue-confirm").checked) return;
+    const binding = repair.binding;
+    const value = await repairRequest(`/api/v3/continuity-bindings/${binding}/admit`,
+      {request_id: binding, confirmed_offline: true});
+    if (!accepts() || binding !== repair.binding) return;
+    if (!repairRun.test(value.id) || value.provider_dispatch_authorized !== false)
+      throw new Error("The queued run could not be checked. Try the same saved binding to recover it.");
+    repair.run = value.id;
+    $("repair-run-link").replaceChildren(link("Open offline video run", pin(`/reviews/${repair.run}`)));
+    repairStatus("Local test queued. It may take a moment to finish.");
+  }));
+  $("repair-shot").addEventListener("change", showRepairShot);
+  $("repair-edit-form").addEventListener("input", () => {
+    repair.proposal = null; repairImpact(repair.selection?.impact); repairButtons();
+  });
+  $("repair-edit-form").addEventListener("submit", e => {
+    e.preventDefault();
+    void repairAction(async accepts => {
+      if (!repair.selection || !session?.review || !session.current_binding) return;
+      const shot = $("repair-shot").value, prompt = $("repair-prompt").value;
+      const value = await repairRequest(`${api}/repair-workbench`,
+        {shot_id: shot, prompt, session_id: session.session_id}, repair.controller?.signal);
+      if (!accepts() || shot !== $("repair-shot").value || prompt !== $("repair-prompt").value) return;
+      if (!repairAsset.test(value.repair_revision) || value.provider_dispatch_authorized !== false)
+        throw new Error("The new repair proposal could not be verified.");
+      repairImpact(value); repair.proposal = value;
+      repairStatus("Proposal prepared. Select it separately to save your choice.");
+    });
+  });
+  function changeRepair(action) {
+    void repairAction(async accepts => {
+      if (!repair.selection || (action === "select" && !repair.proposal)) return;
+      const fields = action === "clear" ? {} : {repair_revision: repair.proposal.repair_revision, session_id: session.session_id};
+      const value = await repairRequest(`${api}/repair-selection`,
+        {action, expected_version: repair.selection.version, ...fields}, repair.controller?.signal);
+      if (!accepts()) return;
+      repair.proposal = null; repairView(value);
+      repairStatus(action === "clear" ? "Selection cleared. Prior history was kept." : "Proposal selected. No regeneration was started.");
+    });
+  }
+  $("repair-select").addEventListener("click", () => changeRepair("select"));
+  $("repair-clear").addEventListener("click", () => changeRepair("clear"));
+
   async function refresh() {
     if (halted || busy) return;
     const epoch = scopeEpoch; costScopeChecked = false;
@@ -435,7 +621,7 @@
           const row = el("li"); row.append(link(`Video ${item.id.slice(0, 8)}`, pin(`/reviews/${item.id}`)), el("span", item.state === "review" ? "Ready for review" : "Not ready for review")); return row;
         }));
         if (!data.runs.length) $("review-runs").append(el("li", "No saved videos in this workspace yet.", "review-empty"));
-        checked = true; status("Saved video list checked."); return;
+        checked = true; status("Saved video list checked."); void syncRepair(); return;
       }
       const id = selectedSession || session?.session_id || saved.selected;
       const values = await Promise.all([request(api, undefined, controller.signal), request(`${api}/reviews`, undefined, controller.signal),
@@ -463,7 +649,7 @@
         pairs($("review-state"), [["Video", run.state === "review" ? "Ready for review" : "Not ready"], ["Review", "Not started"], ["Production release", "Unavailable here"]]);
         media();
       }
-      costScopeChecked = true;
+      costScopeChecked = true; void syncRepair();
       status(saved.pending ? "Saved state checked. The unfinished save still needs an explicit retry." : "Saved state checked. Your unfinished notes are retained.");
     } catch (failure) {
       if (token !== generation || halted || failure.name === "AbortError") return;
@@ -485,7 +671,7 @@
         const d = saved.drafts[value.session_id]; if (d) d.evidence = {};
         $("review-evidence-note").value = ""; $("review-evidence-attest").checked = false;
       }
-      persist(); renderSession(value);
+      persist(); renderSession(value); void syncRepair();
       // Replace only this page's selection after an explicitly requested new session.
       if (operation.kind === "start") { selectedSession = value.session_id; history.replaceState(null, "", reviewLink(value.session_id)); }
       status(operation.kind === "submit" ? "Review saved permanently. Production and factual holds still apply." : "Saved. No viewing or ratings were inferred.");

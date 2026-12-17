@@ -32,6 +32,7 @@ from test_v3_pinned_caption_alignment import CASE as PINNED_AUDIO, scene
 from test_v3_routes import V3Routes
 from settings_key_feedback_browser import check_key_feedback, check_lifecycle
 from workspace_names_browser import check_workspace_names, prepare_local_cert
+from repair_workbench_browser import check_repair_workbench
 
 
 def seed(f):
@@ -162,6 +163,7 @@ def run():
         check_workspace_names(command, api, cdp, js, home)
         check_key_feedback(command,api,cdp,js)
         check_lifecycle(command,api,cdp,js)
+        check_repair_workbench(command, api, cdp, js, home)
 
 
 if __name__ == "__main__":
