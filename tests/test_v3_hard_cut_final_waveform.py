@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import struct
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -14,9 +15,11 @@ from cutline.v3.hard_cut_final_audio_clock import (
     PrivateDecodedAudioClock, observe_private_decoded_audio_clock,
 )
 from cutline.v3.hard_cut_final_waveform import observe_private_waveform
-from cutline.v3.hard_cut_native_audio_observer import _audio_probe_args
+from cutline.v3.hard_cut_native_audio_observer import _PCM_NAME, _audio_probe_args
+from cutline.v3.hard_cut_native_waveform import _collect_retained_waveform
 from cutline.v3.hard_cut_normalized_evidence import SealedIntermediate
-from cutline.v3.media_probe import MediaError, ToolRunner
+from cutline.v3.media_probe import DEFAULT_LIMITS, MediaError, ToolRunner
+from cutline.v3.offline_pcm_assembly import AssembledFixturePCM
 
 
 def _clock(raw):
@@ -84,6 +87,38 @@ class PrivateWaveformWindowTests(unittest.TestCase):
         with self.assertRaises(MediaError) as error:
             _observe(planned, planned, live=cancelled)
         self.assertEqual(error.exception.code, "MEDIA_CANCELLED")
+
+
+class PrivateOwnedWaveformAdapterTests(unittest.TestCase):
+    def test_matching_clock_and_sealed_wrong_content_cannot_return_waveform_facts(self):
+        reference = _tone(9600)
+        equal_extent_wrong_sound = _tone(9600, frequency=640)
+        extent = len(reference)
+        mix_hash = sha256(reference).hexdigest()
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            pcm = root / _PCM_NAME
+            pcm.write_bytes(equal_extent_wrong_sound)
+            attempt = SimpleNamespace(cwd=root, runner=ToolRunner(),
+                recipe=SimpleNamespace(media_limits=DEFAULT_LIMITS, planned_audio_samples=9600,
+                                       verification_pcm_limit_bytes=extent + 4096))
+            report = SimpleNamespace(mixed_pcm_sha256=mix_hash, audio_program_samples_per_channel=9600,
+                                     decoded_audio_samples_per_channel=9600)
+            planned = AssembledFixturePCM(reference, mix_hash, "a" * 64, 9600)
+            heard_clock = _clock(equal_extent_wrong_sound)
+            strict_pcm = SealedIntermediate(_PCM_NAME, heard_clock.decoded_pcm_sha256, extent)
+            with self.assertRaises(MediaError) as wrong_wave:
+                _collect_retained_waveform(attempt, report, strict_pcm, heard_clock, planned,
+                                           policy="external_narration")
+            self.assertEqual(wrong_wave.exception.code, "FINAL_WAVEFORM_HELD")
+
+            # A replacement after the PCM/clock were sealed can have precisely
+            # the same extent, but cannot satisfy the independently read hash.
+            pcm.write_bytes(reference)
+            with self.assertRaises(MediaError) as changed:
+                _collect_retained_waveform(attempt, report, strict_pcm, heard_clock, planned,
+                                           policy="external_narration")
+            self.assertEqual(changed.exception.code, "FINAL_WAVEFORM_INPUT")
 
 
 @unittest.skipUnless(all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe", "prlimit")),

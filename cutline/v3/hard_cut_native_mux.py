@@ -26,6 +26,7 @@ from .offline_pcm_assembly import assemble_offline_fixture_pcm
 if TYPE_CHECKING:
     from .hard_cut_final_audio_clock import PrivateDecodedAudioClock
     from .hard_cut_final_markers import PrivateBoundaryCropFacts
+    from .hard_cut_final_waveform import PrivateWaveformFacts
     from .hard_cut_native_vtt import _PrivateVttFacts
 
 
@@ -80,6 +81,15 @@ class _RehearsedNativeAVVttWitness:
 
     av: _RehearsedNativeAVWitness
     captions: "_PrivateVttFacts"
+
+
+@dataclass(frozen=True)
+class _RehearsedNativePairedWitness:
+    """One owned candidate and all technical media facts; no durable receipt."""
+
+    av: _RehearsedNativeAVWitness
+    captions: "_PrivateVttFacts"
+    waveform: "PrivateWaveformFacts"
 
 
 def _require_speech_envelope(limits):
@@ -283,10 +293,13 @@ def _owned_witness_identity(path):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority, caption_plan=None):
+def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority, caption_plan=None, *,
+                               waveform_source=None):
     from .hard_cut_native_audio_observer import _PCM_NAME, _collect_retained_aac_clock
     from .hard_cut_native_visual_observer import _collect_retained_visual_boundaries
 
+    _check(waveform_source is None or caption_plan is not None, "FINAL_WAVEFORM_INPUT",
+           "A paired waveform needs the same private sidecar plan.")
     recipe, runner = attempt.recipe, attempt.runner
     pinned = ((attempt.cwd / recipe.mux.output_name, report.candidate, recipe.mux.file_limit_bytes),
               (attempt.cwd / _PCM_NAME, pcm_seal, recipe.verification_pcm_limit_bytes))
@@ -311,6 +324,11 @@ def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority
         # The marker collector removed its framehash. One bounded sidecar
         # now uses the same reserved control space, not a second spool.
         vtt = _write_private_vtt(attempt, caption_plan, report, audio)
+    if waveform_source is not None:
+        from .hard_cut_native_waveform import _collect_retained_waveform
+
+        reference, audio_policy = waveform_source
+        waveform = _collect_retained_waveform(attempt, report, pcm_seal, audio, reference, policy=audio_policy)
     recheck_authority()
     recheck()
     _check((audio.decoded_pcm_sha256, audio.audio_samples, audio.audio_samples * _FRAME_BYTES) ==
@@ -323,7 +341,10 @@ def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority
         return av
     from .hard_cut_native_vtt import _inspect_private_vtt
 
-    return _RehearsedNativeAVVttWitness(av, _inspect_private_vtt(attempt, caption_plan, vtt))
+    captions = _inspect_private_vtt(attempt, caption_plan, vtt)
+    if waveform_source is not None:
+        return _RehearsedNativePairedWitness(av, captions, waveform)
+    return _RehearsedNativeAVVttWitness(av, captions)
 
 
 def _rehearse_native_hard_cut_av_witness(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id=None,
@@ -342,8 +363,19 @@ def _rehearse_native_hard_cut_av_vtt_witness(edit, *, asset_store, expected_reci
         cancelled=cancelled, observe_audio=True, observe_visual=True, observe_vtt=True)
 
 
+def _rehearse_native_hard_cut_paired_witness(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id=None,
+                                            limits=DEFAULT_LIMITS, cancelled=None):
+    """Rehearse exact audio waveform, visual cuts and VTT on one private render."""
+    return _rehearse_native_hard_cut(edit, asset_store=asset_store,
+        expected_recipe_sha256=expected_recipe_sha256, speech_origin_run_id=speech_origin_run_id, limits=limits,
+        cancelled=cancelled, observe_audio=True, observe_visual=True, observe_vtt=True, observe_waveform=True)
+
+
 def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id,
-                             limits, cancelled, observe_audio, observe_visual=False, observe_vtt=False):
+                             limits, cancelled, observe_audio, observe_visual=False, observe_vtt=False,
+                             observe_waveform=False):
+    _check(not observe_waveform or (observe_audio and observe_visual and observe_vtt), "FINAL_WAVEFORM_INPUT",
+           "A paired waveform requires all private observations.")
     _check(cancelled is None or callable(cancelled), "NATIVE_MUX_SCOPE", "The local cancellation guard is invalid.")
     if cancelled is not None and cancelled():
         raise MediaError("MEDIA_CANCELLED", "The local mux rehearsal was cancelled.")
@@ -435,6 +467,9 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
                                "The completed speech binding changed during the private joint observation.")
                     stop()
 
+                if observe_waveform:
+                    return _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority,
+                        caption_plan, waveform_source=(pcm, timeline["audio_policy"]))
                 return _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority, caption_plan)
             if observe_visual:
                 from .hard_cut_native_visual_observer import _collect_retained_visual_boundaries
