@@ -16,7 +16,7 @@ provider rights, or spending.
 - [Exact prior development](https://github.com/ReelFurnace/cutline-studio/actions/runs/50012002070)
   passed post-merge Verify before these tests.
 
-## New hosted checks (not yet executed)
+## Hosted checks and first result
 
 | Measured program | Authored minimum | Actual unequal cut lengths |
 |---|---:|---|
@@ -41,9 +41,30 @@ and 1,817 frames with an impossible 1,818-frame floor before any plan or
 queue row is saved. Existing 1,831-frame rejection and default/legacy holds
 remain covered by the established fixture.
 
-The two odd counts exercise non-integer-millisecond mux clocks that 61.000 s
-did not. A host/container clock mismatch cannot be treated as a pass; attach
-the actual Verify failure by exact run and preserve the existing thresholds.
+The first [hosted attempt on FFmpeg 6.1.1-3ubuntu5](https://github.com/ReelFurnace/cutline-studio/actions/runs/50020467730/job/154192974238)
+held both fractional-millisecond durations at Render with `NATIVE_MUX_AUDIO_CLOCK`.
+The five source assets and timeline were kept; neither attempt reached
+Verify. The logs did not report the individual AAC sample durations.
+
+The pinned FFmpeg [MOV/MP4 muxer writes edit-list durations in the movie
+timebase and rounds duration and preroll separately](https://github.com/FFmpeg/FFmpeg/blob/n6.1.1/libavformat/movenc.c#L3304-L3376).
+Its [default movie clock is 1,000 Hz](https://github.com/FFmpeg/FFmpeg/blob/n6.1.1/libavformat/movenc.h#L29-L32),
+and the [native AAC encoder primes with 1,024 samples](https://github.com/FFmpeg/FFmpeg/blob/n6.1.1/libavcodec/aacenc.c#L1181-L1185).
+The [demuxer converts edit durations back into track units](https://github.com/FFmpeg/FFmpeg/blob/n6.1.1/libavformat/mov.c#L3264-L3282).
+That explains how a correct PCM program can lose exact sample coverage on
+the 1 kHz edit-list grid; these are source-backed clock calculations, not
+measurements from the failed job.
+
+The new private fractional-duration recipe uses a 384,000 Hz movie clock,
+the least common multiple of the 15,360 Hz video track and 48,000 Hz AAC
+track clocks. Their ticks, including AAC priming, convert exactly. The video
+and AAC track clocks, AAC priming semantics, and strict zero-origin
+frame/sample verification are unchanged. There is no padding, trimming,
+retry, or new tolerance. Already representable integer-millisecond recipes
+(such as 1,830 frames) and all short/default/narrated recipes retain their
+existing argv and profile identities. The two existing exact hosted cases
+still have to pass and now also check the movie clock in the actual served
+MP4 header. No newly fixed run is claimed until hosted verification.
 
 No arbitrary 60+ duration coverage, alternate long shot counts, long speech
 or captions, provider assets, staging or public operation is claimed. The

@@ -39,6 +39,7 @@ class HardCutCommandTests(unittest.TestCase):
                 graph = args[args.index("-filter_complex") + 1]
                 self.assertIn(f"concat=n={len(spans)}:v=1:a=0,settb=1/30,setpts=N[outv]", graph)
                 self.assertIn("1:30", args)
+                self.assertNotIn("-movie_timescale", args)
                 self.assertNotIn("-shortest", args)
                 self.assertNotIn("-t", args)
                 self.assertNotIn("-frames:v", args)

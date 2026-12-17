@@ -89,6 +89,8 @@ class PrivateLongSilentHostedTests(unittest.TestCase):
             limits=replace(DEFAULT_LIMITS, max_operation_seconds=100))
         self.assertEqual((short_total.mux.timeout_seconds, short_total.operation_timeout_seconds), (100, 100))
         argv = recipe.mux.argv
+        self.assertEqual(recipe.profile, "offline-vertical-private-silent-61s-hard-cut-argv-v2")
+        self.assertNotIn("-movie_timescale", argv)
         self.assertEqual(argv.count("-i"), 2)
         self.assertNotIn("-filter_complex", argv)
         self.assertEqual(argv[argv.index("-format_whitelist") + 1], "concat,mov")

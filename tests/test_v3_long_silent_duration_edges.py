@@ -20,6 +20,40 @@ _LOWER = (299, 377, 338, 367, 420)
 _INTERIOR = (317, 386, 329, 365, 420)
 
 
+def _box_contents(source, start, end, kind):
+    """Find a real ISO BMFF box by bounds, not an unscoped byte substring."""
+    matches = []
+    while start < end:
+        if end - start < 8:
+            raise AssertionError("Incomplete MP4 box header")
+        size = int.from_bytes(source[start:start + 4], "big")
+        name = source[start + 4:start + 8]
+        header = 8
+        if size == 1:
+            if end - start < 16:
+                raise AssertionError("Incomplete extended MP4 box header")
+            size = int.from_bytes(source[start + 8:start + 16], "big")
+            header = 16
+        elif size == 0:
+            size = end - start
+        if not header <= size <= end - start:
+            raise AssertionError("MP4 box ends outside its parent")
+        if name == kind:
+            matches.append((start + header, start + size))
+        start += size
+    result, = matches
+    return result
+
+
+def _movie_timescale(data):
+    movie = _box_contents(data, 0, len(data), b"moov")
+    header, end = _box_contents(data, *movie, b"mvhd")
+    if end - header < 24 or data[header] not in (0, 1):
+        raise AssertionError("Missing supported MP4 movie header")
+    offset = header + (12 if data[header] == 0 else 20)
+    return int.from_bytes(data[offset:offset + 4], "big")
+
+
 class LongSilentDurationEdgePlanTests(unittest.TestCase):
     call = existing.LongSilentAppTests.call
     setUp = existing.LongSilentAppTests.setUp
@@ -142,6 +176,7 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
         self.assertEqual(video_status, 200)
         self.assertEqual(len(payload), native["candidate_bytes"])
         self.assertEqual(hashlib.sha256(payload).hexdigest(), before["_render"][1])
+        self.assertEqual(_movie_timescale(payload), 384_000)
         cap_status, _, caps = self.call(exported["Captions"]["url"])
         self.assertEqual((cap_status, caps), (200, SIDECAR))
         review_path = f"/api/v3/runs/{run}/review-sessions"
