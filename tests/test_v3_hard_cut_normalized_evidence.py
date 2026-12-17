@@ -3,7 +3,8 @@ from dataclasses import replace
 import unittest
 
 from cutline.v3.hard_cut_commands import plan_hard_cuts
-from cutline.v3.hard_cut_normalized_evidence import NormalizedVideoObservation, SealedIntermediate, verify_normalized_slot
+from cutline.v3.hard_cut_normalized_evidence import (NormalizedVideoObservation, SealedIntermediate,
+                                                    _verify_private_long_silent_slot, verify_normalized_slot)
 from cutline.v3.media_probe import MediaError
 from test_v3_measured_render_plan import _fixture
 
@@ -60,3 +61,38 @@ class HardCutNormalizedEvidenceTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs), self.assertRaises(MediaError) as e:
                 self.verify(**kwargs)
             self.assertEqual(e.exception.code, "NORMALIZED_SLOT_SCOPE")
+
+    def test_private_slot_requires_the_exact_total_frame_clock_profile(self):
+        archival = "offline-vertical-private-silent-61s-hard-cut-argv-v2"
+        fractional = "offline-vertical-private-silent-61s-exact-movie-argv-v3"
+
+        def planned(total, slots, profile):
+            other = self.plan.normalize[1]
+            return replace(self.plan, profile=profile, mux=replace(self.plan.mux, expected_video_frames=total),
+                           normalize=(self.plan.normalize[0],) + tuple(
+                               replace(other, expected_video_frames=frames, output_name=f"normalized_{i:03d}.mp4")
+                               for i, frames in enumerate(slots, 1)))
+
+        def check(recipe):
+            return _verify_private_long_silent_slot(recipe, 0, sealed=self.sealed, observation=self.observed)
+
+        for recipe, stale in ((planned(1801, (419, 419, 419, 419), fractional), archival),
+                              (planned(1830, (426, 426, 426, 427), archival), fractional)):
+            with self.subTest(frames=recipe.mux.expected_video_frames):
+                proof = check(recipe)
+                self.assertEqual((proof.recipe_sha256, proof.frames), (recipe.sha256, 125))
+                # An identical tool observation cannot excuse the wrong recipe,
+                # wrong total or widened historical short-profile admission.
+                for rejected in (replace(recipe, profile=stale),
+                                 replace(recipe, mux=replace(recipe.mux,
+                                     expected_video_frames=recipe.mux.expected_video_frames - 1))):
+                    with self.assertRaises(MediaError) as issue:
+                        check(rejected)
+                    self.assertEqual(issue.exception.code, "NORMALIZED_SLOT_SCOPE")
+                with self.assertRaises(MediaError) as short:
+                    verify_normalized_slot(recipe, 0, sealed=self.sealed, observation=self.observed)
+                self.assertEqual(short.exception.code, "NORMALIZED_SLOT_SCOPE")
+
+        with self.assertRaises(MediaError) as unsupported:
+            check(planned(1831, (426, 426, 427, 427), fractional))
+        self.assertEqual(unsupported.exception.code, "NORMALIZED_SLOT_SCOPE")
