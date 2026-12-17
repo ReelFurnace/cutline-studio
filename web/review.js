@@ -61,6 +61,7 @@
     $("review-media-status").textContent = "Playback is unavailable until this review's account, workspace and saved video can be checked.";
   }
   function stopForScope() {
+    clearPrivateNative();
     halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia();
     repair.controller?.abort(); $("repair-workbench").hidden = true;
     $("long-silent-workbench").hidden = true;
@@ -721,6 +722,50 @@
       finally { longBusy = false; longButtons(); }
     })();
   });
+  const privateNativeURL = "/api/v3/private-native-export";
+  let privateNativeRequest = null;
+  function clearPrivateNative() {
+    privateNativeRequest?.abort(); privateNativeRequest = null;
+    $("private-native-evidence").hidden = true;
+    $("private-native-status").textContent = "";
+    $("private-native-receipt").replaceChildren();
+    $("private-native-downloads").replaceChildren();
+  }
+  async function syncPrivateNative(token, epoch) {
+    if (runID || account !== "owner" || workspace !== "default" || halted) return;
+    clearPrivateNative();
+    const owner = new AbortController();
+    privateNativeRequest = owner;
+    try {
+      const value = await request(privateNativeURL, undefined, owner.signal, true);
+      if (privateNativeRequest !== owner || token !== generation || epoch !== scopeEpoch || halted) return;
+      const sha = /^[a-f0-9]{64}$/, asset = /^asset_[a-f0-9]{32}$/;
+      const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+      const valid = (entry, kind) => entry?.path === `${privateNativeURL}/${value.receipt_sha256}/${kind}`
+        && asset.test(entry.revision_id) && sha.test(entry.sha256)
+        && Number.isSafeInteger(entry.bytes) && entry.bytes > 0;
+      if (value.schema_version !== "cutline.private-native-readback.v1" || !["narrated", "silent"].includes(value.profile)
+          || value.scope?.account_id !== account || value.scope?.workspace_id !== workspace
+          || !uuid.test(value.run_id) || !uuid.test(value.verify_attempt_id)
+          || !/^execution_[a-f0-9]{64}$/.test(value.execution_revision_id) || !sha.test(value.receipt_sha256)
+          || value.technical_status !== "pass" || value.creative_status !== "not_assessed"
+          || value.production_qualified !== false || value.publication_authorized !== false
+          || value.provider_dispatch_authorized !== false || value.native_same_attempt_verified !== true
+          || !Number.isSafeInteger(value.measured_frames) || value.measured_frames < 450 || value.measured_frames > 1800
+          || !valid(value.downloads?.mp4, "mp4") || !valid(value.downloads?.vtt, "vtt")) return;
+      $("private-native-status").textContent = `Native technical verification passed · ${value.profile} synthetic test · ${value.measured_frames} frames`;
+      pairs($("private-native-receipt"), [["Assessed execution", value.execution_revision_id],
+        ["Verify attempt", value.verify_attempt_id], ["Receipt SHA-256", value.receipt_sha256]]);
+      $("private-native-downloads").replaceChildren(link("Download exact MP4", pin(value.downloads.mp4.path)),
+        link("Download matching VTT", pin(value.downloads.vtt.path)));
+      $("private-native-evidence").hidden = false;
+    } catch (_) {
+      // Missing, disabled, held, mis-scoped and stale native receipts never
+      // render an ordinary Review result or leave previously shown links.
+      if (privateNativeRequest === owner) clearPrivateNative();
+    }
+  }
+
   const technicalCopy = {
     VERIFY_PASSED: ["pass", "Technical check passed for this exact saved export."],
     VERIFY_FAILED: ["hold", "The saved Verify result failed. This export is on hold."],
@@ -789,6 +834,7 @@
   $("review-technical-read").addEventListener("click", () => { void readTechnical(); });
 
   async function refresh() {
+    clearPrivateNative();
     if (halted || busy) return;
     const epoch = scopeEpoch; costScopeChecked = false;
     captureDraft(); resetCosts(); resetTechnical(); controller?.abort(); controller = new AbortController(); const token = ++generation;
@@ -803,7 +849,8 @@
           const row = el("li"); row.append(link(`Video ${item.id.slice(0, 8)}`, pin(`/reviews/${item.id}`)), el("span", item.state === "review" ? "Ready for review" : "Not ready for review")); return row;
         }));
         if (!data.runs.length) $("review-runs").append(el("li", "No saved videos in this workspace yet.", "review-empty"));
-        checked = true; status("Saved video list checked."); void syncRepair(); void syncLongSilent(); return;
+        checked = true; status("Saved video list checked."); void syncRepair(); void syncLongSilent();
+        void syncPrivateNative(token, epoch); return;
       }
       const id = selectedSession || session?.session_id || saved.selected;
       const values = await Promise.all([request(api, undefined, controller.signal), request(`${api}/reviews`, undefined, controller.signal),
@@ -961,6 +1008,7 @@
       // An old canonical response, a pending save or a later successful
       // capability read cannot restore costs. Only a fresh scoped load can.
       scopeEpoch++; costScopeChecked = false; checked = false;
+      clearPrivateNative();
       resetCosts(); resetTechnical(); unloadMedia(); updateControls();
       status("Saved state could not be checked. Your notes are retained.");
       error("The active account and workspace could not be checked. Refresh saved state before continuing.");
@@ -968,7 +1016,7 @@
   }
   window.addEventListener("focus", () => { void checkActiveScope(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void checkActiveScope(); });
-  window.addEventListener("pagehide", () => { captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
+  window.addEventListener("pagehide", () => { clearPrivateNative(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
   window.addEventListener("pageshow", event => { if (event.persisted) { halted = false; busy = false; void refresh(); } });
   $("review-list-link").href = "/reviews";
   $("review-separate-tab").href = pin(`/reviews/${runID}`);

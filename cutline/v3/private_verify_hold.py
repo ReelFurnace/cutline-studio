@@ -13,6 +13,8 @@ from .caption_alignment import pinned_webvtt, verify_pinned_caption_report
 from .execution import canonical, digest_json
 from .measured_edit import _read_verified
 from .media_probe import MediaError
+from .private_claimed_revision import PrivateClaimedRevision
+from .private_narrated_revision import PrivateNarratedRevision
 from .speech import CAPTION_COMPILER_VERSION
 from .store import V3Store
 from .timeline import validate_timeline, webvtt
@@ -84,7 +86,7 @@ def _attempt(cx, attempt_id, run_id):
         (attempt_id, run_id)).fetchone()
 
 
-def _snapshot(store, cx, run_id, attempt_id, *, claim=None, context=None):
+def _snapshot(store, cx, run_id, attempt_id, *, claim=None, context=None, assets=None):
     run = cx.execute("SELECT id,revision_id,cancel_requested FROM v3_runs WHERE id=?", (run_id,)).fetchone()
     _require(run is not None)
     _require(not cx.execute("SELECT 1 FROM v3_events WHERE run_id=? AND kind='plan_reserved' LIMIT 1",
@@ -108,7 +110,9 @@ def _snapshot(store, cx, run_id, attempt_id, *, claim=None, context=None):
                  and context.node == node and context.revision == revision)
     # Never borrow from a different producer or fall back to a similarly
     # shaped retained asset. First slice holds interrupted-output reuse.
-    assets, pins = AssetStore(store), {}
+    assets = AssetStore(store) if assets is None else assets
+    _require(isinstance(assets, AssetStore) and assets.store is store)
+    pins = {}
     for name, kind in _ARTIFACTS.items():
         spec = graph.get(name)
         _require(spec is not None)
@@ -128,7 +132,8 @@ def _snapshot(store, cx, run_id, attempt_id, *, claim=None, context=None):
                  and (context is None or context.inputs.get(name) == asset))
         if name == "_timeline":
             timeline = validate_timeline(json.loads(_read_verified(assets, asset, limit=_MAX_TIMELINE)))
-            pinned = revision.compiler_version == CAPTION_COMPILER_VERSION
+            pinned = (revision.compiler_version == CAPTION_COMPILER_VERSION
+                      or type(revision) in (PrivateClaimedRevision, PrivateNarratedRevision))
             if pinned:
                 verify_pinned_caption_report(timeline, asset.metadata.get("pinned_caption_evidence"), revision)
             expected_vtt = (pinned_webvtt(timeline) if pinned else webvtt(timeline)).encode("utf-8")
