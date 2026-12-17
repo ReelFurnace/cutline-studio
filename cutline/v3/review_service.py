@@ -19,6 +19,7 @@ from .assets import AssetRevision, AssetStore
 from .caption_alignment import caption_delivery, pinned_webvtt, verify_pinned_caption_report
 from .caption_audio_evidence import verify_saved_audio_timing
 from .execution import canonical, digest_json
+from .private_claimed_revision import CLAIMED_EXPORT_COMPILER
 from .speech import CAPTION_COMPILER_VERSION
 from .speech_execution import read_supported_revision
 from . import quality_report
@@ -181,7 +182,7 @@ class ReviewService:
         if not isinstance(run_id, str) or not _RUN.fullmatch(run_id):
             raise ReviewError(404, "REVIEW_UNAVAILABLE", "The review is unavailable in this workspace.")
         run = cx.execute("SELECT * FROM v3_runs WHERE id=?", (run_id,)).fetchone()
-        if run is None:
+        if run is None or V3Store._saved_compiler(cx, run_id) == CLAIMED_EXPORT_COMPILER:
             raise ReviewError(404, "REVIEW_UNAVAILABLE", "The review is unavailable in this workspace.")
         return run
 

@@ -10,6 +10,7 @@ import uuid
 
 from ..db import Conflict
 from .execution import EXECUTION_SCHEMA, ExecutionRevision, TrustedScope, canonical, digest_json
+from .private_claimed_revision import CLAIMED_EXPORT_COMPILER, PrivateClaimedRevision
 from .speech_execution import LONG_SILENT_COMPILER, SUPPORTED_COMPILERS, read_supported_revision
 from .speech import SPEECH_COMPILERS, matches_raw_speech
 from . import asset_history
@@ -107,13 +108,19 @@ class Claim:
 
 class V3Store:
     def __init__(self, legacy_store, scope: TrustedScope, *, fixture_plan_digest=None, fixture_receipt=None,
-                 fixture_poll_ready=None, initialize=True, long_silent_worker=False):
+                 fixture_poll_ready=None, initialize=True, long_silent_worker=False, private_claimed_worker=False):
         if not isinstance(scope, TrustedScope):
             raise ValueError("A trusted workspace scope is required.")
         self.legacy, self.scope, self.root = legacy_store, scope, legacy_store.root
         self._shared_read_snapshot = ContextVar("v3_shared_read_snapshot", default=None)
         self._long_silent_worker = long_silent_worker is True and fixture_plan_digest is None
         self._long_silent_resume = False
+        if type(private_claimed_worker) is not bool or (private_claimed_worker and
+                (scope != TrustedScope("owner", "default") or long_silent_worker is not False
+                 or fixture_plan_digest is not None or fixture_receipt is not None or fixture_poll_ready is not None
+                 or legacy_store.allow_legacy_key is not False or legacy_store.account_budget is not None)):
+            raise Conflict("The private claimed-export worker requires a separate owner offline scope.")
+        self._private_claimed_worker = private_claimed_worker
         self._fixture_plan_digest = fixture_plan_digest
         self._fixture_receipt = fixture_receipt
         if fixture_poll_ready is not None and (not fixture_plan_digest or not callable(fixture_receipt)
@@ -192,6 +199,9 @@ class V3Store:
         if not isinstance(revision, ExecutionRevision) or revision.scope != self.scope:
             raise Conflict("The execution revision belongs to another workspace.")
         revision.verify()
+        if ((revision.compiler_version == CLAIMED_EXPORT_COMPILER or self._private_claimed_worker)
+                and not (self._private_claimed_worker and type(revision) is PrivateClaimedRevision)):
+            raise Conflict("This revision cannot be admitted by this offline worker.")
         if not isinstance(request_id, str) or not _SUBMISSION.fullmatch(request_id):
             raise ValueError("Use a bounded submission identifier.")
         with self.tx(False) as cx:
@@ -246,6 +256,8 @@ class V3Store:
             return self._read_revision(cx, run_id)
 
     def _read_revision(self, cx, run_id):
+        # Restore's read-only graph facade has no worker admission settings.
+        private_claimed_worker = type(self) is V3Store and self._private_claimed_worker
         row = cx.execute("SELECT e.id,e.document,e.digest,r.request_digest FROM v3_execution_revisions e JOIN v3_runs r "
                          "ON r.revision_id=e.id WHERE r.id=?", (run_id,)).fetchone()
         if row is None:
@@ -254,8 +266,10 @@ class V3Store:
             document = json.loads(row["document"], object_pairs_hook=_unique_archive_keys)
             if isinstance(document, dict):
                 versions = (document.get("schema_version"), document.get("compiler_version"))
-                if (all(isinstance(v, str) and v.strip() for v in versions)
-                        and (versions[0] != EXECUTION_SCHEMA or versions[1] not in SUPPORTED_COMPILERS)):
+                versions_identified = all(isinstance(v, str) and v.strip() for v in versions)
+                if (versions_identified and (versions[0] != EXECUTION_SCHEMA or (
+                        versions[1] not in SUPPORTED_COMPILERS
+                        and not (versions[1] == CLAIMED_EXPORT_COMPILER and private_claimed_worker)))):
                     # Do not interpret unknown graphs. Only classify records whose
                     # shared immutable envelope and tenant binding we can verify.
                     # Keep the supported reader's semantics unchanged. A key
@@ -270,7 +284,11 @@ class V3Store:
                             and digest_json({k: v for k, v in document.items() if k not in metadata}) == row["digest"]):
                         raise UnsupportedSavedRevision("A compatible reader is required for this saved execution revision.")
                     raise ValueError()
-            revision = read_supported_revision(document)
+            if (isinstance(document, dict) and document.get("compiler_version") == CLAIMED_EXPORT_COMPILER
+                    and private_claimed_worker):
+                revision = PrivateClaimedRevision.from_dict(document)
+            else:
+                revision = read_supported_revision(document)
             if (revision.digest != row["digest"] or row["request_digest"] != revision.digest
                     or row["id"] != revision.revision_id or revision.scope != self.scope):
                 raise ValueError()
@@ -280,13 +298,20 @@ class V3Store:
 
     def list_runs(self):
         with self.tx(False) as cx:
+            predicate = "IS" if self._private_claimed_worker else "IS NOT"
             return [dict(row) for row in cx.execute(
-                "SELECT id,revision_id,state,cancel_requested,created,updated FROM v3_runs ORDER BY created DESC,rowid DESC LIMIT 100")]
+                "SELECT r.id,r.revision_id,r.state,r.cancel_requested,r.created,r.updated FROM v3_runs r "
+                "JOIN v3_execution_revisions e ON e.id=r.revision_id WHERE "
+                "CASE WHEN json_valid(e.document) THEN json_extract(e.document,'$.compiler_version') END "
+                + predicate + " ? ORDER BY r.created DESC,r.rowid DESC LIMIT 100", (CLAIMED_EXPORT_COMPILER,))]
 
     def lookup_request(self, request_id):
         with self.tx(False) as cx:
             row = cx.execute("SELECT id,revision_id,request_digest,state FROM v3_runs WHERE request_id=?", (request_id,)).fetchone()
-        return dict(row) if row else None
+            if row is None or ((self._saved_compiler(cx, row["id"]) == CLAIMED_EXPORT_COMPILER)
+                               != self._private_claimed_worker):
+                return None
+            return dict(row)
 
     def artifact_for_run(self, run_id, asset_id):
         revision = self.load_revision(run_id)
@@ -300,13 +325,16 @@ class V3Store:
 
     def has_artifact(self, run_id, revision_id):
         with self.tx(False) as cx:
+            if (self._saved_compiler(cx, run_id) == CLAIMED_EXPORT_COMPILER) != self._private_claimed_worker:
+                return False
             return cx.execute("SELECT 1 FROM v3_nodes WHERE run_id=? AND asset_revision_id=? AND state='done'",
                               (run_id, revision_id)).fetchone() is not None
 
     def get_run(self, run_id):
         with self.tx(False) as cx:
             row = cx.execute("SELECT id,revision_id,state,cancel_requested,public_error,created,updated FROM v3_runs WHERE id=?", (run_id,)).fetchone()
-            if row is None:
+            if row is None or ((self._saved_compiler(cx, run_id) == CLAIMED_EXPORT_COMPILER)
+                               != self._private_claimed_worker):
                 return None
             result = dict(row)
             result["nodes"] = [dict(n) for n in cx.execute(
@@ -323,7 +351,7 @@ class V3Store:
                 ("SPEECH_WINDOW_SHORT: The ", "SPEECH_WINDOW_EXTRA_SILENCE: The ")):
             from .caption_hold import current_public_hold
             result["public_error"] = current_public_hold(result)
-        blocked = bool(barrier) or any(
+        blocked = self._private_claimed_worker or bool(barrier) or any(
             n["state"] in ("dispatching", "accepted", "uncertain")
             or (n["reason"] or "").startswith("ATTEMPT_LIMIT_REACHED") for n in result["nodes"])
         result.update({"api_version": "cutline.api.v3", "execution_schema": "cutline.execution.v1", "mode": "offline",
@@ -342,6 +370,9 @@ class V3Store:
     def _verified_graph_rows(self,cx,rid, *, worker_claim=False):
         """The reader, durable revision and materialized queue must agree before mutation."""
         revision = self._read_revision(cx,rid)
+        if (worker_claim and self._private_claimed_worker
+                and revision.compiler_version != CLAIMED_EXPORT_COMPILER):
+            raise UnsupportedSavedRevision("The private claimed-export worker cannot claim an ordinary execution.")
         if (worker_claim and revision.compiler_version == LONG_SILENT_COMPILER and not self._long_silent_worker):
             raise UnsupportedSavedRevision("This worker does not accept the saved private long-silence profile.")
         rows = cx.execute("SELECT * FROM v3_nodes WHERE run_id=? ORDER BY ordinal",(rid,)).fetchall()
@@ -403,6 +434,18 @@ class V3Store:
                     cx.execute("UPDATE v3_attempts SET state='uncertain',updated=unixepoch() WHERE run_id=? AND node_id=? AND state='dispatching'", (rid, nid))
                     cx.execute("UPDATE v3_runs SET state='hold',public_error=?,updated=unixepoch() WHERE id=?", (message, rid))
                     self._event(cx, rid, "uncertain", message, nid)
+                elif self._private_claimed_worker:
+                    # A native candidate must have completed under its own
+                    # active claim; an interrupted spool is never adopted.
+                    message = "PRIVATE_NATIVE_INTERRUPTED: Open a fresh private execution."
+                    state = "cancelled" if row["cancel_requested"] else "failed"
+                    cx.execute("UPDATE v3_nodes SET state=?,reason=?,claim_token=NULL WHERE run_id=? AND node_id=?",
+                               (state, message, rid, nid))
+                    cx.execute("UPDATE v3_attempts SET state='interrupted',updated=unixepoch() "
+                               "WHERE run_id=? AND node_id=? AND state='running'", (rid, nid))
+                    cx.execute("UPDATE v3_runs SET state='hold',public_error=?,updated=unixepoch() WHERE id=?",
+                               (message, rid))
+                    self._event(cx, rid, "private_native_interrupted", message, nid)
                 else:
                     state = "cancelled" if row["cancel_requested"] else "pending"
                     cx.execute("UPDATE v3_nodes SET state=?,claim_token=NULL WHERE run_id=? AND node_id=?", (state, rid, nid))
@@ -715,8 +758,10 @@ class V3Store:
                 and not matches_raw_speech(asset, node.request["speech"])):
             raise Conflict("The completed narration does not match its pinned raw speech request.")
         assets.path(asset, verify=True)
-        with self.tx() as cx:
-            self._current(cx, claim, ("running", "dispatching", "accepted"))
+        with self.tx(share_reads=revision.compiler_version == CLAIMED_EXPORT_COMPILER) as cx:
+            current = self._current(cx, claim, ("running", "dispatching", "accepted"))
+            if revision.compiler_version == CLAIMED_EXPORT_COMPILER and current["cancel_requested"]:
+                raise Conflict("The cancelled private native claim cannot complete.")
             saved = cx.execute("SELECT a.asset_id,a.producer_node_id,t.run_id,t.node_id,t.request_digest,t.revision_id "
                                "FROM v3_assets a LEFT JOIN v3_attempts t ON a.producer_attempt_id=t.id "
                                "WHERE a.revision_id=?", (asset_revision_id,)).fetchone()
@@ -727,6 +772,10 @@ class V3Store:
                                                 claim.node_id, claim.request_digest, claim.revision_id)
             if not explicitly_bound and not matching_producer:
                 raise Conflict("The output was not produced for this exact node request or explicitly bound as an input.")
+            if revision.compiler_version == CLAIMED_EXPORT_COMPILER and node.kind == "verify":
+                from .private_claimed_export import _require_verified_output
+
+                _require_verified_output(self, cx, claim, assets, asset)
             cx.execute("UPDATE v3_nodes SET state='done',asset_revision_id=?,reason=NULL WHERE run_id=? AND node_id=?",
                        (asset_revision_id, claim.run_id, claim.node_id))
             cx.execute("UPDATE v3_attempts SET state='completed',asset_revision_id=?,updated=unixepoch() WHERE id=?",
@@ -822,7 +871,8 @@ class V3Store:
     def cancel(self, run_id):
         with self.tx() as cx:
             row = cx.execute("SELECT state,cancel_requested FROM v3_runs WHERE id=?", (run_id,)).fetchone()
-            if row is None:
+            if row is None or ((self._saved_compiler(cx, run_id) == CLAIMED_EXPORT_COMPILER)
+                               != self._private_claimed_worker):
                 raise Conflict("The execution run is unavailable in this workspace.")
             if row["state"] == "review":
                 raise Conflict("This offline execution has already finished.")
@@ -833,21 +883,29 @@ class V3Store:
             self._event(cx, run_id, "cancel_requested", "New work cancelled. Completed assets and outstanding receipts are retained.")
             self._finish(cx, run_id)
 
-    def _require_long_silent_resume(self, cx, run_id):
-        if self._long_silent_resume:
-            return
-        compiler = cx.execute("SELECT CASE WHEN json_valid(e.document) "
+    @staticmethod
+    def _saved_compiler(cx, run_id):
+        row = cx.execute("SELECT CASE WHEN json_valid(e.document) "
             "THEN json_extract(e.document,'$.compiler_version') END "
             "FROM v3_runs r JOIN v3_execution_revisions e ON e.id=r.revision_id WHERE r.id=?", (run_id,)).fetchone()
-        if compiler and compiler[0] == LONG_SILENT_COMPILER:
+        return row[0] if row else None
+
+    def _require_long_silent_resume(self, cx, run_id):
+        # MotionPreviewAPI also uses this original long-profile precheck.
+        if not self._long_silent_resume and self._saved_compiler(cx, run_id) == LONG_SILENT_COMPILER:
             raise Conflict("The compatible private offline long-render worker is not enabled.")
+
+    def _require_resume_compiler(self, cx, run_id):
+        if self._saved_compiler(cx, run_id) == CLAIMED_EXPORT_COMPILER or self._private_claimed_worker:
+            raise Conflict("An interrupted or held private native run needs a new private execution.")
+        self._require_long_silent_resume(cx, run_id)
 
     def resume(self, run_id):
         with self.tx() as cx:
             row = cx.execute("SELECT state FROM v3_runs WHERE id=?", (run_id,)).fetchone()
             if row is None or row["state"] not in ("hold", "cancelled"):
                 raise Conflict("Only a held or cancelled offline execution can resume.")
-            self._require_long_silent_resume(cx, run_id)
+            self._require_resume_compiler(cx, run_id)
             if barrier := self._plan_barrier(cx, run_id):
                 raise Conflict(barrier)
             if cx.execute("SELECT 1 FROM v3_nodes WHERE run_id=? AND state IN ('dispatching','accepted','uncertain')", (run_id,)).fetchone():
