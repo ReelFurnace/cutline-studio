@@ -96,6 +96,10 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
             assert (actual[4:8] == b"ftyp" if name == "video.mp4"
                     else actual.startswith(b"WEBVTT") and b" --> " in actual)
         assert {item.name for item in directory.iterdir()} == {name for _, name in expected.values()}
+        _click(command, api, "#review-technical summary")
+        _wait(lambda: js("return document.querySelector('#review-technical').open"
+                         " && !document.querySelector('#review-technical-read').disabled"),
+              "owner technical section expanded")
         _click(command, api, "#review-technical-read")
         _wait(lambda: js("return document.querySelector('#review-technical-status').textContent"
                          ".includes('checks passed for this exact saved export')"),
