@@ -24,6 +24,7 @@ from cutline.v3.private_narrated_dissolve_revision import compile_private_narrat
 from cutline.v3.private_narrated_dissolve_worker import PrivateNarratedDissolveWorker
 from cutline.v3.store import V3Store
 from cutline.v3.worker import Worker
+from private_narrated_dissolve_readback_cases import exercise_narrated_dissolve_readback
 from test_v3_private_gain_admission import _SCOPE, _parent
 
 
@@ -285,5 +286,6 @@ class PrivateNarratedDissolveHostedTests(unittest.TestCase):
             self.assertEqual(reopen_private_narrated_dissolve(restart, selected), receipt)
             self.assertEqual(reopen_private_claimed_export(speech_store, narration, narration_attempt), narration_receipt)
             self.assertEqual(reopen_private_claimed_export(visual_store, visual, verify), dissolve_receipt)
+            exercise_narrated_dissolve_readback(self, root, restart, selected, affected, receipt)
             self.assertEqual(_snapshot(legacy)[-1], before[-1])
             network.assert_not_called()

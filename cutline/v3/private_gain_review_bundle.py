@@ -189,16 +189,24 @@ class GainReviewBundle:
     run_id: str
     verify_attempt: str
 
+    _profile = "gain"
+    _root_env = "CUTLINE_V3_PRIVATE_GAIN_REVIEW_PACKET"
+    _digest_env = "CUTLINE_V3_PRIVATE_GAIN_REVIEW_SHA256"
+    _validate_manifest = staticmethod(_manifest)
+
+    def _extra_status(self, data):
+        return {}
+
     @classmethod
     def from_startup(cls, environment, app_root, run_id, verify_attempt):
-        root_text = environment.get("CUTLINE_V3_PRIVATE_GAIN_REVIEW_PACKET", "")
-        expected = environment.get("CUTLINE_V3_PRIVATE_GAIN_REVIEW_SHA256", "")
+        root_text = environment.get(cls._root_env, "")
+        expected = environment.get(cls._digest_env, "")
         root = Path(root_text)
         _require(root_text and _separate(root, app_root) and _match(expected, _SHA))
         pin = _root_pin(root)
         with _verified_directory(root, pin) as directory:
             inventory = _inventory(directory)
-            _manifest(_read_manifest(directory, inventory[_MANIFEST]), expected, run_id, verify_attempt)
+            cls._validate_manifest(_read_manifest(directory, inventory[_MANIFEST]), expected, run_id, verify_attempt)
         return cls(root, pin, tuple(sorted(inventory.items())), expected, run_id, verify_attempt)
 
     def read(self, path):
@@ -234,8 +242,8 @@ class GainReviewBundle:
         _require(path == url or download is not None)
         inventory = _inventory(directory)
         _require(tuple(sorted(inventory.items())) == self.files)
-        data = _manifest(_read_manifest(directory, inventory[_MANIFEST]), self.manifest_sha256,
-                         self.run_id, self.verify_attempt)
+        data = self._validate_manifest(_read_manifest(directory, inventory[_MANIFEST]), self.manifest_sha256,
+                                       self.run_id, self.verify_attempt)
         receipt_digest = data["receipt_sha256"]
         if download:
             wanted, target = download.groups()
@@ -257,8 +265,10 @@ class GainReviewBundle:
                     scope.check_bytes(asset)
             _require(_inventory(directory) == inventory and _root_pin(self.root) == self.root_pin)
             if body is not None:
-                return artifact(body, content, "private-native-gain." + target, asset.sha256, asset.size_bytes), body
-            return {"api_version": api_version, "schema_version": schema, "profile": "gain",
+                filename = "private-native-" + self._profile.replace("_", "-") + "." + target
+                return artifact(body, content, filename, asset.sha256, asset.size_bytes), body
+            return {"api_version": api_version, "schema_version": schema, "profile": self._profile,
+                    **self._extra_status(data),
                     "scope": _SCOPE, "run_id": self.run_id, "execution_revision_id": data["execution_revision_id"],
                     "render_attempt_id": data["render_attempt_id"], "verify_attempt_id": self.verify_attempt,
                     "receipt_sha256": receipt_digest, "technical_status": "pass", "creative_status": "not_assessed",
@@ -348,7 +358,11 @@ def write_private_gain_review_packet(store, run_id, verify_attempt, destination)
     it is unvouched, not safe to configure, and must not be removed or
     overwritten automatically. This is not a SQLite or filesystem rollback.
     """
-    raw, assets, pinned = _pinned_gain(store, run_id, verify_attempt)
+    return _write_review_packet(store, run_id, verify_attempt, destination, _pinned_gain)
+
+
+def _write_review_packet(store, run_id, verify_attempt, destination, pin_source):
+    raw, assets, pinned = pin_source(store, run_id, verify_attempt)
     _require(isinstance(destination, Path) and destination.is_absolute() and _separate(destination, store.root)
              and destination.name not in ("", ".", ".."))
     parent_pin = _root_pin(destination.parent)
@@ -360,7 +374,7 @@ def write_private_gain_review_packet(store, run_id, verify_attempt, destination)
             _require(_root_pin(destination) == pin)
             for (alias, _, limit), asset in zip(_MEDIA.values(), pinned, strict=True):
                 _copy(assets, asset, alias, directory, limit)
-            after, _, _ = _pinned_gain(store, run_id, verify_attempt)
+            after, _, _ = pin_source(store, run_id, verify_attempt)
             _require(after == raw and _root_pin(destination) == pin)
             # Installing the complete manifest name, then removing the
             # staging name, makes the on-disk inventory recognizable. The
