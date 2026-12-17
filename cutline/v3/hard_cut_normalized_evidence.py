@@ -7,7 +7,8 @@ grant in this module. #87 separately checks final exports.
 from dataclasses import dataclass
 import re
 
-from .hard_cut_commands import COMMAND_PROFILE, Command, HardCutRecipe, _private_long_profile_for_frames
+from .hard_cut_commands import (COMMAND_PROFILE, PRIVATE_DISSOLVE_PROFILE, Command, HardCutRecipe,
+                                _private_long_profile_for_frames)
 from .media_probe import MediaError
 
 
@@ -83,6 +84,15 @@ def _verify_private_long_silent_slot(recipe, ordinal, *, sealed, observation):
     _check(expected is not None and sum(stage.expected_video_frames for stage in recipe.normalize) == frames,
            "NORMALIZED_SLOT_SCOPE", invalid)
     return _verify_normalized_slot(recipe, ordinal, sealed, observation, expected)
+
+
+def _verify_private_dissolve_slot(recipe, ordinal, *, sealed, observation):
+    _check(type(recipe) is HardCutRecipe and type(recipe.mux) is Command
+           and recipe.mux.expected_video_frames == 450 and type(recipe.normalize) is tuple
+           and len(recipe.normalize) == 2
+           and all(type(stage) is Command and stage.expected_video_frames == 230 for stage in recipe.normalize),
+           "NORMALIZED_SLOT_SCOPE", "The fixed private dissolve needs two exact 230-frame normalized slots.")
+    return _verify_normalized_slot(recipe, ordinal, sealed, observation, PRIVATE_DISSOLVE_PROFILE)
 
 
 def _verify_normalized_slot(recipe, ordinal, sealed, observation, expected_profile):
