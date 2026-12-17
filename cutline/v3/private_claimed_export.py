@@ -14,6 +14,7 @@ from .measured_edit import (MAX_DOCUMENT_BYTES, REQUEST_SCHEMA, SCHEMA as EDIT_S
 from .media_probe import MediaError, ToolRunner
 from .private_verify_hold import _attempt, _document, _key, _text
 from .private_claimed_revision import CLAIMED_EXPORT_COMPILER, PrivateClaimedRevision
+from .private_narrated_revision import NARRATED_EXPORT_COMPILER, PrivateNarratedRevision
 from .render import _write, offline_handlers
 from .timeline import validate_timeline
 from .worker import NodeContext
@@ -89,8 +90,9 @@ def _save(cx, document):
 
 def _context(context):
     _require(type(context) is NodeContext and context.run_id == context.claim.run_id
-             and context.assets.store is context.store and context.store._private_claimed_worker
-             and type(context.revision) is PrivateClaimedRevision)
+             and context.assets.store is context.store
+             and context.store._private_compiler == context.revision.compiler_version
+             and type(context.revision) in (PrivateClaimedRevision, PrivateNarratedRevision))
     _key(context.store, context.run_id, context.claim.attempt_id)
 
 
@@ -110,7 +112,8 @@ def _render_pin(cx, context):
     asset = context.inputs["_timeline"]
     attempt = _attempt(cx, claim.attempt_id, claim.run_id)
     exact = store._materialize(cx, run, by_id[node.node_id], rows)
-    _require(context.revision == revision and revision.compiler_version == CLAIMED_EXPORT_COMPILER
+    _require(context.revision == revision and
+             revision.compiler_version in (CLAIMED_EXPORT_COMPILER, NARRATED_EXPORT_COMPILER)
              and context.node == node and node.kind == "render" and claim.state == "running"
              and claim.node_id == node.node_id and attempt is not None and attempt["transport"] == "local"
              and attempt["node_id"] == node.node_id and attempt["state"] == "running"
@@ -125,11 +128,25 @@ def _render_pin(cx, context):
             "timeline_sha256": asset.sha256}
 
 
+def _project_claimed_edit(edit, *, narrated):
+    if not narrated:
+        return legacy_cut_projection(edit)
+    from .private_narrated_handoff import project_claimed_narrated_edit
+
+    return project_claimed_narrated_edit(edit)
+
+
 def _edit(context):
     asset = context.inputs["_timeline"]
     timeline = validate_timeline(json.loads(_read_verified(context.assets, asset, limit=262_144)))
-    _require(digest_json(timeline) == asset.sha256 and timeline["audio_policy"] == "fully_silent"
-             and timeline["caption_status"] == "not_applicable" and not timeline["captions"])
+    narrated = type(context.revision) is PrivateNarratedRevision
+    _require(digest_json(timeline) == asset.sha256)
+    if narrated:
+        _require(timeline["audio_policy"] == "external_narration"
+                 and timeline["caption_status"] == "measured_utterance_windows" and bool(timeline["captions"]))
+    else:
+        _require(timeline["audio_policy"] == "fully_silent"
+                 and timeline["caption_status"] == "not_applicable" and not timeline["captions"])
     tracks = {}
     for kind in ("video", "audio"):
         tracks[kind] = []
@@ -144,12 +161,12 @@ def _edit(context):
             tracks[kind].append(placement)
     request = {"schema_version": REQUEST_SCHEMA,
                "duration": dict(context.revision.manifest["duration_policy"]),
-               **tracks, "caption_run_id": None,
+               **tracks, "caption_run_id": context.run_id if narrated else None,
                "sources": {key: {"revision_id": value, "sha256": timeline["source_hashes"][key]}
                            for key, value in timeline["source_revisions"].items()}}
     saved, edit = persist_measured_edit(request, asset_store=context.assets)
     edit = reopen_measured_edit(saved.revision_id, edit.digest, asset_store=context.assets)
-    _require(legacy_cut_projection(edit) == timeline)
+    _require(_project_claimed_edit(edit, narrated=narrated) == timeline)
     return saved.revision_id, edit, plan_hard_cuts(edit, revision_sizes={p["revision_id"]: context.assets.get(p["revision_id"]).size_bytes
                                                     for p in request["sources"].values()})
 
@@ -159,16 +176,35 @@ def private_claimed_render(context, destination):
     with context.store.tx(False, share_reads=True, timeout=.25) as cx:
         pin = _render_pin(cx, context)
     edit_id, edit, recipe = _edit(context)
+    current_narration = None
+    if type(context.revision) is PrivateNarratedRevision:
+        from .private_narrated_handoff import CurrentNarratedRender, observe_current_narrated_handoff
+
+        current_narration = CurrentNarratedRender(context, observe_current_narrated_handoff(context))
     witnessed = _rehearse_native_hard_cut_to_claimed_spool(edit, asset_store=context.assets,
-        expected_recipe_sha256=recipe.sha256, destination=destination, cancelled=context.cancelled)
+        expected_recipe_sha256=recipe.sha256, destination=destination, cancelled=context.cancelled,
+        current_narration=current_narration)
     av, vtt, wave = witnessed.av, witnessed.captions, witnessed.waveform
     media = av.rehearsal
     # Only the actual installed native Render handler, after real verification
     # and copying to this claim's spool, can stage this internal receipt.
     _require(av.markers.status == "classified" and not av.markers.missing_ticks
              and not av.markers.unknown_ticks and not av.markers.wrong_ticks
-             and wave.outcome == "declared_silence_verified" and vtt.coverage == "not_applicable"
-             and vtt.cue_count == 0 and vtt.projected_timeline_sha256 == pin["timeline_sha256"])
+             and vtt.projected_timeline_sha256 == pin["timeline_sha256"])
+    if current_narration is None:
+        _require(wave.outcome == "declared_silence_verified" and vtt.coverage == "not_applicable" and vtt.cue_count == 0)
+    else:
+        expected = current_narration.expected
+        source = expected.pin
+        _require(wave.outcome == "pinned_waveform_verified" and vtt.coverage == "complete"
+                 and (vtt.cue_count, vtt.last_cue_end_ms) == (expected.cue_count, expected.last_cue_end_ms)
+                 and (vtt.sha256, vtt.size_bytes) == (source.captions.asset.sha256, source.captions.asset.size_bytes)
+                 and (vtt.source_timeline_revision_id, vtt.source_timeline_sha256,
+                      vtt.source_caption_report_sha256, vtt.source_execution_sha256) ==
+                     (source.timeline.asset.revision_id, source.timeline.asset.sha256,
+                      expected.caption_report_sha256, source.execution_sha256)
+                 and media.speech_source_sha256 == source.narration.asset.sha256
+                 and media.mix_plan_sha256 == expected.mix_plan_sha256)
     proof = {"schema_version": SCHEMA, "stage": "render_pair", **pin,
              "edit_revision_id": edit_id, "edit_sha256": edit.digest,
              "recipe_sha256": recipe.sha256, "render_profile": recipe.profile,
@@ -186,8 +222,17 @@ def private_claimed_render(context, destination):
                                "last_cue_end_ms": vtt.last_cue_end_ms},
              "video_frames": media.video_frames, "video_end_ticks": media.exclusive_video_end_ticks,
              "cut_markers": [[m.presentation_tick, m.slot_ordinal] for m in av.markers.samples]}
+    if current_narration is not None:
+        current_narration.read()
+        proof["narration_handoff"] = current_narration.expected.receipt_pins()
     with context.store.tx(share_reads=True, timeout=.25) as cx:
         _require(_render_pin(cx, context) == pin)
+        if current_narration is not None:
+            from .private_narrated_handoff import _snapshot
+
+            # Constrain the final staging write to the same active graph and
+            # predecessor set. Byte hashing was done just before this writer.
+            _require(_snapshot(context, cx=cx) == current_narration.expected.pin)
         _save(cx, proof)
     # Normal Worker.ingest and complete establish the actual immutable MP4
     # asset revision for this producer after this hook returns.
@@ -200,8 +245,10 @@ def private_claimed_render(context, destination):
 def _paired_document(store, cx, run_id, verify_attempt_id, *, claim=None, context=None):
     # This existing inspection loads the real graph and local producer rows
     # and rechecks the actual retained MP4, timeline and canonical VTT bytes.
-    _require(store._private_claimed_worker and
-             type(store._read_revision(cx, run_id)) is PrivateClaimedRevision)
+    revision = store._read_revision(cx, run_id)
+    _require(store._private_compiler == revision.compiler_version
+             and type(revision) in (PrivateClaimedRevision, PrivateNarratedRevision))
+    narrated = type(revision) is PrivateNarratedRevision
     prior = _document(store, cx, run_id, verify_attempt_id, claim=claim, context=context)
     render, timeline, captions = (prior["assets"][name] for name in ("_render", "_timeline", "_captions"))
     original = _load(cx, render["producer_attempt_id"])
@@ -216,7 +263,12 @@ def _paired_document(store, cx, run_id, verify_attempt_id, *, claim=None, contex
                 "candidate_bytes": render["size_bytes"], "vtt_sha256": captions["sha256"], "vtt_bytes": captions["size_bytes"]}
     _require(all(original.get(name) == value for name, value in expected.items())
              and asset.metadata.get("native_pair_receipt_sha256") == digest_json(original)
-             and original.get("waveform") == "declared_silence_verified")
+             and original.get("waveform") == ("pinned_waveform_verified" if narrated else "declared_silence_verified"))
+    if narrated:
+        from .private_narrated_handoff import completed_narrated_handoff
+
+        actual = completed_narrated_handoff(cx, store, run_id, render["producer_attempt_id"])
+        _require(actual.receipt_pins() == original.get("narration_handoff"))
     assets = AssetStore(store)
     # Render already rebuilt/re-probed this exact edit. Reopen sealed edit
     # and sources by bytes here, avoiding child work under Verify's DB lock.
@@ -230,7 +282,7 @@ def _paired_document(store, cx, run_id, verify_attempt_id, *, claim=None, contex
         data = json.loads(raw)
         _require(data["schema_version"] == EDIT_SCHEMA and canonical(data).encode("utf-8") == raw)
         edit = MeasuredEdit(raw.decode("utf-8"), digest)
-        projected = legacy_cut_projection(edit)
+        projected = _project_claimed_edit(edit, narrated=narrated)
         expected_timeline = validate_timeline(json.loads(
             _read_verified(assets, assets.get(timeline["asset_revision_id"]), limit=262_144)))
         _require(projected == expected_timeline)
@@ -247,15 +299,19 @@ def _paired_document(store, cx, run_id, verify_attempt_id, *, claim=None, contex
     except (OSError, KeyError, TypeError, ValueError, RecursionError):
         raise Conflict("The private measured edit, render recipe or retained input changed.") from None
     prior.pop("reason")
-    return {**prior, "schema_version": SCHEMA, "stage": "verified_pair", "attempt_id": verify_attempt_id,
+    success = {**prior, "schema_version": SCHEMA, "stage": "verified_pair", "attempt_id": verify_attempt_id,
             "status": "private_verified", "native_same_attempt_verified": True, "publication_authorized": False,
-            "technical_verdict": "pass", "technical_scope": "fixed_synthetic_silent_native_profile",
+            "technical_verdict": "pass", "technical_scope": ("fixed_synthetic_narrated_native_profile" if narrated
+                                                            else "fixed_synthetic_silent_native_profile"),
             "creative_verdict": "not_assessed",
             "measurements": {key: original[key] for key in ("source_assets", "render_profile", "mix_plan_sha256",
                 "reference_pcm_sha256", "decoded_pcm_sha256", "decoded_samples", "audio_clock", "caption_clock",
                 "waveform", "video_frames", "video_end_ticks", "cut_markers")},
             "edit_revision_id": original["edit_revision_id"], "edit_sha256": original["edit_sha256"],
             "render_receipt_sha256": digest_json(original), "render_recipe_sha256": original["recipe_sha256"]}
+    if narrated:
+        success["narration_handoff"] = original["narration_handoff"]
+    return success
 
 
 def private_claimed_verify(context, destination):
@@ -288,6 +344,26 @@ def _check_retained_verification(cx, assets, asset, attempt_id, node_id, documen
         raise Conflict("The retained private Verify output changed.") from None
 
 
+def _require_narrated_render_output(cx, claim, asset):
+    evidence = _load(cx, claim.attempt_id)
+    recorded = cx.execute(
+        "SELECT a.producer_attempt_id,t.state,t.transport,t.claim_token,r.cancel_requested "
+        "FROM v3_assets a JOIN v3_attempts t ON t.id=a.producer_attempt_id "
+        "JOIN v3_runs r ON r.id=t.run_id "
+        "WHERE a.revision_id=? AND t.run_id=? AND t.node_id=? AND t.revision_id=? AND t.request_digest=?",
+        (asset.revision_id, claim.run_id, claim.node_id, claim.revision_id, claim.request_digest)).fetchone()
+    _require(claim.state == "running" and recorded is not None
+             and tuple(recorded) == (claim.attempt_id, "running", "local", claim.token, 0)
+             and evidence is not None and evidence.get("stage") == "render_pair"
+             and evidence.get("run_id") == claim.run_id and evidence.get("node_id") == claim.node_id
+             and evidence.get("attempt_id") == claim.attempt_id and evidence.get("request_sha256") == claim.request_digest
+             and evidence.get("execution_revision_id") == claim.revision_id
+             and evidence.get("narration_handoff", {}).get("render_attempt_id") == claim.attempt_id
+             and evidence.get("waveform") == "pinned_waveform_verified" and asset.asset_id == "_render"
+             and asset.metadata.get("native_pair_receipt_sha256") == digest_json(evidence)
+             and (asset.sha256, asset.size_bytes) == (evidence.get("candidate_sha256"), evidence.get("candidate_bytes")))
+
+
 def _require_verified_output(store, cx, claim, assets, asset):
     staged = _load(cx, claim.attempt_id)
     _require(claim.state == "running" and staged is not None and
@@ -297,7 +373,7 @@ def _require_verified_output(store, cx, claim, assets, asset):
 
 def reopen_private_claimed_export(store, run_id, attempt_id):
     _key(store, run_id, attempt_id)
-    _require(store._private_claimed_worker)
+    _require(store._private_compiler in (CLAIMED_EXPORT_COMPILER, NARRATED_EXPORT_COMPILER))
     with store.tx(False, share_reads=True, timeout=.25) as cx:
         saved = _load(cx, attempt_id)
         if saved is None or saved.get("stage") != "verified_pair":
@@ -347,4 +423,13 @@ def private_claimed_export_handlers():
     handlers = offline_handlers()
     handlers.update(timeline=_timeline, render=private_claimed_render, captions=_captions,
                     verify=private_claimed_verify)
+    return handlers
+
+
+def private_narrated_native_handlers():
+    """Exact owner-only native profile; no normal caller enables this registry."""
+    from .private_narrated_handoff import private_narrated_handoff_handlers
+
+    handlers = private_narrated_handoff_handlers()
+    handlers.update(render=private_claimed_render, verify=private_claimed_verify)
     return handlers
