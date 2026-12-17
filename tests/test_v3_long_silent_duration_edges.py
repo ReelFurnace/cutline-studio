@@ -2,7 +2,11 @@
 from fractions import Fraction
 import hashlib
 import json
+import os
+from pathlib import Path
 import shutil
+import signal
+import subprocess
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -95,7 +99,7 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
         self._check_native_edge(_LOWER, floor=1801, frames=1801, low_disk=True)
 
     def test_actual_1817_frame_interior_retains_1811_minimum_after_restart(self):
-        self._check_native_edge(_INTERIOR, floor=1811, frames=1817)
+        self._check_native_edge(_INTERIOR, floor=1811, frames=1817, cancel_later_mux=True)
 
     def _restart(self):
         self.legacy = Store(self.legacy.root, require_existing=True)
@@ -157,7 +161,119 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
         self.assertEqual(self._pins(run), expected)
         return expected
 
-    def _check_native_edge(self, lengths, *, floor, frames, low_disk=False):
+    def _check_active_mux_cancel(self, prior_run, prior_pins, prior_review_path, prior_review_data, prior_review):
+        # A separate, differently pinned run must not replace the already
+        # technically verified prior output or rewrite its Review evidence.
+        status, _, plan = self.offer(existing.draft(_LOWER, minimum=1801))
+        self.assertEqual(status, 200, plan)
+        status, _, admitted = self.admission(plan, request="normal-native-mux-cancellation")
+        self.assertEqual(status, 201, admitted)
+        run = admitted["id"]
+        self.assertNotEqual(run, prior_run)
+        worker = WorkspaceWorker(self.studio, None, "default", self.legacy)
+        revision = self.graph.load_revision(run)
+        work = self.assets.private_directory("work")
+        baseline_work = set(work.iterdir())
+        real_popen = subprocess.Popen
+        observed = []
+
+        def cancel_at_live_mux(command, **kwargs):
+            process = real_popen(command, **kwargs)
+            # This exact internal alias identifies the real serial mux, not
+            # fixture generation, normalization, probes or Verify.
+            if "normalized.ffconcat" not in command:
+                return process
+            try:
+                self.assertTrue(kwargs["start_new_session"])
+                self.assertEqual(Path(kwargs["cwd"]).parent, work)
+                self.assertIsNone(process.poll())
+                # Stop just this new group to make the live-process window
+                # deterministic. Production ToolRunner must still kill/reap it.
+                os.killpg(process.pid, signal.SIGSTOP)
+                self.assertIsNone(process.poll())
+                pins = self._pins(run)
+                self.assertEqual(len([key for key in pins if key.startswith("shot_")]), 5)
+                self.assertIn("_timeline", pins)
+                self.assertNotIn("_render", pins)
+                self.assertNotIn("_verification", pins)
+                status, _, cancelled = self.call(f"/api/v3/runs/{run}/cancel", data={"api_version": API_VERSION})
+                self.assertEqual(status, 200, cancelled)
+                self.assertIsNone(process.poll())
+                observed.append((process, pins))
+                return process
+            except BaseException:
+                # An assertion/fixture failure before ToolRunner receives the
+                # handle must not leave a suspended subprocess behind.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=5)
+                process.stdout.close()
+                process.stderr.close()
+                raise
+
+        with patch("cutline.v3.media_probe.subprocess.Popen", side_effect=cancel_at_live_mux):
+            for _ in revision.nodes:
+                self.assertTrue(worker.tick(), self.graph.get_run(run))
+                if self.graph.get_run(run)["state"] in ("hold", "cancelled"):
+                    break
+        (mux, retained), = observed
+        self.assertEqual(mux.returncode, -signal.SIGKILL)
+        self.assertTrue(mux.stdout.closed)
+        self.assertTrue(mux.stderr.closed)
+        self.assertEqual(set(work.iterdir()), baseline_work)
+        self._restart()
+        stopped = self.graph.get_run(run)
+        self.assertEqual(stopped["state"], "cancelled", stopped)
+        self.assertIn("MEDIA_CANCELLED", stopped["public_error"])
+        self.assertEqual(self._pins(run), retained)
+        self.assertEqual(self.call(f"/api/v3/runs/{run}")[2]["exports"], [])
+        self.assertEqual(self._pins(prior_run), prior_pins)
+        status, _, old = self.call(f"/api/v3/runs/{prior_run}")
+        self.assertEqual(status, 200, old)
+        self.assertEqual(old["state"], "review")
+        files = {item["label"]: item for item in old["exports"]}
+        for label, logical in (("Clean video", "_render"), ("Captions", "_captions"),
+                               ("Technical evidence", "_verification")):
+            with self.subTest(prior_output=label):
+                item = files[label]
+                revision_id, digest = prior_pins[logical]
+                self.assertEqual(item["revision_id"], revision_id)
+                exact = self.assets.path(self.assets.get(revision_id), verify=True).read_bytes()
+                self.assertEqual(hashlib.sha256(exact).hexdigest(), digest)
+                fetch, _, body = self.call(item["url"])
+                self.assertEqual(fetch, 200)
+                self.assertEqual(body, json.loads(exact) if logical == "_verification" and isinstance(body, dict) else exact)
+        status, _, replay = self.call(prior_review_path, data=prior_review_data)
+        self.assertEqual(status, 200, replay)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["session_id"], prior_review["session_id"])
+        self.assertEqual(replay["binding"], prior_review["binding"])
+
+        status, _, resumed = self.call(f"/api/v3/runs/{run}/resume", data={"api_version": API_VERSION})
+        self.assertEqual(status, 200, resumed)
+        worker = WorkspaceWorker(self.studio, None, "default", self.legacy)
+        for _ in revision.nodes:
+            self.assertTrue(worker.tick(), self.graph.get_run(run))
+            if self.graph.get_run(run)["state"] == "review":
+                break
+        self.assertEqual(self.graph.get_run(run)["state"], "review")
+        final_pins = self._pins(run)
+        self.assertEqual({key: final_pins[key] for key in retained}, retained)
+        self.assertNotEqual(final_pins["_render"], prior_pins["_render"])
+        self.assertEqual(self._pins(prior_run), prior_pins)
+        with self.graph.tx(False) as cx:
+            attempts = cx.execute("SELECT a.state,a.transport,a.receipt,a.asset_revision_id "
+                                  "FROM v3_attempts a JOIN v3_nodes n USING (run_id,node_id) "
+                                  "WHERE a.run_id=? AND n.kind='render' ORDER BY a.rowid", (run,)).fetchall()
+            self.assertEqual([tuple(row) for row in attempts], [
+                ("failed", "local", None, None), ("completed", "local", None, final_pins["_render"][0])])
+            shot_attempts = cx.execute("SELECT COUNT(*) FROM v3_attempts a JOIN v3_nodes n USING (run_id,node_id) "
+                                       "WHERE a.run_id=? AND n.kind='video'", (run,)).fetchone()[0]
+            self.assertEqual(shot_attempts, 5)
+
+    def _check_native_edge(self, lengths, *, floor, frames, low_disk=False, cancel_later_mux=False):
         self.assertEqual(sum(lengths), frames)
         draft = existing.draft(lengths, minimum=floor)
         status, _, plan = self.offer(draft)
@@ -257,6 +373,8 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
         self.assertEqual(replay["session_id"], review["session_id"])
         self.assertEqual(replay["binding"], review["binding"])
         self.assertEqual(self.graph.get_run(run)["attempt_count"], before_attempts + 1)
+        if cancel_later_mux:
+            self._check_active_mux_cancel(run, after, review_path, review_data, review)
         with self.graph.tx(False) as cx:
             self.assertEqual(cx.execute("SELECT count(*) FROM budget_records").fetchone()[0], 0)
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0], 0)
