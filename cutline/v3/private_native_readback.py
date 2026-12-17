@@ -77,12 +77,13 @@ def _quiescent(path):
 class PrivateNativeReadback:
     root: Path
     root_pin: tuple[int, int]
-    database_pin: tuple[int, int, int, int, int]
-    v3_pin: tuple[int, int]
-    assets_pin: tuple[int, int]
+    database_pin: tuple[int, int, int, int, int] | None
+    v3_pin: tuple[int, int] | None
+    assets_pin: tuple[int, int] | None
     profile: str
     run_id: str
     verify_attempt_id: str
+    gain_packet: object = None
 
     @classmethod
     def from_startup(cls, environment, app_root):
@@ -91,6 +92,14 @@ class PrivateNativeReadback:
         run_id = environment.get("CUTLINE_V3_PRIVATE_EXPORT_RUN", "")
         attempt = environment.get("CUTLINE_V3_PRIVATE_EXPORT_VERIFY_ATTEMPT", "")
         try:
+            packet_root = environment.get("CUTLINE_V3_PRIVATE_GAIN_REVIEW_PACKET", "")
+            if profile == "gain":
+                from .private_gain_review_bundle import GainReviewBundle
+
+                _require(not root_text and packet_root)
+                packet = GainReviewBundle.from_startup(environment, app_root, run_id, attempt)
+                return cls(packet.root, packet.root_pin, None, None, None, profile, run_id, attempt, packet)
+            _require(not packet_root and not environment.get("CUTLINE_V3_PRIVATE_GAIN_REVIEW_SHA256"))
             root = Path(root_text)
             _require(root.is_absolute() and not root.is_relative_to(app_root) and not app_root.is_relative_to(root)
                      and profile in _PROFILES and bool(_UUID.fullmatch(run_id)) and bool(_UUID.fullmatch(attempt)))
@@ -101,7 +110,7 @@ class PrivateNativeReadback:
             _quiescent(db)
             return cls(root, _pin_directory(root), db_pin, _pin_directory(root / "v3"),
                        _pin_directory(root / "v3" / "assets"), profile, run_id, attempt)
-        except (Conflict, OSError, RuntimeError, ValueError):
+        except (Conflict, OSError, RuntimeError, ValueError, TypeError, KeyError, RecursionError):
             return None
 
     def read(self, path):
@@ -117,6 +126,11 @@ class PrivateNativeReadback:
         if path != URL and not download:
             raise unavailable()
         try:
+            if self.profile == "gain":
+                from .private_gain_review_bundle import GainReviewBundle
+
+                _require(type(self.gain_packet) is GainReviewBundle)
+                return self.gain_packet.read(path)
             from .private_claimed_export import reopen_completed_private_export_snapshot
 
             standalone = _ExistingVault(self)
