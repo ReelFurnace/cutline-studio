@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -161,13 +162,36 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
         self.assertEqual(self._pins(run), expected)
         return expected
 
+    def _suspend_exact_ffmpeg(self, command, process, kwargs):
+        self.assertTrue(kwargs["start_new_session"])
+        executable = shutil.which("ffmpeg")
+        self.assertIsNotNone(executable)
+        expected = Path(executable).resolve(strict=True)
+        self.assertEqual(Path(command[command.index("--") + 1]).resolve(strict=True), expected)
+        exe = Path("/proc") / str(process.pid) / "exe"
+        deadline = time.monotonic() + 1.0
+        # Popen initially returns the prlimit wrapper. Pin only the actual
+        # FFmpeg program image once the same PID has performed exec.
+        while time.monotonic() < deadline and process.poll() is None:
+            try:
+                if exe.samefile(expected):
+                    self.assertEqual(os.getpgid(process.pid), process.pid)
+                    os.killpg(process.pid, signal.SIGSTOP)
+                    self.assertIsNone(process.poll())
+                    self.assertTrue(exe.samefile(expected))
+                    return
+            except FileNotFoundError:
+                pass
+            time.sleep(0.005)
+        self.fail("The native FFmpeg process did not reach its verified executable before the fixture deadline.")
+
     def _check_normalize_process_timeout(self, worker, run, expected):
         # Keep the real first normalize command, process creation and pipe
         # handling. Reduce only its per-process budget and suspend this new
         # process group so a fast runner cannot finish before that deadline.
         work = self.assets.private_directory("work")
         baseline_work = set(work.iterdir())
-        process_budget = 1.0
+        process_budget = 2.0
         real_run = ToolRunner.run
         real_popen = subprocess.Popen
         observed = []
@@ -184,10 +208,7 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
             if command[-1] != "normalized_000.mp4":
                 return process
             try:
-                self.assertTrue(kwargs["start_new_session"])
-                self.assertIsNone(process.poll())
-                os.killpg(process.pid, signal.SIGSTOP)
-                self.assertIsNone(process.poll())
+                self._suspend_exact_ffmpeg(command, process, kwargs)
                 observed.append(process)
                 return process
             except BaseException:
@@ -251,13 +272,8 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
             if "normalized.ffconcat" not in command:
                 return process
             try:
-                self.assertTrue(kwargs["start_new_session"])
                 self.assertEqual(Path(kwargs["cwd"]).parent, work)
-                self.assertIsNone(process.poll())
-                # Stop just this new group to make the live-process window
-                # deterministic. Production ToolRunner must still kill/reap it.
-                os.killpg(process.pid, signal.SIGSTOP)
-                self.assertIsNone(process.poll())
+                self._suspend_exact_ffmpeg(command, process, kwargs)
                 pins = self._pins(run)
                 self.assertEqual(len([key for key in pins if key.startswith("shot_")]), 5)
                 self.assertIn("_timeline", pins)
