@@ -11,6 +11,7 @@ from ..admission import AuthorityUnavailable, ConfirmedNonAdmission
 from ..db import Conflict
 from ..engine import Engine
 from .motion_preview import MotionPreviewAPI
+from .private_gain_revision import GAIN_PARK_REASON, is_parked_gain_admission
 from .execution import TrustedScope
 from .render import offline_handlers
 from .store import V3Store
@@ -33,9 +34,12 @@ def capacity_snapshot(store):
         identity = cx.execute("SELECT workspace_id,schema_version FROM v3_workspace WHERE singleton=1").fetchone()
         if identity is None or identity["schema_version"] != 1 or identity["workspace_id"] != store.workspace_id:
             raise AuthorityUnavailable("The saved V3 capacity contract is unsupported.")
-        rows = cx.execute("SELECT r.id,r.state,r.request_id,"
+        rows = cx.execute("SELECT r.id,r.state,r.request_id,r.public_error,"
             "EXISTS(SELECT 1 FROM v3_nodes n WHERE n.run_id=r.id "
             "AND n.state IN ('dispatching','accepted','uncertain')) AS unresolved FROM v3_runs r").fetchall()
+        rows = [row for row in rows if not (
+            row["state"] == "hold" and row["public_error"] == GAIN_PARK_REASON and not row["unresolved"]
+            and is_parked_gain_admission(cx, row["id"]))]
     return {row["id"]: {"active": row["state"] in ("queued", "running") or bool(row["unresolved"]),
                         "request_id": reservation_id(row["request_id"])} for row in rows}
 
