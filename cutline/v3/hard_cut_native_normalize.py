@@ -12,8 +12,11 @@ import time
 
 from ..db import Conflict
 from .assets import AssetStore
-from .hard_cut_commands import HardCutRecipe, plan_hard_cuts
-from .hard_cut_normalized_evidence import CheckedNormalizedSlot, NormalizedVideoObservation, SealedIntermediate, verify_normalized_slot
+from .hard_cut_commands import HardCutRecipe, _plan_private_long_silent_hard_cuts, plan_hard_cuts
+from .hard_cut_normalized_evidence import (
+    CheckedNormalizedSlot, NormalizedVideoObservation, SealedIntermediate,
+    _verify_private_long_silent_slot, verify_normalized_slot,
+)
 from .measured_edit import MAX_AUDIO, MAX_DOCUMENT_BYTES, MAX_SHOTS, MeasuredEdit
 from .media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, disk_preflight, preflight_tools
 
@@ -113,7 +116,7 @@ def _observation(path, runner, stage_limit):
         raise MediaError("NORMALIZED_SLOT_UNVERIFIED", "Native frame records are unavailable or inconsistent.") from None
 
 
-def _resolve_rehearsal(edit, asset_store, expected_recipe_sha256, limits):
+def _resolve_rehearsal(edit, asset_store, expected_recipe_sha256, limits, *, long_silent=False):
     """Recompute the admitted recipe from the trusted reopened fixture edit."""
     _check(type(asset_store) is AssetStore and type(edit) is MeasuredEdit,
            "NORMALIZE_SCOPE", "A freshly reopened scoped edit is required.")
@@ -132,7 +135,8 @@ def _resolve_rehearsal(edit, asset_store, expected_recipe_sha256, limits):
             raise
         raise MediaError("NORMALIZE_SCOPE", "The retained synthetic sources are unavailable.") from None
 
-    recipe = plan_hard_cuts(edit, revision_sizes={key: asset.size_bytes for key, asset in bound.items()}, limits=limits)
+    planner = _plan_private_long_silent_hard_cuts if long_silent else plan_hard_cuts
+    recipe = planner(edit, revision_sizes={key: asset.size_bytes for key, asset in bound.items()}, limits=limits)
     _check(type(expected_recipe_sha256) is str and expected_recipe_sha256 == recipe.sha256,
            "NORMALIZE_RECIPE", "The normalization recipe digest is not the admitted one.")
     return data, bound, recipe
@@ -160,14 +164,17 @@ class _NormalizedAttempt:
 
 @contextmanager
 def _open_normalized_attempt(edit, *, asset_store, expected_recipe_sha256, ordinals=None,
-                              limits=DEFAULT_LIMITS, cancelled=None):
+                              limits=DEFAULT_LIMITS, cancelled=None, long_silent=False):
     """One private process budget and spool for a trusted synthetic rehearsal.
 
     None selects all contiguous planned slots. A restricted tuple exists for
     the existing single-slot rehearsal; it must never be treated as a
     complete mux input. This context does not run a mux or admit a render.
     """
-    data, bound, recipe = _resolve_rehearsal(edit, asset_store, expected_recipe_sha256, limits)
+    if long_silent:
+        data, bound, recipe = _resolve_rehearsal(edit, asset_store, expected_recipe_sha256, limits, long_silent=True)
+    else:
+        data, bound, recipe = _resolve_rehearsal(edit, asset_store, expected_recipe_sha256, limits)
     count = len(recipe.normalize)
     selected = tuple(range(count)) if ordinals is None else ordinals
     _check(type(selected) is tuple and 1 <= len(selected) <= count
@@ -212,7 +219,13 @@ def _open_normalized_attempt(edit, *, asset_store, expected_recipe_sha256, ordin
                    "NORMALIZE_SOURCE_HASH", "The same descriptor did not provide the pinned source bytes.")
             snapshots[name] = staged
         preflight_tools(runner, cwd)
+        if long_silent:
+            # Probe support up front, before encoding any normalized slot.
+            demuxers = runner.run("ffmpeg", ["-v", "error", "-demuxers"], cwd=cwd, timeout=10)
+            _check(any(parts[:2] == [b"D", b"concat"] for line in demuxers.splitlines() if (parts := line.split())),
+                   "TOOL_CAPABILITY", "The installed FFmpeg lacks the private serial concat demuxer.")
         checked = []
+        verify_slot = _verify_private_long_silent_slot if long_silent else verify_normalized_slot
         for ordinal, stage, cap, input_name in work_items:
             disk_preflight(cwd, required_bytes=cap, limits=recipe.media_limits)
             original = snapshots[input_name]
@@ -225,7 +238,7 @@ def _open_normalized_attempt(edit, *, asset_store, expected_recipe_sha256, ordin
             normalized = cwd / stage.output_name
             sealed = _sealed_bytes(normalized, cap, runner, seal_private_source=True)
             observation = _observation(normalized, runner, cap)
-            checked.append(verify_normalized_slot(recipe, ordinal, sealed=sealed, observation=observation))
+            checked.append(verify_slot(recipe, ordinal, sealed=sealed, observation=observation))
         attempt = _NormalizedAttempt(cwd, recipe, runner, tuple(checked))
         attempt.recheck_retained_bytes()
         yield attempt

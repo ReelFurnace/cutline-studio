@@ -3,11 +3,16 @@ from dataclasses import asdict, dataclass
 import hashlib
 
 from .execution import canonical
-from .measured_render_plan import plan_measured_render
+from .measured_render_plan import _plan_private_long_silent_render, plan_measured_render
 from .media_probe import DEFAULT_LIMITS, MediaError, MediaLimits
 
 
 COMMAND_PROFILE = "offline-vertical-hard-cut-argv-v1"
+_PRIVATE_LONG_COMMAND_PROFILE = "offline-vertical-private-silent-61s-hard-cut-argv-v2"
+_PRIVATE_LONG_JOIN_NAME = "normalized.ffconcat"
+_PRIVATE_LONG_JOIN_LIMIT = 1_024
+_PRIVATE_LONG_MUX_SETUP_SECONDS = 20
+_PRIVATE_LONG_MUX_FRAMES_PER_SECOND = 15
 
 
 @dataclass(frozen=True)
@@ -78,6 +83,15 @@ def plan_hard_cuts(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
     Its digest is identity only, not a grant to render, approve or publish.
     """
     measured = plan_measured_render(edit, revision_sizes=revision_sizes, limits=limits)
+    return _hard_cut_commands(measured, limits, COMMAND_PROFILE)
+
+
+def _plan_private_long_silent_hard_cuts(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
+    measured = _plan_private_long_silent_render(edit, revision_sizes=revision_sizes, limits=limits)
+    return _hard_cut_commands(measured, limits, _PRIVATE_LONG_COMMAND_PROFILE)
+
+
+def _hard_cut_commands(measured, limits, command_profile):
     data = measured.to_dict()
     segments = data["normalize"]
     if not 2 <= len(segments) <= 5 or any(join["kind"] != "cut" or join["overlap_frames"] for join in data["joins"]):
@@ -120,14 +134,33 @@ def plan_hard_cuts(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
     zero = "".join(f"[{i}:v:0]setpts=PTS-STARTPTS[v{i}];" for i in range(count))
     labels = "".join(f"[v{i}]" for i in range(count))
     join = f"{zero}{labels}concat=n={count}:v=1:a=0,settb=1/30,setpts=N[outv]"
-    args = (*common, "-filter_complex_threads", "1", *video_inputs,
-            "-threads", threads, "-err_detect", "explode", "-protocol_whitelist", "file", "-f", "wav", "-i", audio_name,
-            "-filter_complex", join, "-map", "[outv]", "-map", f"{count}:a:0", "-sn", "-dn",
+    wav_input = ("-threads", threads, "-err_detect", "explode", "-protocol_whitelist", "file", "-f", "wav", "-i", audio_name)
+    frames = output["duration_frames"]
+    if command_profile == _PRIVATE_LONG_COMMAND_PROFILE:
+        # Read encoder-owned normalized video sequentially, not through a
+        # filter for every simultaneously open decoder. The manifest is a
+        # bounded, verified private alias list written by the scoped executor.
+        # Nothing in file metadata is allowed to set the program's clock.
+        joined_input = ("-threads", threads, "-err_detect", "explode", "-protocol_whitelist", "file",
+                        "-format_whitelist", "concat,mov", "-f", "concat", "-safe", "1",
+                        "-auto_convert", "1", "-i", _PRIVATE_LONG_JOIN_NAME)
+        joined_mapping = ("-map", "0:v:0", "-vf", "settb=1/30,setpts=N", "-map", "1:a:0")
+        selected = (*joined_input, *wav_input, *joined_mapping)
+        # Fixed launch/flush allowance plus one second per 15 program frames
+        # for the reviewed local decode/re-encode. Inherited ceilings still
+        # clamp the child command and the one shared wall deadline.
+        timeout = _PRIVATE_LONG_MUX_SETUP_SECONDS + (
+            frames + _PRIVATE_LONG_MUX_FRAMES_PER_SECOND - 1) // _PRIVATE_LONG_MUX_FRAMES_PER_SECOND
+    else:
+        selected = ("-filter_complex_threads", "1", *video_inputs, *wav_input,
+                    "-filter_complex", join, "-map", "[outv]", "-map", f"{count}:a:0")
+        timeout = 120
+    args = (*common, *selected, "-sn", "-dn",
             *_video_encoder(threads, "23"), "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
             "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4", candidate)
-    mux = Command(args, candidate, output["duration_frames"],
-                  min(120, resources["process_timeout_seconds"]), stages["candidate_mp4"])
-    return HardCutRecipe(COMMAND_PROFILE, measured.digest, snapshots, tuple(normalize), audio_name, mix_windows,
+    mux = Command(args, candidate, frames,
+                  min(timeout, resources["process_timeout_seconds"]), stages["candidate_mp4"])
+    return HardCutRecipe(command_profile, measured.digest, snapshots, tuple(normalize), audio_name, mix_windows,
                          output["planned_audio_samples"], stages["mixed_pcm"], stages["resampled_pcm"],
                          stages["decoded_verification_pcm"], mux, resources["reserved_scratch_bytes"],
                          resources["minimum_free_bytes"], resources["operation_timeout_seconds"], limits)
