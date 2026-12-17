@@ -26,12 +26,11 @@ from cutline.v3.api import APIError, API_VERSION
 from cutline.v3.assets import AssetStore
 from cutline.v3.execution import TrustedScope, canonical, digest_json
 from cutline.v3.integration import api_for
-from cutline.v3.media_probe import probe_video
+from cutline.v3.media_probe import ToolRunner, probe_video
 from cutline.v3.motion_preview import MotionPreviewAPI
 from cutline.v3.render import offline_handlers
 from cutline.v3.store import V3Store
 from cutline.v3.worker import Worker
-from test_v3_export_native_adverse import _variant
 import test_v3_review_service as media_fixtures
 
 
@@ -139,15 +138,30 @@ class HumanReviewUI(unittest.TestCase):
         old_video = assets.get(old_value["evidence"]["render_revision_id"])
         prior = assets.path(old_video, verify=True).read_bytes()
 
-        # Real playable MP4 with its existing video track but no AAC. Real
+        # Real playable MP4 derived from its existing video frames, no AAC. Real
         # Worker retains it as Render; only the genuine Verify emits the hold.
         directory = Path(self.temp.name)
         source = directory / "prior.mp4"
         source.write_bytes(prior)
-        bad = _variant(directory, source, "candidate.mp4", "-map", "0:v:0", "-c:v", "copy", "-an")
-        measured = probe_video(bad)
+        bad = directory / "candidate.mp4"
+        runner = ToolRunner()
+        original = probe_video(source, runner=runner)
+        self.assertEqual((original["native_audio_streams"], original["frame_count"]),
+                         (1, old_value["evidence"]["frame_count"]))
+        # Decode the exact previous video, with one output frame per input
+        # frame. Do not depend on packet-copy remuxing its concat edit list.
+        runner.run("ffmpeg", ["-nostdin", "-v", "error", "-n", "-xerror", "-err_detect", "explode",
+            "-threads", "1", "-filter_threads", "1", "-protocol_whitelist", "file", "-f", "mov",
+            "-enable_drefs", "0", "-use_absolute_path", "0", "-i", source.name,
+            "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", "settb=1/30,setpts=N",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-threads:v", "1", "-bf", "0",
+            "-pix_fmt", "yuv420p", "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:30",
+            "-video_track_timescale", "15360", "-f", "mp4", bad.name],
+            cwd=directory, timeout=60, file_limit=64 * 1024 * 1024)
+        measured = probe_video(bad, runner=runner)
         self.assertEqual(measured["native_audio_streams"], 0)
-        self.assertEqual(measured["frame_count"], old_value["evidence"]["frame_count"])
+        for field in ("width", "height", "fps_num", "fps_den", "frame_count", "duration_num", "duration_den", "codec"):
+            self.assertEqual(measured[field], original[field], field)
         edited = graph.load_revision(self.run_id).manifest
         edited["shots"][0]["purpose"] += " Revised framing for the Verify hold fixture."
         offer = self.post("/api/v3/plans", {"mode": "offline", "manifest": edited})
