@@ -36,7 +36,7 @@
   const storageKey = `cutline.review-ui.v1:${identityScope}:${runID}`;
   let saved = {version: 1, selected: "", drafts: {}, pending: null};
   let run = null, session = null, busy = false, halted = false, storageOK = true, checked = false;
-  let costRequest = null, scopeEpoch = 0, costScopeChecked = false;
+  let costRequest = null, technicalRequest = null, scopeEpoch = 0, costScopeChecked = false;
   let generation = 0, controller = null, builtSession = "", activeMedia = "", confirmation = null;
   const fields = new Map();
   const el = (tag, text, className) => {
@@ -62,7 +62,7 @@
   }
   function stopForScope() {
     clearPrivateNative();
-    halted = true; generation++; controller?.abort(); resetCosts(); unloadMedia();
+    halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia();
     repair.controller?.abort(); $("repair-workbench").hidden = true;
     $("long-silent-workbench").hidden = true;
     closeConfirmation(); $("review-detail").hidden = true; $("review-index").hidden = true;
@@ -766,11 +766,78 @@
     }
   }
 
+  const technicalCopy = {
+    VERIFY_PASSED: ["pass", "Technical check passed for this exact saved export."],
+    VERIFY_FAILED: ["hold", "The saved Verify result failed. This export is on hold."],
+    VERIFY_INCONCLUSIVE: ["inconclusive", "The saved Verify result did not establish a pass."],
+    VERIFY_PENDING: ["inconclusive", "This run has not finished its technical check."],
+    RUN_CANCELLED: ["hold", "This run was cancelled. No current technical pass is shown."],
+    RUN_HELD: ["hold", "The run is on hold. No current technical pass is shown."],
+    EVIDENCE_MISMATCH: ["hold", "The saved video and technical evidence no longer match. No current pass is shown."]
+  };
+  function resetTechnical() {
+    technicalRequest?.abort(); technicalRequest = null;
+    $("review-technical").hidden = true;
+    $("review-technical-read").disabled = true;
+    $("review-technical-status").textContent = "";
+    $("review-technical-evidence").replaceChildren();
+  }
+
+  async function readTechnical() {
+    if (!checked || halted || busy || !run || technicalRequest || account !== "owner") return;
+    const expected = run, epoch = scopeEpoch, owner = new AbortController();
+    technicalRequest = owner;
+    const button = $("review-technical-read"), output = $("review-technical-status");
+    button.disabled = true;
+    output.textContent = "Checking the exact saved export…";
+    $("review-technical-evidence").replaceChildren();
+    try {
+      const value = await request(`${api}/export-technical-status`, undefined, owner.signal);
+      if (owner !== technicalRequest || epoch !== scopeEpoch || halted || run !== expected) return;
+      const reason = technicalCopy[value.reason], checkedEvidence = value.evidence;
+      const sha = /^[a-f0-9]{64}$/, asset = /^asset_[a-f0-9]{32}$/;
+      const saved = (label, id) => expected.exports?.some(item => item.label === label && item.revision_id === id);
+      if (value.schema_version !== "cutline.export-technical-status.v1" || value.run_id !== runID
+          || value.scope?.account_id !== account || value.scope?.workspace_id !== workspace
+          || value.execution_digest !== expected.execution_digest || !sha.test(value.execution_digest)
+          || value.execution_revision_id !== "execution_" + value.execution_digest
+          || value.basis !== "ordinary_local_verify" || value.native_success_receipt !== false
+          || value.production_qualified !== false || value.provider_dispatch_authorized !== false
+          || !reason || reason[0] !== value.status
+          || (["VERIFY_PASSED", "VERIFY_FAILED", "VERIFY_INCONCLUSIVE"].includes(value.reason)) !== !!checkedEvidence) {
+        throw new Error("The technical result could not be matched to the current saved video.");
+      }
+      const rows = [["Assessed execution", value.execution_revision_id]];
+      if (checkedEvidence) {
+        const r = checkedEvidence.render_revision_id, v = checkedEvidence.verification_revision_id;
+        if (!asset.test(r) || !asset.test(v) || !sha.test(checkedEvidence.render_sha256)
+            || !sha.test(checkedEvidence.verification_sha256) || !saved("Clean video", r) || !saved("Technical evidence", v)
+            || !Number.isSafeInteger(checkedEvidence.frame_count) || checkedEvidence.frame_count !== expected.timeline?.duration_frames
+            || checkedEvidence.fps !== 30) {
+          throw new Error("The technical result refers to a different saved export.");
+        }
+        rows.push(["Saved video revision", r], ["Verify revision", v],
+          ["Measured frames", String(checkedEvidence.frame_count)]);
+      }
+      output.textContent = reason[1];
+      pairs($("review-technical-evidence"), rows);
+    } catch (failure) {
+      if (owner !== technicalRequest || epoch !== scopeEpoch || halted || failure.name === "AbortError") return;
+      output.textContent = failure.status === 404
+        ? "Technical export status is unavailable here."
+        : "The current export evidence could not be checked. No pass is shown.";
+    } finally {
+      if (owner === technicalRequest) { technicalRequest = null; button.disabled = !checked || halted; }
+    }
+  }
+
+  $("review-technical-read").addEventListener("click", () => { void readTechnical(); });
+
   async function refresh() {
     clearPrivateNative();
     if (halted || busy) return;
     const epoch = scopeEpoch; costScopeChecked = false;
-    captureDraft(); resetCosts(); controller?.abort(); controller = new AbortController(); const token = ++generation;
+    captureDraft(); resetCosts(); resetTechnical(); controller?.abort(); controller = new AbortController(); const token = ++generation;
     busy = true; checked = false; updateControls(); if (storageOK) error(""); status("Checking saved state…");
     $("review-run-hold").hidden = true; $("review-run-hold").textContent = "";
     try {
@@ -793,6 +860,8 @@
       if (current.id !== runID) { stopForScope(); return; }
       checked = true;
       run = current; renderHistory(history);
+      $("review-technical").hidden = account !== "owner";
+      $("review-technical-read").disabled = account !== "owner";
       $("review-run-hold").hidden = run.state !== "hold";
       $("review-run-hold").textContent = run.state === "hold"
         ? (speechHoldCopy(run) || `Video on hold: ${run.public_error || "No run-level reason was recorded. Check the saved steps below."}`) : "";
@@ -940,14 +1009,14 @@
       // capability read cannot restore costs. Only a fresh scoped load can.
       scopeEpoch++; costScopeChecked = false; checked = false;
       clearPrivateNative();
-      resetCosts(); unloadMedia(); updateControls();
+      resetCosts(); resetTechnical(); unloadMedia(); updateControls();
       status("Saved state could not be checked. Your notes are retained.");
       error("The active account and workspace could not be checked. Refresh saved state before continuing.");
     }
   }
   window.addEventListener("focus", () => { void checkActiveScope(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void checkActiveScope(); });
-  window.addEventListener("pagehide", () => { clearPrivateNative(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); unloadMedia(); });
+  window.addEventListener("pagehide", () => { clearPrivateNative(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
   window.addEventListener("pageshow", event => { if (event.persisted) { halted = false; busy = false; void refresh(); } });
   $("review-list-link").href = "/reviews";
   $("review-separate-tab").href = pin(`/reviews/${runID}`);

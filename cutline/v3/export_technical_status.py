@@ -1,0 +1,144 @@
+"""Read-only technical result for the current ordinary owner export, never a release receipt."""
+import hashlib
+import os
+import stat
+
+from ..db import Conflict
+from .api import APIError, API_VERSION
+from .caption_alignment import caption_delivery, pinned_webvtt, verify_pinned_caption_report
+from .caption_audio_evidence import verify_saved_audio_timing
+from .execution import canonical, digest_json
+from .long_silent_execution import LONG_SILENT_COMPILER
+from .review_service import MAX_DOCUMENT_BYTES, _ASSET_COLUMNS, _load
+from .assets import AssetRevision
+from .speech import CAPTION_COMPILER_VERSION
+from .timeline import validate_timeline, webvtt
+
+SCHEMA = "cutline.export-technical-status.v1"
+OUTPUTS = {"_render": "video", "_timeline": "json", "_captions": "captions", "_verification": "json"}
+
+
+def unavailable():
+    return APIError(404, "EXPORT_TECHNICAL_STATUS_UNAVAILABLE", "Technical export status is unavailable.")
+
+
+def _require(condition):
+    if not condition:
+        raise ValueError("The saved technical export evidence does not match.")
+
+
+def _assets(api, cx, run, revision):
+    rows = api.store._verified_graph_rows(cx, run["id"])
+    nodes = {node.node_id: node for node in revision.nodes}
+    _require(all(row["state"] == "done" for row in rows))
+    logical = {}
+    for row in rows:
+        node = nodes[row["node_id"]]
+        saved = cx.execute("SELECT " + _ASSET_COLUMNS + ",producer_attempt_id FROM v3_assets WHERE revision_id=?",
+                           (row["asset_revision_id"],)).fetchone()
+        _require(saved is not None and saved["kind"] == node.artifact_kind)
+        asset = AssetRevision(**{field: saved[field] for field in _ASSET_COLUMNS.split(",")})
+        logical[node.asset_id] = asset
+        if node.asset_id not in OUTPUTS:
+            continue
+        _require(asset.kind == OUTPUTS[node.asset_id] and asset.asset_id == node.asset_id
+                 and asset.producer_node_id == node.node_id and asset.provenance == "synthetic_offline")
+        materialized = api.store._materialize(cx, run, row, rows)
+        attempt = cx.execute("SELECT run_id,node_id,revision_id,asset_revision_id,request_json,request_digest,state,transport "
+                             "FROM v3_attempts WHERE id=?", (saved["producer_attempt_id"],)).fetchone()
+        _require(attempt is not None and tuple(attempt) == (run["id"], node.node_id, revision.revision_id,
+                 asset.revision_id, canonical(materialized), digest_json(materialized), "completed", "local"))
+    _require(OUTPUTS.keys() <= logical.keys())
+    return logical
+
+
+def _read(api, asset):
+    _require(0 < asset.size_bytes <= MAX_DOCUMENT_BYTES)
+    path = api.assets.path(asset, verify=False)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        _require(stat.S_ISREG(info.st_mode) and info.st_size == asset.size_bytes)
+        raw = source.read(asset.size_bytes + 1)
+    _require(len(raw) == asset.size_bytes and hashlib.sha256(raw).hexdigest() == asset.sha256)
+    return raw
+
+
+def _assess(api, cx, run, revision):
+    logical = _assets(api, cx, run, revision)
+    render, checked, timeline_asset, captions = (logical[role] for role in ("_render", "_verification", "_timeline", "_captions"))
+    api.assets.path(render, verify=True)
+    timeline, verification = (_load(_read(api, asset)) for asset in (timeline_asset, checked))
+    native_long = revision.compiler_version == LONG_SILENT_COMPILER
+    if native_long:
+        from .long_silent_run import SIDECAR, validate_long_silent_export_record, validate_long_silent_timeline
+        validate_long_silent_timeline(timeline, revision)
+        validate_long_silent_export_record(timeline, verification, render)
+        _require("pinned_caption_evidence" not in timeline_asset.metadata and "caption_delivery" not in captions.metadata)
+        sidecar = SIDECAR
+    else:
+        validate_timeline(timeline)
+        if revision.compiler_version == CAPTION_COMPILER_VERSION:
+            caption_report = verify_pinned_caption_report(timeline, timeline_asset.metadata["pinned_caption_evidence"], revision)
+            verify_saved_audio_timing(verification, timeline)
+            sidecar = pinned_webvtt(timeline).encode("utf-8")
+            delivery = caption_delivery(timeline, caption_report, sidecar)
+            _require(captions.metadata.get("caption_delivery") == delivery
+                     and verification.get("caption_delivery") == {**delivery, "caption_revision_id": captions.revision_id}
+                     and verification.get("pinned_caption_evidence_sha256") == caption_report["report_sha256"])
+        else:
+            sidecar = webvtt(timeline).encode("utf-8")
+            _require("pinned_caption_evidence" not in timeline_asset.metadata and "caption_delivery" not in captions.metadata
+                     and not {"caption_delivery", "pinned_caption_evidence_sha256", "long_silent_native"} & verification.keys())
+    frames, video = timeline["duration_frames"], verification["video"]
+    measured = render.metadata
+    timeline_digest = digest_json(timeline)
+    decision = verification["technical_status"]
+    _require(type(decision) is str and decision in ("pass", "fail", "inconclusive")
+             and verification["schema_version"] == checked.metadata.get("schema_version") == "cutline.media-verification.v1"
+             and checked.metadata.get("technical_status") == decision
+             and verification["artifact_sha256"] == render.sha256
+             and verification["timeline_digest"] == measured["timeline_digest"] == timeline_asset.metadata["timeline_digest"] == timeline_digest
+             and verification["source_revisions"] == timeline["source_revisions"]
+             and verification["source_hashes"] == timeline["source_hashes"]
+             and verification["captions"]["status"] == timeline["caption_status"]
+             and all((logical[key].revision_id, logical[key].sha256) == (revision_id, timeline["source_hashes"][key])
+                     for key, revision_id in timeline["source_revisions"].items())
+             and _read(api, captions) == sidecar
+             and (video["width"], video["height"], video["fps_num"], video["fps_den"], video["frame_count"]) ==
+                 (720, 1280, 30, 1, frames)
+             and all(measured.get(field) == video[field] for field in
+                     ("width", "height", "fps_num", "fps_den", "frame_count", "duration_num", "duration_den")))
+    reason = {"pass": "VERIFY_PASSED", "fail": "VERIFY_FAILED", "inconclusive": "VERIFY_INCONCLUSIVE"}[decision]
+    return {"status": "hold" if decision == "fail" else decision, "reason": reason,
+            "evidence": {"render_revision_id": render.revision_id, "render_sha256": render.sha256,
+                         "verification_revision_id": checked.revision_id, "verification_sha256": checked.sha256,
+                         "frame_count": frames, "fps": 30}}
+
+
+def current_status(api, run_id):
+    with api.store.tx(False, share_reads=True) as cx:
+        run = cx.execute("SELECT * FROM v3_runs WHERE id=?", (run_id,)).fetchone()
+        if run is None:
+            raise unavailable()
+        try:
+            # No private compiler reader or receipt service participates. An
+            # unknown/opaque run is indistinguishable from any unavailable run.
+            revision = api.store._read_revision(cx, run_id)
+        except Conflict:
+            raise unavailable() from None
+        result = {"api_version": API_VERSION, "schema_version": SCHEMA, "run_id": run_id,
+                  "scope": api.scope.to_dict(), "execution_revision_id": revision.revision_id,
+                  "execution_digest": revision.digest, "evidence": None,
+                  "basis": "ordinary_local_verify", "native_success_receipt": False,
+                  "production_qualified": False, "provider_dispatch_authorized": False}
+        if run["state"] == "cancelled" or run["cancel_requested"]:
+            return {**result, "status": "hold", "reason": "RUN_CANCELLED"}
+        if run["state"] == "hold":
+            return {**result, "status": "hold", "reason": "RUN_HELD"}
+        if run["state"] != "review":
+            return {**result, "status": "inconclusive", "reason": "VERIFY_PENDING"}
+        try:
+            return {**result, **_assess(api, cx, run, revision)}
+        except (Conflict, ValueError, KeyError, TypeError, OSError, RecursionError, IndexError, AttributeError):
+            return {**result, "status": "hold", "reason": "EVIDENCE_MISMATCH"}
