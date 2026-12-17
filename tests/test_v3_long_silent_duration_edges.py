@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -18,7 +19,7 @@ from cutline.v3.assets import AssetStore
 from cutline.v3.integration import WorkspaceWorker
 from cutline.v3.long_silent_execution import LONG_SILENT_COMPILER
 from cutline.v3.long_silent_run import SIDECAR
-from cutline.v3.media_probe import disk_preflight
+from cutline.v3.media_probe import ToolRunner, disk_preflight
 from cutline.v3.store import V3Store
 
 import test_v3_long_silent_app as existing
@@ -95,7 +96,7 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
     offer = existing.LongSilentAppTests.offer
     admission = existing.LongSilentAppTests.admission
 
-    def test_actual_1801_frame_floor_recovers_low_disk_without_filling_to_1830(self):
+    def test_actual_1801_frame_floor_recovers_low_disk_and_process_timeout(self):
         self._check_native_edge(_LOWER, floor=1801, frames=1801, low_disk=True)
 
     def test_actual_1817_frame_interior_retains_1811_minimum_after_restart(self):
@@ -161,6 +162,93 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
         self.assertEqual(self._pins(run), expected)
         return expected
 
+    def _suspend_exact_ffmpeg(self, command, process, kwargs):
+        self.assertTrue(kwargs["start_new_session"])
+        executable = shutil.which("ffmpeg")
+        self.assertIsNotNone(executable)
+        expected = Path(executable).resolve(strict=True)
+        self.assertEqual(Path(command[command.index("--") + 1]).resolve(strict=True), expected)
+        exe = Path("/proc") / str(process.pid) / "exe"
+        deadline = time.monotonic() + 1.0
+        # Popen initially returns the prlimit wrapper. Pin only the actual
+        # FFmpeg program image once the same PID has performed exec.
+        while time.monotonic() < deadline and process.poll() is None:
+            try:
+                if exe.samefile(expected):
+                    self.assertEqual(os.getpgid(process.pid), process.pid)
+                    os.killpg(process.pid, signal.SIGSTOP)
+                    self.assertIsNone(process.poll())
+                    self.assertTrue(exe.samefile(expected))
+                    return
+            except FileNotFoundError:
+                pass
+            time.sleep(0.005)
+        self.fail("The native FFmpeg process did not reach its verified executable before the fixture deadline.")
+
+    def _check_normalize_process_timeout(self, worker, run, expected):
+        # Keep the real first normalize command, process creation and pipe
+        # handling. Reduce only its per-process budget and suspend this new
+        # process group so a fast runner cannot finish before that deadline.
+        work = self.assets.private_directory("work")
+        baseline_work = set(work.iterdir())
+        process_budget = 2.0
+        real_run = ToolRunner.run
+        real_popen = subprocess.Popen
+        observed = []
+
+        def live_process(runner, tool, args, **kwargs):
+            if tool != "ffmpeg" or args[-1] != "normalized_000.mp4":
+                return real_run(runner, tool, args, **kwargs)
+            self.assertGreater(kwargs["timeout"], process_budget)
+            self.assertEqual(kwargs["cwd"].parent, work)
+            return real_run(runner, tool, args, **{**kwargs, "timeout": process_budget})
+
+        def suspend_normalizer(command, **kwargs):
+            process = real_popen(command, **kwargs)
+            if command[-1] != "normalized_000.mp4":
+                return process
+            try:
+                self._suspend_exact_ffmpeg(command, process, kwargs)
+                observed.append(process)
+                return process
+            except BaseException:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=5)
+                process.stdout.close()
+                process.stderr.close()
+                raise
+
+        before_attempts = self.graph.get_run(run)["attempt_count"]
+        with patch.object(ToolRunner, "run", new=live_process), patch(
+                "cutline.v3.media_probe.subprocess.Popen", side_effect=suspend_normalizer):
+            self.assertTrue(worker.tick(), self.graph.get_run(run))
+        normalizer, = observed
+        self.assertEqual(normalizer.returncode, -signal.SIGKILL)
+        self.assertTrue(normalizer.stdout.closed)
+        self.assertTrue(normalizer.stderr.closed)
+        self.assertEqual(set(work.iterdir()), baseline_work)
+        self._restart()
+        held = self.graph.get_run(run)
+        self.assertEqual(held["state"], "hold", held)
+        self.assertIn("MEDIA_TIMEOUT", held["public_error"])
+        self.assertFalse(held["cancel_requested"])
+        self.assertEqual(held["attempt_count"], before_attempts + 1)
+        self.assertEqual(self._pins(run), expected)
+        self.assertEqual(self.call(f"/api/v3/runs/{run}")[2]["exports"], [])
+        for asset_id, _ in expected.values():
+            self.assets.path(self.assets.get(asset_id), verify=True)
+        with self.graph.tx(False) as cx:
+            failed = cx.execute("SELECT a.state,a.transport,a.receipt,a.asset_revision_id "
+                                "FROM v3_attempts a JOIN v3_nodes n USING (run_id,node_id) "
+                                "WHERE a.run_id=? AND n.kind='render' ORDER BY a.rowid", (run,)).fetchall()
+            self.assertEqual([tuple(row) for row in failed], [("failed", "local", None, None)] * 2)
+        status, _, resumed = self.call(f"/api/v3/runs/{run}/resume", data={"api_version": API_VERSION})
+        self.assertEqual(status, 200, resumed)
+        self.assertEqual(self._pins(run), expected)
+
     def _check_active_mux_cancel(self, prior_run, prior_pins, prior_review_path, prior_review_data, prior_review):
         # A separate, differently pinned run must not replace the already
         # technically verified prior output or rewrite its Review evidence.
@@ -184,13 +272,8 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
             if "normalized.ffconcat" not in command:
                 return process
             try:
-                self.assertTrue(kwargs["start_new_session"])
                 self.assertEqual(Path(kwargs["cwd"]).parent, work)
-                self.assertIsNone(process.poll())
-                # Stop just this new group to make the live-process window
-                # deterministic. Production ToolRunner must still kill/reap it.
-                os.killpg(process.pid, signal.SIGSTOP)
-                self.assertIsNone(process.poll())
+                self._suspend_exact_ffmpeg(command, process, kwargs)
                 pins = self._pins(run)
                 self.assertEqual(len([key for key in pins if key.startswith("shot_")]), 5)
                 self.assertIn("_timeline", pins)
@@ -295,6 +378,8 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
         if low_disk:
             retained = self._check_low_disk_resume(worker, run, revision)
             worker = WorkspaceWorker(self.studio, None, "default", self.legacy)
+            self._check_normalize_process_timeout(worker, run, retained)
+            worker = WorkspaceWorker(self.studio, None, "default", self.legacy)
         for _ in range(len(revision.nodes)):
             before = self._pins(run)
             if {"_render", "_timeline", "_captions"} <= before.keys():
@@ -307,7 +392,7 @@ class LongSilentDurationEdgeNativeHostedTests(unittest.TestCase):
             with self.graph.tx(False) as cx:
                 render_states = cx.execute("SELECT a.state FROM v3_attempts a JOIN v3_nodes n USING (run_id,node_id) "
                                            "WHERE a.run_id=? AND n.kind='render' ORDER BY a.rowid", (run,)).fetchall()
-                self.assertEqual([row[0] for row in render_states], ["failed", "completed"])
+                self.assertEqual([row[0] for row in render_states], ["failed", "failed", "completed"])
         before_attempts = self.graph.get_run(run)["attempt_count"]
         self.assertNotIn("_verification", before)
         self.assertEqual(len({before[n][0] for n in before if n.startswith("shot_")}), 5)
