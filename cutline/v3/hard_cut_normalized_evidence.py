@@ -7,7 +7,7 @@ grant in this module. #87 separately checks final exports.
 from dataclasses import dataclass
 import re
 
-from .hard_cut_commands import COMMAND_PROFILE, HardCutRecipe, _PRIVATE_LONG_COMMAND_PROFILE
+from .hard_cut_commands import COMMAND_PROFILE, Command, HardCutRecipe, _private_long_profile_for_frames
 from .media_probe import MediaError
 
 
@@ -69,8 +69,20 @@ def verify_normalized_slot(recipe, ordinal, *, sealed, observation):
 
 
 def _verify_private_long_silent_slot(recipe, ordinal, *, sealed, observation):
-    # The new program length does not alter individual normalized slot limits.
-    return _verify_normalized_slot(recipe, ordinal, sealed, observation, _PRIVATE_LONG_COMMAND_PROFILE)
+    # The spool owner independently reconstructs and hash-checks the exact
+    # recipe. Check its selected movie-clock profile against that same frame
+    # plan, not against a two-profile allowlist or one individual slot length.
+    # No long program length alters the individual normalized slot limits.
+    invalid = "A known private long normalization recipe and exact frame plan are required."
+    _check(type(recipe) is HardCutRecipe and type(recipe.mux) is Command
+           and type(recipe.normalize) is tuple and all(type(stage) is Command
+              and type(stage.expected_video_frames) is int and stage.expected_video_frames > 0
+              for stage in recipe.normalize), "NORMALIZED_SLOT_SCOPE", invalid)
+    frames = recipe.mux.expected_video_frames
+    expected = _private_long_profile_for_frames(frames)
+    _check(expected is not None and sum(stage.expected_video_frames for stage in recipe.normalize) == frames,
+           "NORMALIZED_SLOT_SCOPE", invalid)
+    return _verify_normalized_slot(recipe, ordinal, sealed, observation, expected)
 
 
 def _verify_normalized_slot(recipe, ordinal, sealed, observation, expected_profile):

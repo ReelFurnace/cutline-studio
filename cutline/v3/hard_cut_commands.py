@@ -1,14 +1,22 @@
 """Static #86 fixed-profile command recipe; contains no executor or route."""
 from dataclasses import asdict, dataclass
 import hashlib
+from math import lcm
 
 from .execution import canonical
-from .measured_render_plan import _plan_private_long_silent_render, plan_measured_render
+from .measured_edit import FPS
+from .measured_render_plan import (MAX_PROGRAM_FRAMES, _PRIVATE_LONG_MAX_FRAMES,
+                                   _plan_private_long_silent_render, plan_measured_render)
 from .media_probe import DEFAULT_LIMITS, MediaError, MediaLimits
 
 
 COMMAND_PROFILE = "offline-vertical-hard-cut-argv-v1"
 _PRIVATE_LONG_COMMAND_PROFILE = "offline-vertical-private-silent-61s-hard-cut-argv-v2"
+_PRIVATE_LONG_EXACT_MOVIE_PROFILE = "offline-vertical-private-silent-61s-exact-movie-argv-v3"
+_VIDEO_TRACK_TIMESCALE = 15_360
+_AAC_SAMPLE_RATE = 48_000
+_LEGACY_MOVIE_TIMESCALE = 1_000
+_EXACT_MOVIE_TIMESCALE = lcm(_VIDEO_TRACK_TIMESCALE, _AAC_SAMPLE_RATE)
 _PRIVATE_LONG_JOIN_NAME = "normalized.ffconcat"
 _PRIVATE_LONG_JOIN_LIMIT = 1_024
 _PRIVATE_LONG_MUX_SETUP_SECONDS = 20
@@ -73,7 +81,7 @@ def _mov_input(name, threads):
 def _video_encoder(threads, quality):
     return ("-c:v", "libx264", "-preset", "ultrafast", "-crf", quality, "-pix_fmt", "yuv420p", "-bf", "0",
             "-threads:v", threads, "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:30",
-            "-video_track_timescale", "15360")
+            "-video_track_timescale", str(_VIDEO_TRACK_TIMESCALE))
 
 
 def plan_hard_cuts(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
@@ -84,6 +92,14 @@ def plan_hard_cuts(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
     """
     measured = plan_measured_render(edit, revision_sizes=revision_sizes, limits=limits)
     return _hard_cut_commands(measured, limits, COMMAND_PROFILE)
+
+
+def _private_long_profile_for_frames(frames):
+    if type(frames) is not int or not MAX_PROGRAM_FRAMES < frames <= _PRIVATE_LONG_MAX_FRAMES:
+        return None
+    if frames * _LEGACY_MOVIE_TIMESCALE % FPS:
+        return _PRIVATE_LONG_EXACT_MOVIE_PROFILE
+    return _PRIVATE_LONG_COMMAND_PROFILE
 
 
 def _plan_private_long_silent_hard_cuts(edit, *, revision_sizes, limits=DEFAULT_LIMITS):
@@ -136,7 +152,16 @@ def _hard_cut_commands(measured, limits, command_profile):
     join = f"{zero}{labels}concat=n={count}:v=1:a=0,settb=1/30,setpts=N[outv]"
     wav_input = ("-threads", threads, "-err_detect", "explode", "-protocol_whitelist", "file", "-f", "wav", "-i", audio_name)
     frames = output["duration_frames"]
+    result_profile, movie_clock = command_profile, ()
     if command_profile == _PRIVATE_LONG_COMMAND_PROFILE:
+        result_profile = _private_long_profile_for_frames(frames)
+        if result_profile is None:
+            raise MediaError("HARD_CUT_PROFILE", "The exact private long program is outside the supported clock range.")
+        if result_profile == _PRIVATE_LONG_EXACT_MOVIE_PROFILE:
+            # A fractional-millisecond program and AAC priming must be
+            # representable without rounding into/out of the MP4 edit list.
+            # Keep previously representable long recipes byte-identical.
+            movie_clock = ("-movie_timescale", str(_EXACT_MOVIE_TIMESCALE))
         # Read encoder-owned normalized video sequentially, not through a
         # filter for every simultaneously open decoder. The manifest is a
         # bounded, verified private alias list written by the scoped executor.
@@ -156,11 +181,11 @@ def _hard_cut_commands(measured, limits, command_profile):
                     "-filter_complex", join, "-map", "[outv]", "-map", f"{count}:a:0")
         timeout = 120
     args = (*common, *selected, "-sn", "-dn",
-            *_video_encoder(threads, "23"), "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-            "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", "-f", "mp4", candidate)
+            *_video_encoder(threads, "23"), "-c:a", "aac", "-b:a", "128k", "-ar", str(_AAC_SAMPLE_RATE), "-ac", "2",
+            "-map_metadata", "-1", "-map_chapters", "-1", *movie_clock, "-movflags", "+faststart", "-f", "mp4", candidate)
     mux = Command(args, candidate, frames,
                   min(timeout, resources["process_timeout_seconds"]), stages["candidate_mp4"])
-    return HardCutRecipe(command_profile, measured.digest, snapshots, tuple(normalize), audio_name, mix_windows,
+    return HardCutRecipe(result_profile, measured.digest, snapshots, tuple(normalize), audio_name, mix_windows,
                          output["planned_audio_samples"], stages["mixed_pcm"], stages["resampled_pcm"],
                          stages["decoded_verification_pcm"], mux, resources["reserved_scratch_bytes"],
                          resources["minimum_free_bytes"], resources["operation_timeout_seconds"], limits)
