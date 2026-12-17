@@ -1,8 +1,9 @@
-"""Opt-in offline #86 mux rehearsal. Never publishes a file or admits a render."""
+"""Opt-in offline #86 mux rehearsal; no public publication or render admission."""
 from dataclasses import dataclass, fields
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import stat
 import struct
@@ -293,8 +294,28 @@ def _owned_witness_identity(path):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def _claimed_spool_preflight(recipe, directory, *, candidate_bytes=None):
+    """Bound the extra verified spool and later ordinary ingestion copy."""
+    cap = recipe.mux.file_limit_bytes
+    limits = recipe.media_limits
+    if candidate_bytes is None:
+        # Native intermediate files coexist with the worker spool. After the
+        # native directory is gone, normal AssetStore ingestion temporarily
+        # holds the same bytes in both the worker spool and its assets temp.
+        required = max(recipe.total_scratch_bytes + cap, 2 * cap)
+        _check(required <= limits.max_temporary_bytes, "CLAIMED_SPOOL_STORAGE",
+               "The retained worker candidate would exceed the cumulative scratch envelope.")
+    else:
+        _check(type(candidate_bytes) is int and 0 < candidate_bytes <= cap,
+               "CLAIMED_SPOOL_STORAGE", "The sealed candidate size exceeds its spool envelope.")
+        # Recheck measured free space while the native intermediates are still
+        # on disk, conservatively allowing space for the later ingestion copy.
+        required = 2 * candidate_bytes
+    disk_preflight(directory, required_bytes=required, limits=limits)
+
+
 def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority, caption_plan=None, *,
-                               waveform_source=None):
+                               waveform_source=None, worker_destination=None):
     from .hard_cut_native_audio_observer import _PCM_NAME, _collect_retained_aac_clock
     from .hard_cut_native_visual_observer import _collect_retained_visual_boundaries
 
@@ -343,6 +364,17 @@ def _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority
 
     captions = _inspect_private_vtt(attempt, caption_plan, vtt)
     if waveform_source is not None:
+        if worker_destination is not None:
+            # The caller already fenced the exact worker claim and destination.
+            # Check the same source descriptor while copying, never re-encode.
+            _claimed_spool_preflight(recipe, worker_destination.parent,
+                                     candidate_bytes=report.candidate.size_bytes)
+            _check(_sealed_bytes(attempt.cwd / recipe.mux.output_name, recipe.mux.file_limit_bytes,
+                                 runner, copy_to=worker_destination) == report.candidate,
+                   "FINAL_AV_CUSTODY", "The worker spool did not receive the exact native candidate.")
+            recheck_authority()
+            _inspect_private_vtt(attempt, caption_plan, vtt)
+            recheck()
         return _RehearsedNativePairedWitness(av, captions, waveform)
     return _RehearsedNativeAVVttWitness(av, captions)
 
@@ -371,9 +403,30 @@ def _rehearse_native_hard_cut_paired_witness(edit, *, asset_store, expected_reci
         cancelled=cancelled, observe_audio=True, observe_visual=True, observe_vtt=True, observe_waveform=True)
 
 
+def _rehearse_native_hard_cut_to_claimed_spool(edit, *, asset_store, expected_recipe_sha256, destination,
+                                               cancelled):
+    """Internal silent paired render for a verified local worker destination."""
+    _check(isinstance(destination, Path) and destination.name == "output.mp4"
+           and destination.parent.name.startswith("node-") and destination.parent.is_dir()
+           and destination.parent.resolve() == destination.parent
+           and destination.parent.parent == asset_store.private_directory("work"),
+           "FINAL_AV_CUSTODY", "A current private worker spool is required.")
+    try:
+        devices = {path.stat().st_dev for path in (destination.parent, destination.parent.parent,
+                                                   asset_store.directory)}
+    except OSError:
+        raise MediaError("CLAIMED_SPOOL_STORAGE", "The private candidate storage cannot be measured.") from None
+    _check(len(devices) == 1, "CLAIMED_SPOOL_STORAGE",
+           "The native attempt, worker spool and retained assets must share measured storage.")
+    return _rehearse_native_hard_cut(edit, asset_store=asset_store,
+        expected_recipe_sha256=expected_recipe_sha256, speech_origin_run_id=None, limits=DEFAULT_LIMITS,
+        cancelled=cancelled, observe_audio=True, observe_visual=True, observe_vtt=True,
+        observe_waveform=True, worker_destination=destination)
+
+
 def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id,
                              limits, cancelled, observe_audio, observe_visual=False, observe_vtt=False,
-                             observe_waveform=False):
+                             observe_waveform=False, worker_destination=None):
     _check(not observe_waveform or (observe_audio and observe_visual and observe_vtt), "FINAL_WAVEFORM_INPUT",
            "A paired waveform requires all private observations.")
     _check(cancelled is None or callable(cancelled), "NATIVE_MUX_SCOPE", "The local cancellation guard is invalid.")
@@ -425,7 +478,10 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
         _check(python_envelope <= limits.max_memory_bytes, "NATIVE_MUX_MIX",
                "The exact retained PCM would exceed the local assembly envelope.")
         work = asset_store.private_directory("work")
-        disk_preflight(work, required_bytes=recipe.total_scratch_bytes, limits=limits)
+        if worker_destination is None:
+            disk_preflight(work, required_bytes=recipe.total_scratch_bytes, limits=limits)
+        else:
+            _claimed_spool_preflight(recipe, work)
         stop()
         with _open_normalized_attempt(edit, asset_store=asset_store,
                 expected_recipe_sha256=expected_recipe_sha256, limits=limits, cancelled=stop) as attempt:
@@ -469,7 +525,8 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
 
                 if observe_waveform:
                     return _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority,
-                        caption_plan, waveform_source=(pcm, timeline["audio_policy"]))
+                        caption_plan, waveform_source=(pcm, timeline["audio_policy"]),
+                        worker_destination=worker_destination)
                 return _observe_owned_av_witness(edit, attempt, report, pcm_seal, recheck_authority, caption_plan)
             if observe_visual:
                 from .hard_cut_native_visual_observer import _collect_retained_visual_boundaries

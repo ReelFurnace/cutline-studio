@@ -13,6 +13,7 @@ from .caption_alignment import pinned_webvtt, verify_pinned_caption_report
 from .execution import canonical, digest_json
 from .measured_edit import _read_verified
 from .media_probe import MediaError
+from .private_claimed_revision import PrivateClaimedRevision
 from .speech import CAPTION_COMPILER_VERSION
 from .store import V3Store
 from .timeline import validate_timeline, webvtt
@@ -128,7 +129,7 @@ def _snapshot(store, cx, run_id, attempt_id, *, claim=None, context=None):
                  and (context is None or context.inputs.get(name) == asset))
         if name == "_timeline":
             timeline = validate_timeline(json.loads(_read_verified(assets, asset, limit=_MAX_TIMELINE)))
-            pinned = revision.compiler_version == CAPTION_COMPILER_VERSION
+            pinned = revision.compiler_version == CAPTION_COMPILER_VERSION or type(revision) is PrivateClaimedRevision
             if pinned:
                 verify_pinned_caption_report(timeline, asset.metadata.get("pinned_caption_evidence"), revision)
             expected_vtt = (pinned_webvtt(timeline) if pinned else webvtt(timeline)).encode("utf-8")
