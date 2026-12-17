@@ -7,7 +7,10 @@ import unittest
 import wave
 from pathlib import Path
 
-from cutline.v3.mix_evidence import _bounded_limits, _measure_loudness, _measure_windows, inspect_scoped_offline_mix
+from cutline.v3.mix_evidence import (
+    _bounded_limits, _measure_loudness, _measure_native_true_peak, _measure_windows,
+    _parse_true_peak, inspect_scoped_offline_mix,
+)
 from cutline.v3.media_probe import DEFAULT_LIMITS, MediaError, MediaLimits, ToolRunner
 
 
@@ -103,3 +106,52 @@ class MixEvidenceWindowTests(unittest.TestCase):
         self.assertEqual(evidence["status"], "measured")
         self.assertGreater(evidence["integrated_milli_lufs"], -25_000)
         self.assertLess(evidence["integrated_milli_lufs"], -10_000)
+
+class NativeTruePeakEvidenceTests(unittest.TestCase):
+    def test_trace_requires_every_bounded_ordered_stereo_block(self):
+        first = (b"frame:0 pts:0 pts_time:0\n"
+                 b"lavfi.r128.true_peaks_ch0=0.900\nlavfi.r128.true_peaks_ch1=0.200\n")
+        second = (b"frame:1 pts:4800 pts_time:0.1\n"
+                  b"lavfi.r128.true_peaks_ch0=1.250\nlavfi.r128.true_peaks_ch1=0.300\n")
+        good = _parse_true_peak(first + second, 2, 2500)
+        self.assertEqual(good["per_channel_linear_milli_full_scale"], [1250, 300])
+        self.assertEqual(good["per_channel_milli_dbtp"], [1938, -10458])
+        self.assertEqual(good["full_scale_status"], "above_full_scale")
+        for raw in (first, second, first + first, first + second.replace(b"4800", b"4700"),
+                    first + second.replace(b"1.250", b"nan"), first + second.replace(b"1.250", b"0.801"),
+                    first + second + b"lavfi.r128.true_peaks_ch0=1.250\n",
+                    first + second + b"\n" * 393_216):
+            with self.subTest(size=len(raw)), self.assertRaises(MediaError) as caught:
+                _parse_true_peak(raw, 2, 2500)
+            self.assertEqual(caught.exception.code, "MIX_TRUE_PEAK_METADATA")
+
+    def test_measurement_excludes_louder_tail_and_flushes_last_partial_block(self):
+        program = 5201
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            float_samples = root / "source.f32"
+            # Left goes above full scale only near the end of the program.
+            # Right enters only after the exact trim and must not affect true peak.
+            float_samples.write_bytes(b"".join(
+                struct.pack("<ff", 1.25 if 5050 <= i < program else 0.0,
+                            4.0 if i >= program else 0.0)
+                for i in range(6000)))
+            runner = ToolRunner()
+            media = root / "source.mov"
+            runner.run("ffmpeg", ["-nostdin", "-v", "error", "-xerror", "-f", "f32le",
+                       "-ar", "48000", "-ac", "2", "-i", str(float_samples), "-map", "0:a:0",
+                       "-c:a", "pcm_f32le", "-f", "mov", str(media)], cwd=root, timeout=15)
+            evidence = _measure_native_true_peak(media, program, runner)
+        self.assertEqual(evidence["program_samples_per_channel"], program)
+        self.assertEqual(evidence["meter_flush_samples_per_channel"], 3 * 4800 - program)
+        self.assertGreater(evidence["per_channel_linear_milli_full_scale"][0], 1200)
+        self.assertEqual(evidence["per_channel_linear_milli_full_scale"][1], 0)
+        self.assertGreater(evidence["per_channel_milli_dbtp"][0], 1500)
+        self.assertIsNone(evidence["per_channel_milli_dbtp"][1])
+        self.assertEqual(evidence["full_scale_status"], "above_full_scale")
+
+    def test_flag_is_strict_and_does_not_take_truthy_values(self):
+        for invalid in (None, 1, "false"):
+            with self.assertRaises(MediaError) as caught:
+                inspect_scoped_offline_mix("no-run", asset_store=None, include_true_peak=invalid)
+            self.assertEqual(caught.exception.code, "MIX_EVIDENCE_OPTION")

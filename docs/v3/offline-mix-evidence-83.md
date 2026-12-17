@@ -66,3 +66,28 @@ derivatives, establish a true-peak profile or target loudness, or prove
 intelligibility, actual video/provider quality, or export acceptance.
 Keep #83 open for whatever remains accepted in its scope. Do not
 activate a new route from this synthetic evidence.
+
+## Opt-in native decoded true peak
+
+Pass `include_true_peak=True` to the existing private, read-only
+`inspect_scoped_offline_mix` entry point for a v2 evidence report. With the flag
+omitted the existing v1 report is unchanged. The meter runs on the authenticated
+snapshot of the completed worker's MP4; FFmpeg decodes its native AAC without the
+signed-16 conversion used for sample-peak and per-placement checks. The existing
+scoped byte, provenance, technical-verification, and final snapshot checks
+remain required. Nothing is written into the historical run or export.
+
+The native meter trims by the exact program sample clock, discards AAC tail
+samples, and adds meter-only zero samples to flush any incomplete final 100 ms
+block and the oversampling filter. Its bounded per-channel true-peak trace
+must cover the expected block sequence without regressions. The report stores
+linear milli-scale readings and approximated milli-dBTP values derived from
+FFmpeg's [three-decimal linear metadata](https://ffmpeg.org/doxygen/6.1/f__ebur128_8c_source.html).
+A zero linear reading is below that meter's resolution, not a claim of absolute
+silence. A rounded value at full scale is separated from a measured overage.
+This exposes potential intersample/decoded overs, not proof that individual
+raw samples clipped or that the narration is intelligible.
+
+This is evidence, not an enforced target, a loudness normalizer, a mastering
+guarantee, or a publish gate. Optional music/ambience, ducking, listening QA,
+and live operation are unchanged.

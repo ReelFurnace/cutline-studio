@@ -139,7 +139,21 @@ class MediaTests(unittest.TestCase):
             graph = store.get_run(run_id)
             verification = assets.get(prior["_verification"])
             with patch("socket.socket", side_effect=AssertionError("Offline mix must not use a network")):
-                report = inspect_scoped_offline_mix(run_id, asset_store=assets)
+                report = inspect_scoped_offline_mix(
+                    run_id, asset_store=assets, include_true_peak=True)
+            self.assertEqual(report["schema_version"], "cutline.offline-mix-evidence.v2")
+            peak = report["mix"]["true_peak"]
+            self.assertTrue(report["mix"]["true_peak_measured"])
+            self.assertEqual(peak["program_samples_per_channel"], 720 * 1600)
+            self.assertEqual(peak["meter_flush_samples_per_channel"], 4800)
+            if count == 2:
+                self.assertEqual(peak["per_channel_linear_milli_full_scale"], [0, 0])
+                self.assertEqual(peak["per_channel_milli_dbtp"], [None, None])
+                self.assertEqual(peak["full_scale_status"], "below_meter_resolution")
+            else:
+                self.assertTrue(all(0 < n < 1000 for n in peak["per_channel_linear_milli_full_scale"]))
+                self.assertTrue(all(n < 0 for n in peak["per_channel_milli_dbtp"]))
+                self.assertEqual(peak["full_scale_status"], "below_full_scale")
             self.assertEqual(report["report_sha256"],
                              digest_json({k: v for k, v in report.items() if k != "report_sha256"}))
             self.assertEqual(report["audio_policy"], sound)
