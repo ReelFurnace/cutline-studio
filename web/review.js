@@ -931,6 +931,10 @@
     RUN_HELD: ["hold", "The run is on hold. No current technical pass is shown."],
     EVIDENCE_MISMATCH: ["hold", "The saved video and technical evidence no longer match. No current pass is shown."]
   };
+  const verifyHoldCopy = {
+    EXPORT_VIDEO_PROFILE: "The saved video does not match the expected portrait size, frame rate or duration. Check those settings before trying again.",
+    EXPORT_AUDIO_PROFILE: "The saved video is missing its required 48 kHz stereo AAC audio track or the track format is wrong. Check the soundtrack before trying again."
+  };
   function resetTechnical() {
     technicalRequest?.abort(); technicalRequest = null;
     $("review-technical").hidden = true;
@@ -975,7 +979,9 @@
         rows.push(["Saved video revision", r], ["Verify revision", v],
           ["Measured frames", String(checkedEvidence.frame_count)]);
       }
-      output.textContent = reason[1];
+      const hold = value.verify_hold;
+      output.textContent = value.reason === "RUN_HELD" && typeof hold === "string" && Object.hasOwn(verifyHoldCopy, hold)
+        ? verifyHoldCopy[hold] : reason[1];
       pairs($("review-technical-evidence"), rows);
     } catch (failure) {
       if (owner !== technicalRequest || epoch !== scopeEpoch || halted || failure.name === "AbortError") return;

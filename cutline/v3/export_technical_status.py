@@ -16,6 +16,7 @@ from .timeline import validate_timeline, webvtt
 
 SCHEMA = "cutline.export-technical-status.v1"
 OUTPUTS = {"_render": "video", "_timeline": "json", "_captions": "captions", "_verification": "json"}
+_VERIFY_HOLDS = ("EXPORT_VIDEO_PROFILE", "EXPORT_AUDIO_PROFILE")
 
 
 def unavailable():
@@ -116,6 +117,37 @@ def _assess(api, cx, run, revision):
                          "frame_count": frames, "fps": 30}}
 
 
+def _verify_hold(api, cx, run):
+    # Fail reasons are saved as generic messages; return only allowlisted codes.
+    rows = api.store._verified_graph_rows(cx, run["id"])
+    blocked = [row for row in rows if row["state"] != "done"]
+    if len(blocked) != 1:
+        return None
+    node = blocked[0]
+    if node["kind"] != "verify" or node["state"] != "failed" or node["asset_revision_id"] is not None:
+        return None
+    code = next((code for code in _VERIFY_HOLDS
+                 if node["reason"] == f"{code}: A local node stopped. Saved inputs were kept; review the issue before resuming."),
+                None)
+    if code is None or not node["claim_token"] or run["public_error"] != node["reason"]:
+        return None
+    event = cx.execute("SELECT kind,detail FROM v3_events WHERE run_id=? AND node_id=? ORDER BY id DESC LIMIT 1",
+                       (run["id"], node["node_id"])).fetchone()
+    if event is None or tuple(event) != ("failed", node["reason"]):
+        return None
+    attempt = cx.execute("SELECT revision_id,claim_token,request_json,request_digest,state,transport,receipt,"
+                         "asset_revision_id,EXISTS(SELECT 1 FROM v3_assets WHERE producer_attempt_id=a.id) "
+                         "FROM v3_attempts a WHERE run_id=? AND node_id=? ORDER BY a.rowid DESC LIMIT 1",
+                         (run["id"], node["node_id"])).fetchone()
+    if attempt is None:
+        return None
+    current = api.store._materialize(cx, run, node, rows)
+    if tuple(attempt) != (run["revision_id"], node["claim_token"], canonical(current), digest_json(current),
+                          "failed", "local", None, None, 0):
+        return None
+    return code
+
+
 def current_status(api, run_id):
     with api.store.tx(False, share_reads=True) as cx:
         run = cx.execute("SELECT * FROM v3_runs WHERE id=?", (run_id,)).fetchone()
@@ -135,7 +167,11 @@ def current_status(api, run_id):
         if run["state"] == "cancelled" or run["cancel_requested"]:
             return {**result, "status": "hold", "reason": "RUN_CANCELLED"}
         if run["state"] == "hold":
-            return {**result, "status": "hold", "reason": "RUN_HELD"}
+            try:
+                code = _verify_hold(api, cx, run)
+            except (Conflict, ValueError, KeyError, TypeError, RecursionError, IndexError):
+                code = None
+            return {**result, "status": "hold", "reason": "RUN_HELD", **({"verify_hold": code} if code else {})}
         if run["state"] != "review":
             return {**result, "status": "inconclusive", "reason": "VERIFY_PENDING"}
         try:

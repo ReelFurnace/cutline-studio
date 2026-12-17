@@ -20,6 +20,11 @@ private native success receipt and grants no delivery or release authority.
 
 A recorded Verify failure is shown only if the immutable Verify artifact
 actually recorded it. A worker that stopped before producing Verify evidence
-instead leaves the run on hold. This panel does not change download behavior.
+instead leaves the run on hold. For a known portrait/video-clock or AAC
+track rejection, the panel gives suggested checks only when the current
+failed local Verify node, latest failed attempt, pinned inputs, and saved
+failure event agree. Otherwise it keeps the generic hold. Tool messages,
+paths and internal attempt identifiers are never returned.
+This panel does not change download behavior.
 The hosted regression uses real authenticated WSGI and an isolated DOM
 harness; it is not a Chrome playback or browser-rendering qualification.
