@@ -7,14 +7,19 @@ import unittest
 from unittest.mock import patch
 import wave
 
-from cutline.db import Store
+from cutline.db import Conflict, Store
+from cutline.v3.api import APIError, V3API
 from cutline.v3.assets import AssetStore
-from cutline.v3.execution import TrustedScope
+from cutline.v3.execution import TrustedScope, digest_json
 from cutline.v3.hard_cut_commands import PRIVATE_DISSOLVE_PROFILE, plan_hard_cuts, plan_private_dissolve
 from cutline.v3.hard_cut_native_dissolve import rehearse_private_dissolve
 from cutline.v3.measured_edit import REQUEST_SCHEMA, persist_measured_edit
 from cutline.v3.media_probe import MediaError, ToolRunner, probe_audio, probe_video
-from cutline.v3.store import V3Store
+from cutline.v3.private_dissolve_revision import (DISSOLVE_COMPILER, PrivateDissolveRevision, _graph,
+                                                  compile_private_dissolve_execution)
+from cutline.v3.speech_execution import read_supported_revision
+from cutline.v3.store import UnsupportedSavedRevision, V3Store
+from cutline.v3.worker import Worker
 
 
 @unittest.skipUnless(all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe", "prlimit")),
@@ -136,6 +141,90 @@ class PrivateDissolveHostedTest(unittest.TestCase):
                 expected_recipe_sha256=recipe.sha256, asset_store=self.assets)
         self.assertEqual(absent.exception.code, "TOOL_CAPABILITY")
         self.assertTrue(any("-filters" in argv for argv in ran))
+        self._no_side_effects()
+
+    def test_saved_private_dissolve_can_bind_only_fixed_inputs_and_is_opaque_to_other_workers(self):
+        (stored_edit, edit), sizes = self._edit()
+        recipe = plan_private_dissolve(edit, revision_sizes=sizes)
+        with self.assertRaises(Conflict):
+            compile_private_dissolve_execution(stored_edit.revision_id, edit_sha256=edit.digest,
+                                               expected_recipe_sha256=recipe.sha256, asset_store=self.assets)
+        with self.assertRaises(Conflict):
+            V3Store(self.store.legacy, self.store.scope, private_claimed_worker=True, private_dissolve_worker=True)
+        isolated = V3Store(self.store.legacy, self.store.scope, private_dissolve_worker=True)
+        compatible = AssetStore(isolated)
+        revision = compile_private_dissolve_execution(stored_edit.revision_id, edit_sha256=edit.digest,
+                                                       expected_recipe_sha256=recipe.sha256, asset_store=compatible)
+        self.assertEqual(revision.compiler_version, DISSOLVE_COMPILER)
+        self.assertEqual(revision.manifest["source_placements"], [[0, 230], [220, 450]])
+        self.assertEqual(revision.manifest["overlap_frames"], 10)
+        self.assertEqual(PrivateDissolveRevision.from_dict(revision.to_dict()), revision)
+        with self.assertRaises(ValueError):
+            read_supported_revision(revision.to_dict())
+        invalid = revision.to_dict()
+        invalid["manifest"]["overlap_frames"] = 9
+        excluded = {"revision_id", "digest", "provider_dispatch_authorized", "production_qualified"}
+        invalid["digest"] = digest_json({key: value for key, value in invalid.items() if key not in excluded})
+        invalid["revision_id"] = "execution_" + invalid["digest"]
+        with self.assertRaises(ValueError):
+            PrivateDissolveRevision.from_dict(invalid)
+        with self.assertRaises(Conflict):
+            self.store.create(revision, request_id="deny-dissolve-for-default")
+        # A candidate with a coherent outer hash and plausible alternate
+        # descriptor cannot make a new run without actual recipe rebinding.
+        for name in ("recipe", "swapped_sources"):
+            forged = revision.to_dict()
+            if name == "recipe":
+                forged["manifest"]["recipe_sha256"] = ("a" if recipe.sha256[0] != "a" else "b") * 64
+            else:
+                forged["manifest"]["sources"].reverse()
+            forged["nodes"] = [node.to_dict() for node in _graph(forged["manifest"])]
+            forged["digest"] = digest_json({key: v for key, v in forged.items() if key not in excluded})
+            forged["revision_id"] = "execution_" + forged["digest"]
+            claimed = PrivateDissolveRevision.from_dict(forged)
+            with self.subTest(candidate=name):
+                with self.assertRaises(Conflict) as refused:
+                    isolated.create(claimed, request_id="deny-" + name)
+                self.assertIn("dissolve", str(refused.exception))
+                self.assertIsNone(isolated.lookup_request("deny-" + name))
+        self.assertEqual(isolated.list_runs(), [])
+        run = isolated.create(revision, request_id="durable-dissolve-inputs")
+        self.assertEqual(isolated.create(revision, request_id="durable-dissolve-inputs"), run)
+        self.assertIsNone(self.store.lookup_request("durable-dissolve-inputs"))
+        self.assertIsNone(self.store.get_run(run))
+        self.assertFalse(Worker(self.store, handlers={}).tick(run))
+        with self.assertRaises(UnsupportedSavedRevision):
+            self.store.load_revision(run)
+        with self.assertRaises(APIError) as hidden:
+            V3API(self.store.legacy, self.store.scope, enabled=True).run(run)
+        self.assertEqual(hidden.exception.code, "RUN_UNAVAILABLE")
+        self.assertEqual(self.store.list_runs(), [])
+        worker = Worker(isolated, handlers={})  # only immutable bound inputs can be handled in this slice
+        for _ in range(3):
+            self.assertTrue(worker.tick(run))
+        bound = {"_measured_edit": stored_edit.revision_id, "left": self.originals["opening"].revision_id,
+                 "right": self.originals["closing"].revision_id}
+        self.assertEqual(isolated.completed_assets(run), bound)
+        stale = isolated.claim_next(run)
+        self.assertEqual(stale.node_id, "timeline:dissolve")
+        self.assertFalse(Worker(self.store, handlers={}).tick(run))
+        self.assertEqual(isolated.get_run(run)["state"], "running")
+        reopened = V3Store(Store(self.store.root, allow_legacy_key=False, require_existing=True),
+                           self.store.scope, initialize=False, private_dissolve_worker=True)
+        self.assertEqual(reopened.load_revision(run), revision)
+        self.assertFalse(Worker(reopened, handlers={}).tick(run))
+        self.assertEqual(reopened.get_run(run)["state"], "hold")
+        self.assertIn("PRIVATE_NATIVE_INTERRUPTED", reopened.get_run(run)["public_error"])
+        self.assertEqual(reopened.completed_assets(run), bound)
+        self.assertIsNone(reopened.artifact_for_run(run, "_render"))
+        self.assertIsNone(reopened.artifact_for_run(run, "_verification"))
+        with self.assertRaises(Conflict):
+            reopened.resume(run)
+        with self.assertRaises(Conflict):
+            reopened.fail(stale)
+        with reopened.tx(False) as cx:
+            self.assertEqual([tuple(row) for row in cx.execute("SELECT id,state,transport FROM v3_attempts "
+                "WHERE run_id=? AND node_id=?", (run, stale.node_id))], [(stale.attempt_id, "interrupted", "local")])
         self._no_side_effects()
 
     def _no_side_effects(self):
