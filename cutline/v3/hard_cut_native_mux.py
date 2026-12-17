@@ -24,6 +24,7 @@ from .offline_pcm_assembly import assemble_offline_fixture_pcm
 
 if TYPE_CHECKING:
     from .hard_cut_final_audio_clock import PrivateDecodedAudioClock
+    from .hard_cut_final_markers import PrivateBoundaryCropFacts
 
 
 _PER_FRAME = 512
@@ -54,6 +55,12 @@ class RehearsedHardCut:
 class _RehearsedNativeAudioClock:
     rehearsal: RehearsedHardCut
     audio: "PrivateDecodedAudioClock"
+
+
+@dataclass(frozen=True)
+class _RehearsedNativeVisualMarkers:
+    rehearsal: RehearsedHardCut
+    markers: "PrivateBoundaryCropFacts"
 
 
 def _require_speech_envelope(limits):
@@ -237,8 +244,16 @@ def _rehearse_native_hard_cut_audio_clock(edit, *, asset_store, expected_recipe_
         limits=limits, cancelled=cancelled, observe_audio=True)
 
 
+def _rehearse_native_hard_cut_visual_markers(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id=None,
+                                            limits=DEFAULT_LIMITS, cancelled=None):
+    """Collect fixed synthetic boundary marks while the private hard-cut bytes remain owned."""
+    return _rehearse_native_hard_cut(edit, asset_store=asset_store,
+        expected_recipe_sha256=expected_recipe_sha256, speech_origin_run_id=speech_origin_run_id,
+        limits=limits, cancelled=cancelled, observe_audio=False, observe_visual=True)
+
+
 def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, speech_origin_run_id,
-                             limits, cancelled, observe_audio):
+                             limits, cancelled, observe_audio, observe_visual=False):
     _check(cancelled is None or callable(cancelled), "NATIVE_MUX_SCOPE", "The local cancellation guard is invalid.")
     if cancelled is not None and cancelled():
         raise MediaError("MEDIA_CANCELLED", "The local mux rehearsal was cancelled.")
@@ -317,6 +332,16 @@ def _rehearse_native_hard_cut(edit, *, asset_store, expected_recipe_sha256, spee
                                      None if speech is None else speech["source"]["sha256"], attempt.slots,
                                      pcm.pcm_sha256, wave_seal, sealed, frames, endpoint,
                                      recipe.planned_audio_samples, decoded)
+            if observe_visual:
+                from .hard_cut_native_visual_observer import _collect_retained_visual_boundaries
+
+                markers = _collect_retained_visual_boundaries(edit, attempt, sealed)
+                recheck_inputs()
+                if origin is not None:
+                    _check(_origin(asset_store, speech_origin_run_id) == origin, "NATIVE_MUX_ORIGIN",
+                           "The completed speech binding changed during the private marker observation.")
+                stop()
+                return _RehearsedNativeVisualMarkers(report, markers)
             if not observe_audio:
                 return report
             from .hard_cut_native_audio_observer import _collect_retained_aac_clock
