@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 
-from .continuity import _require
+from .continuity import _profile, _require
 from .continuity_repair import _pin
 from .execution import canonical, digest_json
 from .repair_selection_journal import RepairSelectionVersion, _verify_version
@@ -117,10 +117,20 @@ class RepairQuoteReader:
         for shot_id in report["rebuild_candidates"]:
             graph_node = report["after"][shot_id]
             generation = shots[shot_id]["generation"]
-            capability = document["capabilities"][generation["capability_id"]]
+            capability_id = generation["capability_id"]
+            pin = document["capabilities"][capability_id]
+            profile = self.repair.continuity.capabilities.get(capability_id)
+            # The candidate binding stores only revision and digest under its
+            # capability ID. Resolve names from the same runtime registry used
+            # by the binder, but only when the complete profile still hashes
+            # to the immutable pin. Never infer names from a revision string.
+            _require(profile is not None and pin == {"revision": profile.revision,
+                "sha256": digest_json(_profile(profile))}, "REPAIR_QUOTE_CAPABILITY_HOLD")
+            capability = {"id": capability_id, "revision": profile.revision, "sha256": pin["sha256"],
+                          "provider": profile.provider, "model": profile.model}
             result.append({"shot_id": shot_id, "effective_request_sha256": graph_node["request_digest"],
                            "conditioning_parents": graph_node["conditioning_parents"],
                            "references": graph_node["references"],
-                           "capability": {name: capability[name] for name in ("id", "revision", "provider", "model")},
+                           "capability": capability,
                            "generation": {name: generation[name] for name in ("mode", "duration_frames", "width", "height")}})
         return result
