@@ -18,6 +18,9 @@ from cutline.v3.execution import TrustedScope, compile_execution, digest_json
 from cutline.v3.media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, probe_audio, probe_video, sha256_file
 from cutline.v3.registry import offline_profiles
 from cutline.v3.mix_evidence import inspect_scoped_offline_mix
+from cutline.v3.offline_mix_plan import compile_offline_mix_plan
+from cutline.v3.offline_native_speech import prepare_scoped_fixture_speech
+from cutline.v3.offline_pcm_assembly import assemble_offline_fixture_pcm
 from cutline.v3.render import generate_motion_fixture, offline_handlers, render_timeline, validate_export
 from cutline.v3.store import V3Store
 from cutline.v3.timeline import compile_timeline, read_timeline, validate_timeline, webvtt
@@ -166,6 +169,71 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(assets.get(verification.revision_id), verification)
             with store.legacy.tx(False) as cx:
                 self.assertEqual(cx.execute("SELECT count(*) FROM budget_records").fetchone()[0], 0)
+
+    def test_completed_worker_wrapper_prepares_original_scoped_narration_without_writes(self):
+        fixture = self.fixtures[7]
+        store, assets = fixture["store"], fixture["asset_store"]
+        run_id = fixture["summary"]["run_id"]
+        saved_run = store.get_run(run_id)
+        saved_revision = store.load_revision(run_id).digest
+        asset_map = store.completed_assets(run_id)
+        retained = {logical: assets.get(asset_map[logical])
+                    for logical in ("voice", "_timeline", "_render", "_captions", "_verification")}
+        scratch = assets.private_directory("work")
+        scratch_before = set(scratch.iterdir())
+        retained_timeline = read_timeline(assets.path(retained["_timeline"], verify=True))
+        plan = compile_offline_mix_plan(retained_timeline)
+        placements = [w for w in plan["windows"] if w["kind"] == "narration"]
+        self.assertEqual([w["placement_id"] for w in placements], ["voice_placement"])
+        speech = placements[0]
+
+        with patch("socket.socket", side_effect=AssertionError("No fixture network")):
+            got = prepare_scoped_fixture_speech(run_id, "voice_placement", asset_store=assets)
+        self.assertEqual(got.timeline_sha256, retained["_timeline"].metadata["timeline_digest"])
+        self.assertEqual(got.plan_sha256, plan["plan_sha256"])
+        self.assertEqual(got.prepared.source, retained["voice"])
+        self.assertEqual(got.prepared.original_wav, assets.path(retained["voice"], verify=True).read_bytes())
+        self.assertIn(got.normalized_samples_per_channel, {speech["resampled_count_min"], speech["resampled_count_max"]})
+        self.assertTrue(1 < got.normalized_peak_s16 <= plan["gain_policy"]["sample_peak_ceiling_s16"])
+        assembled = assemble_offline_fixture_pcm(retained_timeline, {"voice_placement": got.prepared})
+        start = speech["output_samples"][0] * 4
+        end = start + got.normalized_samples_per_channel * 4
+        self.assertEqual(assembled.samples_per_channel, retained_timeline["duration_frames"] * 1600)
+        self.assertEqual(assembled.pcm_s16le[start:end], got.prepared.normalized_pcm_s16le)
+        self.assertFalse(any(assembled.pcm_s16le[:start]))
+        self.assertFalse(any(assembled.pcm_s16le[end:]))
+
+        foreign = AssetStore(V3Store(Store(self.path / "foreign"), TrustedScope("offline_other_fixture", "default")))
+        # A different genuine scoped store cannot resolve the same run, and an
+        # intentional-silence placement cannot be prepared as speech.
+        with patch("cutline.v3.offline_native_speech.ToolRunner.run", side_effect=AssertionError("Unexpected media tool")):
+            self.assert_media_error("MIX_EVIDENCE_RUN", prepare_scoped_fixture_speech, run_id, "voice_placement",
+                                    asset_store=foreign)
+            self.assert_media_error("MIX_PREP_WINDOW", prepare_scoped_fixture_speech, run_id, "quiet_placement",
+                                    asset_store=assets)
+            # Fault inject only the original input reader. Keep the actual graph
+            # and durable artifacts untouched, and require the wrapper to hold
+            # before invoking FFmpeg even if a read returns different PCM bytes.
+            from cutline.v3.offline_native_speech import _read_verified as verified_reader
+
+            def mismatched_original(asset_store, asset, **limits):
+                data = verified_reader(asset_store, asset, **limits)
+                if asset.revision_id == retained["voice"].revision_id:
+                    return data[:-1] + bytes([data[-1] ^ 1])
+                return data
+
+            with patch("cutline.v3.offline_native_speech._read_verified", side_effect=mismatched_original):
+                self.assert_media_error("MIX_PREP_SOURCE", prepare_scoped_fixture_speech, run_id, "voice_placement",
+                                        asset_store=assets)
+
+        self.assertEqual(store.get_run(run_id), saved_run)
+        self.assertEqual(store.load_revision(run_id).digest, saved_revision)
+        self.assertEqual(store.completed_assets(run_id), asset_map)
+        for logical, original in retained.items():
+            current = assets.get(asset_map[logical])
+            self.assertEqual(current, original)
+            self.assertEqual(sha256_file(assets.path(current, verify=True)), original.sha256)
+        self.assertEqual(set(scratch.iterdir()), scratch_before)
 
     def test_measured_narration_crosses_cuts_and_ends_before_explicit_silence(self):
         for count in (4, 7):
