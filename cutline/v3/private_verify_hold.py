@@ -86,7 +86,7 @@ def _attempt(cx, attempt_id, run_id):
         (attempt_id, run_id)).fetchone()
 
 
-def _snapshot(store, cx, run_id, attempt_id, *, claim=None, context=None):
+def _snapshot(store, cx, run_id, attempt_id, *, claim=None, context=None, assets=None):
     run = cx.execute("SELECT id,revision_id,cancel_requested FROM v3_runs WHERE id=?", (run_id,)).fetchone()
     _require(run is not None)
     _require(not cx.execute("SELECT 1 FROM v3_events WHERE run_id=? AND kind='plan_reserved' LIMIT 1",
@@ -110,7 +110,9 @@ def _snapshot(store, cx, run_id, attempt_id, *, claim=None, context=None):
                  and context.node == node and context.revision == revision)
     # Never borrow from a different producer or fall back to a similarly
     # shaped retained asset. First slice holds interrupted-output reuse.
-    assets, pins = AssetStore(store), {}
+    assets = AssetStore(store) if assets is None else assets
+    _require(isinstance(assets, AssetStore) and assets.store is store)
+    pins = {}
     for name, kind in _ARTIFACTS.items():
         spec = graph.get(name)
         _require(spec is not None)
