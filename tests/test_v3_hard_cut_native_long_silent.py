@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -11,12 +12,36 @@ from cutline.db import Store
 from cutline.v3.assets import AssetStore
 from cutline.v3.execution import TrustedScope
 from cutline.v3.hard_cut_commands import _plan_private_long_silent_hard_cuts, plan_hard_cuts
-from cutline.v3.hard_cut_native_long_silent import _rehearse_private_long_silent
+from cutline.v3.hard_cut_native_long_silent import _rehearse_private_long_silent, _write_serial_join
 from cutline.v3.hard_cut_native_mux import _inspect_candidate, rehearse_native_hard_cut
 from cutline.v3.measured_edit import REQUEST_SCHEMA, legacy_cut_projection, persist_measured_edit, reopen_measured_edit
 from cutline.v3.media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, probe_video
 from cutline.v3.store import V3Store
 from test_v3_measured_edit import _audio, _pin, _track
+
+
+class PrivateSerialJoinContractTests(unittest.TestCase):
+    def test_control_file_contains_only_fixed_ordered_aliases_and_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as directory:
+            attempt = SimpleNamespace(cwd=Path(directory), runner=ToolRunner(),
+                recipe=SimpleNamespace(normalize=(SimpleNamespace(output_name="normalized_000.mp4"),
+                                                  SimpleNamespace(output_name="normalized_001.mp4")),
+                                       media_limits=DEFAULT_LIMITS))
+            path, seal = _write_serial_join(attempt)
+            expected = b"ffconcat version 1.0\nfile normalized_000.mp4\nfile normalized_001.mp4\n"
+            self.assertEqual(path.read_bytes(), expected)
+            self.assertEqual((seal.sha256, seal.size_bytes), (hashlib.sha256(expected).hexdigest(), len(expected)))
+            with self.assertRaises(MediaError) as overwrite:
+                _write_serial_join(attempt)
+            self.assertEqual(overwrite.exception.code, "LONG_SILENT_JOIN")
+            self.assertEqual(path.read_bytes(), expected)
+            for aliased in ("../input.mp4", "https://example.invalid/input.mp4", "normalized_001.mp4",
+                            "normalized_000.mp4\noption enable_drefs 1"):
+                attempt.recipe.normalize = (SimpleNamespace(output_name=aliased), attempt.recipe.normalize[1])
+                with self.subTest(aliased=aliased), self.assertRaises(MediaError) as rejected:
+                    _write_serial_join(attempt)
+                self.assertEqual(rejected.exception.code, "LONG_SILENT_JOIN")
+                self.assertEqual(path.read_bytes(), expected)
 
 
 @unittest.skipUnless(all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe", "prlimit")),
@@ -56,6 +81,19 @@ class PrivateLongSilentHostedTests(unittest.TestCase):
         self.assertEqual(recipe.mux.expected_video_frames, 1830)
         self.assertEqual(recipe.planned_audio_samples, 2_928_000)
         self.assertEqual(recipe.media_limits, DEFAULT_LIMITS)
+        self.assertEqual((recipe.mux.timeout_seconds, recipe.operation_timeout_seconds), (142, 300))
+        short_process = _plan_private_long_silent_hard_cuts(edit, revision_sizes=sizes,
+            limits=replace(DEFAULT_LIMITS, max_process_seconds=85))
+        self.assertEqual((short_process.mux.timeout_seconds, short_process.operation_timeout_seconds), (85, 300))
+        short_total = _plan_private_long_silent_hard_cuts(edit, revision_sizes=sizes,
+            limits=replace(DEFAULT_LIMITS, max_operation_seconds=100))
+        self.assertEqual((short_total.mux.timeout_seconds, short_total.operation_timeout_seconds), (100, 100))
+        argv = recipe.mux.argv
+        self.assertEqual(argv.count("-i"), 2)
+        self.assertNotIn("-filter_complex", argv)
+        self.assertEqual(argv[argv.index("-format_whitelist") + 1], "concat,mov")
+        self.assertEqual(argv[argv.index("-safe") + 1], "1")
+        self.assertEqual(argv[argv.index("-vf") + 1], "settb=1/30,setpts=N")
         self.assertGreater(sum(lengths), edit.to_dict()["request"]["duration"]["minimum_frames"])
         with self.assertRaises(MediaError) as error:
             legacy_cut_projection(edit)

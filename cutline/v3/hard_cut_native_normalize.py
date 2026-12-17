@@ -219,6 +219,11 @@ def _open_normalized_attempt(edit, *, asset_store, expected_recipe_sha256, ordin
                    "NORMALIZE_SOURCE_HASH", "The same descriptor did not provide the pinned source bytes.")
             snapshots[name] = staged
         preflight_tools(runner, cwd)
+        if long_silent:
+            # Probe support up front, before encoding any normalized slot.
+            demuxers = runner.run("ffmpeg", ["-v", "error", "-demuxers"], cwd=cwd, timeout=10)
+            _check(any(parts[:2] == [b"D", b"concat"] for line in demuxers.splitlines() if (parts := line.split())),
+                   "TOOL_CAPABILITY", "The installed FFmpeg lacks the private serial concat demuxer.")
         checked = []
         verify_slot = _verify_private_long_silent_slot if long_silent else verify_normalized_slot
         for ordinal, stage, cap, input_name in work_items:

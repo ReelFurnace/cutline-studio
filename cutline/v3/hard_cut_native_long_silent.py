@@ -1,10 +1,12 @@
 """Private #84/#86 native 61-second silent render lab; no public admission."""
 from dataclasses import dataclass
 import hashlib
+import os
 import time
 
 from ..db import Conflict
 from .execution import digest_json
+from .hard_cut_commands import _PRIVATE_LONG_JOIN_LIMIT, _PRIVATE_LONG_JOIN_NAME
 from .hard_cut_native_mux import _FRAME_BYTES, _inspect_candidate, _write_mix
 from .hard_cut_native_normalize import _check, _live, _open_normalized_attempt, _resolve_rehearsal, _sealed_bytes
 from .media_probe import DEFAULT_LIMITS, MediaError, disk_preflight
@@ -23,6 +25,30 @@ class _PrivateLongSilentFacts:
     program_samples_per_channel: int
     decoded_samples_per_channel: int
     strict_decoded_pcm_sha256: str
+
+
+def _write_serial_join(attempt):
+    """Commit only the exact ordered private encoder aliases, no file directives from inputs."""
+    aliases = tuple(stage.output_name for stage in attempt.recipe.normalize)
+    _check(2 <= len(aliases) <= 5 and aliases == tuple(f"normalized_{i:03d}.mp4" for i in range(len(aliases))),
+           "LONG_SILENT_JOIN", "The serial join aliases do not match the fixed private inventory.")
+    raw = ("ffconcat version 1.0\n" + "".join(f"file {name}\n" for name in aliases)).encode("ascii")
+    _check(0 < len(raw) <= _PRIVATE_LONG_JOIN_LIMIT, "LONG_SILENT_JOIN", "The serial join exceeds its control budget.")
+    runner = attempt.runner
+    disk_preflight(attempt.cwd, required_bytes=len(raw), limits=attempt.recipe.media_limits)
+    _live(runner)
+    path = attempt.cwd / _PRIVATE_LONG_JOIN_NAME
+    try:
+        with path.open("xb") as output:
+            _check(output.write(raw) == len(raw), "LONG_SILENT_JOIN", "The private alias list write is incomplete.")
+            output.flush()
+            os.fchmod(output.fileno(), 0o400)
+    except OSError:
+        raise MediaError("LONG_SILENT_JOIN", "The private alias list cannot be created exclusively.") from None
+    seal = _sealed_bytes(path, _PRIVATE_LONG_JOIN_LIMIT, runner)
+    _check((seal.sha256, seal.size_bytes) == (hashlib.sha256(raw).hexdigest(), len(raw)),
+           "LONG_SILENT_JOIN", "The closed private alias list does not match the recipe.")
+    return path, seal
 
 
 def _rehearse_private_long_silent(edit, *, asset_store, expected_recipe_sha256,
@@ -67,6 +93,7 @@ def _rehearse_private_long_silent(edit, *, asset_store, expected_recipe_sha256,
                 "profile": "private-long-silent-pcm-v1", "recipe_sha256": recipe.sha256,
                 "program_samples_per_channel": program}), program)
             wave = _write_mix(attempt, pcm, {"plan_sha256": pcm.plan_sha256})
+            manifest, manifest_seal = _write_serial_join(attempt)
             candidate = attempt.cwd / recipe.mux.output_name
 
             def recheck():
@@ -74,12 +101,20 @@ def _rehearse_private_long_silent(edit, *, asset_store, expected_recipe_sha256,
                 _check(_sealed_bytes(attempt.cwd / recipe.mix_output_name,
                                      recipe.mix_output_limit_bytes, attempt.runner) == wave,
                        "LONG_SILENT_BYTES", "The exact private silence track changed.")
+                _check(_sealed_bytes(manifest, _PRIVATE_LONG_JOIN_LIMIT, attempt.runner) == manifest_seal,
+                       "LONG_SILENT_JOIN", "The exact private alias list changed around the serial mux.")
 
             disk_preflight(attempt.cwd, required_bytes=recipe.mux.file_limit_bytes + recipe.verification_pcm_limit_bytes,
                            limits=limits)
             recheck()
-            attempt.runner.run("ffmpeg", recipe.mux.argv, cwd=attempt.cwd,
-                               timeout=recipe.mux.timeout_seconds, file_limit=recipe.mux.file_limit_bytes)
+            try:
+                attempt.runner.run("ffmpeg", recipe.mux.argv, cwd=attempt.cwd,
+                                   timeout=recipe.mux.timeout_seconds, file_limit=recipe.mux.file_limit_bytes)
+            except MediaError as error:
+                if error.code == "MEDIA_TIMEOUT":
+                    raise MediaError("MEDIA_TIMEOUT", "The private serial mux exhausted its bounded runtime.",
+                                     "Keep the saved edit and source pins; no output was released.") from None
+                raise
             recheck()
             sealed, frames, end, decoded, strict_pcm = _inspect_candidate(attempt, candidate, silent=True)
             recheck()
