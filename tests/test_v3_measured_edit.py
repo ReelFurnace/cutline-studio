@@ -19,7 +19,7 @@ from cutline.v3.caption_alignment import pinned_webvtt
 from cutline.v3.caption_audio_evidence import verify_rendered_speech, verify_saved_audio_timing
 from cutline.v3.execution import TrustedScope, canonical
 from cutline.v3.hard_cut_commands import plan_hard_cuts
-from cutline.v3.hard_cut_native_mux import _rehearse_native_hard_cut_av_vtt_witness
+from cutline.v3.hard_cut_native_mux import _rehearse_native_hard_cut_paired_witness
 from cutline.v3.hard_cut_native_vtt import _PrivateVttPlan, _identity, _inspect_private_vtt, _write_private_vtt
 from cutline.v3.measured_edit import (REQUEST_SCHEMA, affected_placements, compile_measured_edit,
     legacy_cut_projection, persist_measured_edit, reopen_measured_edit)
@@ -475,7 +475,7 @@ class MeasuredEditTests(unittest.TestCase):
             saved, edit = persist_measured_edit(request, asset_store=self.assets)
             resumed = reopen_measured_edit(saved.revision_id, edit.digest, asset_store=self.assets)
             recipe = plan_hard_cuts(resumed, revision_sizes=sizes)
-            report = _rehearse_native_hard_cut_av_vtt_witness(resumed, asset_store=self.assets,
+            report = _rehearse_native_hard_cut_paired_witness(resumed, asset_store=self.assets,
                 expected_recipe_sha256=recipe.sha256, speech_origin_run_id=run)
             return report, resumed
 
@@ -501,6 +501,13 @@ class MeasuredEditTests(unittest.TestCase):
         self.assertEqual(av.markers.candidate_sha256, av.rehearsal.candidate.sha256)
         self.assertEqual((av.audio.audio_clock, av.audio.audio_first_sample), ("continuous", 0))
         self.assertGreater(av.audio.decoded_peak, 0)
+        waveform = report.waveform
+        self.assertEqual(waveform.outcome, "pinned_waveform_verified")
+        self.assertEqual((waveform.reference_pcm_sha256, waveform.decoded_pcm_sha256,
+                          waveform.decoded_samples_per_channel),
+                         (av.rehearsal.mixed_pcm_sha256, av.audio.decoded_pcm_sha256, av.audio.audio_samples))
+        self.assertGreaterEqual(waveform.active_windows, 5)
+        self.assertFalse(hasattr(waveform, "path"))
         self.assertEqual(set(scratch.iterdir()), before)
         self.assertEqual(self.store.completed_assets(run), complete)
         self.assertEqual([row["id"] for row in self.store.list_runs()], [run])
