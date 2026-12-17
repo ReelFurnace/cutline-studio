@@ -128,6 +128,13 @@
 <ul id="review-holds" class="review-holds"></ul>
 <p id="review-identity" class="small"></p>
 <button id="review-start" type="button">Start a review</button>
+<details id="review-technical" class="review-run-details" hidden>
+<summary>Technical export check</summary>
+<p class="small">Read the saved Verify result for this export. This does not render again or approve creative quality or release.</p>
+<button id="review-technical-read" type="button" disabled>Check technical evidence</button>
+<p id="review-technical-status" class="small" role="status" aria-live="polite"></p>
+<dl id="review-technical-evidence" class="review-state"></dl>
+</details>
 <p id="review-start-note" class="small">Starting a review saves a session for this exact video. It does not declare that you watched it.</p>
 <details><summary>Saved review details</summary><dl id="review-binding" class="review-state"></dl></details>
 </section>

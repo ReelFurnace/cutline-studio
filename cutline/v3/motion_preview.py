@@ -16,6 +16,7 @@ from .motion_capabilities import (
 from .speech import CAPTION_COMPILER_VERSION
 
 
+_EXPORT_TECHNICAL_STATUS = re.compile(rf"/api/v3/runs/({_RUN})/export-technical-status")
 _REPAIR_QUOTE_BASIS = re.compile(rf"/api/v3/runs/({_RUN})/repair-quote-basis")
 _REPAIR = re.compile(rf"/api/v3/runs/({_RUN})/repair-selection")
 _REPAIR_ASSET = re.compile(r"asset_[a-f0-9]{32}")
@@ -29,11 +30,13 @@ _REPAIR_PREPARE = re.compile(rf"/api/v3/runs/({_RUN})/repair-proposals")
 
 
 class MotionPreviewAPI(V3API):
-    def __init__(self, *args, repair_selection_enabled=False, long_silent_enabled=False, **kwargs):
+    def __init__(self, *args, repair_selection_enabled=False, long_silent_enabled=False,
+                 export_technical_status_enabled=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.repair_selection_enabled = repair_selection_enabled is True
         self.long_silent_enabled = long_silent_enabled is True and self.scope.account_id == "owner"
         self.store._long_silent_resume = self.long_silent_enabled
+        self.export_technical_status_enabled = export_technical_status_enabled is True and self.scope.account_id == "owner"
 
     def _repair_selection(self, run_id, data=None):
         if not self.repair_selection_enabled or self.scope.account_id != "owner":
@@ -105,6 +108,12 @@ class MotionPreviewAPI(V3API):
             raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
 
     def get(self, path):
+        technical = _EXPORT_TECHNICAL_STATUS.fullmatch(path)
+        if technical:
+            from .export_technical_status import current_status, unavailable
+            if not self.export_technical_status_enabled:
+                raise unavailable()
+            return current_status(self, technical.group(1))
         quote_basis = _REPAIR_QUOTE_BASIS.fullmatch(path)
         if quote_basis:
             if not self.repair_selection_enabled or self.scope.account_id != "owner":
