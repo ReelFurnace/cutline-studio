@@ -230,10 +230,11 @@ async function run() {
     process.stderr.write("PASS rehearsal scope: actual WSGI with delayed client acknowledgment.\n");
     return;
   }
-  if (scenario === "technical_verify_hold") {
+  if (["technical_verify_hold", "technical_caption_hold"].includes(scenario)) {
     const button = p.n("review-technical-read"), note = p.n("review-technical-status"), proof = p.n("review-technical-evidence");
     button.click();
-    await until(() => /48 kHz stereo AAC audio track/.test(note.textContent), "actual Verify rejection reason");
+    const message = scenario === "technical_caption_hold" ? /saved captions do not match this video/ : /48 kHz stereo AAC audio track/;
+    await until(() => message.test(note.textContent), "actual Verify rejection reason");
     assert.match(proof.textContent, /Assessed executionexecution_[a-f0-9]{64}/);
     assert.doesNotMatch(proof.textContent, /Verify revision|Saved video revision/);
     p.unknownVerifyHold = true;
