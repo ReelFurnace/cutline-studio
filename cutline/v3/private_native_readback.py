@@ -84,6 +84,7 @@ class PrivateNativeReadback:
     run_id: str
     verify_attempt_id: str
     gain_packet: object = None
+    narrated_dissolve_packet: object = None
 
     @classmethod
     def from_startup(cls, environment, app_root):
@@ -92,14 +93,25 @@ class PrivateNativeReadback:
         run_id = environment.get("CUTLINE_V3_PRIVATE_EXPORT_RUN", "")
         attempt = environment.get("CUTLINE_V3_PRIVATE_EXPORT_VERIFY_ATTEMPT", "")
         try:
-            packet_root = environment.get("CUTLINE_V3_PRIVATE_GAIN_REVIEW_PACKET", "")
+            gain_packet_config = any(environment.get(key) for key in (
+                "CUTLINE_V3_PRIVATE_GAIN_REVIEW_PACKET", "CUTLINE_V3_PRIVATE_GAIN_REVIEW_SHA256"))
+            narrated_packet_config = any(environment.get(key) for key in (
+                "CUTLINE_V3_PRIVATE_NARRATED_DISSOLVE_REVIEW_PACKET",
+                "CUTLINE_V3_PRIVATE_NARRATED_DISSOLVE_REVIEW_SHA256"))
             if profile == "gain":
                 from .private_gain_review_bundle import GainReviewBundle
 
-                _require(not root_text and packet_root)
+                _require(not root_text and not narrated_packet_config)
                 packet = GainReviewBundle.from_startup(environment, app_root, run_id, attempt)
                 return cls(packet.root, packet.root_pin, None, None, None, profile, run_id, attempt, packet)
-            _require(not packet_root and not environment.get("CUTLINE_V3_PRIVATE_GAIN_REVIEW_SHA256"))
+            if profile == "narrated_dissolve":
+                from .private_narrated_dissolve_review_bundle import NarratedDissolveReviewBundle
+
+                _require(not root_text and not gain_packet_config)
+                packet = NarratedDissolveReviewBundle.from_startup(environment, app_root, run_id, attempt)
+                return cls(packet.root, packet.root_pin, None, None, None, profile, run_id, attempt,
+                           narrated_dissolve_packet=packet)
+            _require(not gain_packet_config and not narrated_packet_config)
             root = Path(root_text)
             _require(root.is_absolute() and not root.is_relative_to(app_root) and not app_root.is_relative_to(root)
                      and profile in _PROFILES and bool(_UUID.fullmatch(run_id)) and bool(_UUID.fullmatch(attempt)))
@@ -131,6 +143,11 @@ class PrivateNativeReadback:
 
                 _require(type(self.gain_packet) is GainReviewBundle)
                 return self.gain_packet.read(path)
+            if self.profile == "narrated_dissolve":
+                from .private_narrated_dissolve_review_bundle import NarratedDissolveReviewBundle
+
+                _require(type(self.narrated_dissolve_packet) is NarratedDissolveReviewBundle)
+                return self.narrated_dissolve_packet.read(path)
             from .private_claimed_export import reopen_completed_private_export_snapshot
 
             standalone = _ExistingVault(self)

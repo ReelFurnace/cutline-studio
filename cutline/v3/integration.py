@@ -68,7 +68,8 @@ def install(studio):
     studio.v3_private_native_readback = None
     if (studio.v3_review_ui_enabled and not studio.accounts.public_signup
             and not studio.live.deployment_enabled and (os.getenv("CUTLINE_V3_PRIVATE_EXPORT_VAULT")
-                 or os.getenv("CUTLINE_V3_PRIVATE_GAIN_REVIEW_PACKET"))):
+                 or os.getenv("CUTLINE_V3_PRIVATE_GAIN_REVIEW_PACKET")
+                 or os.getenv("CUTLINE_V3_PRIVATE_NARRATED_DISSOLVE_REVIEW_PACKET"))):
         from .private_native_readback import PrivateNativeReadback, install_private_stream_lifetime
         studio.v3_private_native_readback = PrivateNativeReadback.from_startup(os.environ, studio.store.root)
         if studio.v3_private_native_readback is not None:
