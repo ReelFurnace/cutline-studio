@@ -123,7 +123,8 @@ class Artifact:
 
 
 class V3API:
-    def __init__(self, store, scope: TrustedScope, *, enabled=False, admission=None, director_enabled=False):
+    def __init__(self, store, scope: TrustedScope, *, enabled=False, admission=None, director_enabled=False,
+                 quiet_join_mix_enabled=False):
         if not enabled:
             raise APIError(404, "V3_DISABLED", "V3 local execution is not enabled in this environment.")
         self.store = V3Store(store, scope)
@@ -132,6 +133,7 @@ class V3API:
         self.assets = AssetStore(self.store)
         self.admission = admission
         self.director_enabled = director_enabled is True
+        self.quiet_join_mix_enabled = quiet_join_mix_enabled is True and scope.account_id == "owner"
         with self.store.tx() as cx:
             cx.execute("""CREATE TABLE IF NOT EXISTS v3_api_plans (
                 id TEXT PRIMARY KEY, scope TEXT NOT NULL, registry_revision TEXT NOT NULL,
@@ -197,7 +199,8 @@ class V3API:
         payload = canonical(data["manifest"])
         profiles = offline_profiles()
         result = compile_execution(payload, capabilities=profiles, scope=self.scope,
-                                   mode="offline", asset_bindings=data.get("asset_bindings"))
+                                   mode="offline", asset_bindings=data.get("asset_bindings"),
+                                   quiet_joins=self.quiet_join_mix_enabled)
         if not result.valid:
             raise APIError(422, "INVALID_PLAN", "The plan needs correction before local execution.",
                            details=[x.to_dict() for x in result.issues])

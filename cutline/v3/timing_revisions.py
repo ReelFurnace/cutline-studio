@@ -16,7 +16,7 @@ import uuid
 from ..db import Conflict
 from .assets import AssetRevision, AssetStore
 from .caption_alignment import compile_pinned_caption_timeline
-from .execution import ExecutionRevision, canonical, compile_execution, digest_json
+from .execution import ExecutionRevision, canonical, compile_execution, digest_json, quiet_join_mix_enabled
 from .media_probe import MediaError, probe_audio, probe_video
 from .plan_assessment import ENVELOPE, assess_offline_revision, policy_pin
 from .registry import REGISTRY_VERSION, offline_profiles
@@ -355,7 +355,8 @@ class TimingService:
         pinned_captions = parent.compiler_version == CAPTION_COMPILER_VERSION
         compile_kwargs = {"capabilities": offline_profiles(), "scope": self.scope, "asset_bindings": bindings}
         compilation = (compile_pinned_speech(canonical(manifest), caption_evidence=True, **compile_kwargs)
-                       if pinned_captions else compile_execution(canonical(manifest), **compile_kwargs))
+                       if pinned_captions else compile_execution(canonical(manifest),
+                           quiet_joins=quiet_join_mix_enabled(parent), **compile_kwargs))
         if not compilation.valid:
             raise TimingError(422, "TIMING_PLAN_INVALID", "The editorial revision is not feasible under the original sources and supported offline contract.",
                               details=[issue.to_dict() for issue in compilation.issues])

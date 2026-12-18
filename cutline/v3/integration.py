@@ -58,6 +58,9 @@ def install(studio):
     studio.v3_long_silent_enabled = (studio.v3_offline_enabled
         and os.getenv("CUTLINE_V3_LONG_SILENT_RENDER") == "1" and not studio.accounts.public_signup
         and not studio.live.deployment_enabled)
+    studio.v3_quiet_join_mix_enabled = (studio.v3_review_ui_enabled
+        and os.getenv("CUTLINE_V3_QUIET_JOINS") == "1" and not studio.accounts.public_signup
+        and not studio.live.deployment_enabled)
     studio.v3_repair_quote_rehearsal_epoch = None
     if (studio.v3_review_ui_enabled and studio.v3_repair_selection_enabled
             and os.getenv("CUTLINE_V3_REPAIR_QUOTE_REHEARSAL") == "1"):
@@ -121,6 +124,8 @@ def api_for(studio, member, workspace_id, store):
                  repair_selection_enabled=(getattr(studio, "v3_repair_selection_enabled", False) and member is None
                      and not studio.accounts.public_signup and not studio.live.deployment_enabled),
                  long_silent_enabled=_long_silent_worker(studio, member),
+                 quiet_join_mix_enabled=(member is None and getattr(studio, "v3_quiet_join_mix_enabled", False)
+                    and not studio.accounts.public_signup and not studio.live.deployment_enabled),
                  repair_quote_rehearsal_epoch=(getattr(studio, "v3_repair_quote_rehearsal_epoch", None)
                       if member is None and studio.v3_review_ui_enabled and studio.v3_offline_enabled
                       and studio.v3_repair_selection_enabled and not studio.accounts.public_signup

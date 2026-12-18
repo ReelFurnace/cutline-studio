@@ -15,6 +15,7 @@ import wave
 from .audio import mix_audio, synthesize_offline
 from .caption_alignment import caption_delivery, compile_pinned_caption_timeline, pinned_webvtt, verify_pinned_caption_report
 from .caption_audio_evidence import verify_rendered_speech
+from .execution import quiet_join_mix_enabled
 from .speech import CAPTION_COMPILER_VERSION, SPEECH_COMPILERS
 from .speech_media import synthesize_pinned_fixture
 from .media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, canonical, disk_preflight, preflight_tools, probe_audio, probe_video, publish_new, sha256_file
@@ -136,7 +137,8 @@ def validate_export(path, timeline, *, runner=None, limits=DEFAULT_LIMITS, verif
     return report
 
 
-def render_timeline(compiled, *, assets, asset_store, destination, runner=None, limits=DEFAULT_LIMITS):
+def render_timeline(compiled, *, assets, asset_store, destination, runner=None, limits=DEFAULT_LIMITS,
+                    quiet_joins=False):
     timeline = compiled.to_dict() if isinstance(compiled, CompiledTimeline) else json.loads(canonical(compiled))
     validate_timeline(timeline)
     destination = Path(destination)
@@ -172,7 +174,8 @@ def render_timeline(compiled, *, assets, asset_store, destination, runner=None, 
         mixed = directory / "mixed.wav"
         temporary_bytes += playlist.stat().st_size
         mix_limits = replace(limits, max_temporary_bytes=max(0, limits.max_temporary_bytes - temporary_bytes - verification_reserve))
-        mix_metadata = mix_audio(timeline, assets, asset_store, mixed, runner=runner, limits=mix_limits)
+        mix_metadata = mix_audio(timeline, assets, asset_store, mixed, runner=runner, limits=mix_limits,
+                                 quiet_joins=quiet_joins)
         temporary_bytes += mixed.stat().st_size
         if temporary_bytes >= limits.max_temporary_bytes:
             raise MediaError("TEMPORARY_LIMIT", "Render intermediates exceed their storage envelope.")
@@ -247,7 +250,8 @@ def offline_handlers(*, limits=DEFAULT_LIMITS):
 
     def render(context, destination):
         data, _ = load(context)
-        return render_timeline(data, assets=context.inputs, asset_store=context.assets, destination=destination, runner=runner(context), limits=limits)
+        return render_timeline(data, assets=context.inputs, asset_store=context.assets, destination=destination,
+                               runner=runner(context), limits=limits, quiet_joins=quiet_join_mix_enabled(context.revision))
 
     def captions(context, destination):
         data, evidence = load(context)
