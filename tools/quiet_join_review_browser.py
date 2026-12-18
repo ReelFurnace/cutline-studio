@@ -1,6 +1,7 @@
 """Actual owner Review quiet-join action and real local export in Chrome."""
 from contextlib import ExitStack
 from hashlib import sha256
+import json
 import os
 import threading
 from unittest.mock import patch
@@ -64,6 +65,10 @@ def check_quiet_join_review(command, api, cdp, js, home):
         unconfirmed, _, denial = test.call(action, data={"api_version": API_VERSION,
             "parent_execution_digest": parent_revision.digest, "confirmed_offline": False})
         assert unconfirmed == 409 and denial["code"] == "OFFLINE_CONSENT"
+        foreign, _, denial = test.call(action, headers={"HTTP_X_CUTLINE_REVIEW_SCOPE": "foreign/default"},
+            data={"api_version": API_VERSION, "parent_execution_digest": parent_revision.digest,
+                  "confirmed_offline": True})
+        assert foreign == 409 and denial["code"] == "WORKSPACE_CHANGED"
         assert [item["id"] for item in graph.list_runs()] == [parent]
 
         def serve(environ, start):
@@ -93,6 +98,10 @@ def check_quiet_join_review(command, api, cdp, js, home):
         assert quiet_join_mix_enabled(graph.load_revision(child))
         assert graph.artifact_for_run(child, "_render") is None
         assert graph.completed_assets(parent) == old
+        replay_status, _, saved = test.call(action, data={"api_version": API_VERSION,
+            "parent_execution_digest": parent_revision.digest, "confirmed_offline": True})
+        assert replay_status == 200 and saved["replayed"] and saved["id"] == child
+        assert {item["id"] for item in graph.list_runs()} == {parent, child}
 
         with patch.dict(worker.handlers, {kind: lambda *a, **kw: (_ for _ in ()).throw(
                 AssertionError("A mix edit must reuse retained sources, never regenerate them."))
