@@ -1,6 +1,8 @@
 """Private imported-plan authoring via native Chrome and genuine WSGI only."""
+import base64
 import json
 import os
+import re
 from pathlib import Path
 from threading import Thread
 import time
@@ -13,7 +15,7 @@ from cutline.v3.execution import TrustedScope
 from cutline.v3.store import V3Store
 
 
-def check_director_brief(command, api, cdp, js, home):
+def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
     packet = json.loads((Path(__file__).resolve().parents[1] /
                          "tests/fixtures/v3_director/corpus.json").read_text())
     cases = {case["id"]: case for case in packet["cases"]}
@@ -63,6 +65,25 @@ def check_director_brief(command, api, cdp, js, home):
                 "sources": json.dumps(brief["sources"]), "modes": json.dumps(brief["required_video_modes"]),
                 "response": json.dumps(case["candidate"])}
 
+    def set_fields(values):
+        js("""for (const [name,value] of Object.entries(VALUES)) {
+            const field=document.getElementById("director-"+name);
+            field.value=value;
+            field.dispatchEvent(new Event("change",{bubbles:true}));
+        }""".replace("VALUES", json.dumps(values)))
+
+    def capture(name, section):
+        if evidence_dir is None:
+            return
+        # Only fixture-own DOM targets; save a bounded browser-generated PNG,
+        # not HTML, console traces, credentials, or a full session archive.
+        js("document.getElementById(" + json.dumps("director-" + section) + ").scrollIntoView({block:'start',behavior:'instant'})")
+        data = base64.b64decode(command(api + "/screenshot"), validate=True)
+        if not 24 <= len(data) <= 2_000_000 or data[:8] != b"\x89PNG\r\n\x1a\n":
+            raise AssertionError("Expected a bounded synthetic browser screenshot")
+        with (evidence_dir / (name + ".png")).open("xb") as target:
+            target.write(data)
+
     with make_server("127.0.0.1", 0, application, handler_class=Quiet) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -78,11 +99,7 @@ def check_director_brief(command, api, cdp, js, home):
                 assert js("return innerWidth") == width
                 assert js("return document.documentElement.scrollWidth <= innerWidth")
                 values = field_values(cases[case_id], "0.001" if index == 0 else "5.07")
-                js("""for (const [name,value] of Object.entries(VALUES)) {
-                    const field=document.getElementById("director-"+name);
-                    field.value=value;
-                    field.dispatchEvent(new Event("change",{bubbles:true}));
-                }""".replace("VALUES", json.dumps(values)))
+                set_fields(values)
                 assert js("return document.getElementById('director-minimum').disabled")
                 if index == 0:
                     tab_to("minimum-mode")
@@ -103,6 +120,7 @@ def check_director_brief(command, api, cdp, js, home):
                     wait("document.getElementById('director-error').textContent.includes('Nothing was sent')")
                     assert js("return document.activeElement.id === 'director-error'")
                     assert not writes
+                    capture("01-invalid-budget-mobile-320", "error")
                     js("document.getElementById('director-quote-cap').value='5.07'")
                 tab_to("import-save")
                 key("\ue007")
@@ -116,7 +134,64 @@ def check_director_brief(command, api, cdp, js, home):
                 assert js("return document.getElementById('director-audio').textContent.includes('Intentional silence')")
                 assert js("return document.documentElement.scrollWidth <= innerWidth")
                 assert writes == [("POST", "/api/v3/director/contexts"), ("POST", "/api/v3/director/jobs")] * (index + 1), writes
-            check_create_handoff(command, api, cdp, js, wait, key, studio, server.server_port, writes)
+                name = ("02-valid-2-shots-mobile-320", "03-valid-4-shots-mobile-390", "04-valid-7-shots-desktop-1440")[index]
+                if index != 1:  # The same mobile four-shot PNG is captured from the full journey below.
+                    capture(name, "state-title")
+                if index == 2:
+                    capture("05-7-shot-scene-breakdown-desktop-1440", "scenes")
+
+            # The existing documented 15-second fixture fits one native
+            # source shot; hold all pacing in that single visual placement.
+            cdp("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+            command(api + "/url", {"url": f"http://127.0.0.1:{server.server_port}/director"})
+            wait("document.querySelector('#director-import-save')?.disabled === false")
+            values = field_values(cases["silent_window_15"], "")
+            draft = json.loads(values["response"])
+            manifest = draft["manifest"]
+            first_shot = manifest["shots"][0]
+            first_shot["event_ids"] = [event["id"] for event in manifest["events"]]
+            first_shot["purpose"] = "Reveal the light and observe the change in one continuous take"
+            first_shot["generation"]["duration_frames"] = 450
+            manifest["shots"] = [first_shot]
+            first_placement = manifest["timeline"]["video"][0]
+            first_placement["duration_frames"] = 450
+            manifest["timeline"]["video"] = [first_placement]
+            values["response"] = json.dumps(draft)
+            set_fields(values)
+            tab_to("import-save")
+            key("\ue007")
+            wait("document.getElementById('director-state').textContent.includes('valid_draft') && "
+                 "document.getElementById('director-state').textContent.includes('450 frames) · 1 shot')")
+            assert js("return document.getElementById('director-shots').children.length") == 1
+            assert js("return document.getElementById('director-audio').textContent.includes('Intentional silence')")
+            capture("06-one-uninterrupted-15-second-shot-mobile-390", "state-title")
+
+            command(api + "/url", {"url": f"http://127.0.0.1:{server.server_port}/director"})
+            wait("document.querySelector('#director-import-save')?.disabled === false")
+            values = field_values(cases["science_prism_30"], "5.07")
+            draft = json.loads(values["response"])
+            video = draft["manifest"]["timeline"]["video"]
+            # Trigger the real compiler's hold rather than injecting a DOM warning.
+            video[0], video[1] = video[1], video[0]
+            values["response"] = json.dumps(draft)
+            set_fields(values)
+            tab_to("import-save")
+            key("\ue007")
+            wait("document.getElementById('director-issues').textContent.includes('VIDEO_PLACEMENT_ORDER')")
+            # Checking the local-only confirmation must not unblock actual
+            # preparation or admission of this structurally held draft.
+            tab_to("local-confirm")
+            assert js("return document.activeElement.id === 'director-local-confirm' && "
+                      "!document.activeElement.disabled && !document.activeElement.checked")
+            key("\ue00d")  # Native Space toggles this checkbox; no submit.
+            wait("document.getElementById('director-local-confirm').checked && "
+                 "document.activeElement.id === 'director-local-confirm'")
+            assert js("return document.getElementById('director-prepare').disabled")
+            assert js("return document.getElementById('director-admit').disabled")
+            assert writes == [("POST", "/api/v3/director/contexts"), ("POST", "/api/v3/director/jobs")] * 5, writes
+            capture("07-held-placement-order-mobile-390", "issues")
+            check_create_handoff(command, api, cdp, js, wait, key, studio, server.server_port, writes,
+                                 field_values(cases["science_prism_30"], "5.07"), set_fields, capture)
             scope = TrustedScope("owner", "default")
             with V3Store(root, scope).tx(False) as con:
                 for table in ("v3_runs", "budget_records"):
@@ -130,8 +205,9 @@ def check_director_brief(command, api, cdp, js, home):
             thread.join(timeout=5)
 
 
-def check_create_handoff(command, api, cdp, js, wait, key, studio, port, writes):
-    """Exercise two real tabs with copied session envelopes against one lease."""
+def check_create_handoff(command, api, cdp, js, wait, key, studio, port, writes,
+                         journey_fields, set_fields, capture):
+    """Exercise real-tab handoff boundaries and one uninterrupted keyboard import."""
     origin = f"http://127.0.0.1:{port}"
     token_key = "cutline.plan-handoff.input.v1:owner/default"
     ledger_key = "cutline.plan-handoff.leases.v1"
@@ -153,14 +229,23 @@ def check_create_handoff(command, api, cdp, js, wait, key, studio, port, writes)
             key("\ue004")
         raise AssertionError("Handoff control not keyboard reachable: " + element)
 
-    def stage(suffix):
+    def stage(suffix, *, typed_brief=None):
         nonlocal current_input
-        current_input = brief_base + " " + suffix
+        current_input = typed_brief if typed_brief is not None else brief_base + " " + suffix
         cdp("Emulation.setDeviceMetricsOverride", width=390,height=844,deviceScaleFactor=1,mobile=True)
         command(api+"/url", {"url": origin + "/create"})
         wait("document.querySelector('#create-brief-handoff-start')?.disabled === false")
         assert js("return document.getElementById('queue').disabled")
-        js("document.getElementById('topic').value=" + json.dumps(current_input))
+        if typed_brief is None:
+            js("document.getElementById('topic').value=" + json.dumps(current_input))
+        else:
+            tab_to_id("topic")
+            element = command(api + "/element", {"using": "css selector", "value": "#topic"})
+            field = api + "/element/" + element["element-6066-11e4-a52e-4f735466cecf"]
+            command(field + "/clear", {})
+            tab_to_id("topic")
+            command(field + "/value", {"text": current_input})
+            wait("document.getElementById('topic').value === " + json.dumps(current_input))
         tab_to_id("create-brief-handoff-start")
         key("\ue007")
         wait("location.pathname === '/director' && document.querySelector('#director-create-handoff-apply')?.disabled === false")
@@ -258,3 +343,44 @@ def check_create_handoff(command, api, cdp, js, wait, key, studio, port, writes)
     assert writes == previous, writes
     print("PASS: actual Create→Plan Review keyboard handoff, no automatic apply, pending command retained, "
           "two-tab simultaneous single-use lease, stale workspace refusal, and zero HTTP writes.", flush=True)
+
+    # Run an uninterrupted happy path in the same browser and same actual WSGI
+    # workspace. Load the structured synthetic response separately; never put
+    # the carried brief into the Director form from the harness.
+    fields = dict(journey_fields)
+    original_brief = fields.pop("brief")
+    stage("", typed_brief=original_brief)
+    assert writes == previous, writes
+    apply()
+    ready_brief = "document.getElementById('director-brief').value === " + json.dumps(original_brief)
+    wait(ready_brief)
+    assert js("return document.activeElement.id === 'director-brief' && "
+              "document.getElementById('director-create-handoff').hidden")
+    assert writes == previous, writes
+    set_fields(fields)  # Equivalent to supplying a saved response and its synthetic form data.
+    assert js("return " + ready_brief)
+    tab_to_id("director-import-save")
+    assert writes == previous, writes
+    key("\ue007")  # First and only explicit import action in this journey.
+    selected = "document.getElementById('director-state').textContent"
+    saved_view = (selected + ".includes('valid_draft') && " + selected + ".includes('900 frames) · 4 shots') && "
+                  + selected + ".includes('$5.07 USD · not spending approval') && "
+                  + selected + ".includes('Unavailable for this offline draft') && "
+                  "document.getElementById('director-brief-view').textContent === " + json.dumps(original_brief))
+    wait(saved_view + " && document.activeElement.id === 'director-state-title'")
+    job_path = js("return location.pathname")
+    assert re.fullmatch(r"/director/director_job_[a-f0-9]{32}", job_path), job_path
+    one_import = previous + [("POST", "/api/v3/director/contexts"), ("POST", "/api/v3/director/jobs")]
+    assert writes == one_import, writes
+    assert js("return document.getElementById('director-shots').children.length === 4")
+    assert js("return document.getElementById('director-audio').textContent.includes('crosses 3 visual cuts')")
+    assert js("return document.getElementById('director-admit').disabled")
+    capture("03-valid-4-shots-mobile-390", "state-title")
+    # Genuine reload happens only after the continuous journey succeeds; it
+    # reads the same saved job and is not an import, render or purchase.
+    command(api + "/refresh", {})
+    wait(saved_view + " && !document.getElementById('director-import-fields').disabled")
+    assert js("return location.pathname") == job_path
+    assert writes == one_import, writes
+    print("PASS: typed brief → explicit carry and apply → explicit supplied-response import → same persisted four-shot Review; "
+          "no write before import, exactly two scoped import POSTs, GET-only reload.", flush=True)

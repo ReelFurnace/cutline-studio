@@ -53,6 +53,7 @@
 <section id="director-import" class="panel" aria-labelledby="director-import-title">
 <h2 id="director-import-title">Import a structured response</h2>
 <p>This saves and checks a response you already have. It does not call an AI model or start a video. Imported facts and citations remain unverified.</p>
+<p id="director-profile-help" class="small">Supported here: a 720 × 1280 portrait plan using synthetic local media. A live output profile cannot be selected here.</p>
 <div id="director-create-handoff" class="notice" hidden>
 <p id="director-create-handoff-help">Use the brief you carried from Create in place of the current brief. Other fields and saved requests won’t change.</p>
 <button id="director-create-handoff-apply" type="button" class="secondary" aria-describedby="director-create-handoff-help">Use brief from Create</button>
@@ -74,7 +75,7 @@
 <div><label for="director-minimum">Minimum length, seconds</label><input id="director-minimum" aria-describedby="director-duration-help" type="number" min="15" step="1" disabled></div>
 <div><label for="director-quote-cap">Planning budget ceiling, USD (optional)</label><input id="director-quote-cap" type="text" inputmode="decimal" maxlength="8" aria-describedby="director-quote-help"></div>
 </div>
-<p id="director-duration-help" class="small">Enter the timing from the original brief, not the measured video length. A minimum is a floor. The preferred length may be longer, and this offline preview supports up to 60 seconds. Longer plans are not shortened to fit.</p>
+<p id="director-duration-help" class="small">Enter the timing from the original brief, not the measured video length. A minimum is a floor. An imported response must declare a preferred length and maximum. This offline preview supports up to 60 seconds. Longer plans are not shortened to fit.</p>
 <p id="director-quote-help" class="small">The ceiling is saved with this imported draft. Offline checks do not price paid generation or decide whether your budget covers it. Saving the draft never authorizes spending.</p>
 <details><summary>Supplied sources and required modes</summary>
 <label for="director-sources">Source records</label>

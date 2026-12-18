@@ -7,6 +7,7 @@ on:
       - 'cutline/**'
       - 'tests/test_v3_routes.py'
       - 'tools/saved_reader_browser.py'
+      - 'tools/director_brief_browser.py'
       - 'tools/review_export_browser.py'
       - 'tools/normalization_review_browser.py'
       - 'tools/workspace_names_browser.py'
@@ -36,6 +37,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - name: Check native Chrome, saved readers, and ordinary export downloads
+        id: browser
         shell: bash
         run: |
           set -eu
@@ -45,6 +47,8 @@ jobs:
           ffmpeg -version | sed -n '1p'
           ffprobe -version | sed -n '1p'
           fixture_home="$(mktemp -d)"
+          director_evidence="$(mktemp -d "$RUNNER_TEMP/cutline-director-evidence.XXXXXXXX")"
+          printf 'director_evidence=%s\n' "$director_evidence" >> "$GITHUB_OUTPUT"
           trap 'rm -rf "$fixture_home"' EXIT
           # Only loopback exists here. Drop root before executing any project or
           # browser code. Neither the fixture nor Chrome inherits CI credentials.
@@ -52,5 +56,13 @@ jobs:
             /usr/sbin/ip link set lo up
             exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups /usr/bin/env -i \
               HOME="$3" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
-              /usr/bin/timeout 300 /usr/bin/python3 tools/saved_reader_browser.py
-          ' _ "$(id -u)" "$(id -g)" "$fixture_home"
+              /usr/bin/timeout 300 /usr/bin/python3 tools/saved_reader_browser.py --director-evidence "$4"
+          ' _ "$(id -u)" "$(id -g)" "$fixture_home" "$director_evidence"
+          test "$(find "$director_evidence" -maxdepth 1 -type f -name '*.png' | wc -l)" -eq 7
+      - name: Retain synthetic Director screenshots (not creative approval)
+        uses: actions/upload-artifact@v4
+        with:
+          name: director-synthetic-previews-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.browser.outputs.director_evidence }}/*.png
+          if-no-files-found: error
+          retention-days: 7
