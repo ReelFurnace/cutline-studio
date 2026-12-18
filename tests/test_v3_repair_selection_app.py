@@ -1,9 +1,11 @@
 """Hosted WSGI tests of the real offline selection boundary; no provider calls."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
+import shutil
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 import sqlite3
@@ -36,21 +38,81 @@ class RepairSelectionAppTests(unittest.TestCase):
     capture = repair_fixtures.ContinuityRepairTests.capture
     assert_uncharged = repair_fixtures.ContinuityRepairTests.assert_uncharged
 
+    fixture_environment = {"CUTLINE_V3_OFFLINE": "1", "CUTLINE_V3_REPAIR_SELECTION": "1"}
+
+    @classmethod
+    def setUpClass(cls):
+        # Build the same authenticated original once, with real Render and
+        # Verify. Stop before Review or repair writes: each case must execute
+        # its own Review, proposal, selection and journal behavior.
+        directory = TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.origin_template = Path(directory.name) / "studio"
+        seed = cls()
+        with patch.dict("os.environ", cls.fixture_environment, clear=True), \
+                patch("socket.socket", side_effect=AssertionError("Offline only")) as socket:
+            seed._open_fixture(cls.origin_template)
+            seed._render_origin()
+            seed.no_socket = socket
+            seed.assert_uncharged()
+            with seed.store.tx(False) as cx:
+                seed.assertEqual(cx.execute("SELECT count(*) FROM v3_runs").fetchone()[0], 1)
+                seed.assertFalse(cx.execute("SELECT 1 FROM v3_nodes WHERE state != 'done'").fetchone())
+                seed.assertFalse(cx.execute("SELECT 1 FROM v3_attempts WHERE state != 'completed'").fetchone())
+        cls.origin_pins = (seed.run_id, seed.bible.revision_id, seed.previous.asset.revision_id)
+        # Transactions and the native worker are done; checkpoint each real
+        # SQLite file before copying the baseline. Refuse non-relocatable data
+        # and any sidecar or link instead of guessing which bytes to copy.
+        databases = sorted(cls.origin_template.rglob("*.sqlite3"))
+        if seed.legacy.db not in databases:
+            raise AssertionError("Origin fixture database is missing")
+        for database in databases:
+            if database.is_symlink() or not database.is_file():
+                raise AssertionError("Invalid origin fixture database")
+            with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True)) as cx:
+                if cx.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    raise AssertionError("Origin fixture database is busy")
+            if os.fsencode(cls.origin_template) in database.read_bytes():
+                raise AssertionError("Origin fixture database is not relocatable")
+        for path in cls.origin_template.rglob("*"):
+            if (path.is_symlink() or not (path.is_dir() or path.is_file())
+                    or path.name.endswith(("-wal", "-shm", "-journal"))):
+                raise AssertionError(f"Origin fixture not quiescent: {path.relative_to(cls.origin_template)}")
+
     def setUp(self):
         self.hosted_tools_path = os.environ.get("PATH", os.defpath)
         self.temp = self.enterContext(TemporaryDirectory())
-        self.enterContext(patch.dict("os.environ", {"CUTLINE_V3_OFFLINE": "1",
-            "CUTLINE_V3_REPAIR_SELECTION": "1"}, clear=True))
+        self.enterContext(patch.dict("os.environ", self.fixture_environment, clear=True))
         self.no_socket = self.enterContext(patch("socket.socket", side_effect=AssertionError("Offline only")))
-        self.legacy = Store(Path(self.temp) / "studio")
+        root = Path(self.temp) / "studio"
+        if self._testMethodName == "test_bound_admission_and_preparation_replay_exact_origin_only":
+            # Keep the end-to-end replay case independent of the fixture
+            # snapshot, including the real submission and original render.
+            self._open_fixture(root)
+            self._render_origin()
+        else:
+            # copy2 copies bytes; no hardlink, shared DB or shared asset inode.
+            shutil.copytree(self.origin_template, root)
+            self._open_fixture(root, existing=True)
+            self.run_id, bible_revision, binding_revision = self.origin_pins
+            self.bible = self.assets.get(bible_revision)
+            self.previous = self.service.revalidate(binding_revision)
+            self.assertEqual(self.store.get_run(self.run_id)["state"], "review")
+            self.assertFalse(self.counts())
+        self._prepare_fixture_review()
+
+    def _open_fixture(self, root, *, existing=False):
+        self.legacy = Store(root, require_existing=existing)
         self.studio = Studio(self.legacy, "local-offline-fixture")
         self.auth = self.studio.credential
         self.scope = TrustedScope("owner", "default")
-        self.store = V3Store(self.legacy, self.scope)
+        self.store = V3Store(self.legacy, self.scope, initialize=not existing)
         self.assets = AssetStore(self.store)
         self.service = ContinuityService(self.store)
         self.repair = ContinuityRepairService(self.service)
         self.principal = ReviewPrincipal(self.scope, "test-offline-reviewer", "fixture-review-v1")
+
+    def _render_origin(self):
         self.bible = self.service.publish_bible("story_entities", continuity_fixtures.entity_records(),
                                                principal=self.principal)
         self.previous = self.bind(fixture_manifest(2), ())
@@ -63,6 +125,8 @@ class RepairSelectionAppTests(unittest.TestCase):
         worker = WorkspaceWorker(self.studio, None, "default", self.legacy)
         worker.v3.run_until_idle(self.run_id)
         self.assertEqual(self.store.get_run(self.run_id)["state"], "review")
+
+    def _prepare_fixture_review(self):
         self.review = self.submit_review(self.run_id)
         self.path = f"/api/v3/runs/{self.run_id}/repair-selection"
         draft = fixture_manifest(2)
@@ -437,6 +501,9 @@ class RepairSelectionAppTests(unittest.TestCase):
         self.assert_uncharged()
 
     def test_real_selection_restart_hold_clear_and_preserved_review(self):
+        template_db = self.origin_template / self.legacy.db.relative_to(self.legacy.root)
+        self.assertFalse(self.legacy.db.samefile(template_db))
+        template_db_bytes = template_db.read_bytes()
         empty = self.assert_selection(self.call(self.path), "empty", generation=0)
         self.assertFalse(self.counts())
         old_review_path = f"/api/v3/runs/{self.run_id}/review-sessions/{self.review['session_id']}"
@@ -453,7 +520,11 @@ class RepairSelectionAppTests(unittest.TestCase):
         export = self.assets.get(selected["selection"]["previous"]["export_revision_id"])
         file = self.assets.path(export, verify=True)
         original_bytes = file.read_bytes()
+        template_file = self.origin_template / export.relative_path
+        self.assertFalse(file.samefile(template_file))
+        self.assertEqual(template_file.read_bytes(), original_bytes)
         file.write_bytes(b"Hosted fixture corruption")
+        self.assertEqual(template_file.read_bytes(), original_bytes)
         held = self.assert_selection(self.call(self.path), "held", generation=1)
         self.assertIsNone(held["impact"])
         self.assertEqual(held["version"], selected["version"])
@@ -464,6 +535,7 @@ class RepairSelectionAppTests(unittest.TestCase):
         file.write_bytes(original_bytes)
         self.assertEqual(self.call(old_review_path)[2], before)
         self.assertEqual(self.assert_selection(self.call(self.path), "cleared", generation=2), cleared)
+        self.assertEqual(template_db.read_bytes(), template_db_bytes)
         self.assert_uncharged()
 
     def test_wsgi_authority_guards_and_same_manifest_other_run(self):
