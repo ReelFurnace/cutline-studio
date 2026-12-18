@@ -426,14 +426,21 @@ class OrdinaryExportCoverageHostedTest(unittest.TestCase):
                 wrong_visual = assets.get(selected["shot_1"])
                 for source in (visual, wrong_visual, first):
                     assets.path(source, verify=True)
-                clock = _bound_fixture_tick(timeline, 45, visual, first)
-                self.assertEqual(clock, (45, 72_000, 73_600))
-                self.assertIsNone(_bound_fixture_tick(timeline, 45, wrong_visual, first))
+                opening = timeline["video"][0]
+                self.assertEqual((opening["start_frame"], opening["source_in_frame"],
+                                  visual.metadata["fps_num"], visual.metadata["fps_den"]), (0, 0, 30, 1))
+                # The opening source draws black through frame 47 and starts
+                # its flashing overlay at frame 64. Frame 54 is stable gray
+                # and lies within the first active tone placement (30–89).
+                tick = 54
+                clock = _bound_fixture_tick(timeline, tick, visual, first)
+                self.assertEqual(clock, (54, 86_400, 88_000))
+                self.assertIsNone(_bound_fixture_tick(timeline, tick, wrong_visual, first))
                 self.assertIsNone(_bound_fixture_tick(timeline, 90, visual, first))
                 self.assertIsNone(_bound_fixture_tick(timeline, timeline["duration_frames"], visual, first))
                 stale = deepcopy(timeline)
                 stale["source_hashes"][visual.asset_id] = "0" * 64
-                self.assertIsNone(_bound_fixture_tick(stale, 45, visual, first))
+                self.assertIsNone(_bound_fixture_tick(stale, tick, visual, first))
                 with vivid.open("rb") as source:
                     retained = source.read(24 * 1024 * 1024 + 1)
                 self.assertLessEqual(len(retained), 24 * 1024 * 1024)
@@ -445,7 +452,7 @@ class OrdinaryExportCoverageHostedTest(unittest.TestCase):
                 witness = _mixed_export_witness(root, retained, output, clock)
                 self.assertIsNotNone(witness)
                 self.assertEqual((witness["artifact_sha256"], witness["compiled_frame"], witness["decoded_pcm"]),
-                                 (output.sha256, 45, (72_000, 73_600)))
+                                 (output.sha256, 54, (86_400, 88_000)))
                 # The intended first shot is gray; this checks the decoded frame,
                 # not just the placement label or existence of a frame digest.
                 channels = witness["channel_sums"]
