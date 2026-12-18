@@ -571,10 +571,10 @@ class HumanReviewUI(unittest.TestCase):
         for query in ("&".join("x=" + str(i) for i in range(6)), "session=outside", "session=&session="):
             self.assertEqual(self.call("/reviews/" + self.run_id + "?" + query)["status"], 400)
 
-    def dom(self, scenario, *, caller=None, session_id=""):
+    def dom(self, scenario, *, caller=None, session_id="", index=False):
         # Requests travel via JSON lines over pipes to the real WSGI app. No
         # socket, browser, profile, credentials from user sessions or HTTP server.
-        child = subprocess.Popen(["node", "tests/review-ui.cjs", scenario, self.run_id, session_id],
+        child = subprocess.Popen(["node", "tests/review-ui.cjs", scenario, "" if index else self.run_id, session_id],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                  text=True, bufsize=1)
         requests = []
@@ -681,6 +681,19 @@ class HumanReviewUI(unittest.TestCase):
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_review_evidence").fetchone()[0], 2)
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_review_decisions").fetchone()[0], 1)
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0], 0)
+
+    def test_dom_ambiguous_fresh_identity_never_reopens_from_stale_index(self):
+        requests = self.dom("scope_index_refresh", index=True)
+        self.assertTrue(all(r.get("method") == "GET" for r in requests))
+        self.assertEqual(sum(r["path"] == "/api/v3/runs" for r in requests), 3)
+
+    def test_dom_ambiguous_scope_cannot_clear_exact_pending_commit(self):
+        requests = self.dom("scope_pending_save")
+        writes = [r for r in requests if r.get("method") == "POST"]
+        self.assertEqual(len(writes), 3)
+        self.assertEqual(writes[-2]["body"], writes[-1]["body"])
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_review_evidence").fetchone()[0], 1)
 
     def test_dom_lost_ack_exact_retry_survives_reload_and_changed_fields(self):
         requests = self.dom("lost_ack")

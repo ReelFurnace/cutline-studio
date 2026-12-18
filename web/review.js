@@ -69,6 +69,7 @@
   }
   function stopForScope() {
     scopeCheck?.abort(); scopeCheck = null;
+    $("review-scoped-content").hidden = true;
     clearPrivateNative(); clearNormalization(); clearQuietJoin();
     halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia();
     repair.controller?.abort(); $("repair-workbench").hidden = true;
@@ -159,10 +160,10 @@
     $("review-evidence-fields").disabled = locked;
     $("review-submit-open").disabled = locked;
     for (const field of fields.values()) field.box.disabled = locked;
-    $("review-start").disabled = !checked || halted || busy || !storageOK || !!saved.pending || run?.state !== "review" || session?.state === "open";
+    $("review-start").disabled = !checked || halted || busy || !!scopeCheck || !storageOK || !!saved.pending || run?.state !== "review" || session?.state === "open";
     $("review-refresh").disabled = halted || busy;
     $("review-cost-read").disabled = halted || busy || !checked || !costScopeChecked || !run;
-    $("review-retry").disabled = halted || busy || !storageOK || !saved.pending;
+    $("review-retry").disabled = !checked || halted || busy || !!scopeCheck || !storageOK || !saved.pending;
     $("review-pending").hidden = !saved.pending;
     updateEvidenceJumps();
     if (saved.pending) $("review-pending-text").textContent = "The last save has not been confirmed in this tab. It may already be saved. Retry sends the identical saved request, including the original notes, ratings and request identifier. It does not use edited fields. Refresh reads saved state without sending a save.";
@@ -678,8 +679,8 @@
     $("repair-prompt").value = selected?.prompt || "";
   }
   async function syncRepair() {
-    const checkedAt = generation;
-    if (halted || !await repairAvailable() || halted || checkedAt !== generation) return;
+    const checkedAt = generation, epoch = scopeEpoch;
+    if (halted || !await repairAvailable() || halted || checkedAt !== generation || epoch !== scopeEpoch) return;
     repairEnabled = true;
     if (!runID) {
       $("repair-author-form").hidden = false; $("repair-workbench").hidden = false; repairButtons(); return;
@@ -691,7 +692,7 @@
     $("repair-workbench").hidden = true;
     $("repair-edit-form").hidden = true; $("repair-selection-controls").hidden = true;
     repair.selection = null; repair.proposal = null;
-    const current = () => repair.controller === active && !halted && currentSession === session?.session_id;
+    const current = () => repair.controller === active && !halted && epoch === scopeEpoch && currentSession === session?.session_id;
     try {
       const state = await repairRequest(`${api}/repair-selection`, undefined, active.signal);
       if (!current()) return;
@@ -714,7 +715,7 @@
       $("repair-edit-form").hidden = false; $("repair-selection-controls").hidden = false;
       $("repair-workbench").hidden = false;
     } catch (failure) {
-      if (failure.name === "AbortError" || halted || repair.controller !== active) return;
+      if (failure.name === "AbortError" || !current()) return;
       if (failure.code !== "REPAIR_WORKBENCH_HELD") {
         repairError(failure.message); $("repair-workbench").hidden = false;
       }
@@ -726,9 +727,9 @@
     }
   }
   async function repairAction(work) {
-    if (!repairEnabled || repair.busy || halted) return;
-    const current = repair.controller, activeSession = session?.session_id;
-    const accepts = () => !halted && repair.controller === current && activeSession === session?.session_id;
+    if (!repairEnabled || repair.busy || halted || scopeCheck || !checked) return;
+    const current = repair.controller, activeSession = session?.session_id, epoch = scopeEpoch;
+    const accepts = () => !halted && epoch === scopeEpoch && repair.controller === current && activeSession === session?.session_id;
     repair.busy = true; repairButtons(); repairError("");
     try { await work(accepts); }
     catch (failure) {
@@ -943,6 +944,7 @@
   }
   async function syncLongSilent() {
     if (runID || halted || account !== "owner") return;
+    const epoch = scopeEpoch, token = generation;
     if (!longCapability) longCapability = request("/api/v3/capabilities", undefined, undefined, true)
       .then(data => {
         const value = data.long_silent_render;
@@ -951,7 +953,7 @@
           && value.required_shots === 5 && value.minimum_only === true && value.full_silence === true
           && value.mode === "synthetic_offline" && value.provider_dispatch_authorized === false;
       }, () => false);
-    if (await longCapability && !halted) $("long-silent-workbench").hidden = false;
+    if (await longCapability && !halted && epoch === scopeEpoch && token === generation) $("long-silent-workbench").hidden = false;
   }
   function longDraft() {
     const floor = $("long-silent-minimum").valueAsNumber;
@@ -984,7 +986,8 @@
   $("long-silent-ack").addEventListener("change", longButtons);
   $("long-silent-form").addEventListener("submit", e => {
     e.preventDefault();
-    if (longBusy || halted) return;
+    if (longBusy || halted || scopeCheck || !checked) return;
+    const epoch = scopeEpoch;
     void (async () => {
       const pixels = Array.from($("long-silent-form").querySelectorAll("input"));
       longBusy = true; longClear(); longError(""); $("long-silent-result").replaceChildren();
@@ -992,7 +995,7 @@
       try {
         const manifest = longDraft();
         const value = await repairRequest("/api/v3/plans", {mode: "offline", manifest});
-        if (halted) return;
+        if (halted || epoch !== scopeEpoch) return;
         const total = manifest.timeline.duration_frames;
         if (!/^plan_[a-f0-9]{32}$/.test(value.plan_id || "") || value.summary?.duration_frames !== total
             || value.long_silent_render?.profile !== "long-silent-1801-1830-v1" || value.provider_dispatch_authorized !== false)
@@ -1000,24 +1003,25 @@
         longPlan = {id: value.plan_id, request: "long_" + value.plan_id, frames: total};
         $("long-silent-confirm").hidden = false;
         longStatus("Preview saved: " + total + " frames (" + (total / 30).toFixed(3) + " s). Nothing queued yet.");
-      } catch (failure) { if (!halted) longError(failure.message); }
+      } catch (failure) { if (!halted && epoch === scopeEpoch) longError(failure.message); }
       finally { longBusy = false; pixels.forEach(n => { n.disabled = false; }); longButtons(); }
     })();
   });
   $("long-silent-queue").addEventListener("click", () => {
-    if (!longPlan || longBusy || halted || !$("long-silent-ack").checked) return;
+    if (!longPlan || longBusy || halted || scopeCheck || !checked || !$("long-silent-ack").checked) return;
+    const epoch = scopeEpoch;
     void (async () => {
       const plan = longPlan;
       longBusy = true; longError(""); longButtons();
       try {
         const value = await repairRequest("/api/v3/runs", {plan_id: plan.id, request_id: plan.request, confirmed_offline: true});
-        if (halted) return;
+        if (halted || epoch !== scopeEpoch) return;
         if (!repairRun.test(value.id || "")) throw new Error("The queued local run could not be checked.");
         const current = longPlan === plan;
         if (current) longClear();
         $("long-silent-result").replaceChildren(link("Open saved offline run", pin("/reviews/" + value.id)));
         longStatus("The offline test is queued. Its saved video appears only after native checks pass.");
-      } catch (failure) { if (!halted) longError(failure.message + " Retry only the same saved preview to recover its run."); }
+      } catch (failure) { if (!halted && epoch === scopeEpoch) longError(failure.message + " Retry only the same saved preview to recover its run."); }
       finally { longBusy = false; longButtons(); }
     })();
   });
@@ -1365,8 +1369,8 @@
     $("review-run-hold").hidden = true; $("review-run-hold").textContent = "";
     try {
       if (!runID) {
-        const data = await request("/api/v3/runs", undefined, controller.signal);
-        if (token !== generation || halted) return;
+        const data = await request("/api/v3/runs", undefined, controller.signal, true);
+        if (token !== generation || epoch !== scopeEpoch || halted) return;
         $("review-runs").replaceChildren(...data.runs.map(item => {
           if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(item.id)) throw new Error("A video link could not be checked.");
           const row = el("li"); row.append(link(`Video ${item.id.slice(0, 8)}`, pin(`/reviews/${item.id}`)), el("span", item.state === "review" ? "Ready for review" : "Not ready for review")); return row;
@@ -1376,8 +1380,8 @@
         void syncPrivateNative(token, epoch); void syncNormalization(); return;
       }
       const id = selectedSession || session?.session_id || saved.selected;
-      const values = await Promise.all([request(api, undefined, controller.signal), request(`${api}/reviews`, undefined, controller.signal),
-        id ? request(`${api}/review-sessions/${id}`, undefined, controller.signal) : Promise.resolve(null)]);
+      const values = await Promise.all([request(api, undefined, controller.signal, true), request(`${api}/reviews`, undefined, controller.signal, true),
+        id ? request(`${api}/review-sessions/${id}`, undefined, controller.signal, true) : Promise.resolve(null)]);
       if (token !== generation || epoch !== scopeEpoch || halted) return;
       const [current, history, view] = values;
       if (current.id !== runID) { stopForScope(); return; }
@@ -1406,20 +1410,22 @@
       costScopeChecked = true; void syncRepair();
       status(saved.pending ? "Saved state checked. The unfinished save still needs an explicit retry." : "Saved state checked. Your unfinished notes are retained.");
     } catch (failure) {
-      if (token !== generation || halted || failure.name === "AbortError") return;
+      if (token !== generation || epoch !== scopeEpoch || halted || failure.name === "AbortError") return;
+      if (failure.scopeFailure === true) { stopForScope(); return; }
       unloadMedia(); error(failure.message); status("Saved state could not be checked. Your notes are retained.");
     } finally { if (token === generation) { busy = false; updateControls(); showScopedReview(); } }
   }
   async function sendPending() {
-    if (!saved.pending || busy || halted || !storageOK) return;
+    if (!saved.pending || !checked || scopeCheck || busy || halted || !storageOK) return;
+    const epoch = scopeEpoch;
     resetCosts();
     cancelEvidenceSeek();
     $("review-evidence-playback-status").textContent = "";
     const operation = saved.pending; busy = true; const token = ++generation; controller?.abort(); controller = new AbortController(); updateControls();
     error(""); status("Saving your review record…");
     try {
-      const response = await request(operation.path, operation.body, controller.signal);
-      if (token !== generation || halted) return;
+      const response = await request(operation.path, operation.body, controller.signal, true);
+      if (token !== generation || epoch !== scopeEpoch || halted || scopeCheck) return;
       const value = checkSession(response, operation.kind === "start" ? null : operation.session);
       checked = true;
       saved.pending = null;
@@ -1435,12 +1441,13 @@
       else if (operation.kind === "start") $("review-evidence-kind").focus();
       else $("review-evidence-kind").focus();
     } catch (failure) {
-      if (token !== generation || halted || failure.name === "AbortError") return;
+      if (token !== generation || epoch !== scopeEpoch || halted || scopeCheck || failure.name === "AbortError") return;
+      if (failure.scopeFailure === true) { stopForScope(); return; }
       error(failure.message); status("Save not confirmed. The exact request and your notes are retained."); $("pending-title").focus();
     } finally { if (token === generation) { busy = false; updateControls(); } }
   }
   function startMutation(kind, payload) {
-    if (halted || busy || !storageOK || saved.pending) return;
+    if (!checked || scopeCheck || halted || busy || !storageOK || saved.pending) return;
     captureDraft();
     const body = JSON.stringify({api_version: version, request_id: crypto.randomUUID(), ...payload});
     if (new TextEncoder().encode(body).length > 32768) {
@@ -1527,13 +1534,15 @@
   });
   function showScopedReview() {
     const available = checked && !halted && !scopeCheck;
+    $("review-scoped-content").hidden = !available;
     $("review-index").hidden = !available || !!runID;
     $("review-detail").hidden = !available || !runID;
   }
   function suspendEvidencePlayback() {
     cancelEvidenceSeek();
-    const player = $("review-video");
-    if (!player.paused) player.pause();
+    for (const player of $("review-scoped-content").querySelectorAll("video")) {
+      if (!player.paused) player.pause();
+    }
     $("review-evidence-playback-status").textContent = "";
     updateEvidenceJumps();
   }
@@ -1554,6 +1563,9 @@
       // An old canonical response, a pending save or a later successful
       // capability read cannot restore costs. Only a fresh scoped load can.
       scopeEpoch++; costScopeChecked = false; checked = false;
+      repair.controller?.abort(); repair.controller = null; repairCapability = null;
+      $("repair-workbench").hidden = true;
+      longCapability = null; $("long-silent-workbench").hidden = true;
       clearRepairRehearsal(true); repairButtons();
       clearPrivateNative(); clearNormalization(); clearQuietJoin();
       resetCosts(); resetTechnical(); unloadMedia();
@@ -1562,6 +1574,7 @@
     } finally {
       if (scopeCheck === active) {
         scopeCheck = null; showScopedReview(); updateControls();
+        if (checked && !busy && saved.pending) status("Saved state checked. The unfinished save still needs an explicit retry.");
       }
     }
   }
@@ -1576,7 +1589,7 @@
     if (document.visibilityState === "visible") void checkActiveScope();
     else suspendEvidencePlayback();
   });
-  window.addEventListener("pagehide", () => { scopeCheck?.abort(); scopeCheck = null; clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); clearQuietJoin(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
+  window.addEventListener("pagehide", () => { scopeCheck?.abort(); scopeCheck = null; clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); clearQuietJoin(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); showScopedReview(); });
   window.addEventListener("pageshow", event => { if (event.persisted) { halted = false; busy = false; void refresh(); } });
   $("review-list-link").href = "/reviews";
   $("review-separate-tab").href = pin(`/reviews/${runID}`);
