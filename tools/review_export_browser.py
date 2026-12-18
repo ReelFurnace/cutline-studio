@@ -32,6 +32,39 @@ def _click(command, api, selector):
     command(api + "/element/" + identifier + "/click", {})
 
 
+def _foreground_review(command, api, js):
+    # A reused headless window can navigate while visible but not foreground.
+    # The first native pointer activation then focuses it, triggering the
+    # intended scope curtain before that activation reaches private controls.
+    if not js("return document.hasFocus()"):
+        _click(command, api, "#review-title")
+    _wait(lambda: js("return document.hasFocus()"), "native Review window foregrounded")
+
+
+def _ready_review_target(js, selector):
+    target = json.dumps(selector)
+    _wait(lambda: js(f"const e=document.querySelector({target});"
+                     "return document.hasFocus() && !!e && !e.disabled && !e.closest('[hidden]')"
+                     " && e.getClientRects().length > 0;"), "current scoped Review target visible: " + selector)
+    js(f"document.querySelector({target}).scrollIntoView({{block:'center',behavior:'instant'}});")
+    _wait(lambda: js(f"const e=document.querySelector({target});const r=e?.getBoundingClientRect();"
+                     "return document.hasFocus() && !!r && !e.disabled && !e.closest('[hidden]')"
+                     " && e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));"),
+          "scoped Review target is topmost: " + selector)
+
+
+def _review_reader_state(js):
+    # Hosted fixture diagnostics only; no credential, text, or media content.
+    return js("return {path:location.pathname, focused:document.hasFocus(),"
+              " curtain:document.querySelector('#review-scoped-content')?.hidden ?? true,"
+              " indexHidden:document.querySelector('#review-index')?.hidden ?? true,"
+              " detailHidden:document.querySelector('#review-detail')?.hidden ?? true,"
+              " status:document.querySelector('#review-status')?.textContent || null,"
+              " error:document.querySelector('#review-error')?.textContent || null,"
+              " listed:document.querySelectorAll('#review-runs a').length,"
+              " downloads:document.querySelectorAll('#review-downloads a').length};")
+
+
 def check_owner_export(fixture, command, api, cdp, js, home, page):
     # Preparation uses the real WSGI app and worker, not fake Review
     # responses, route overrides, working-database grafts, or receipt writes.
@@ -59,6 +92,7 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
     graph = V3Store(fixture.root, TrustedScope("owner", "default"))
     assets = AssetStore(graph)
     entries = {entry["label"]: entry for entry in observed["exports"]}
+    assert len(observed["exports"]) == 3 and set(entries) == {"Clean video", "Captions", "Technical evidence"}
     report = assets.get(graph.artifact_for_run(run, "_verification"))
     proof = json.loads(assets.path(report, verify=True).read_bytes())
     assert proof["video"]["frame_count"] == 720 and proof["creative_status"] == "not_reviewed"
@@ -75,12 +109,20 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
         directory = home / f"ordinary-review-downloads-{width}"
         directory.mkdir(mode=0o700)
         cdp("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(directory))
-        page("/reviews", width,
-             f"document.querySelector('#review-runs a[href^=\"/reviews/{run}?\"]')")
-        _click(command, api, f'#review-runs a[href^="/reviews/{run}?"]')
-        _wait(lambda: js("return document.querySelectorAll('#review-downloads a').length === 3"),
-              "verified ordinary Review links")
-        assert js("return location.pathname") == "/reviews/" + run
+        run_link = f'#review-runs a[href^="/reviews/{run}?"]'
+        review_path = "/reviews/" + run
+        page("/reviews", width, f"document.querySelector({json.dumps(run_link)})")
+        try:
+            _foreground_review(command, api, js)
+            _ready_review_target(js, run_link)
+            _click(command, api, run_link)
+            _wait(lambda: js("return location.pathname") == review_path, "native Review list link followed")
+            _foreground_review(command, api, js)
+            _wait(lambda: js("return !document.querySelector('#review-downloads').closest('[hidden]')"
+                             " && document.querySelectorAll('#review-downloads a').length === 3"),
+                  "three visible verified ordinary Review links")
+        except AssertionError as error:
+            raise AssertionError((str(error), width, _review_reader_state(js))) from error
         assert js("return innerWidth === " + str(width) +
                   " && document.documentElement.scrollWidth <= innerWidth")
         assert js("return document.getElementById('private-native-evidence').hidden")
@@ -90,6 +132,7 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
             href = js(f"return document.querySelector({json.dumps(selector)})?.getAttribute('href')")
             assert href == path + "?workspace_scope=default&review_scope=owner%2Fdefault"
             assert js(f"return document.querySelector({json.dumps(selector)}).textContent") == "Download " + label.lower()
+            _ready_review_target(js, selector)
             _click(command, api, selector)
             file = directory / name
             _wait(lambda: file.is_file() and file.stat().st_size == revision.size_bytes,
@@ -99,10 +142,12 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
             assert (actual[4:8] == b"ftyp" if name == "video.mp4"
                     else actual.startswith(b"WEBVTT") and b" --> " in actual)
         assert {item.name for item in directory.iterdir()} == {name for _, name in expected.values()}
+        _ready_review_target(js, "#review-technical summary")
         _click(command, api, "#review-technical summary")
         _wait(lambda: js("return document.querySelector('#review-technical').open"
                          " && !document.querySelector('#review-technical-read').disabled"),
               "owner technical section expanded")
+        _ready_review_target(js, "#review-technical-read")
         _click(command, api, "#review-technical-read")
         _wait(lambda: js("return document.querySelector('#review-technical-status').textContent"
                          ".includes('checks passed for this exact saved export')"),
@@ -155,6 +200,8 @@ def check_evidence_playback(fixture, command, api, cdp, js, home, page, run_url,
     location = f"/reviews/{run}?session={session['session_id']}&workspace_scope=default&review_scope=owner%2Fdefault"
     for width in (320, 390, 1280):
         page(location, width, f"document.querySelector({json.dumps(selector)})?.disabled === false")
+        _foreground_review(command, api, js)
+        _ready_review_target(js, selector)
         button = command(api + "/element", {"using": "css selector", "value": selector})
         key = button["element-6066-11e4-a52e-4f735466cecf"]
         assert js(f"return document.querySelector({json.dumps(selector)}).textContent") == (
