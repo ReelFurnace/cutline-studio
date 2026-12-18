@@ -65,14 +65,14 @@ def _review_reader_state(js):
               " downloads:document.querySelectorAll('#review-downloads a').length};")
 
 
-def check_owner_export(fixture, command, api, cdp, js, home, page):
+def prepare_owner_export(fixture, home, *, shots=7):
     # Preparation uses the real WSGI app and worker, not fake Review
     # responses, route overrides, working-database grafts, or receipt writes.
     required = ("ffmpeg", "ffprobe", "prlimit")
     if not all(shutil.which(name) for name in required):
         raise RuntimeError("Ordinary Review export browser check requires FFmpeg/ffprobe/prlimit; no skip.")
     planned_audio = synthesize_offline(SCRIPT, home / "review-export-planning.wav")
-    plan = fixture.plan(manifest=fixture_manifest(7, speech_metadata=planned_audio))
+    plan = fixture.plan(manifest=fixture_manifest(shots, speech_metadata=planned_audio))
     status, _, admitted = fixture.admit(plan, request_id="ordinary-owner-export-browser")
     assert status == 201, (status, admitted.get("code", "NO_API_CODE"))
     run = admitted["id"]
@@ -105,6 +105,12 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
         assert entries[label]["url"] == run_url + "/exports/" + revision.revision_id
         expected[label] = (revision, name)
 
+    return run, observed, proof, expected
+
+
+def check_owner_export(fixture, command, api, cdp, js, home, page):
+    run, observed, proof, expected = prepare_owner_export(fixture, home)
+    run_url = "/api/v3/runs/" + run
     for width in (320, 390):
         directory = home / f"ordinary-review-downloads-{width}"
         directory.mkdir(mode=0o700)
@@ -127,7 +133,7 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
                   " && document.documentElement.scrollWidth <= innerWidth")
         assert js("return document.getElementById('private-native-evidence').hidden")
         for label, (revision, name) in expected.items():
-            path = entries[label]["url"]
+            path = run_url + "/exports/" + revision.revision_id
             selector = f'#review-downloads a[href^="{path}?"]'
             href = js(f"return document.querySelector({json.dumps(selector)})?.getAttribute('href')")
             assert href == path + "?workspace_scope=default&review_scope=owner%2Fdefault"

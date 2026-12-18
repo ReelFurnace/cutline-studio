@@ -20,6 +20,7 @@ _QUIET_JOIN_REVISION = re.compile(rf"/api/v3/runs/({_RUN})/quiet-join-revision")
 _DIRECTOR_REVIEW = re.compile(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})/review")
 _EXPORT_TECHNICAL_STATUS = re.compile(rf"/api/v3/runs/({_RUN})/export-technical-status")
 _OFFLINE_RECOVERY = re.compile(rf"/api/v3/runs/({_RUN})/offline-recovery")
+_LOCAL_RENDER_RECOVERY = re.compile(rf"/api/v3/runs/({_RUN})/(offline-render-recovery-intent|offline-render-recovery-commands)(?:/(rr_[a-f0-9]{{32}}))?")
 _REPAIR_QUOTE_BASIS = re.compile(rf"/api/v3/runs/({_RUN})/repair-quote-basis")
 _REPAIR = re.compile(rf"/api/v3/runs/({_RUN})/repair-selection")
 _REPAIR_ASSET = re.compile(r"asset_[a-f0-9]{32}")
@@ -58,7 +59,7 @@ class MotionPreviewAPI(V3API):
     def __init__(self, *args, repair_selection_enabled=False, long_silent_enabled=False,
                  private_native_readback=None, export_technical_status_enabled=False,
                  repair_quote_rehearsal_epoch=None, offline_normalization=None, quiet_join_mix_enabled=False,
-                 offline_recovery_enabled=False, **kwargs):
+                 offline_recovery_enabled=False, offline_recovery_guard=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.quiet_join_mix_enabled = quiet_join_mix_enabled is True and self.scope.account_id == "owner"
         self.repair_selection_enabled = repair_selection_enabled is True
@@ -73,6 +74,7 @@ class MotionPreviewAPI(V3API):
             "account_id": "owner", "workspace_id": "default"} else None
         self.export_technical_status_enabled = export_technical_status_enabled is True and self.scope.account_id == "owner"
         self.offline_recovery_enabled = offline_recovery_enabled is True and self.scope.account_id == "owner"
+        self.offline_recovery_guard = offline_recovery_guard if self.offline_recovery_enabled else None
 
     def _offline_recovery(self, run_id):
         def unavailable():
@@ -225,6 +227,15 @@ class MotionPreviewAPI(V3API):
             if not self.export_technical_status_enabled:
                 raise unavailable()
             return current_status(self, technical.group(1))
+        local = _LOCAL_RENDER_RECOVERY.fullmatch(path)
+        if local:
+            from .offline_recovery_commands import OfflineRenderRecovery, unavailable
+            run_id, route, request_id = local.groups()
+            if route == "offline-render-recovery-intent" and request_id is None:
+                return OfflineRenderRecovery(self).intent(run_id)
+            if route == "offline-render-recovery-commands" and request_id is not None:
+                return OfflineRenderRecovery(self).outcome(run_id, request_id)
+            raise unavailable()
         recovery = _OFFLINE_RECOVERY.fullmatch(path)
         if recovery:
             return self._offline_recovery(recovery.group(1))
@@ -296,6 +307,13 @@ class MotionPreviewAPI(V3API):
         return result
 
     def post(self, path, data):
+        local = _LOCAL_RENDER_RECOVERY.fullmatch(path)
+        if local:
+            from .offline_recovery_commands import OfflineRenderRecovery, unavailable
+            run_id, route, request_id = local.groups()
+            if route != "offline-render-recovery-commands" or request_id is not None:
+                raise unavailable()
+            return OfflineRenderRecovery(self).submit(run_id, data)
         quiet_join = _QUIET_JOIN_REVISION.fullmatch(path)
         if quiet_join:
             if not self.quiet_join_mix_enabled:

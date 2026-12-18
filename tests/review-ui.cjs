@@ -5,6 +5,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm"), readline = require("node:readline");
 const {webcrypto} = require("node:crypto");
 const [scenario, rid, selectedSession] = process.argv.slice(2), api = `/api/v3/runs/${rid}`;
+const recoveryPath = api + "/offline-recovery";
+const commandPath = api + "/offline-render-recovery-commands", intentPath = api + "/offline-render-recovery-intent";
 let counter = 0;
 const waiting = new Map(), allRequests = [];
 const input = readline.createInterface({input: process.stdin});
@@ -77,6 +79,7 @@ function dom() {
 function page(shared = new Map(), options = {}) {
   const state = dom(); state.storage = shared; state.requests = []; state.rehearsalCapabilityReads = 0;
   state.failNextRead = false; state.loseNextWrite = false; state.delayNextRead = false; state.releases = [];
+  state.recoveryReleases = []; state.recoveryReplies = 0; state.commandReleases = [];
   const storage = {getItem: key => shared.get(key) || null, setItem(key, value) { if (state.storageBroken) throw new Error("Storage full"); shared.set(key, value); }};
   state.storageBroken = !!options.storageBroken;
   state.metadata.session = options.session || "";
@@ -90,6 +93,10 @@ function page(shared = new Map(), options = {}) {
     if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
     const hold = state.delayNextRead && message.method === "GET" && (path === "/api/v3/runs" || path === api || path.endsWith("/cost-projection"));
     if (hold) state.delayNextRead = false;
+    const holdRecovery = state.delayNextRecovery && message.method === "GET" && path === recoveryPath;
+    if (holdRecovery) state.delayNextRecovery = false;
+    const modifyRecovery = path === recoveryPath ? state.recoveryResponse : null;
+    const loseRecovery = path === recoveryPath && state.loseRecovery;
     const holdSeek = state.delayNextEvidence && message.method === "GET" && path.endsWith("/review-sessions/" + selectedSession);
     if (holdSeek) state.delayNextEvidence = false;
     const holdScope = state.delayNextScope && message.method === "GET" && path === "/api/v3/capabilities";
@@ -102,13 +109,33 @@ function page(shared = new Map(), options = {}) {
     const holdRehearsalProof = path === "/api/v3/repair-workbench"
       && state.delayRehearsalProbeAfter === state.rehearsalCapabilityReads;
     if (holdRehearsalProof) state.delayRehearsalProbeAfter = undefined;
+    const commandPost = path === commandPath && message.method === "POST";
+    if (commandPost && state.loseBeforeCommand) {
+      state.loseBeforeCommand = false;
+      throw new Error("Fixture lost transport before real WSGI received the saved command");
+    }
     const response = await rpc(message);
+    if (commandPost && state.loseCommandAfterCommit) {
+      assert.equal(response.status, 201, "an actual WSGI command committed before lost acknowledgement");
+      assert.equal(JSON.parse(response.body).outcome, "local_transition_committed");
+      await new Promise(resolve => state.commandReleases.push(resolve));
+      throw new Error("Fixture lost acknowledgement of genuinely committed local command");
+    }
     if (holdRehearsal) {
       assert.equal(response.status, 201, "delayed response came from actual WSGI commit");
       state.rehearsalSignal = opts.signal;
       await new Promise(resolve => state.releases.push(resolve));
     }
     if (holdSave) assert.ok(response.status === 200 || response.status === 201, "delayed save actually committed");
+    if (scenario === "offline_recovery_status" && holdRecovery) {
+      assert.equal(response.status, 200, "late proof was obtained from real scoped WSGI before its transport delay");
+      assert.equal(JSON.parse(response.body).recovery.local_resume.reason_code, "READY_LOCAL_RESUME");
+      await new Promise(resolve => state.recoveryReleases.push({resolve, signal: opts.signal}));
+    }
+    if (path === recoveryPath) {
+      state.recoveryReplies++;
+      if (loseRecovery) throw new Error("Fixture lost only the status response");
+    }
     if (holdRehearsalProof) assert.equal(response.status, 200, "delayed workbench proof is a genuine scoped read");
     if (hold || holdSeek || holdScope || holdSave || holdRehearsalProof) await new Promise(resolve => state.releases.push(resolve));
     if (ambiguousScope) throw new Error("Fixture scope proof unavailable after transport delay");
@@ -129,6 +156,8 @@ function page(shared = new Map(), options = {}) {
         }
         if (state.unknownVerifyHold && path.endsWith("/export-technical-status")) value.verify_hold = "unsanitized-private-path";
         if (state.renderResourceResponse && path === api) state.renderResourceResponse(value);
+        if (modifyRecovery) modifyRecovery(value);
+        if (path === intentPath && state.intentResponse && response.status === 200) state.intentResponse(value);
         if (options.malformedEvidence && path.endsWith("/review-sessions/" + selectedSession)) {
           value.evidence[0].artifact_sha256 = "0".repeat(64);
           value.evidence.push({...value.evidence[1], start_frame: -1});
@@ -141,6 +170,32 @@ function page(shared = new Map(), options = {}) {
   };
   const context = {document: state.doc, window: state.window, fetch: request, sessionStorage: storage, crypto: webcrypto,
     AbortController, TextEncoder, URL, setTimeout, clearTimeout, console, history: {replaceState(_state, _unused, path) { state.path = path; }}};
+  if (options.commandShared) {
+    const {values, locks, tabs} = options.commandShared;
+    tabs.add(state);
+    state.window.isSecureContext = true;
+    context.localStorage = {
+      getItem: key => values.get(key) ?? null,
+      setItem(key, value) {
+        if (state.commandStoreBroken) throw new Error("Browser storage unavailable");
+        const oldValue = values.get(key) ?? null;
+        values.set(key, value);
+        if (oldValue !== value) for (const tab of tabs) {
+          // Node has no native StorageEvent; simulate its asynchronous
+          // delivery to other windows only, not to the writer.
+          if (tab === state) continue;
+          setImmediate(() => tab.windowListeners.get("storage")?.({type: "storage", key, oldValue, newValue: value}));
+        }
+      }
+    };
+    if (!options.noCommandLocks) context.navigator = {locks: {async request(key, mode, task) {
+      assert.deepEqual({mode: mode.mode, ifAvailable: mode.ifAvailable}, {mode: "exclusive", ifAvailable: true});
+      if (locks.has(key)) return task(null);
+      locks.add(key);
+      try { return await task({name: key}); }
+      finally { locks.delete(key); }
+    }}};
+  }
   vm.runInNewContext(fs.readFileSync("web/review.js", "utf8"), context);
   state.n = id => { const node = state.doc.getElementById(id); assert.ok(node, id); return node; };
   state.pending = () => JSON.parse([...shared.values()][0] || "{}").pending;
@@ -182,7 +237,8 @@ async function run() {
     assert.equal(p.n("review-start").disabled, true); assert.equal(postCount(p), 0);
     process.stderr.write("PASS version refusal\n"); return;
   }
-  const p = page(new Map(), {session: selectedSession});
+  const sharedCommand = scenario === "offline_recovery_command" ? {values: new Map(), locks: new Set(), tabs: new Set()} : null;
+  const p = page(new Map(), {session: selectedSession, commandShared: sharedCommand});
   if (scenario === "scope_index_refresh") {
     const list = p.n("review-runs"), boundary = p.n("review-scoped-content");
     await until(() => /Saved video list checked/.test(p.n("review-status").textContent) && settled(p), "initial scoped index");
@@ -453,6 +509,223 @@ async function run() {
     p.n("review-refresh").click(); await loaded(p);
     assert.equal(button.disabled, false);
     assert.equal(postCount(p), 0); process.stderr.write("PASS read-only costs\n"); return;
+  }
+  if (scenario === "offline_recovery_command") {
+    const status = target => target.n("recovery-command-status").textContent;
+    const send = target => target.n("recovery-command-send");
+    const check = target => target.n("recovery-command-check");
+    const dispatches = target => target.requests.filter(r => r.method === "POST");
+    const ready = target => !send(target).disabled && !send(target).hidden;
+    const openTab = options => page(new Map(), {commandShared: sharedCommand, ...options});
+    const weak = openTab({noCommandLocks: true});
+    await loaded(weak);
+    await until(() => !weak.n("review-recovery").hidden, "ordinary recovery still renders without Web Locks");
+    assert.equal(weak.n("recovery-command").hidden, true);
+    assert.equal(dispatches(weak).length, 0);
+
+    await until(() => ready(p), "explicit local command after genuine scoped intent");
+    p.commandStoreBroken = true;
+    send(p).click();
+    await until(() => /was not submitted/.test(status(p)), "unpersisted command stopped");
+    assert.equal(dispatches(p).length, 0);
+    p.commandStoreBroken = false;
+    check(p).click(); await until(() => ready(p), "fresh exact intent after storage becomes available");
+    const observer = openTab();
+    await loaded(observer);
+    await until(() => ready(observer), "other tab has a fresh intent before the first write");
+    p.loseBeforeCommand = true; send(p).click();
+    await until(() => /not proven rejected/.test(status(p)), "unknown loss leaves exact saved bytes");
+    await until(() => /changed in another tab/.test(status(observer)), "first write invalidates other tab through a storage event");
+    assert.equal(ready(observer), false);
+    send(observer).dispatch("click"); await tick();
+    assert.equal(dispatches(observer).length, 0, "the stale other tab cannot submit");
+    const saved = [...sharedCommand.values.values()][0];
+    assert.equal(sharedCommand.values.size, 1);
+    assert.equal(dispatches(p).length, 1);
+    assert.equal(dispatches(p)[0].body, saved);
+    const requestID = JSON.parse(saved).request_id;
+    assert.match(requestID, /^rr_[a-f0-9]{32}$/);
+
+    const a = openTab(), b = openTab();
+    for (const tab of [a, b]) {
+      await loaded(tab);
+      await until(() => /request is saved/.test(status(tab)), "reloaded workspace reads pending bytes, not a new action");
+      assert.equal(ready(tab), false);
+      assert.equal(dispatches(tab).length, 0);
+      check(tab).click();
+      await until(() => ready(tab), "real unknown outcome plus matching fresh held intent permits an explicit retry");
+      assert.equal(send(tab).textContent, "Retry the same local command");
+      assert.ok(tab.requests.some(r => r.method === "GET" && r.path === commandPath + "/" + requestID));
+    }
+    // A changed (even well-shaped) intent returned only inside the action
+    // lock cannot swap the original saved request or make a POST.
+    a.intentResponse = value => { value.incarnation = "0".repeat(64); };
+    send(a).click();
+    await until(() => /not proven rejected/.test(status(a)), "stale proof stopped inside original scope");
+    assert.equal(dispatches(a).length, 0);
+    a.intentResponse = null;
+    check(a).click(); await until(() => ready(a), "fresh matching status restores only the same retry");
+    a.loseCommandAfterCommit = true;
+    send(a).click(); send(b).click();
+    await until(() => a.commandReleases.length === 1, "one real WSGI commit with transport acknowledgement held");
+    await until(() => /Another tab/.test(status(b)), "duplicate tab cannot acquire command authority");
+    assert.equal(dispatches(a).length, 1);
+    assert.equal(dispatches(a)[0].body, saved);
+    assert.equal(dispatches(b).length, 0);
+    a.commandReleases.shift()();
+    await until(() => /not proven rejected/.test(status(a)), "lost ack still does not produce a browser success");
+    assert.equal([...sharedCommand.values.values()][0], saved);
+
+    const reopened = openTab();
+    await loaded(reopened);
+    await until(() => /request is saved/.test(status(reopened)), "queued original run has an unresolved local record");
+    assert.equal(ready(reopened), false);
+    check(reopened).click();
+    await until(() => /Local recovery was recorded/.test(status(reopened)), "exact matching authoritative receipt");
+    assert.equal(ready(reopened), false);
+    assert.equal(dispatches(reopened).length, 0);
+    await rpc({control: "switch_workspace"});
+    reopened.windowListeners.get("focus")();
+    assert.equal(reopened.n("recovery-command").hidden, true);
+    await until(() => /Review paused/.test(reopened.n("review-status").textContent), "real scope rejection");
+    assert.equal([...sharedCommand.values.values()][0], saved);
+    assert.equal(dispatches(reopened).length, 0);
+    assert.equal(sharedCommand.locks.size, 0);
+    assert.ok(allRequests.every(r => r.method === "GET" || r.path === commandPath));
+    process.stderr.write("PASS exact local command custody with real WSGI and deterministic DOM/tab locks.\n");
+    return;
+  }
+  if (scenario === "offline_recovery_status") {
+    const boundary = p.n("review-scoped-content"), panel = p.n("review-recovery"), reason = p.n("review-recovery-reason");
+    const ready = /eligible for local resume as of this check/;
+    const blank = () => { assert.equal(panel.hidden, true); assert.equal(reason.textContent, ""); };
+    const statusShown = async (target = p) => until(() => ready.test(target.n("review-recovery-reason").textContent),
+                                                    "bound offline recovery status");
+    await statusShown();
+    assert.equal(panel.hidden, false);
+    assert.equal(panel.querySelectorAll("button").length + panel.querySelectorAll("a").length, 0);
+    assert.equal(p.n("review-start").disabled, true);
+    assert.equal(p.n("review-video").src, "");
+    const count = target => target.requests.filter(req => req.path === recoveryPath).length;
+    const refresh = async (modify = null) => {
+      const countBefore = count(p), repliesBefore = p.recoveryReplies;
+      p.recoveryResponse = modify;
+      p.n("review-refresh").click(); blank();
+      await loaded(p);
+      await until(() => p.recoveryReplies > repliesBefore, "dedicated recovery response delivered");
+      await tick();
+      assert.equal(count(p), countBefore + 1, "one dedicated read per fresh eligible Review");
+      p.recoveryResponse = null;
+    };
+    const holdFresh = async (modify = null) => {
+      assert.equal(p.recoveryReleases.length, 0);
+      p.recoveryResponse = modify;
+      p.delayNextRecovery = true;
+      p.n("review-refresh").click(); blank();
+      await loaded(p);
+      await until(() => p.recoveryReleases.length === 1, "genuine recovery response captured before delivery");
+      p.recoveryResponse = null;
+      return p.recoveryReleases.shift();
+    };
+    const deliver = async held => {
+      const before = p.recoveryReplies;
+      assert.equal(held.signal.aborted, true, "this scope transition cancels the old recovery request");
+      held.resolve();
+      await until(() => p.recoveryReplies > before, "old scoped response actually delivered despite abort");
+      await tick();
+    };
+    await refresh(value => {
+      assert.equal(Object.hasOwn(value, "mode"), false);
+      assert.equal(Object.hasOwn(value, "provider_dispatch_authorized"), false);
+      value.recovery.local_resume.message = "<b>Start a paid render here</b>";
+    });
+    await statusShown(); assert.doesNotMatch(reason.textContent, /paid render/);
+    for (const bad of [
+      value => { delete value.recovery; },
+      value => { value.recovery.schema_version = "cutline.offline-run-recovery.future"; },
+      value => { value.recovery.local_resume.reason_code = "constructor"; },
+      value => { value.recovery.local_resume.eligible = "true"; },
+      value => { value.recovery.local_resume.may_start_paid_work = true; },
+      value => { value.recovery.local_resume.endpoint = "/api/v3/irrelevant"; },
+      value => { value.run_id = "11111111-1111-1111-1111-111111111111"; },
+      value => { value.scope.workspace_id = "another"; },
+      value => { value.scope.account_id = "another"; },
+      value => { value.execution_digest = "invalid"; },
+      value => { value.execution_digest = "0".repeat(64); value.revision_id = "execution_" + value.execution_digest; },
+      value => { value.revision_id = "execution_" + "0".repeat(64); },
+      value => { value.state = "review"; }
+    ]) { await refresh(bad); blank(); assert.equal(boundary.hidden, false); }
+    const beforeInvalidCanonical = count(p);
+    p.renderResourceResponse = value => { value.revision_id = "execution_" + "0".repeat(64); };
+    p.n("review-refresh").click(); await loaded(p); blank();
+    assert.equal(count(p), beforeInvalidCanonical, "malformed canonical binding prevents the dedicated read");
+    p.renderResourceResponse = null;
+    p.loseRecovery = true; await refresh(); blank(); assert.equal(boundary.hidden, false);
+    p.loseRecovery = false; await refresh(); await statusShown();
+
+    // Ordinary Review must refresh while an aborted optional response remains
+    // stuck in transport. That old response cannot replace the newer status.
+    const priorRefresh = await holdFresh(value => {
+      value.recovery.local_resume.eligible = false;
+      value.recovery.local_resume.reason_code = "ORIGINAL_OPERATION_UNRESOLVED";
+    });
+    assert.equal(p.n("review-refresh").disabled, false);
+    await refresh(); await statusShown();
+    await deliver(priorRefresh); assert.match(reason.textContent, ready);
+
+    // Capabilities alone can restore ordinary Review, never pending recovery.
+    const beforeFocus = await holdFresh();
+    p.delayNextScope = true;
+    p.windowListeners.get("focus")();
+    assert.equal(boundary.hidden, true); blank();
+    await until(() => p.releases.length === 1, "same-scope capabilities retained");
+    p.releases.shift()();
+    await until(() => !boundary.hidden, "same scope rechecked");
+    await deliver(beforeFocus); blank();
+    await refresh(); await statusShown();
+
+    const beforeHide = await holdFresh();
+    p.doc.visibilityState = "hidden"; p.docListeners.get("visibilitychange")(); blank();
+    await deliver(beforeHide); blank();
+    p.doc.visibilityState = "visible"; p.docListeners.get("visibilitychange")();
+    await until(() => !boundary.hidden, "visible and same scope rechecked"); blank();
+    await refresh(); await statusShown();
+
+    const beforeCache = await holdFresh();
+    p.windowListeners.get("pagehide")();
+    assert.equal(boundary.hidden, true); blank();
+    await deliver(beforeCache); blank();
+    p.windowListeners.get("pageshow")({persisted: true});
+    blank();
+    await loaded(p); await statusShown();
+
+    // The old allowed recovery GET is delivered while the newer identity
+    // proof is inconclusive. Neither its verified body nor proof absence paints.
+    const beforeAmbiguity = await holdFresh();
+    p.ambiguousScope = true; p.delayNextScope = true;
+    p.windowListeners.get("focus")();
+    await until(() => p.releases.length === 1, "ambiguous identity proof retained");
+    await deliver(beforeAmbiguity);
+    assert.equal(boundary.hidden, true); blank();
+    p.releases.shift()();
+    await until(() => /could not be checked/.test(p.n("review-status").textContent), "ambiguous identity denied");
+    assert.equal(boundary.hidden, true); blank();
+    p.ambiguousScope = false;
+    await refresh(); await statusShown();
+
+    const anotherTab = page(new Map(), {session: selectedSession});
+    await loaded(anotherTab); await statusShown(anotherTab);
+    await rpc({control: "switch_workspace"});
+    p.windowListeners.get("focus")(); blank();
+    await until(() => /Review paused/.test(p.n("review-status").textContent), "changed workspace refused");
+    assert.equal(boundary.hidden, true); blank();
+    anotherTab.windowListeners.get("focus")();
+    await until(() => /Review paused/.test(anotherTab.n("review-status").textContent), "second tab changed workspace refused");
+    assert.equal(anotherTab.n("review-scoped-content").hidden, true);
+    assert.equal(anotherTab.n("review-recovery-reason").textContent, "");
+    assert.equal(postCount(p) + postCount(anotherTab), 0);
+    process.stderr.write("PASS dedicated read-only held status is bound, scoped, and does not mutate.\n");
+    return;
   }
   if (scenario === "render_resource_hold") {
     const hold = p.n("review-run-hold");

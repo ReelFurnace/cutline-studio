@@ -516,25 +516,15 @@ class V3Store:
             if (include_offline_recovery is True and self.scope.account_id == "owner"
                     and self._private_compiler is None):
                 resume_hold = self._resume_hold(cx, run_id, row["state"], compiler, lambda: barrier)
-                # A run cohort marker and exact workspace/run spending rows are
-                # independent evidence. Neither may be labeled local-only.
-                cohort = cx.execute("SELECT 1 FROM v3_events WHERE run_id=? "
-                                    "AND kind='plan_reserved' LIMIT 1", (run_id,)).fetchone()
-                scope_key = f"{self.scope.account_id}/{self.scope.workspace_id}"
-                spending = cx.execute("SELECT 1 FROM v3_spend_reservations WHERE scope=? "
-                                      "AND run_id=? LIMIT 1", (scope_key, run_id)).fetchone()
+                financial_hold = self._offline_recovery_financial_hold(cx, run_id)
                 # A persisted quote barrier can project a queued run as held.
                 # Explain that visible hold without changing the write order.
                 reason = resume_hold
                 if barrier and row["state"] != "review" and not row["cancel_requested"] and (
                         reason is None or reason[0] == "RUN_NOT_HELD"):
                     reason = ("ORIGINAL_APPROVAL_HELD", barrier)
-                if reason is None and cohort:
-                    reason = ("ORIGINAL_PLAN_REVIEW_REQUIRED",
-                              "This saved approval needs its original recovery authority.")
-                if reason is None and spending:
-                    reason = ("ORIGINAL_SPEND_REVIEW_REQUIRED",
-                              "Review this run's original spending record before using a local-only recovery action.")
+                if reason is None:
+                    reason = financial_hold
                 code, message = reason or ("READY_LOCAL_RESUME",
                                            "Saved work is eligible for local resume. No new provider request; the server checks again before queueing.")
                 result["recovery"] = {"schema_version": "cutline.offline-run-recovery.v1",
@@ -1160,6 +1150,20 @@ class V3Store:
         if self._long_silent_resume_unavailable(self._saved_compiler(cx, run_id)):
             raise Conflict("The compatible private offline long-render worker is not enabled.")
 
+    def _offline_recovery_financial_hold(self, cx, run_id):
+        # The run cohort and exact workspace/run spending are independent.
+        cohort = cx.execute("SELECT 1 FROM v3_events WHERE run_id=? AND kind='plan_reserved' LIMIT 1",
+                            (run_id,)).fetchone()
+        scope_key = f"{self.scope.account_id}/{self.scope.workspace_id}"
+        spending = cx.execute("SELECT 1 FROM v3_spend_reservations WHERE scope=? AND run_id=? LIMIT 1",
+                              (scope_key, run_id)).fetchone()
+        if cohort:
+            return ("ORIGINAL_PLAN_REVIEW_REQUIRED", "This saved approval needs its original recovery authority.")
+        if spending:
+            return ("ORIGINAL_SPEND_REVIEW_REQUIRED",
+                    "Review this run's original spending record before using a local-only recovery action.")
+        return None
+
     def _resume_hold(self, cx, run_id, state, compiler, read_barrier):
         """Read-only denial shared by the saved-state read and locked writer."""
         if state not in ("hold", "cancelled"):
@@ -1189,6 +1193,10 @@ class V3Store:
                                      lambda: self._plan_barrier(cx, run_id))
             if hold:
                 raise Conflict(hold[1])
-            cx.execute("UPDATE v3_nodes SET state='pending',reason=NULL WHERE run_id=? AND state IN ('failed','cancelled')", (run_id,))
-            cx.execute("UPDATE v3_runs SET state='queued',cancel_requested=0,public_error=NULL,updated=unixepoch() WHERE id=?", (run_id,))
-            self._event(cx, run_id, "resume", "Offline local recovery requested; saved completed assets will be reused.")
+            self._queue_local_resume(cx, run_id)
+
+    def _queue_local_resume(self, cx, run_id):
+        # Caller holds the workspace writer after applying the policy guard.
+        cx.execute("UPDATE v3_nodes SET state='pending',reason=NULL WHERE run_id=? AND state IN ('failed','cancelled')", (run_id,))
+        cx.execute("UPDATE v3_runs SET state='queued',cancel_requested=0,public_error=NULL,updated=unixepoch() WHERE id=?", (run_id,))
+        self._event(cx, run_id, "resume", "Offline local recovery requested; saved completed assets will be reused.")
