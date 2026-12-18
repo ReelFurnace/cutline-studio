@@ -1,0 +1,199 @@
+# Disposable experiment branch only. Never merge or require this workflow.
+name: Diagnostic CI pair 326
+on:
+  push:
+    branches: [ci/perf-326-paired-b8b1416]
+    paths: ['.github/workflows/diagnostic-ci-pair-326.yml']
+permissions:
+  contents: read
+concurrency:
+  group: diagnostic-ci-pair-326
+  cancel-in-progress: false
+env:
+  EXACT_SOURCE: 70727c8b929102fa5f59e90bca5d7feb9c870628
+  EXACT_TREE: 34384cb26e68db5bdea9e553958b8586a0524713
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+        with:
+          ref: 70727c8b929102fa5f59e90bca5d7feb9c870628
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - &media
+        name: Use the development Verify media dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+          python -m pip install -r requirements.txt
+          python -m cutline.v3.preflight
+          printf 'runner=%s/%s/%s\n' "$ImageOS" "$ImageVersion" "$RUNNER_ARCH"
+          dpkg-query -W ffmpeg util-linux fonts-dejavu-core
+      - &wrapper
+        name: Prepare both arms without modifying the frozen checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXACT_SOURCE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXACT_TREE"
+          mkdir -p "$RUNNER_TEMP/paired"
+          cat > "$RUNNER_TEMP/paired/run-arm.py" <<'PY'
+          import importlib.util
+          from pathlib import Path
+          import sys
+
+          arm, *argv = sys.argv[1:]
+          if arm not in {"count", "minimax"}:
+              raise SystemExit("Invalid diagnostic arm")
+          spec = importlib.util.spec_from_file_location(
+              "_diagnostic_ci_cli", Path.cwd() / "tools/v3_ci_inventory.py")
+          cli = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(cli)
+          if arm == "count":
+              cli._load_module_weights = lambda _root: {}
+          raise SystemExit(cli.main(argv))
+          PY
+      - name: Produce both exact plans from one source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          for arm in count minimax; do
+            python "$RUNNER_TEMP/paired/run-arm.py" "$arm" plan --root . --expected-commit "$EXACT_SOURCE" --shards 4 --output "$RUNNER_TEMP/paired/$arm.json"
+          done
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "paired"
+          count, minimax = (json.loads((root / f"{arm}.json").read_text()) for arm in ("count", "minimax"))
+          assert count["source"] == minimax["source"]
+          assert len(count["test_ids"]) == 1741 and count["test_ids"] == minimax["test_ids"]
+          assert count["inventory_digest"] != minimax["inventory_digest"]
+          for label, plan in (("count", count), ("minimax", minimax)):
+              print(label, [len(shard["test_ids"]) for shard in plan["shards"]], plan["inventory_digest"])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: performance-diagnostic-326-plans-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/paired/count.json
+            ${{ runner.temp }}/paired/minimax.json
+          if-no-files-found: error
+          retention-days: 3
+
+  compare:
+    needs: inventory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: [0, 1, 2, 3]
+        arm: [count, minimax]
+    env:
+      ARM: ${{ matrix.arm }}
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - *checkout
+      - *python
+      - *media
+      - *wrapper
+      - uses: actions/download-artifact@v4
+        with:
+          name: performance-diagnostic-326-plans-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paired/plans
+      - name: Execute the entire assigned ordered slice with timing
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/paired"
+          mkdir -p "$dir/output"
+          python "$dir/run-arm.py" "$ARM" run --root . --expected-commit "$EXACT_SOURCE" --plan "$dir/plans/$ARM.json" --shard "$SHARD" --run-id "$GITHUB_RUN_ID-$ARM" --attempt "$GITHUB_RUN_ATTEMPT" --output "$dir/output/result-$SHARD.json" --timing-output "$dir/output/timing-$SHARD.json"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: performance-diagnostic-326-${{ github.run_attempt }}-${{ matrix.arm }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/paired/output/
+          if-no-files-found: error
+          retention-days: 3
+
+  report:
+    needs: [inventory, compare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *python
+      - *media
+      - *wrapper
+      - uses: actions/download-artifact@v4
+        with:
+          name: performance-diagnostic-326-plans-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/paired/plans
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: performance-diagnostic-326-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/paired/results
+      - name: Verify both ordered unions and summarize diagnostic timing
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/paired"
+          for arm in count minimax; do
+            python "$dir/run-arm.py" "$arm" verify --root . --expected-commit "$EXACT_SOURCE" --plan "$dir/plans/$arm.json" --run-id "$GITHUB_RUN_ID-$arm" --attempt "$GITHUB_RUN_ATTEMPT" --results "$dir/results/performance-diagnostic-326-$GITHUB_RUN_ATTEMPT-$arm-"*/result-*.json
+          done
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "paired"
+          run_id = os.environ["GITHUB_RUN_ID"]
+          attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+          samples = {}
+          for arm in ("count", "minimax"):
+              plan = json.loads((root / "plans" / f"{arm}.json").read_text())
+              assert plan["source"]["commit"] == os.environ["EXACT_SOURCE"]
+              assert plan["source"]["tree"] == os.environ["EXACT_TREE"]
+              assert len(plan["test_ids"]) == 1741 and len(plan["shards"]) == 4
+              elapsed = []
+              start = 0
+              for i, shard in enumerate(plan["shards"]):
+                  folder = root / "results" / f"performance-diagnostic-326-{attempt}-{arm}-{i}"
+                  timing = json.loads((folder / f"timing-{i}.json").read_text())
+                  assert timing["schema"] == "cutline.ci-timing.v1"
+                  assert timing["diagnostic_only"] is True and timing["qualifies_acceptance"] is False
+                  assert timing["status"] == "complete" and timing["runner_returned"] is True
+                  assert timing["measurement_error"] is False
+                  assert timing["source"] == plan["source"] and timing["inventory_digest"] == plan["inventory_digest"]
+                  assert timing["attempt"] == attempt and timing["run_id"] == f"{run_id}-{arm}"
+                  assert timing["shard"] == i and timing["occurrence_start"] == start
+                  assert timing["assigned_test_ids"] == shard["test_ids"]
+                  assert timing["events"][0]["event"] == "suite_start" and timing["events"][-1]["event"] == "suite_end"
+                  start += len(shard["test_ids"])
+                  elapsed.append(timing["events"][-1]["elapsed_ns"] / 1e9)
+              assert start == 1741
+              samples[arm] = elapsed
+          control, variant = (max(samples[arm]) for arm in ("count", "minimax"))
+          delta = control - variant
+          material = delta >= 60 and delta >= 0.1 * control
+          lines = ["## Same-source CI timing experiment (not Verify)", "",
+                   f"Source {os.environ['EXACT_SOURCE']}; 1,741 exact ordered passing occurrences per arm.",
+                   f"Count suite spans (seconds): {samples['count']}",
+                   f"Minimax suite spans (seconds): {samples['minimax']}",
+                   f"Slowest suite difference: {delta:.1f}s ({delta / control:.1%}); material threshold >=60s AND >=10%: {material}.",
+                   "One comparison; queues, package setup, and final production Verify wall time are not these suite spans."]
+          report = "\n".join(lines) + "\n"
+          print(report)
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as f:
+              f.write(report)
+          PY
