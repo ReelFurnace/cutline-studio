@@ -1,0 +1,179 @@
+name: Staging coverage parity diagnostic (phase 1 only)
+on:
+  push:
+    branches: ['ci/staging-parity-phase1-429b11c']
+permissions:
+  contents: read
+jobs:
+  staged_inventory_boundary_probe:
+    name: Diagnostic only - staged inventory and refusal probes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      EXACT_SOURCE: 429b11c7997ed5860983b4329d7238ddc34e01ac
+      EXACT_TREE: 7cba973962fc9332bfba54bc2f20aa20418845fd
+      EXPECTED_ORDER_SHA256: 29c6b91b20a31f8f2f24a508c44edf69e98cbd0a4fce21c953f2765f36b9f18b
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Confirm disposable push route
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/ci/staging-parity-phase1-429b11c
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXACT_SOURCE }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.16"
+      - name: Match the signed staged x86 toolchain before discovery
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXACT_SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$EXACT_TREE"
+          test "$(uname -m)" = x86_64
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+          dpkg-query -W ffmpeg util-linux fonts-dejavu-core
+          test "$(dpkg-query -W -f='${Version}' ffmpeg)" = '7:6.1.1-3ubuntu5'
+          python -m pip install -r requirements.txt
+          python -m cutline.v3.preflight
+      - name: Discover exact fixture-safe inventory and run bounded policy probes
+        run: |
+          set -euo pipefail
+          export PARITY_OUT="$RUNNER_TEMP/cutline-staging-parity-diagnostic"
+          mkdir -p "$PARITY_OUT"
+          python tools/v3_ci_inventory.py plan --root . --expected-commit "$EXACT_SOURCE" --shards 4 --output "$PARITY_OUT/stage-inventory.json"
+          python -m unittest -v tests.test_verify_workflow_routes tests.test_v3_ci_inventory 2>&1 | tee "$PARITY_OUT/qualification-probes.log"
+          grep -E '^Ran 25 tests in ' "$PARITY_OUT/qualification-probes.log"
+          grep -Fx 'OK' "$PARITY_OUT/qualification-probes.log"
+          python - <<'PY'
+          from collections import Counter
+          from contextlib import redirect_stdout
+          from copy import deepcopy
+          import hashlib
+          import io
+          import json
+          import os
+          from pathlib import Path
+          import re
+          from tempfile import TemporaryDirectory
+          import textwrap
+          from unittest.mock import patch
+          from tests.test_verify_workflow_routes import FULL, certify, choose, env_for, job, results_for
+
+          output = Path(os.environ["PARITY_OUT"])
+          plan = json.loads((output / "stage-inventory.json").read_text())
+          source, tree = os.environ["EXACT_SOURCE"], os.environ["EXACT_TREE"]
+          ids = plan["test_ids"]
+          stable_hash = hashlib.sha256("\n".join(ids).encode()).hexdigest()
+          if (plan["source"]["commit"], plan["source"]["tree"], len(ids), len(set(ids)), stable_hash) != (
+              source, tree, 1736, 1709, os.environ["EXPECTED_ORDER_SHA256"]
+          ):
+              raise SystemExit("Exact staged inventory does not match all historical occurrences")
+          ordered_shard_ids = [x for item in plan["shards"] for x in item["test_ids"]]
+          if len(plan["shards"]) != 4 or not all(item["test_ids"] for item in plan["shards"]) or ordered_shard_ids != ids:
+              raise SystemExit("Staged diagnostic partition does not match the exact ordered inventory")
+          duplicate_counts = {name: count for name, count in Counter(ids).items() if count != 1}
+          if len(duplicate_counts) != 27 or any(count != 2 or not name.startswith("test_v3_routes.") for name, count in duplicate_counts.items()):
+              raise SystemExit("Historical repeated occurrences were not preserved")
+
+          def must_reject(fn, name):
+              try:
+                  fn()
+              except SystemExit:
+                  return
+              raise AssertionError("Unexpectedly admitted diagnostic variant: " + name)
+
+          old_routes = []
+          old_refusals = []
+          for event, ref, base in (
+              ("push", "refs/heads/staging", ""),
+              ("pull_request", "refs/pull/1/merge", "staging"),
+          ):
+              label = event + ":staging"
+              env = {**env_for(event, ref, base=base), "GITHUB_SHA": source,
+                     "GITHUB_RUN_ID": os.environ["GITHUB_RUN_ID"], "GITHUB_RUN_ATTEMPT": os.environ["GITHUB_RUN_ATTEMPT"]}
+              assert choose(env) == "monolithic"
+              expected = results_for("monolithic", arm=True)
+              for record in expected.values():
+                  if record["result"] == "success":
+                      record["outputs"].update(source=source, run=env["GITHUB_RUN_ID"], attempt=env["GITHUB_RUN_ATTEMPT"])
+              certify(env, expected, arm=True)
+              old_routes.append(label)
+              for name, gate, field, value in (
+                  ("lost-arm", "staging_image_arm64", "result", "skipped"),
+                  ("wrong-arm-source", "staging_image_arm64", "source", "0" * 40),
+                  ("cancelled-offline", "offline_monolithic", "result", "cancelled"),
+                  ("stale-offline-attempt", "offline_monolithic", "attempt", str(int(env["GITHUB_RUN_ATTEMPT"]) + 1)),
+                  ("stale-offline-run", "offline_monolithic", "run", "0"),
+                  ("wrong-route", "ci_route", "mode", "parallel"),
+              ):
+                  bad = deepcopy(expected)
+                  if field == "result":
+                      bad[gate][field] = value
+                  else:
+                      bad[gate]["outputs"][field] = value
+                  must_reject(lambda: certify(env, bad, arm=True), name)
+                  old_refusals.append(label + ":" + name)
+
+          verifier = job(FULL, "dev_inventory_verify")
+          raw = re.search(r"^      - name: Require exact artifact layout before canonical verification\n        run: \|\n(.*?)(?=^      - name:|\Z)", verifier, re.M | re.S)
+          if raw is None:
+              raise SystemExit("Exact staged workflow artifact-layout validator not found")
+          check = compile(textwrap.dedent(raw[1]), "staged verify.yml:artifact-layout", "exec")
+          prefix = f"ci-result-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}-{source}-"
+          observations = []
+          for name in ("exact", "missing", "extra", "stale-name", "unexpected-file", "symlink"):
+              with TemporaryDirectory(dir=output) as name_root:
+                  t = Path(name_root)
+                  (t / "ci-inventory").mkdir()
+                  (t / "ci-inventory" / "inventory.json").write_text("{}")
+                  items = t / "ci-results"
+                  items.mkdir()
+                  for ix in range(4):
+                      folder = items / (prefix + str(ix))
+                      folder.mkdir()
+                      (folder / f"result-{ix}.json").write_text("{}")
+                  first_dir = items / (prefix + "0")
+                  if name == "missing":
+                      (first_dir / "result-0.json").unlink()
+                  elif name == "extra":
+                      (items / "extra").mkdir()
+                  elif name == "stale-name":
+                      first_dir.rename(items / ("stale-" + prefix + "0"))
+                  elif name == "unexpected-file":
+                      (first_dir / "junk.json").write_text("{}")
+                  elif name == "symlink":
+                      (first_dir / "result-0.json").unlink()
+                      (first_dir / "result-0.json").symlink_to(t / "ci-inventory" / "inventory.json")
+                  env = {"RUNNER_TEMP": name_root, "GITHUB_RUN_ID": os.environ["GITHUB_RUN_ID"],
+                         "GITHUB_RUN_ATTEMPT": os.environ["GITHUB_RUN_ATTEMPT"], "GITHUB_SHA": source}
+                  with patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()):
+                      if name == "exact":
+                          exec(check, {})
+                      else:
+                          must_reject(lambda: exec(check, {}), name)
+                  observations.append(name)
+
+          result = {
+              "schema": "cutline.staging-parity-diagnostic.1", "diagnostic_only": True,
+              "qualifies_acceptance": False, "source": source, "tree": tree, "run": os.environ["GITHUB_RUN_ID"],
+              "attempt": os.environ["GITHUB_RUN_ATTEMPT"], "runner_image": os.environ.get("ImageVersion", "unreported"),
+              "test_occurrences_discovered": len(ids), "distinct_ids": len(set(ids)),
+              "ordered_occurrences_sha256": stable_hash, "current_route_observations": old_routes,
+              "synthetic_route_refusals": old_refusals, "synthetic_artifact_layout_checks": observations,
+              "focused_policy_tests_passed": 25, "whole_staged_test_suite_executed": False, "native_arm64_gate_executed": False,
+          }
+          (output / "phase1-observation.json").write_text(json.dumps(result, sort_keys=True) + "\n")
+          print("STAGING_PARITY_PHASE1 " + json.dumps(result, sort_keys=True))
+          PY
+      - name: Retain diagnostic observation only
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-parity-diagnostic-phase1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cutline-staging-parity-diagnostic/phase1-observation.json
+          if-no-files-found: error
+          retention-days: 3
