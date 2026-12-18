@@ -197,7 +197,7 @@
     facts($("state"), [["Saved state", value.state], ["Original intent", r.brief.factual_mode], ["Source support", "Unverified supplied material"],
       ["Response origin", "Caller-supplied import; no model call"], ["Optional minimum", policy.minimum_frames === null ? "Disabled" : seconds(policy.minimum_frames)],
       ["Preferred length", seconds(policy.target_frames)], ["Maximum", seconds(policy.maximum_frames)],
-      ...(m ? [["Planned cut", `${seconds(m.timeline.duration_frames)} · ${m.timeline.video.length} shots`]] : []),
+      ...(m ? [["Planned cut", `${seconds(m.timeline.duration_frames)} · ${m.timeline.video.length} ${m.timeline.video.length === 1 ? "shot" : "shots"}`]] : []),
       ["Planning budget ceiling", isQuoteCap(value.planning_quote_constraint_cents)
         ? `${dollars(value.planning_quote_constraint_cents)} USD · not spending approval`
         : value.planning_quote_constraint_cents === null ? "Not set" : "Not available"],

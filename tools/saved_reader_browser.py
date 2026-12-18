@@ -73,7 +73,7 @@ def seed(f):
     return held, speech_held, future, legacy
 
 
-def run():
+def run(evidence_dir=None):
     if os.geteuid() == 0 or {name for _,name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("Requires a non-root user inside a loopback-only network namespace.")
     chrome, driver = shutil.which("google-chrome"), shutil.which("chromedriver")
@@ -178,11 +178,19 @@ def run():
         check_workspace_names(command, api, cdp, js, home)
         check_key_feedback(command,api,cdp,js)
         check_lifecycle(command,api,cdp,js)
-        check_director_brief(command, api, cdp, js, home)
+        check_director_brief(command, api, cdp, js, home, evidence_dir)
         check_repair_workbench(command, api, cdp, js, home)
         check_normalization_review(command, api, cdp, js, home)
         check_quiet_join_review(command, api, cdp, js, home)
 
 
 if __name__ == "__main__":
-    run()
+    if len(sys.argv) == 1:
+        run()
+    elif sys.argv[1:2] == ["--director-evidence"] and len(sys.argv) == 3:
+        evidence_dir = Path(sys.argv[2])
+        if evidence_dir.is_symlink() or not evidence_dir.is_dir() or any(evidence_dir.iterdir()):
+            raise SystemExit("Provide an empty normal directory for synthetic browser screenshots.")
+        run(evidence_dir.resolve(strict=True))
+    else:
+        raise SystemExit("Usage: saved_reader_browser.py [--director-evidence DIRECTORY]")

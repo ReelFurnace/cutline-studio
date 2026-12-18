@@ -299,19 +299,59 @@ async function main() {
     assert.equal(q.n("minimum").value, "30");
     assert.equal(q.n("minimum").disabled, true);
     assert.equal(postCount(q), 0);
-  } else if (["lost_context", "lost_job"].includes(scenario)) {
+  } else if (["unsupported_capability", "absent_manifest_target"].includes(scenario)) {
+    const p = page(); await ready(p);
+    const manifest = fixture.candidate.manifest;
+    if (scenario === "unsupported_capability") manifest.shots[0].generation.capability_id = "unsupported-fixture";
+    else delete manifest.duration_policy.target_frames;
+    fill(p, fixture);
+    const originalResponse = p.n("response").value, originalBrief = p.n("brief").value;
+    p.n("import-form").dispatch("submit"); await settled(p);
+    assert.match(p.n("state").textContent, /rejected/);
+    const expected = scenario === "unsupported_capability" ? "UNKNOWN_CAPABILITY" : "MISSING_FIELD";
+    const path = scenario === "unsupported_capability" ? "$.shots[0].generation.capability_id" : "$.duration_policy.target_frames";
+    assert.ok(p.n("issues").children.some(row => row.textContent.includes(expected) && row.textContent.includes(path)),
+      p.n("issues").textContent);
+    assert.equal(p.n("brief").value, originalBrief);
+    assert.equal(p.n("response").value, originalResponse);
+    assert.equal(JSON.parse(posts(p).at(-1).body).responses[0], originalResponse);
+    assert.equal(p.n("shots").children.length, 0);
+    p.n("local-confirm").checked = true; p.n("local-confirm").dispatch("change");
+    assert.equal(p.n("prepare").disabled, true);
+    assert.equal(p.n("admit").disabled, true);
+    assert.equal(postCount(p), 2);
+    assert.equal(p.pending(), null);
+    const counts = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(counts.jobs, 1); assert.equal(counts.plans, 0); assert.equal(counts.runs, 0); assert.equal(counts.money, 0);
+  } else if (["lost_context", "lost_job", "lost_context_floor_off", "lost_job_floor_off"].includes(scenario)) {
     const storage = new Map(), p = page(storage); await ready(p); fill(p, fixture);
-    const oldPolicy = {...fixture.brief.duration_policy, minimum_frames:450};
+    const floorWasOff = scenario.endsWith("_floor_off");
+    const oldPolicy = {...fixture.brief.duration_policy, minimum_frames: floorWasOff ? null : 450};
     fixture.brief.duration_policy = {...oldPolicy}; fixture.candidate.manifest.duration_policy = {...oldPolicy};
     fill(p, fixture); p.n("quote-cap").value = "6.03";
-    p.loseNextWrite = true; p.losePath = scenario === "lost_context" ? "/api/v3/director/contexts" : "/api/v3/director/jobs";
+    p.loseNextWrite = true; p.losePath = scenario.startsWith("lost_context") ? "/api/v3/director/contexts" : "/api/v3/director/jobs";
     p.n("import-form").dispatch("submit"); await until(() => !p.n("error").hidden && !!p.pending(), "lost import acknowledgement retained");
     const pending = p.pending(), originalBody = pending.body, savedStage = pending.kind;
-    p.n("minimum-mode").value = "off"; p.n("minimum-mode").dispatch("change"); p.n("quote-cap").value = "2.00";
+    p.n("minimum-mode").value = floorWasOff ? "on" : "off"; p.n("minimum-mode").dispatch("change");
+    p.n("minimum").value = "25"; p.n("minimum").dispatch("change");
+    p.n("target").value = "40"; p.n("target").dispatch("change");
+    p.n("maximum").value = "50"; p.n("maximum").dispatch("change");
+    p.n("quote-cap").value = "2.00";
     p.n("brief").value = "Edited after the original request was sent."; p.n("brief").dispatch("input");
     assert.equal(p.pending().body, originalBody);
     assert.equal(p.n("import-save").disabled, true);
     p.windowListeners.get("pagehide")();
+    {
+      await rpc({control: "switch_real_workspace"});
+      const foreign = page(storage);
+      await until(() => /account or workspace changed/i.test(foreign.n("status").textContent), "real alternate workspace halts stale tab");
+      foreign.n("retry").click();
+      assert.equal(postCount(foreign), 0);
+      assert.equal(foreign.n("index").hidden, true);
+      assert.equal(foreign.n("detail").hidden, true);
+      assert.deepEqual(foreign.pending(), pending);
+      await rpc({control: "restore_real_workspace"});
+    }
     const q = page(storage); await ready(q); assert.equal(postCount(q), 0);
     assert.equal(q.n("brief").value, "Edited after the original request was sent.");
     q.n("refresh").click(); await ready(q); assert.equal(postCount(q), 0);
@@ -323,7 +363,11 @@ async function main() {
     assert.deepEqual(originalJob.brief.duration_policy, oldPolicy);
     assert.equal(originalJob.quote_ceiling_cents, 603);
     assert.match(q.n("state").textContent, /\$6\.03 USD · not spending approval/);
-    assert.equal(q.n("minimum-mode").value, "off"); assert.equal(q.n("quote-cap").value, "2.00");
+    assert.equal(q.n("minimum-mode").value, floorWasOff ? "on" : "off");
+    assert.equal(q.n("minimum").value, "25");
+    assert.equal(q.n("target").value, "40");
+    assert.equal(q.n("maximum").value, "50");
+    assert.equal(q.n("quote-cap").value, "2.00");
     const counts = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(counts.contexts, 1); assert.equal(counts.jobs, 1); assert.equal(counts.runs, 0);
     assert.match(q.n("brief-view").textContent, /Explain a prism/);

@@ -32,6 +32,7 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
         deadline = time.monotonic() + 40
         selector = selectors.DefaultSelector(); selector.register(child.stdout, selectors.EVENT_READ)
         failure_patch = None
+        active_workspace_cookie = None
         try:
             while child.poll() is None:
                 remaining = deadline - time.monotonic()
@@ -73,6 +74,11 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
                         # Exercise full authenticated identity mismatch, even
                         # though workspace's visible name remains default.
                         changed_account = True
+                    elif kind == "switch_real_workspace":
+                        workspace = self.studio.workspaces.create("Synthetic alternate Director workspace")
+                        active_workspace_cookie = "reelfurnace-workspace=" + workspace
+                    elif kind == "restore_real_workspace":
+                        active_workspace_cookie = None
                     elif kind == "rollback_next_admission":
                         from cutline.db import Conflict
                         failure_patch = patch.object(V3Store, "_event", side_effect=Conflict("Fixture transaction refused before commit"))
@@ -85,7 +91,11 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
                     response = {"status": 200, "headers": {}, "body": json.dumps(payload)}
                 else:
                     requests.append(message)
-                    response = self.call(message["path"], method=message.get("method", "GET"), body=message.get("body"), headers=message.get("headers"))
+                    headers = dict(message.get("headers") or {})
+                    if active_workspace_cookie is not None:
+                        headers["Cookie"] = active_workspace_cookie
+                    response = self.call(message["path"], method=message.get("method", "GET"),
+                                         body=message.get("body"), headers=headers)
                     if changed_account and 200 <= response["status"] < 300:
                         response["headers"]["X-Cutline-Review-Scope"] = "different-account/default"
                 child.stdin.write(json.dumps({"id": message["id"], **response}) + "\n"); child.stdin.flush()
@@ -198,6 +208,11 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
         self.dom("duration_import")
 
     def test_equal_duration_drafts_show_real_shots_and_non_authorizing_quote_constraints(self):
+        from cutline.v3.registry import offline_profiles
+        self.assertEqual(tuple(profile.sizes for profile in offline_profiles().values()), (((720, 1280),),))
+        response = self.call("/director")
+        self.assertEqual(response["status"], 200)
+        self.assertIn("720 × 1280 portrait plan using synthetic local media", response["body"])
         self.dom("dynamic_constraints")
 
     def test_old_form_minimum_is_preserved_but_explicit_opt_out_survives_reload(self):
@@ -208,6 +223,18 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
 
     def test_lost_job_ack_never_replaces_original_body_with_edited_form(self):
         self.dom("lost_job")
+
+    def test_floor_off_lost_context_ack_survives_real_workspace_roundtrip_and_edits(self):
+        self.dom("lost_context_floor_off")
+
+    def test_floor_off_lost_job_ack_survives_real_workspace_roundtrip_and_edits(self):
+        self.dom("lost_job_floor_off")
+
+    def test_unsupported_manifest_capability_retains_editable_inputs_without_dispatch(self):
+        self.dom("unsupported_capability")
+
+    def test_absent_manifest_target_is_not_silently_replaced_by_form_default(self):
+        self.dom("absent_manifest_target")
 
     def test_lost_preview_and_run_acknowledgements_never_duplicate_admission(self):
         self.dom("lost_preview_admission")
