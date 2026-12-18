@@ -16,7 +16,9 @@ from .timeline import validate_timeline, webvtt
 
 SCHEMA = "cutline.export-technical-status.v1"
 OUTPUTS = {"_render": "video", "_timeline": "json", "_captions": "captions", "_verification": "json"}
-_VERIFY_HOLDS = ("EXPORT_VIDEO_PROFILE", "EXPORT_AUDIO_PROFILE", "CAPTION_REVISION")
+_VERIFY_HOLDS = ("EXPORT_VIDEO_PROFILE", "EXPORT_AUDIO_PROFILE", "CAPTION_REVISION",
+                 "EXPORT_VISUAL_CONTRADICTION", "EXPORT_NARRATION_LOSS",
+                 "EXPORT_VISUAL_COVERAGE", "EXPORT_MIX_COVERAGE", "EXPORT_REVISION_CHANGED")
 
 
 def unavailable():
@@ -65,6 +67,42 @@ def _read(api, asset):
     return raw
 
 
+def _unassessed_mix_coverage(timeline, verification):
+    """Expose only a bounded, internally consistent status, not track details."""
+    proof = verification.get("ordinary_mix_signal")
+    if (type(proof) is not dict or proof.get("method") != "ordinary-mix-active-window-v1"
+            or proof.get("word_alignment") is not False):
+        return None
+    entries = [entry for entry in timeline["audio"] if entry["kind"] == "narration"]
+    witnesses = proof.get("placements")
+    if (type(witnesses) is not list or not entries or len(witnesses) != len(entries)
+            or type(proof.get("planned_narration_placements")) is not int
+            or proof["planned_narration_placements"] != len(entries)):
+        return None
+    actual_assessed = actual_windows = 0
+    for witness, entry in zip(witnesses, entries, strict=True):
+        if type(witness) is not dict:
+            return None
+        windows = witness.get("compared_active_windows")
+        if (witness.get("placement_id") != entry["id"]
+                or witness.get("asset_revision_id") != entry["asset_revision_id"]
+                or type(windows) is not int or not 0 <= windows <= entry["duration_frames"] * 1600 // 2400
+                or witness.get("status") != ("active_windows_checked" if windows else "unassessed_no_measurable_window")):
+            return None
+        actual_assessed += windows > 0
+        actual_windows += windows
+    if (type(proof.get("narration_placements_with_active_windows")) is not int
+            or proof["narration_placements_with_active_windows"] != actual_assessed
+            or type(proof.get("compared_active_windows")) is not int
+            or proof["compared_active_windows"] != actual_windows):
+        return None
+    if not actual_assessed and proof.get("status") == "insufficient_reference_activity":
+        return "mix_windows_unassessed"
+    if 0 < actual_assessed < len(entries) and proof.get("status") == "partially_checked_expected_active_windows":
+        return "mix_windows_partially_assessed"
+    return None
+
+
 def _observed_coverage(timeline, verification, *, native_long, pinned_captions):
     """Presentation only: absence of a summary cannot change the verdict."""
     if native_long:
@@ -87,7 +125,7 @@ def _observed_coverage(timeline, verification, *, native_long, pinned_captions):
         if timeline["audio_policy"] == "fully_silent" and type(peak) is int and 0 <= peak <= 1:
             audio = "declared_silence_checked"
         elif timeline["audio_policy"] == "external_narration" and type(nonzero) is int and nonzero > 0:
-            audio = "sound_present_only"
+            audio = _unassessed_mix_coverage(timeline, verification) or "sound_present_only"
     return {"visual": visual, "audio": audio}
 
 
