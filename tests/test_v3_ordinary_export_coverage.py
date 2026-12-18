@@ -140,6 +140,53 @@ def _observed_peaks(root, mp4, stem):
     return peaks
 
 
+def _bound_fixture_tick(timeline, frame, visual, audible):
+    """A compiled movie tick, not an absolute container PTS or word alignment."""
+    if type(frame) is not int or not 0 <= frame < timeline["duration_frames"]:
+        return None
+    for kind, source in (("video", visual), ("audio", audible)):
+        matches = [clip for clip in timeline[kind]
+                   if clip["start_frame"] <= frame < clip["start_frame"] + clip["duration_frames"]
+                   and (kind == "video" or clip["kind"] == "narration")]
+        if len(matches) != 1 or (matches[0]["asset_id"], matches[0]["asset_revision_id"]) != (
+                source.asset_id, source.revision_id):
+            return None
+        if (timeline["source_revisions"].get(source.asset_id),
+                timeline["source_hashes"].get(source.asset_id)) != (source.revision_id, source.sha256):
+            return None
+    return frame, frame * 1600, (frame + 1) * 1600
+
+
+def _mixed_export_witness(root, retained, expected, clock):
+    """Only for this offline fixture: run both extracts from one checked copy."""
+    if (clock is None or len(retained) != expected.size_bytes
+            or sha256(retained).hexdigest() != expected.sha256):
+        return None
+    frame, first, end = clock
+    with TemporaryDirectory(prefix="mixed-witness-", dir=root) as scratch:
+        copied = Path(scratch) / "fixture.mp4"
+        with copied.open("xb") as staged:
+            staged.write(retained)
+        base = ["-nostdin", "-v", "error", "-xerror", "-threads", "1",
+                "-filter_threads", "1", *_LOCAL, "-i", str(copied)]
+        runner = ToolRunner()
+        rgb = runner.run("ffmpeg", [*base, "-map", "0:v:0", "-an",
+            "-vf", rf"select=eq(n\,{frame}),scale=48:80:flags=area,format=rgb24",
+            "-frames:v", "1", "-fps_mode", "passthrough", "-threads:v", "1",
+            "-f", "rawvideo", "pipe:1"], cwd=scratch, timeout=15, output_limit=12_000)
+        pcm = runner.run("ffmpeg", [*base, "-map", "0:a:0", "-vn",
+            "-af", f"atrim=start_sample={first}:end_sample={end}",
+            "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"],
+            cwd=scratch, timeout=15, output_limit=7_000)
+    if len(rgb) != 48 * 80 * 3 or len(pcm) != (end - first) * 4:
+        return None
+    return {"artifact_sha256": expected.sha256, "compiled_frame": frame, "decoded_pcm": (first, end),
+            "frame_sha256": sha256(rgb).hexdigest(), "signal_sha256": sha256(pcm).hexdigest(),
+            "channel_sums": tuple(sum(rgb[i::3]) for i in range(3)),
+            "peak": max(abs(value) for (value,) in struct.iter_unpack("<h", pcm)),
+            "word_alignment": False, "factual_authority": None, "human_review": "not_reviewed"}
+
+
 def _two_takes_manifest():
     data = _manifest(60)
     data["audio"], data["timeline"]["audio"] = [], []
@@ -365,6 +412,50 @@ class OrdinaryExportCoverageHostedTest(unittest.TestCase):
                 self.assertEqual(proof["narration_placements_with_active_windows"], 2)
                 self.assertGreater(proof["placements"][1]["compared_active_windows"], 2)
                 vivid = assets.path(output, verify=True)
+                saved_timeline = assets.get(graph.artifact_for_run(run, "_timeline"))
+                timeline = read_timeline(assets.path(saved_timeline, verify=True))
+                self.assertEqual(record["artifact_sha256"], output.sha256)
+                self.assertEqual(record["timeline_digest"], saved_timeline.sha256)
+                self.assertEqual(record["source_revisions"], timeline["source_revisions"])
+                self.assertEqual(record["source_hashes"], timeline["source_hashes"])
+                self.assertEqual(record["creative_status"], "not_reviewed")
+                observed = record["video"]
+                self.assertEqual((observed["fps_num"], observed["fps_den"], observed["audio_channels"],
+                                  observed["audio_sample_rate"]), (30, 1, 2, 48000))
+                visual = assets.get(selected["shot_0"])
+                wrong_visual = assets.get(selected["shot_1"])
+                for source in (visual, wrong_visual, first):
+                    assets.path(source, verify=True)
+                clock = _bound_fixture_tick(timeline, 45, visual, first)
+                self.assertEqual(clock, (45, 72_000, 73_600))
+                self.assertIsNone(_bound_fixture_tick(timeline, 45, wrong_visual, first))
+                self.assertIsNone(_bound_fixture_tick(timeline, 90, visual, first))
+                self.assertIsNone(_bound_fixture_tick(timeline, timeline["duration_frames"], visual, first))
+                stale = deepcopy(timeline)
+                stale["source_hashes"][visual.asset_id] = "0" * 64
+                self.assertIsNone(_bound_fixture_tick(stale, 45, visual, first))
+                with vivid.open("rb") as source:
+                    retained = source.read(24 * 1024 * 1024 + 1)
+                self.assertLessEqual(len(retained), 24 * 1024 * 1024)
+                quiet = _bound_fixture_tick(timeline, 15, visual, first)
+                self.assertIsNone(quiet)
+                with patch(f"{__name__}.TemporaryDirectory", side_effect=AssertionError("No evidence decode")):
+                    self.assertIsNone(_mixed_export_witness(root, retained, output, quiet))
+                self.assertIsNone(_mixed_export_witness(root, bytes([retained[0] ^ 1]) + retained[1:], output, clock))
+                witness = _mixed_export_witness(root, retained, output, clock)
+                self.assertIsNotNone(witness)
+                self.assertEqual((witness["artifact_sha256"], witness["compiled_frame"], witness["decoded_pcm"]),
+                                 (output.sha256, 45, (72_000, 73_600)))
+                # The intended first shot is gray; this checks the decoded frame,
+                # not just the placement label or existence of a frame digest.
+                channels = witness["channel_sums"]
+                self.assertGreater(min(channels), 48 * 80 * 30)
+                self.assertLess(max(channels) - min(channels), 48 * 80 * 8)
+                self.assertGreater(witness["peak"], 1024)
+                self.assertLess(witness["peak"], 32767)
+                self.assertFalse(witness["word_alignment"])
+                self.assertIsNone(witness["factual_authority"])
+                self.assertEqual(witness["human_review"], "not_reviewed")
                 damaged = _variant(root, vivid, "late-window", audio_from=4.10)
                 damage_metadata = probe_video(damaged)
                 self.assertEqual(damage_metadata["frame_count"], _FRAMES)
