@@ -89,15 +89,35 @@ class SyntheticContinuityRepairReview:
         self._active = None
         assessor = {character: character.assess_synthetic_character, prop: prop.assess_synthetic_prop,
                     geography: geography.assess_synthetic_geography}[module]
-        if self._assets.store.scope != module.FIXTURE_SCOPE:
+        if self._assets.store.scope != module.FIXTURE_SCOPE or type(shots) is not tuple:
             return None
+        # The fixture binders require tuples of frozen requirements.
+        # Ensure the assessed rows also match every exact source pin.
         report = assessor(*args, shots, assets=self._assets, expected_binding_sha256=expected)
-        if report["binding_sha256"] is None or not report["findings"]:
+        fields = ("shot_id", "requirement_id", "footage_revision_id", "footage_sha256")
+        if (report["binding_sha256"] is None or len(report["findings"]) != len(shots)
+                or any(any(item[key] != getattr(shot, key) for key in fields)
+                       for shot, item in zip(shots, report["findings"], strict=True))):
             return None
 
+        # Unreadable but selected footage is still part of the advice binding.
+        # A legitimate no-footage requirement has no revision to pin; a claimed
+        # revision that cannot prove its current sealed bytes blocks the handoff.
+        pins = []
+        try:
+            for shot in shots:
+                if shot.footage_revision_id is None:
+                    continue
+                asset = self._assets.get(shot.footage_revision_id)
+                if (asset.sha256 != shot.footage_sha256 or asset.provenance != "synthetic_offline"
+                        or asset.kind != "video" or asset.asset_id != shot.shot_id):
+                    return None
+                self._assets.path(asset, verify=True)
+                pins.append(asset)
+        except (Conflict, OSError):
+            return None
         advice = _empty(report["status"], report["reason"])
         advice["fps"] = report["fps"]
-        pins = []
         for shot, item in zip(shots, report["findings"], strict=True):
             states = set()
             for dimension, state, reason, spans in _dimensions(item, module.PROFILE):
@@ -122,15 +142,6 @@ class SyntheticContinuityRepairReview:
                 advice["review_shots"].append(shot.shot_id)
             if states == {"pass"}:
                 advice["unaffected_shots"].append(shot.shot_id)
-            if item["decoded_rgb_sha256"] is not None:
-                try:
-                    evidence_asset = self._assets.get(shot.footage_revision_id)
-                    if (evidence_asset.sha256 != shot.footage_sha256 or
-                            evidence_asset.provenance != "synthetic_offline"):
-                        return None
-                    pins.append(evidence_asset)
-                except (Conflict, OSError):
-                    return None
         pin = FixtureReviewPin(token_hex(16), report["binding_sha256"], digest_json(report))
         self._active = (pin, tuple(pins), advice)
         return pin

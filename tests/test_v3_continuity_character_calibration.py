@@ -203,3 +203,29 @@ class HostedSyntheticCharacterTests(unittest.TestCase):
                          ("stale", "fixture_custody_changed", []))
         review.clear()
         self.assertEqual(review.read(aba)["reason"], "selection_changed")
+
+    def test_undecodable_selected_footage_is_still_bound_to_advice(self):
+        from cutline.v3.continuity_repair_advice import SyntheticContinuityRepairReview
+
+        a = self._shot(0, self._media(0, "amber", "green"))
+        wrong_clock = self._media(1, "amber", "green", count=23)
+        shots = (a, self._shot(1, wrong_clock))
+        expected = character_binding_digest("lead", "amber", shots)
+        review = SyntheticContinuityRepairReview(self.assets)
+        self.assertIsNone(review.select_character("lead", "amber", shots, expected_binding_sha256="0" * 64))
+        other = SyntheticContinuityRepairReview(self._workspace("ordinary", TrustedScope("owner", "default")))
+        self.assertIsNone(other.select_character("lead", "amber", shots, expected_binding_sha256=expected))
+
+        pin = review.select_character("lead", "amber", shots, expected_binding_sha256=expected)
+        advice = review.read(pin)
+        self.assertEqual((advice["status"], advice["affected_shots"], advice["review_shots"]),
+                         ("inconclusive", [], ["shot_1"]))
+        self.assertTrue(any(x["reason"] == "complete_decode_unavailable" for x in advice["manual_review"]))
+
+        path = self.assets.path(wrong_clock, verify=True)
+        with path.open("r+b") as target:
+            byte = target.read(1)
+            target.seek(0)
+            target.write(bytes((byte[0] ^ 0xff,)))
+        self.assertEqual(review.read(pin)["reason"], "fixture_custody_changed")
+        self.assertIsNone(review.select_character("lead", "amber", shots, expected_binding_sha256=expected))
