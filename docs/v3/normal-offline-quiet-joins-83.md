@@ -34,3 +34,16 @@ normalization evidence does not cover a new join-specific listening claim.
 Optional music, SFX, ambience, ducking and unsupported input provenance still
 cannot enter this path. No deployment, provider authority, or global
 normalization activation follows from this offline profile.
+
+## Visible owner Video Review
+With `CUTLINE_V3_QUIET_JOINS=1` and private offline Video Review enabled, an
+owner can choose **Quiet narration joins** on an already verified ordinary
+run with two or more retained takes, and confirm a separate render. The
+server verifies exact prior output, Verify and VTT, and binds the existing
+sources before admitting a new, immutable local copy. The same confirmed
+action recovers that same saved copy if repeated. No new speech, shots,
+provider cost or modification of the original. A bound join outside protected
+caption windows is required, and the worker still confirms low-level signals
+against the actual source. The new Review copy grants playback and downloads
+only after normal verification. This is not enabled in default Create,
+Director import or public/live accounts.

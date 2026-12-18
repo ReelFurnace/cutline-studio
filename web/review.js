@@ -61,7 +61,7 @@
     $("review-media-status").textContent = "Playback is unavailable until this review's account, workspace and saved video can be checked.";
   }
   function stopForScope() {
-    clearPrivateNative(); clearNormalization();
+    clearPrivateNative(); clearNormalization(); clearQuietJoin();
     halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia();
     repair.controller?.abort(); $("repair-workbench").hidden = true;
     clearRepairRehearsal(true);
@@ -1092,11 +1092,18 @@
   const verifyHoldCopy = {
     EXPORT_VIDEO_PROFILE: "The saved video does not match the expected portrait size, frame rate or duration. Check those settings before trying again.",
     EXPORT_AUDIO_PROFILE: "The saved video is missing its required 48 kHz stereo AAC audio track or the track format is wrong. Check the soundtrack before trying again.",
-    CAPTION_REVISION: "The saved captions do not match this video’s timeline. Check the caption timings before trying again."
+    CAPTION_REVISION: "The saved captions do not match this video’s timeline. Check the caption timings before trying again.",
+    EXPORT_VISUAL_CONTRADICTION: "The saved export shows an unexpected black or frozen interval. Compare it with the saved original shot before trying again.",
+    EXPORT_NARRATION_LOSS: "Expected narration is missing from part of the saved export. Compare it with the original voice take before trying again.",
+    EXPORT_VISUAL_COVERAGE: "The visual check could not cover the whole saved export. Check the saved video and try again.",
+    EXPORT_MIX_COVERAGE: "The audio check could not cover the saved soundtrack. Check the saved video and voice take before trying again.",
+    EXPORT_REVISION_CHANGED: "The saved video changed during verification. Reopen the current export before trying again."
   };
   const audioCoverageCopy = {
     declared_silence_checked: "Decoded soundtrack checked against declared silence.",
     selected_waveform_windows_matched: "Selected narration waveform windows matched the saved source; individual words were not checked.",
+    mix_windows_partially_assessed: "Some planned narration was too weak or short to check. Only the measurable parts were assessed; individual words were not checked.",
+    mix_windows_unassessed: "The planned narration was too weak or short to check against the saved takes. Individual words were not checked.",
     sound_present_only: "Sound detected in the decoded soundtrack; speech and the final words were not checked.",
     not_reported: "No audio coverage summary is available for this saved check."
   };
@@ -1173,8 +1180,56 @@
 
   $("review-technical-read").addEventListener("click", () => { void readTechnical(); });
 
+  let quietJoinRequest = null;
+  const quietJoinButton = $("quiet-join-submit");
+  const quietJoinConfirm = $("quiet-join-confirm");
+  const quietJoinStatus = $("quiet-join-status");
+  function quietJoinAllowed() {
+    return !halted && checked && account === "owner" && run?.state === "review"
+      && run.id === runID && run.can_try_quiet_join_revision === true
+      && /^[a-f0-9]{64}$/.test(run.execution_digest || "");
+  }
+  function quietJoinControls() {
+    $("review-quiet-joins").hidden = !quietJoinAllowed();
+    quietJoinButton.disabled = !quietJoinAllowed() || !quietJoinConfirm.checked || !!quietJoinRequest;
+  }
+  function clearQuietJoin() {
+    quietJoinRequest?.abort(); quietJoinRequest = null;
+    $("review-quiet-joins").hidden = true;
+    quietJoinConfirm.checked = false; quietJoinButton.disabled = true;
+    quietJoinStatus.textContent = ""; $("quiet-join-result").replaceChildren();
+  }
+  quietJoinConfirm.addEventListener("change", quietJoinControls);
+  quietJoinButton.addEventListener("click", () => {
+    if (!quietJoinAllowed() || quietJoinButton.disabled) return;
+    const owner = new AbortController();
+    const expected = run.execution_digest, epoch = scopeEpoch;
+    quietJoinRequest = owner; quietJoinControls();
+    quietJoinStatus.textContent = "Checking saved media and queuing the local copy…";
+    void (async () => {
+      try {
+        const reply = await request(api + "/quiet-join-revision",
+          JSON.stringify({api_version: version, parent_execution_digest: expected, confirmed_offline: true}), owner.signal);
+        if (quietJoinRequest !== owner || epoch !== scopeEpoch || !quietJoinAllowed()) return;
+        if (reply.parent_run_id !== runID || reply.parent_execution_digest !== expected
+            || reply.profile !== "cutline.offline-quiet-narration-join.v1" || reply.provider_dispatch_authorized !== false
+            || reply.id === runID || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(reply.id || ""))
+          throw new Error("The saved local copy could not be matched to this video.");
+        quietJoinConfirm.checked = false;
+        $("quiet-join-result").replaceChildren(link("Open separate offline render", pin("/reviews/" + reply.id)));
+        quietJoinStatus.textContent = "Separate offline render saved. It appears for playback only after export checks pass.";
+      } catch (failure) {
+        if (quietJoinRequest !== owner || epoch !== scopeEpoch || halted || failure.name === "AbortError") return;
+        quietJoinStatus.textContent = failure.status === 409 ? failure.message
+          : failure.message + " Use the same action to recover any saved copy.";
+      } finally {
+        if (quietJoinRequest === owner) { quietJoinRequest = null; quietJoinControls(); }
+      }
+    })();
+  });
+
   async function refresh() {
-    clearPrivateNative(); clearNormalization();
+    clearPrivateNative(); clearNormalization(); clearQuietJoin();
     clearRepairRehearsal(true);
     if (halted || busy) return;
     const epoch = scopeEpoch; costScopeChecked = false;
@@ -1200,7 +1255,7 @@
       const [current, history, view] = values;
       if (current.id !== runID) { stopForScope(); return; }
       checked = true;
-      run = current; renderHistory(history);
+      run = current; renderHistory(history); quietJoinControls();
       $("review-technical").hidden = account !== "owner";
       $("review-technical-read").disabled = account !== "owner";
       $("review-run-hold").hidden = run.state !== "hold";
@@ -1350,7 +1405,7 @@
       // capability read cannot restore costs. Only a fresh scoped load can.
       scopeEpoch++; costScopeChecked = false; checked = false;
       clearRepairRehearsal(true); repairButtons();
-      clearPrivateNative(); clearNormalization();
+      clearPrivateNative(); clearNormalization(); clearQuietJoin();
       resetCosts(); resetTechnical(); unloadMedia(); updateControls();
       status("Saved state could not be checked. Your notes are retained.");
       error("The active account and workspace could not be checked. Refresh saved state before continuing.");
@@ -1358,7 +1413,7 @@
   }
   window.addEventListener("focus", () => { void checkActiveScope(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void checkActiveScope(); });
-  window.addEventListener("pagehide", () => { clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
+  window.addEventListener("pagehide", () => { clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); clearQuietJoin(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
   window.addEventListener("pageshow", event => { if (event.persisted) { halted = false; busy = false; void refresh(); } });
   $("review-list-link").href = "/reviews";
   $("review-separate-tab").href = pin(`/reviews/${runID}`);
