@@ -1,0 +1,368 @@
+name: Staging execution parity diagnostic (phase 2 only)
+on:
+  push:
+    branches: ['ci/staging-parity-phase2-429b11c']
+permissions:
+  contents: read
+env:
+  EXACT_SOURCE: 429b11c7997ed5860983b4329d7238ddc34e01ac
+  EXACT_TREE: 7cba973962fc9332bfba54bc2f20aa20418845fd
+  EXPECTED_ORDER_SHA256: 29c6b91b20a31f8f2f24a508c44edf69e98cbd0a4fce21c953f2765f36b9f18b
+  PYTHONDONTWRITEBYTECODE: "1"
+jobs:
+  parity_inventory:
+    name: Diagnostic staging inventory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      source: ${{ steps.exact.outputs.source }}
+      tree: ${{ steps.exact.outputs.tree }}
+      run: ${{ steps.exact.outputs.run }}
+      attempt: ${{ steps.exact.outputs.attempt }}
+    steps:
+      - &frozen-checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.EXACT_SOURCE }}
+          persist-credentials: false
+      - &exact-source
+        name: Bind this disposable attempt to the exact staged checkout
+        id: exact
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/ci/staging-parity-phase2-429b11c
+          test "$(git rev-parse HEAD)" = "$EXACT_SOURCE"
+          test "$(git rev-parse HEAD^{tree})" = "$EXACT_TREE"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          printf 'source=%s\ntree=%s\nrun=%s\nattempt=%s\n' "$EXACT_SOURCE" "$EXACT_TREE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - &pinned-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.16"
+      - &x86-media
+        name: Match the staged signed Noble x86 media toolchain
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+          printf 'runner_image=%s runner_version=%s\n' "${ImageOS:-unreported}" "${ImageVersion:-unreported}"
+          dpkg-query -W ffmpeg util-linux fonts-dejavu-core
+          test "$(dpkg-query -W -f='${Version}' ffmpeg)" = '7:6.1.1-3ubuntu5'
+          python -m pip install -r requirements.txt
+      - name: Preserve the staged syntax checks and actual media preflight
+        run: |
+          python -m compileall -q cutline && node --check web/studio.js && node --check web/settings.js && node --check web/publishing.js && node --check web/home.js && node --check web/review.js && node --check web/director.js
+          python -m cutline.v3.preflight
+      - name: Require exact prior staged occurrence inventory and fixture-safe partition
+        run: |
+          python tools/v3_ci_inventory.py plan --root . --expected-commit "$EXACT_SOURCE" --shards 4 --output "$RUNNER_TEMP/inventory.json"
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          plan = json.loads((Path(os.environ["RUNNER_TEMP"]) / "inventory.json").read_text())
+          order = plan["test_ids"]
+          observed = hashlib.sha256("\n".join(order).encode()).hexdigest()
+          expected = (os.environ["EXACT_SOURCE"], os.environ["EXACT_TREE"], os.environ["EXPECTED_ORDER_SHA256"])
+          if (plan["source"]["commit"], plan["source"]["tree"], observed) != expected or len(order) != 1736 or len(set(order)) != 1709:
+              raise SystemExit("Staged inventory diverges from historical exact order")
+          if len(plan["shards"]) != 4 or not all(x["test_ids"] for x in plan["shards"]) or [v for x in plan["shards"] for v in x["test_ids"]] != order:
+              raise SystemExit("Staged inventory partition is incomplete")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-parity-phase2-inventory-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.EXACT_SOURCE }}
+          path: ${{ runner.temp }}/inventory.json
+          if-no-files-found: error
+          retention-days: 3
+
+  parity_shards:
+    name: Diagnostic staged unit shard ${{ matrix.shard }}
+    needs: parity_inventory
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      source: ${{ steps.exact.outputs.source }}
+      tree: ${{ steps.exact.outputs.tree }}
+      run: ${{ steps.exact.outputs.run }}
+      attempt: ${{ steps.exact.outputs.attempt }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - *frozen-checkout
+      - *exact-source
+      - *pinned-python
+      - *x86-media
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-parity-phase2-inventory-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.EXACT_SOURCE }}
+          path: ${{ runner.temp }}/ci-inventory
+      - run: python -m cutline.v3.preflight
+      - name: Execute the real ordered slice (no test suppression or fixture reuse)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          python tools/v3_ci_inventory.py run --root . --expected-commit "$EXACT_SOURCE" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --shard "$SHARD" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/result-$SHARD.json" --timing-output "$RUNNER_TEMP/timing-$SHARD.json"
+      - name: Retain source and attempt bound diagnostic execution record
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-parity-phase2-result-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.EXACT_SOURCE }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/result-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Retain non-authoritative timings
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-parity-phase2-timing-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.EXACT_SOURCE }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/timing-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+  parity_union:
+    name: Diagnostic real staged test execution union
+    needs: [parity_inventory, parity_shards]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      source: ${{ steps.exact.outputs.source }}
+      tree: ${{ steps.exact.outputs.tree }}
+      run: ${{ steps.exact.outputs.run }}
+      attempt: ${{ steps.exact.outputs.attempt }}
+      tests: ${{ steps.union.outputs.tests }}
+    steps:
+      - name: Refuse failed or foreign inputs before artifact shortlisting
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          required = {"parity_inventory", "parity_shards"}
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          pins = dict(source=os.environ["EXACT_SOURCE"], tree=os.environ["EXACT_TREE"],
+                      run=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"])
+          if set(needs) != required or any(record["result"] != "success" or
+                          any(record["outputs"].get(k) != v for k, v in pins.items()) for record in needs.values()):
+              raise SystemExit("Missing, failed, cancelled or foreign staged diagnostic execution")
+          PY
+      - *frozen-checkout
+      - *exact-source
+      - *pinned-python
+      - *x86-media
+      - uses: actions/download-artifact@v4
+        with:
+          name: staging-parity-phase2-inventory-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.EXACT_SOURCE }}
+          path: ${{ runner.temp }}/ci-inventory
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: staging-parity-phase2-result-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.EXACT_SOURCE }}-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/ci-results
+      - name: Require the staged verifier's exact inventory and shard layout
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          temp = Path(os.environ["RUNNER_TEMP"])
+          plan = temp / "ci-inventory"
+          if {p.name for p in plan.iterdir()} != {"inventory.json"} or not (plan/"inventory.json").is_file() or (plan/"inventory.json").is_symlink():
+              raise SystemExit("Unexpected inventory artifact")
+          root = temp / "ci-results"
+          prefix = "staging-parity-phase2-result-{}-{}-{}-".format(os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"], os.environ["EXACT_SOURCE"])
+          if {p.name for p in root.iterdir()} != {prefix+str(i) for i in range(4)}:
+              raise SystemExit("Missing or extra shard artifact")
+          for i in range(4):
+              directory = root/(prefix+str(i))
+              if not directory.is_dir() or directory.is_symlink():
+                  raise SystemExit("Unexpected artifact directory")
+              entries = list(directory.iterdir())
+              if len(entries) != 1 or entries[0].name != f"result-{i}.json" or not entries[0].is_file() or entries[0].is_symlink():
+                  raise SystemExit("Unexpected shard artifact content")
+          PY
+      - name: Certify the entire diagnostic test union using the real staged verifier
+        id: union
+        run: |
+          python tools/v3_ci_inventory.py verify --root . --expected-commit "$EXACT_SOURCE" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --results "$RUNNER_TEMP"/ci-results/*/result-*.json --output "$RUNNER_TEMP/staged-diagnostic-union.json"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          proof = json.loads((Path(os.environ["RUNNER_TEMP"]) / "staged-diagnostic-union.json").read_text())
+          expected = ("passed", 1736, 4, os.environ["EXACT_SOURCE"], os.environ["EXACT_TREE"],
+                      os.environ["GITHUB_RUN_ID"], int(os.environ["GITHUB_RUN_ATTEMPT"]))
+          if (proof["status"], proof["tests"], proof["shards"], proof["source"]["commit"],
+              proof["source"]["tree"], proof["run_id"], proof["attempt"]) != expected:
+              raise SystemExit("Diagnostic did not execute all exact staged occurrences")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("tests=1736\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-parity-phase2-union-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.EXACT_SOURCE }}
+          path: ${{ runner.temp }}/staged-diagnostic-union.json
+          if-no-files-found: error
+          retention-days: 3
+
+  parity_frontend:
+    name: Diagnostic staged locked frontend and reproducible build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      source: ${{ steps.exact.outputs.source }}
+      tree: ${{ steps.exact.outputs.tree }}
+      run: ${{ steps.exact.outputs.run }}
+      attempt: ${{ steps.exact.outputs.attempt }}
+    steps:
+      - *frozen-checkout
+      - *exact-source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.16"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.3"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm install --global npm@11.21.3 --ignore-scripts
+      - run: python -m pip install -r requirements.txt
+      - name: Locked install and strict type check
+        working-directory: frontend
+        run: npm ci --ignore-scripts && npm run typecheck
+      - name: Component and scoped read contract tests using actual WSGI responses
+        working-directory: frontend
+        run: npm test
+      - name: Build twice and compare output inventory
+        run: |
+          npm --prefix frontend run build
+          python -m cutline.frontend_preflight --inventory "$RUNNER_TEMP/inspector-build.json"
+          npm --prefix frontend run build
+          python -m cutline.frontend_preflight --compare "$RUNNER_TEMP/inspector-build.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-parity-phase2-frontend-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.EXACT_SOURCE }}
+          path: ${{ runner.temp }}/inspector-build.json
+          if-no-files-found: error
+          retention-days: 3
+
+  parity_x86_evidence:
+    name: Diagnostic staged x86 isolated image and actual recovery/media evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      source: ${{ steps.exact.outputs.source }}
+      tree: ${{ steps.exact.outputs.tree }}
+      run: ${{ steps.exact.outputs.run }}
+      attempt: ${{ steps.exact.outputs.attempt }}
+    steps:
+      - *frozen-checkout
+      - *exact-source
+      - *pinned-python
+      - *x86-media
+      - run: python -m cutline.v3.preflight
+      - run: python tests/run-create-recovery.py
+      - name: Generate and verify the existing staged candidate evidence
+        id: evidence
+        run: |
+          python tools/v3_candidate_evidence.py --expected-commit "$EXACT_SOURCE" --output "$RUNNER_TEMP/cutline-v3-evidence"
+          python tools/v3_candidate_evidence.py --expected-commit "$EXACT_SOURCE" --output "$RUNNER_TEMP/cutline-v3-evidence" --verify
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.evidence.outcome != 'skipped' }}
+        with:
+          name: staging-parity-phase2-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.EXACT_SOURCE }}
+          path: ${{ runner.temp }}/cutline-v3-evidence/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - run: docker compose config --quiet && docker build --tag cutline-v3-ci:local .
+        env:
+          CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
+      - name: Verify media in the built image without network access
+        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.v3.preflight
+        env:
+          CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
+      - name: Verify the built inspector through real WSGI in the isolated Python image
+        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.frontend_preflight --require-no-node
+      - name: Confirm actual x86 image architecture, record image identity
+        run: |
+          test "$(docker image inspect --format '{{.Architecture}}' cutline-v3-ci:local)" = amd64
+          docker image inspect --format '{{.Architecture}} {{.Id}}' cutline-v3-ci:local
+
+  parity_arm64:
+    name: Diagnostic actual native ARM64 isolated media and inspector
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      source: ${{ steps.exact.outputs.source }}
+      tree: ${{ steps.exact.outputs.tree }}
+      run: ${{ steps.exact.outputs.run }}
+      attempt: ${{ steps.exact.outputs.attempt }}
+    steps:
+      - *frozen-checkout
+      - *exact-source
+      - name: Refuse non-native host architecture
+        run: test "$(uname -m)" = aarch64
+      - name: Build the staging candidate for the production architecture
+        run: docker build --tag cutline-v3-arm64:local .
+      - name: Exercise actual video and speech tools in the isolated image
+        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-arm64:local python -m cutline.v3.preflight
+
+      - name: Verify the built inspector on the production architecture
+        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-arm64:local python -m cutline.frontend_preflight --require-no-node
+      - name: Confirm actual ARM64 image architecture, record image identity
+        run: |
+          test "$(docker image inspect --format '{{.Architecture}}' cutline-v3-arm64:local)" = arm64
+          docker image inspect --format '{{.Architecture}} {{.Id}}' cutline-v3-arm64:local
+
+  parity_report:
+    name: Diagnostic report only - never qualifies staging
+    if: ${{ always() }}
+    needs: [parity_inventory, parity_shards, parity_union, parity_x86_evidence, parity_arm64, parity_frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Refuse cancellation before diagnosis
+        if: ${{ cancelled() }}
+        run: exit 1
+      - name: Bind every diagnostic job to the same frozen stage source and attempt
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          required = {"parity_inventory", "parity_shards", "parity_union", "parity_x86_evidence",
+                      "parity_arm64", "parity_frontend"}
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          pins = dict(source=os.environ["EXACT_SOURCE"], tree=os.environ["EXACT_TREE"],
+                      run=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"])
+          if os.environ["GITHUB_EVENT_NAME"] != "push" or os.environ["GITHUB_REF"] != "refs/heads/ci/staging-parity-phase2-429b11c":
+              raise SystemExit("Invalid disposable branch route")
+          if set(needs) != required or any(record["result"] != "success" or
+                          any(record["outputs"].get(k) != v for k, v in pins.items()) for record in needs.values()):
+              raise SystemExit("A required staged diagnostic job failed or is not current")
+          if needs["parity_union"]["outputs"].get("tests") != "1736":
+              raise SystemExit("Missing exact completed staged execution inventory")
+          final = {"schema": "cutline.staging-parity-diagnostic.2", "diagnostic_only": True,
+                   "qualifies_acceptance": False, **pins, "tests": 1736, "shards": 4, "checks": sorted(required),
+                   "image_architectures": ["amd64", "arm64"], "wall_time_from_github_run_metadata": "measure separately"}
+          (Path(os.environ["RUNNER_TEMP"]) / "phase2-observation.json").write_text(json.dumps(final, sort_keys=True) + "\n")
+          print("STAGING_PARITY_PHASE2 " + json.dumps(final, sort_keys=True))
+          PY
+      - name: Retain diagnostic summary only
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-parity-diagnostic-phase2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/phase2-observation.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Refuse cancellation after diagnosis
+        if: ${{ cancelled() }}
+        run: exit 1
