@@ -17,7 +17,7 @@ from .caption_alignment import caption_delivery, compile_pinned_caption_timeline
 from .caption_audio_evidence import verify_rendered_speech
 from .speech import CAPTION_COMPILER_VERSION, SPEECH_COMPILERS
 from .speech_media import synthesize_pinned_fixture
-from .ordinary_export_evidence import verify_mixed_signal, verify_placed_visuals
+from .ordinary_export_evidence import verify_mixed_signal, verify_placed_visuals, video_placement_filters
 from .media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, canonical, disk_preflight, preflight_tools, probe_audio, probe_video, publish_new, sha256_file
 from .timeline import CompiledTimeline, compile_timeline, read_timeline, validate_timeline, webvtt
 
@@ -159,8 +159,7 @@ def render_timeline(compiled, *, assets, asset_store, destination, runner=None, 
         verification_reserve = (timeline["duration_frames"] * 1600 + 1024) * 4 + 16_384
         for index, entry in enumerate(timeline["video"]):
             normalized = directory / f"segment_{index:03}.mp4"
-            start, end = entry["source_in_frame"], entry["source_in_frame"] + entry["duration_frames"]
-            filters = f"setpts=PTS-STARTPTS,fps=30:start_time=0:round=near,trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS,scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=720:1280:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p"
+            filters = video_placement_filters(entry["source_in_frame"], entry["duration_frames"])
             runner.run("ffmpeg", ["-nostdin", "-v", "error", "-n", "-threads", str(limits.threads), "-filter_threads", "1",
                 "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0", "-i", str(paths[entry["asset_id"]]),
                 "-map", "0:v:0", "-an", "-vf", filters, "-frames:v", str(entry["duration_frames"]),
@@ -290,7 +289,7 @@ def offline_handlers(*, limits=DEFAULT_LIMITS):
             scoped = replace(limits, max_temporary_bytes=max(0, remaining))
             expected = decoded.parent / "expected-mix.wav"
             mix_audio(data, context.inputs, context.assets, expected, runner=tools, limits=scoped)
-            result = verify_mixed_signal(expected, decoded, data, cancelled=tools.cancelled)
+            result = verify_mixed_signal(expected, decoded, data, runner=tools)
             for entry in data["audio"]:
                 if entry["kind"] == "narration":
                     context.assets.path(context.inputs[entry["asset_id"]], verify=True)

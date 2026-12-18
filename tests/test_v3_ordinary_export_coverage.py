@@ -4,15 +4,18 @@ import json
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from cutline.db import Store
-from cutline.v3.api import APIError, V3API
+from cutline.v3.api import APIError
 from cutline.v3.assets import AssetStore
 from cutline.v3.audio import synthesize_offline
 from cutline.v3.execution import TrustedScope, canonical, compile_execution
-from cutline.v3.media_probe import ToolRunner, probe_video, sha256_file
+from cutline.v3.media_probe import MediaError, ToolRunner, probe_video, sha256_file
+from cutline.v3.motion_preview import MotionPreviewAPI
+from cutline.v3.ordinary_export_evidence import _scan_fence
 from cutline.v3.registry import offline_profiles
 from cutline.v3.render import offline_handlers, validate_export
 from cutline.v3.store import V3Store
@@ -37,9 +40,9 @@ def _ffmpeg(root, args):
                      cwd=root, timeout=65, file_limit=20 * 1024 * 1024)
 
 
-def _visual(root, logical, color):
+def _visual(root, logical, color, fps):
     name = root / (logical + ".mp4")
-    _ffmpeg(root, ["-f", "lavfi", "-i", f"color=c={color}:size=720x1280:rate=30:duration=8",
+    _ffmpeg(root, ["-f", "lavfi", "-i", f"color=c={color}:size=720x1280:rate={fps}:duration=8",
                    "-map", "0:v:0", "-vf", _AUTHORED, "-an", *_VIDEO, str(name)])
     return name
 
@@ -49,7 +52,7 @@ def _manifest(narration_frames):
     data["duration_policy"].update(target_frames=_FRAMES, minimum_frames=_FRAMES)
     data["timeline"]["duration_frames"] = _FRAMES
     data["timeline"]["video"][0].update(start_frame=0, duration_frames=_CUT)
-    data["timeline"]["video"][1].update(start_frame=_CUT, duration_frames=_FRAMES - _CUT)
+    data["timeline"]["video"][1].update(start_frame=_CUT, duration_frames=_FRAMES - _CUT, source_in_frame=11)
     data["audio"], data["timeline"]["audio"] = [], []
     start = 0
     for logical, kind, frames, phrase in (("intro_silence", "silence", 180, ""),
@@ -84,6 +87,35 @@ def _variant(root, good, fault, audio_from):
     return destination
 
 
+class OrdinaryCoverageFenceTest(unittest.TestCase):
+    def test_cpu_scan_uses_time_bounded_polling_and_catches_cancel_and_timeout(self):
+        now, calls = [0.0], []
+        cancelled = [False]
+
+        def state():
+            calls.append(now[0])
+            return cancelled[0]
+
+        with patch("cutline.v3.ordinary_export_evidence.time.monotonic", side_effect=lambda: now[0]):
+            check = _scan_fence(SimpleNamespace(deadline=1.0, cancelled=state))
+            check(force=True)
+            for _ in range(1024):
+                check()
+            self.assertEqual(calls, [0.0])
+            now[0] = .126
+            check()
+            self.assertEqual(calls, [0.0, .126])
+            cancelled[0] = True
+            now[0] = .26
+            with self.assertRaises(MediaError) as cancelled_poll:
+                check()
+            self.assertEqual(cancelled_poll.exception.code, "MEDIA_CANCELLED")
+            now[0] = 1.0
+            with self.assertRaises(MediaError) as timeout:
+                check()
+            self.assertEqual(timeout.exception.code, "MEDIA_TIMEOUT")
+
+
 @unittest.skipUnless(all(shutil.which(name) for name in ("ffmpeg", "ffprobe", "prlimit")),
                      "requires hosted native media")
 class OrdinaryExportCoverageHostedTest(unittest.TestCase):
@@ -95,9 +127,11 @@ class OrdinaryExportCoverageHostedTest(unittest.TestCase):
         store = V3Store(legacy, scope)
         assets = AssetStore(store)
         bindings = {}
-        for logical, color in (("shot_0", "gray"), ("shot_1", "blue")):
-            path = _visual(root, logical, color)
-            asset = assets.ingest(path, asset_id=logical, kind="video", metadata=probe_video(path),
+        for logical, color, fps in (("shot_0", "gray", 30), ("shot_1", "blue", 24)):
+            path = _visual(root, logical, color, fps)
+            original = probe_video(path)
+            self.assertEqual((original["fps_num"], original["fps_den"]), (fps, 1))
+            asset = assets.ingest(path, asset_id=logical, kind="video", metadata=original,
                                   provenance="synthetic_offline")
             bindings[logical] = asset.revision_id
         narration = root / "voice.wav"
@@ -113,7 +147,7 @@ class OrdinaryExportCoverageHostedTest(unittest.TestCase):
         good_run = store.create(compiled.revision, request_id="ordinary-coverage-control")
         Worker(store, handlers=offline_handlers()).run_until_idle(good_run)
         self.assertEqual(store.get_run(good_run)["state"], "review", store.get_run(good_run)["public_error"])
-        api = V3API(legacy, scope, enabled=True)
+        api = MotionPreviewAPI(legacy, scope, enabled=True, export_technical_status_enabled=True)
         good = assets.get(store.artifact_for_run(good_run, "_render"))
         good_path = assets.path(good, verify=True)
         good_exports = api.run(good_run)["exports"]
@@ -125,6 +159,8 @@ class OrdinaryExportCoverageHostedTest(unittest.TestCase):
         self.assertGreater(report["ordinary_mix_signal"]["compared_active_windows"], 2)
         self.assertEqual(report["creative_status"], "not_reviewed")
         timeline = read_timeline(assets.path(assets.get(store.artifact_for_run(good_run, "_timeline")), verify=True))
+        self.assertEqual(timeline["video"][1]["source_in_frame"], 11)
+        self.assertEqual(timeline["source_metadata"]["shot_1"]["fps_num"], 24)
 
         for fault, code in (("black", "EXPORT_VISUAL_CONTRADICTION"), ("held", "EXPORT_VISUAL_CONTRADICTION"),
                             ("late", "EXPORT_NARRATION_LOSS")):
@@ -153,6 +189,14 @@ class OrdinaryExportCoverageHostedTest(unittest.TestCase):
                 self.assertEqual(bad.sha256, variant_hash)
                 self.assertIsNone(store.artifact_for_run(run, "_verification"))
                 self.assertEqual(api.run(run)["exports"], [])
+                endpoint = f"/api/v3/runs/{run}/export-technical-status"
+                status = api.get(endpoint)
+                self.assertEqual((status["status"], status["reason"], status["verify_hold"], status["evidence"]),
+                                 ("hold", "RUN_HELD", code, None))
+                summary = json.dumps(status)
+                self.assertNotIn(str(root), summary)
+                self.assertNotIn(str(variant_hash), summary)
+                self.assertNotIn(_PHRASE, summary)
                 with self.assertRaises(APIError) as error:
                     api.artifact(run, bad.revision_id)
                 self.assertEqual(error.exception.code, "EXPORT_UNAVAILABLE")

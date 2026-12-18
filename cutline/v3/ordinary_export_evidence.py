@@ -4,6 +4,7 @@ These checks witness obvious contradictions, not general visual or speech qualit
 """
 from array import array
 import sys
+import time
 import wave
 
 from .media_probe import MediaError
@@ -15,6 +16,28 @@ _BRACKET = 2
 _BLOCK = 2400  # 50 ms at 48 kHz.
 _GUARD = 1440  # Ignore AAC transitions within 30 ms of a placement boundary.
 _STEREO_AT_48K = (2, 2, 48000)
+
+
+_CANCEL_PERIOD = 0.125
+
+
+def _scan_fence(runner):
+    """Poll the durable run state by wall time, not once per frame/sample."""
+    checked = float("-inf")
+
+    def check(*, force=False):
+        nonlocal checked
+        now = time.monotonic()
+        if now >= runner.deadline:
+            raise MediaError("MEDIA_TIMEOUT", "The source-relative export check exceeded its runtime budget.")
+        if force or now - checked >= _CANCEL_PERIOD:
+            if runner.cancelled():
+                raise MediaError("MEDIA_CANCELLED", "The source-relative export check was cancelled.")
+            checked = time.monotonic()
+            if checked >= runner.deadline:
+                raise MediaError("MEDIA_TIMEOUT", "The source-relative export check exceeded its runtime budget.")
+
+    return check
 
 
 def video_placement_filters(start, frames):
@@ -45,19 +68,22 @@ def _delta(a, b):
     return sum(abs(x - y) for x, y in zip(a, b, strict=True))
 
 
-def _contradiction(expected, actual, cancelled):
-    distances = [_delta(a, b) for a, b in zip(expected, actual, strict=True)]
+def _contradiction(expected, actual, check):
+    distances = []
+    for a, b in zip(expected, actual, strict=True):
+        check()
+        distances.append(_delta(a, b))
     for black in (True, False):
         cursor = 0
         while cursor < len(actual):
-            if cancelled():
-                raise MediaError("MEDIA_CANCELLED", "The source-relative frame check was cancelled.")
+            check()
             start, anchor = cursor, actual[cursor]
             cursor += 1
             if black and max(anchor) > 12:
                 continue
             while cursor < len(actual) and (max(actual[cursor]) <= 12 if black
                                            else _delta(actual[cursor], anchor) <= _PIXELS):
+                check()
                 cursor += 1
             if cursor - start < _MIN_FRAMES or start < _BRACKET or cursor + _BRACKET > len(actual):
                 continue
@@ -80,21 +106,25 @@ def verify_placed_visuals(path, timeline, paths, *, runner):
     count = timeline["duration_frames"]
     if count * _PIXELS > runner.limits.max_tool_output_bytes:
         raise MediaError("EXPORT_VISUAL_COVERAGE", "The visual trace exceeds the verification byte budget.")
+    check = _scan_fence(runner)
+    check(force=True)
     exported = _decode_grid(path, count, runner=runner)
     for entry in timeline["video"]:
         start = entry["start_frame"]
         frames = entry["duration_frames"]
         source = _decode_grid(paths[entry["asset_id"]], frames, runner=runner, placement=entry["source_in_frame"])
-        problem = _contradiction(source, exported[start:start + frames], runner.cancelled)
+        problem = _contradiction(source, exported[start:start + frames], check)
         if problem is not None:
             kind, first, end = problem
             description = "black" if kind == "black" else "frozen"
             raise MediaError("EXPORT_VISUAL_CONTRADICTION",
                              f"An unexpected {description} interval spans frames {start + first}–{start + end - 1}.",
                              "Compare the retained export with the saved original shot before resuming.")
+    check(force=True)
     return {"method": "ordinary-source-relative-grid-v1",
             "status": "no_clear_interior_contradiction", "frame_count": count,
-            "minimum_interval_frames": _MIN_FRAMES, "grid_side": _GRID}
+            "minimum_interval_frames": _MIN_FRAMES, "grid_side": _GRID,
+            "assessment": "same_placement_interior_black_or_held_thumbnail_only"}
 
 
 def _block_energy(stream, first, count):
@@ -108,10 +138,12 @@ def _block_energy(stream, first, count):
     return sum(value * value for value in values)
 
 
-def verify_mixed_signal(expected, decoded, timeline, *, cancelled):
+def verify_mixed_signal(expected, decoded, timeline, *, runner):
     """Find sustained loss in strong expected mixed PCM windows; not word-level."""
     total = timeline["duration_frames"] * 1600
     active, placements = 0, 0
+    check = _scan_fence(runner)
+    check(force=True)
     try:
         with wave.open(str(expected), "rb") as reference, wave.open(str(decoded), "rb") as actual:
             for stream in (reference, actual):
@@ -127,8 +159,7 @@ def verify_mixed_signal(expected, decoded, timeline, *, cancelled):
                 consecutive = 0
                 before = active
                 for first in range(start, end - _BLOCK + 1, _BLOCK):
-                    if cancelled():
-                        raise MediaError("MEDIA_CANCELLED", "The expected mix comparison was cancelled.")
+                    check()
                     wanted = _block_energy(reference, first, _BLOCK)
                     if wanted < 2 * _BLOCK * 192 ** 2:
                         consecutive = 0  # Source breath/pause or genuinely weak signal.
@@ -146,6 +177,7 @@ def verify_mixed_signal(expected, decoded, timeline, *, cancelled):
         raise
     except (OSError, EOFError, ValueError, wave.Error):
         raise MediaError("EXPORT_MIX_COVERAGE", "The retained mix comparison did not cover the exact PCM layout.") from None
+    check(force=True)
     return {"method": "ordinary-mix-active-window-v1",
             "status": "checked_expected_active_windows" if active else "insufficient_reference_activity",
             "compared_active_windows": active, "narration_placements_with_active_windows": placements,
