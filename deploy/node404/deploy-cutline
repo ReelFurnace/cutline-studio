@@ -39,6 +39,7 @@ REVIEW_SCHEMA_FINGERPRINT = "b3c306052e586be0cb1aa3a70c946edb62fe67990e3dc361339
 ASSET_HISTORY_FINGERPRINT = "84743db8db8dfb6554367274522ede50cea61169752f297d62fb2b540f82a4da"
 DIRECTOR_SCHEMA_FINGERPRINT = "57ee85bb4c15ae69892b9ffb1c19ab5df0dc903dad5986cddcd9b9f57c016d5c"
 TIMING_SCHEMA_FINGERPRINT = "9b4b9dec592efed9a6d285be93d89a0918e4c9da7ce703d3981fdea466120f37"
+LINEAGE_SCHEMA_FINGERPRINT = "8a010fa7c189d7c179c7e0fb294b8d4973f75a4dcf4670d53cc9dc7632b46ba6"
 PAID_OFF = {
     "CUTLINE_ENABLE_LIVE": "0",
     "CUTLINE_PUBLIC_LIVE": "0",
@@ -336,6 +337,79 @@ def _assert_timing_history(db):
     # edit is a normal V3 run and is still subject to every queue/receipt hold.
 
 
+def _assert_lineage_history(db):
+    # Additive, inert source lineage only. Independently reviewed literal;
+    # never import application DDL or treat saved JSON as execution authority.
+    objects = sorted((name, kind, table, " ".join(sql.strip().rstrip(";").split()) if sql else None)
+                     for name, kind, table, sql in db.execute(
+                         "SELECT name,type,tbl_name,sql FROM sqlite_master "
+                         "WHERE lower(name) GLOB 'v3_plan_lineage_*' OR lower(tbl_name) GLOB 'v3_plan_lineage_*'"))
+    fingerprint = hashlib.sha256(json.dumps(objects, separators=(",", ":")).encode()).hexdigest()
+    if fingerprint != LINEAGE_SCHEMA_FINGERPRINT:
+        raise RuntimeError("Unknown or incomplete V3 lineage contract; restore compatible history before rollout.")
+    # Bound what crosses into Python even for malformed restored metadata.
+    if db.execute("SELECT count(*) FROM v3_workspace").fetchone()[0] != 1:
+        raise RuntimeError("The V3 lineage workspace identity is unavailable.")
+    scope_row = db.execute(
+        "SELECT account_id,workspace_id FROM v3_workspace WHERE singleton=1 "
+        "AND typeof(account_id)='text' AND length(CAST(account_id AS BLOB)) BETWEEN 1 AND 100 "
+        "AND typeof(workspace_id)='text' AND length(CAST(workspace_id AS BLOB)) BETWEEN 1 AND 100").fetchone()
+    if scope_row is None or any(not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", value) for value in scope_row):
+        raise RuntimeError("The V3 lineage workspace identity is unavailable.")
+    scope = json.dumps({"account_id": scope_row[0], "workspace_id": scope_row[1]},
+                       sort_keys=True, separators=(",", ":"))
+    if (db.execute("SELECT count(*) FROM v3_plan_lineage_schema").fetchone()[0] != 1
+            or db.execute("SELECT 1 FROM v3_plan_lineage_schema WHERE singleton=1 AND version=1 "
+                          "AND contract='cutline.director-execution.v1' AND scope=?", (scope,)).fetchone() is None):
+        raise RuntimeError("The saved V3 lineage version or workspace is unsupported.")
+    # Validate relational ownership without deserializing untrusted documents.
+    # Current hashes/policy/source truth remain service checks, not host claims.
+    if db.execute("SELECT 1 FROM v3_plan_lineage_plans p "
+                  "LEFT JOIN v3_director_jobs j ON j.id=p.job_id "
+                  "LEFT JOIN v3_director_results d ON d.job_id=p.job_id "
+                  "WHERE j.id IS NULL OR d.job_id IS NULL LIMIT 1").fetchone():
+        raise RuntimeError("The saved V3 lineage plan has missing director evidence.")
+    for table in ("v3_plan_lineage_admissions", "v3_plan_lineage_edits"):
+        if db.execute(f"SELECT 1 FROM {table} a "
+                      "LEFT JOIN v3_runs r ON r.request_id=a.request_id "
+                      "LEFT JOIN v3_execution_revisions e ON e.id=r.revision_id "
+                      "WHERE r.id IS NULL OR e.id IS NULL OR r.request_digest IS NOT e.digest LIMIT 1").fetchone():
+            raise RuntimeError("The saved V3 lineage run or execution owner is inconsistent.")
+    if db.execute("SELECT 1 FROM v3_plan_lineage_admissions a "
+                  "LEFT JOIN v3_plan_lineage_plans p ON p.id=a.plan_id "
+                  "WHERE p.id IS NULL LIMIT 1").fetchone():
+        raise RuntimeError("The saved V3 lineage admission has no original plan.")
+    if db.execute("SELECT 1 FROM v3_plan_lineage_edits e "
+                  "LEFT JOIN v3_timing_plans t ON t.id=e.timing_plan_id "
+                  "LEFT JOIN v3_plan_lineage_plans p ON p.id=e.root_plan_id "
+                  "LEFT JOIN v3_runs r ON r.id=e.parent_run_id "
+                  "LEFT JOIN v3_execution_revisions x ON x.id=r.revision_id "
+                  "WHERE t.id IS NULL OR p.id IS NULL OR r.id IS NULL OR x.id IS NULL "
+                  "OR t.parent_run_id IS NOT e.parent_run_id OR r.request_digest IS NOT x.digest LIMIT 1").fetchone():
+        raise RuntimeError("The saved V3 lineage edit has inconsistent parent ownership.")
+    if db.execute("SELECT 1 FROM v3_plan_lineage_admissions a "
+                  "JOIN v3_plan_lineage_edits e ON e.request_id=a.request_id LIMIT 1").fetchone():
+        raise RuntimeError("The saved V3 lineage run has conflicting origins.")
+    # At most eight measured edits may lead to one admitted root. Bound
+    # recursion in SQL; cycles, missing origins and root swaps all fail closed.
+    if db.execute("""WITH RECURSIVE ancestry(request_id,root_plan_id,parent_run_id,depth) AS (
+        SELECT request_id,root_plan_id,parent_run_id,1 FROM v3_plan_lineage_edits
+        UNION ALL
+        SELECT a.request_id,a.root_plan_id,e.parent_run_id,a.depth+1 FROM ancestry a
+        JOIN v3_runs r ON r.id=a.parent_run_id
+        JOIN v3_plan_lineage_edits e ON e.request_id=r.request_id WHERE a.depth<8
+    )
+    SELECT 1 FROM ancestry a
+    LEFT JOIN v3_runs r ON r.id=a.parent_run_id
+    LEFT JOIN v3_plan_lineage_edits e ON e.request_id=r.request_id
+    LEFT JOIN v3_plan_lineage_admissions p ON p.request_id=r.request_id
+    WHERE r.id IS NULL
+       OR (e.request_id IS NOT NULL AND (a.depth>=8 OR e.root_plan_id IS NOT a.root_plan_id))
+       OR (e.request_id IS NULL AND (p.request_id IS NULL OR p.plan_id IS NOT a.root_plan_id))
+    LIMIT 1""").fetchone():
+        raise RuntimeError("The saved V3 lineage ancestry is missing, cyclic, too deep or has a different root.")
+
+
 def _assert_database_idle(db, directory, *, require_contract):
     # The helper never imports application code. Only the explicitly reviewed
     # schema versions below may participate in an unattended image switch.
@@ -347,6 +421,9 @@ def _assert_database_idle(db, directory, *, require_contract):
     director = {"v3_director_schema", "v3_director_contexts", "v3_director_jobs", "v3_director_intents",
                 "v3_director_responses", "v3_director_assessments", "v3_director_results"}
     timing = {"v3_timing_schema", "v3_timing_plans"}
+    lineage = {"v3_plan_lineage_schema", "v3_plan_lineage_plans", "v3_plan_lineage_admissions", "v3_plan_lineage_edits"}
+    has_lineage_objects = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE lower(name) GLOB 'v3_plan_lineage_*' OR lower(tbl_name) GLOB 'v3_plan_lineage_*' LIMIT 1").fetchone() is not None
     has_review_objects = db.execute(
         "SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_review_*' LIMIT 1").fetchone() is not None
     has_asset_objects = db.execute(
@@ -355,12 +432,14 @@ def _assert_database_idle(db, directory, *, require_contract):
         "SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_director_*' OR tbl_name GLOB 'v3_director_*' LIMIT 1").fetchone() is not None
     has_timing_objects = db.execute(
         "SELECT 1 FROM sqlite_master WHERE lower(name) GLOB 'v3_timing_*' OR lower(tbl_name) GLOB 'v3_timing_*' LIMIT 1").fetchone() is not None
-    known = spend | graph | provider | review | director | timing | {"v3_api_plans"}
+    known = spend | graph | provider | review | director | timing | lineage | {"v3_api_plans"}
     if {name for name in tables if name.startswith("v3_")} - known:
         raise RuntimeError("Unknown V3 schema; compatible forward repair is required.")
-    for group in (spend, graph, provider, review, director, timing):
+    for group in (spend, graph, provider, review, director, timing, lineage):
         if tables & group and not group <= tables:
             raise RuntimeError("Incomplete V3 schema; restore compatible evidence before rollout.")
+    if has_lineage_objects and not (lineage | director | timing | graph | spend) <= tables:
+        raise RuntimeError("Incomplete V3 lineage schema or prerequisites; restore compatible evidence before rollout.")
     if has_review_objects and not review <= tables:
         raise RuntimeError("Incomplete V3 review schema; restore compatible evidence before rollout.")
     if has_asset_objects and not graph <= tables:
@@ -408,6 +487,8 @@ def _assert_database_idle(db, directory, *, require_contract):
         phases = _states(db, "v3_provider_attempts", "phase", {"prepared", "dispatching", "accepted", "completed", "failed", "cancelled", "uncertain", "hold", "downloaded", "rejected"})
         if phases - {"prepared", "downloaded", "rejected"}:
             raise RuntimeError("A retained V3 provider operation needs reconciliation before replacement.")
+    if has_lineage_objects:
+        _assert_lineage_history(db)
     if has_review_objects:
         _assert_review_history(db)
     if has_director_objects:
