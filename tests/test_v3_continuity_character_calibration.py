@@ -154,3 +154,83 @@ class HostedSyntheticCharacterTests(unittest.TestCase):
         self.assertEqual(damaged["status"], "inconclusive")
         self.assertEqual(damaged["findings"][1]["dimensions"]["coded_identity"]["reason"], "fixture_custody_changed")
         self.assertEqual(damaged["findings"][1]["dimensions"]["coded_identity"]["evidence"], [])
+
+    def test_repair_advice_expires_on_edit_reselection_and_changed_bytes(self):
+        from cutline.v3.continuity_repair_advice import SyntheticContinuityRepairReview
+
+        first = self._shot(0, self._media(0, "amber", "green"))
+        alternate = self._media(1, "violet", "blue")
+        bad = self._shot(1, alternate)
+        historical = (first, bad)
+        review = SyntheticContinuityRepairReview(self.assets)
+
+        def select(shots):
+            return review.select_character("lead", "amber", shots,
+                expected_binding_sha256=character_binding_digest("lead", "amber", shots))
+
+        old = select(historical)
+        advice = review.read(old)
+        self.assertEqual((advice["status"], advice["affected_shots"], advice["review_shots"],
+                          advice["unaffected_shots"]), ("fail", ["shot_1"], ["shot_1"], ["shot_0"]))
+        self.assertEqual(advice["reasons"][0]["frames"], [[24, 48]])
+        self.assertEqual(advice["reasons"][0]["footage_sha256"], alternate.sha256)
+        self.assertEqual(advice["reasons"][0]["requirement_id"], "character_1")
+        self.assertFalse(advice["repair_authorized"])
+        self.assertFalse(advice["provider_dispatch_authorized"])
+        advice["affected_shots"].append("unrelated")
+        self.assertEqual(review.read(old)["affected_shots"], ["shot_1"])
+
+        # New footage selects a new binding; re-opening the original is an
+        # ABA selection, even though the binding and assessor hashes match.
+        fixed = (first, self._shot(1, self._media(1, "amber", "green")))
+        fresh = select(fixed)
+        self.assertEqual(review.read(old)["status"], "stale")
+        self.assertEqual(review.read(fresh)["status"], "pass")
+        aba = select(historical)
+        self.assertEqual((aba.binding_sha256, aba.report_sha256), (old.binding_sha256, old.report_sha256))
+        self.assertNotEqual(aba.selection_id, old.selection_id)
+        self.assertEqual(review.read(old)["affected_shots"], [])
+        self.assertEqual(review.read(aba)["affected_shots"], ["shot_1"])
+        self.assertEqual(SyntheticContinuityRepairReview(self.assets).read(aba)["status"], "stale")
+
+        path = self.assets.path(alternate, verify=True)
+        with path.open("r+b") as target:
+            byte = target.read(1)
+            target.seek(0)
+            target.write(bytes((byte[0] ^ 0xff,)))
+        damaged = review.read(aba)
+        self.assertEqual((damaged["status"], damaged["reason"], damaged["affected_shots"]),
+                         ("stale", "fixture_custody_changed", []))
+        review.clear()
+        self.assertEqual(review.read(aba)["reason"], "selection_changed")
+
+    def test_undecodable_selected_footage_is_still_bound_to_advice(self):
+        from cutline.v3.continuity_repair_advice import SyntheticContinuityRepairReview
+
+        a = self._shot(0, self._media(0, "amber", "green"))
+        wrong_clock = self._media(1, "amber", "green", count=23)
+        shots = (a, self._shot(1, wrong_clock))
+        expected = character_binding_digest("lead", "amber", shots)
+        review = SyntheticContinuityRepairReview(self.assets)
+        self.assertIsNone(review.select_character("lead", "amber", shots, expected_binding_sha256="0" * 64))
+        other = SyntheticContinuityRepairReview(self._workspace("ordinary", TrustedScope("owner", "default")))
+        self.assertIsNone(other.select_character("lead", "amber", shots, expected_binding_sha256=expected))
+
+        pin = review.select_character("lead", "amber", shots, expected_binding_sha256=expected)
+        advice = review.read(pin)
+        self.assertEqual((advice["status"], advice["affected_shots"], advice["review_shots"]),
+                         ("inconclusive", [], ["shot_1"]))
+        self.assertTrue(any(x["reason"] == "complete_decode_unavailable" for x in advice["manual_review"]))
+
+        path = self.assets.path(wrong_clock, verify=True)
+        with path.open("r+b") as target:
+            byte = target.read(1)
+            target.seek(0)
+            target.write(bytes((byte[0] ^ 0xff,)))
+        self.assertEqual(review.read(pin)["reason"], "fixture_custody_changed")
+        with path.open("r+b") as target:
+            target.write(byte)
+        self.assertEqual(review.read(pin)["reason"], "selection_changed")
+        fresh = review.select_character("lead", "amber", shots, expected_binding_sha256=expected)
+        self.assertNotEqual(fresh.selection_id, pin.selection_id)
+        self.assertEqual(review.read(fresh)["status"], "inconclusive")
