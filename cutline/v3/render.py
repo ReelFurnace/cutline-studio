@@ -15,7 +15,8 @@ import wave
 from .audio import mix_audio, synthesize_offline
 from .caption_alignment import caption_delivery, compile_pinned_caption_timeline, pinned_webvtt, verify_pinned_caption_report
 from .caption_audio_evidence import verify_rendered_speech
-from .execution import quiet_join_mix_enabled
+from .quiet_join_execution import quiet_join_mix_enabled
+from .quiet_join_render_mix import mix_quiet_join_audio
 from .speech import CAPTION_COMPILER_VERSION, SPEECH_COMPILERS
 from .speech_media import synthesize_pinned_fixture
 from .media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, canonical, disk_preflight, preflight_tools, probe_audio, probe_video, publish_new, sha256_file
@@ -174,8 +175,8 @@ def render_timeline(compiled, *, assets, asset_store, destination, runner=None, 
         mixed = directory / "mixed.wav"
         temporary_bytes += playlist.stat().st_size
         mix_limits = replace(limits, max_temporary_bytes=max(0, limits.max_temporary_bytes - temporary_bytes - verification_reserve))
-        mix_metadata = mix_audio(timeline, assets, asset_store, mixed, runner=runner, limits=mix_limits,
-                                 quiet_joins=quiet_joins)
+        mixer = mix_quiet_join_audio if quiet_joins else mix_audio
+        mix_metadata = mixer(timeline, assets, asset_store, mixed, runner=runner, limits=mix_limits)
         temporary_bytes += mixed.stat().st_size
         if temporary_bytes >= limits.max_temporary_bytes:
             raise MediaError("TEMPORARY_LIMIT", "Render intermediates exceed their storage envelope.")

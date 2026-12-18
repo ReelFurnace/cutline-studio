@@ -10,7 +10,8 @@ import time
 
 from cutline.db import Conflict, DAILY_CAP, MONTHLY_CAP
 from .costing import BudgetLedger, CATEGORIES, Quote, QuoteInvalidated, Tariff, _identity, _integer, digest
-from .execution import canonical, compile_execution, digest_json, quiet_join_mix_enabled
+from .execution import canonical, digest_json
+from .quiet_join_execution import compile_ordinary_execution, quiet_join_mix_enabled
 from .registry import offline_profiles
 from .request_prices import Units, purchased_seconds, request_charges
 
@@ -168,7 +169,7 @@ class PlanAdmission:
             raise Conflict("The offline tariff is not valid at the quote creation time.")
         expires = min(created + 600, self.schedule.valid_until)
         # Checking the digest alone would accept a consistent but incomplete graph.
-        compiled = compile_execution(revision.manifest_json, scope=self.graph.scope,
+        compiled = compile_ordinary_execution(revision.manifest_json, scope=self.graph.scope,
                                      capabilities=offline_profiles(), quiet_joins=quiet_join_mix_enabled(revision))
         if not compiled.valid or compiled.revision != revision:
             raise Conflict("The execution cannot be reproduced by the active compiler without bindings.")

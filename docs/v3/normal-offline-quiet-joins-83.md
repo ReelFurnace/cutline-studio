@@ -8,6 +8,14 @@ the profile, and neither hosted public users nor live mode can newly admit
 it. Once a graph is admitted its policy survives worker/server restart and
 does not depend on the later environment setting. Historical unpinned
 previews, runs, artifacts, and fixed private normalization stay unchanged.
+Both the historical graph/PCM files and their Director byte pins stay intact.
+The new renderer uses a distinct compiler version; an older worker holds that
+graph as unsupported rather than silently rendering with the untapered recipe.
+A saved but not-yet-admitted preview or timing proposal cannot start after
+the opt-in is disabled. Replays and already-admitted work keep the original pin.
+
+This activates the authenticated ordinary V3 preview/worker backend only.
+It does not change the legacy Create form or Director import frontend.
 
 Actual Render uses its measured source PCM, not a new voice/model request.
 The measured 10 ms guard on each side must be from different retained

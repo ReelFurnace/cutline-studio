@@ -130,12 +130,13 @@ def _request(data):
 
 
 class DirectorExecution:
-    def __init__(self, store: V3Store, *, admission=None, clock=time.time):
+    def __init__(self, store: V3Store, *, admission=None, clock=time.time, quiet_join_enabled=False):
         if type(store) is not V3Store:
             raise TypeError("A trusted authenticated V3Store is required.")
         self.store, self.scope, self.admission, self.clock = store, store.scope.to_dict(), admission, clock
         self.journal = DirectorJournal(store)
-        self.timing = TimingService(store, admission=self._admission if admission else None)
+        self.timing = TimingService(store, admission=self._admission if admission else None,
+                                    quiet_join_enabled=quiet_join_enabled)
         with store.tx() as cx:
             self._schema(cx, initialize=True)
 

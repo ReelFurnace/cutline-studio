@@ -5,7 +5,7 @@ import struct
 
 from .caption_alignment import pinned_webvtt
 from .audio import SAMPLES_PER_FRAME as _SAMPLES_PER_FRAME
-from .execution import QUIET_JOIN_MIX_PROFILE
+from .quiet_join_execution import QUIET_JOIN_MIX_PROFILE
 from .media_probe import MediaError
 from .offline_mix_plan import compile_offline_mix_plan
 from .offline_pcm_assembly import assemble_offline_fixture_pcm

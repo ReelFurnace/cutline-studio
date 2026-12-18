@@ -16,7 +16,8 @@ import uuid
 from ..db import Conflict
 from .assets import AssetRevision, AssetStore
 from .caption_alignment import compile_pinned_caption_timeline
-from .execution import ExecutionRevision, canonical, compile_execution, digest_json, quiet_join_mix_enabled
+from .execution import canonical, digest_json
+from .quiet_join_execution import compile_ordinary_execution, quiet_join_mix_enabled, read_ordinary_revision
 from .media_probe import MediaError, probe_audio, probe_video
 from .plan_assessment import ENVELOPE, assess_offline_revision, policy_pin
 from .registry import REGISTRY_VERSION, offline_profiles
@@ -111,10 +112,11 @@ def _load(raw):
 class TimingService:
     """Server-authenticated, explicit local revision service; no automatic edits."""
 
-    def __init__(self, store: V3Store, *, admission=None):
+    def __init__(self, store: V3Store, *, admission=None, quiet_join_enabled=False):
         if type(store) is not V3Store:
             raise TypeError("A trusted authenticated V3Store is required.")
         self.store, self.scope, self.admission = store, store.scope, admission
+        self.quiet_join_enabled = quiet_join_enabled is True and self.scope.account_id == "owner"
         self.assets = AssetStore(store)
         self.scope_json = canonical(self.scope.to_dict())
         with self.store.tx() as cx:
@@ -171,7 +173,7 @@ class TimingService:
         # compiler remains the authority for earlier retained edit documents.
         if type(document) is dict and document.get("compiler_version") == CAPTION_COMPILER_VERSION:
             return read_supported_revision(document)
-        return ExecutionRevision.from_dict(document)
+        return read_ordinary_revision(document)
 
     def _parent(self, cx, run_id, expected_digest=None):
         if not isinstance(run_id, str) or not _RUN.fullmatch(run_id):
@@ -355,7 +357,7 @@ class TimingService:
         pinned_captions = parent.compiler_version == CAPTION_COMPILER_VERSION
         compile_kwargs = {"capabilities": offline_profiles(), "scope": self.scope, "asset_bindings": bindings}
         compilation = (compile_pinned_speech(canonical(manifest), caption_evidence=True, **compile_kwargs)
-                       if pinned_captions else compile_execution(canonical(manifest),
+                       if pinned_captions else compile_ordinary_execution(canonical(manifest),
                            quiet_joins=quiet_join_mix_enabled(parent), **compile_kwargs))
         if not compilation.valid:
             raise TimingError(422, "TIMING_PLAN_INVALID", "The editorial revision is not feasible under the original sources and supported offline contract.",
@@ -464,6 +466,9 @@ class TimingService:
                                   (run_id, data["request_id"])).fetchone()
             if previous is None:
                 parent, assets = self._parent(cx, run_id, data["parent_execution_digest"])
+                if quiet_join_mix_enabled(parent) and not self.quiet_join_enabled:
+                    raise TimingError(409, "QUIET_JOIN_PROFILE_DISABLED",
+                                      "Re-enable the private audio profile before creating a new timing edit.")
         if previous is not None:
             if previous["request_digest"] != request_digest:
                 raise TimingError(409, "TIMING_REPLAY_CONFLICT", "This revision identifier already belongs to different editorial decisions.")
@@ -516,6 +521,9 @@ class TimingService:
                 raise TimingError(409, "TIMING_SUBMISSION_CONFLICT", "This admission identifier belongs to a different execution revision.")
             return {"id": previous["id"], "plan_id": plan_id, "replayed": True,
                     "provider_dispatch_authorized": False, "production_qualified": False}
+        if quiet_join_mix_enabled(revision) and not self.quiet_join_enabled:
+            raise TimingError(409, "QUIET_JOIN_PROFILE_DISABLED",
+                              "Re-enable the private audio profile before admitting this timing edit.")
         try:
             self._validate_current(document)
         except MediaError as error:

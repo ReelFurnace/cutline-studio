@@ -104,8 +104,7 @@ def synthesize_offline(text, destination, *, voice=VOICE, runner=None, limits=DE
     return metadata
 
 
-def mix_audio(timeline, assets, asset_store, destination, *, runner=None, limits=DEFAULT_LIMITS,
-              quiet_joins=False):
+def mix_audio(timeline, assets, asset_store, destination, *, runner=None, limits=DEFAULT_LIMITS):
     """Make exact-length stereo PCM from declared narration and explicit silence.
 
     Never uses native clip audio, stretching, loops, purchased silence or hidden
@@ -121,7 +120,7 @@ def mix_audio(timeline, assets, asset_store, destination, *, runner=None, limits
         raise MediaError("MIX_MEMORY", "The PCM mix exceeds its configured memory budget.")
     disk_preflight(destination.parent, required_bytes=44 + sample_total * 4, limits=limits)
     signal = bytearray(sample_total * 4)
-    gains, prepared = [], {}
+    gains = []
     with tempfile.TemporaryDirectory(prefix="v3-mix-", dir=destination.parent) as temporary:
         directory = Path(temporary)
         for index, entry in enumerate(timeline["audio"]):
@@ -154,15 +153,6 @@ def mix_audio(timeline, assets, asset_store, destination, *, runner=None, limits
             if not 0 <= offset <= len(signal) or offset + len(pcm) > len(signal):
                 raise MediaError("AUDIO_WINDOW_MISMATCH", "The measured narration exceeds the output PCM window.")
             signal[offset:offset + len(pcm)] = pcm
-            if quiet_joins:
-                if ((normalized_meta["sample_rate"], normalized_meta["channels"], normalized_meta["sample_width"])
-                        != (SAMPLE_RATE, 2, 2) or len(pcm) != 4 * normalized_meta["sample_count"]):
-                    raise MediaError("MIX_AUDIO_PROFILE", "The normalized stereo samples could not be verified.")
-                prepared[entry["id"]] = (asset.revision_id, asset.provenance, normalized_meta["sample_count"])
-        quiet_evidence = None
-        if quiet_joins:
-            from .offline_quiet_join_taper import taper_render_quiet_joins
-            quiet_evidence = taper_render_quiet_joins(timeline, signal, prepared, cancelled=runner.cancelled)
         if runner.cancelled():
             raise MediaError("MEDIA_CANCELLED", "The local mix was cancelled before completion.")
         mixed = directory / "mix.wav"
@@ -172,7 +162,5 @@ def mix_audio(timeline, assets, asset_store, destination, *, runner=None, limits
         metadata = probe_audio(mixed, limits=limits)
         metadata.update(mix_version="cutline.mix.v1", native_audio_policy="mute_all", gains=gains,
             loudness_assessment="not_performed", peak_ceiling_dbfs=-1.4)
-        if quiet_evidence is not None:
-            metadata["quiet_join_mix"] = quiet_evidence
         publish_new(mixed, destination)
     return metadata

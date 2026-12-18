@@ -18,7 +18,8 @@ from .bound_timing import bound_timing_issues
 from .costing import BudgetLedger
 from .director_journal import DirectorJournal, JournalError
 from .director_execution import DirectorExecution, LineageError
-from .execution import ExecutionRevision, TrustedScope, canonical, compile_execution, offline_placement_issues
+from .execution import TrustedScope, canonical, offline_placement_issues
+from .quiet_join_execution import compile_ordinary_execution, quiet_join_mix_enabled, read_ordinary_revision
 from .manifest import parse_and_validate_manifest
 from .plan_assessment import ENVELOPE, assess, assess_offline_revision, policy_pin
 from .registry import REGISTRY_VERSION, documented_profiles, offline_profiles, public_registry
@@ -198,7 +199,7 @@ class V3API:
             raise APIError(400, "INVALID_MANIFEST", "A versioned draft manifest is required.")
         payload = canonical(data["manifest"])
         profiles = offline_profiles()
-        result = compile_execution(payload, capabilities=profiles, scope=self.scope,
+        result = compile_ordinary_execution(payload, capabilities=profiles, scope=self.scope,
                                    mode="offline", asset_bindings=data.get("asset_bindings"),
                                    quiet_joins=self.quiet_join_mix_enabled)
         if not result.valid:
@@ -239,7 +240,7 @@ class V3API:
         if plan is None:
             raise APIError(404, "PLAN_UNAVAILABLE", "The saved plan is unavailable in this workspace.")
         try:
-            revision = ExecutionRevision.from_dict(json.loads(plan["document"]))
+            revision = read_ordinary_revision(json.loads(plan["document"]))
             if revision.digest != plan["revision_digest"] or revision.scope != self.scope:
                 raise ValueError()
         except (ValueError, TypeError, KeyError, RecursionError):
@@ -295,6 +296,9 @@ class V3API:
             return {"api_version": API_VERSION, "id": previous["id"], "replayed": True}
         if int(time.time()) >= plan["expires"]:
             raise APIError(409, "PLAN_EXPIRED", "Preview the plan again before starting a new local run.")
+        if quiet_join_mix_enabled(revision) and not self.quiet_join_mix_enabled:
+            raise APIError(409, "QUIET_JOIN_PROFILE_DISABLED",
+                           "This private offline audio profile is disabled. Preview a fresh plan or re-enable it.")
         # A preview may have been made just before this worker constraint was
         # enforced. Replay above remains historical; block only a new admission.
         try:
@@ -391,7 +395,8 @@ class V3API:
     def _timing(self, method, *args):
         try:
             return {"api_version": API_VERSION, **getattr(
-                TimingService(self.store, admission=self.admission), method)(*args)}
+                TimingService(self.store, admission=self.admission,
+                              quiet_join_enabled=self.quiet_join_mix_enabled), method)(*args)}
         except TimingError as error:
             raise APIError(error.status, error.code, error.message, details=error.details) from None
 
@@ -400,7 +405,8 @@ class V3API:
             raise APIError(404, "DIRECTOR_DISABLED", "The offline director review is not enabled in this environment.")
         try:
             return {"api_version": API_VERSION, **getattr(
-                DirectorExecution(self.store, admission=self.admission), method)(*args)}
+                DirectorExecution(self.store, admission=self.admission,
+                                  quiet_join_enabled=self.quiet_join_mix_enabled), method)(*args)}
         except ConfirmedNonAdmission as error:
             raise APIError(409, "ADMISSION_NOT_COMMITTED", str(error), details=[error.outcome]) from None
         except (LineageError, JournalError, TimingError) as error:

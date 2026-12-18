@@ -13,15 +13,6 @@ from .manifest import CapabilityProfile, Limits, ValidationIssue, parse_and_vali
 
 EXECUTION_SCHEMA = "cutline.execution.v1"
 COMPILER_VERSION = "offline-compiler-1"
-QUIET_JOIN_MIX_PROFILE = "cutline.offline-quiet-narration-join.v1"
-_QUIET_JOIN_PIN = "audio_mix_profile"
-
-
-def quiet_join_mix_enabled(revision):
-    """Only a persisted Render node from a scoped offline graph can opt in."""
-    return any(node.node_id == "render:video" and node.kind == "render"
-               and node.request.get(_QUIET_JOIN_PIN) == QUIET_JOIN_MIX_PROFILE for node in revision.nodes)
-
 NODE_KINDS = frozenset(("video", "audio", "silence", "timeline", "render", "captions", "verify"))
 _IDENTITY = re.compile(r"[a-zA-Z0-9_-]{1,100}\Z")
 _REVISION = re.compile(r"asset_[a-f0-9]{32}\Z")
@@ -124,12 +115,6 @@ class ExecutionRevision:
                     or not isinstance(node.request, dict) or type(node.dependencies) is not tuple
                     or len(set(node.dependencies)) != len(node.dependencies)):
                 raise ValueError("Invalid persisted execution graph.")
-            if _QUIET_JOIN_PIN in node.request and (
-                    self.scope.account_id != "owner"
-                    or node.kind != "render" or node.node_id != "render:video"
-                    or node.request != {"timeline_asset_id": "_timeline", _QUIET_JOIN_PIN: QUIET_JOIN_MIX_PROFILE}
-                    or sum(item.get("kind") == "narration" for item in self.manifest["audio"]) < 2):
-                raise ValueError("Invalid offline audio mix profile.")
             seen.add(node.node_id)
             assets.add(node.asset_id)
         if not self.nodes or any(dep not in seen for n in self.nodes for dep in n.dependencies):
@@ -222,8 +207,7 @@ def offline_placement_issues(manifest):
 
 def compile_execution(payload: str | bytes, *, capabilities: Mapping[str, CapabilityProfile],
                       scope: TrustedScope, mode="offline", limits=Limits(),
-                      asset_bindings: Mapping[str, str] | None = None,
-                      quiet_joins: bool = False) -> ExecutionCompilation:
+                      asset_bindings: Mapping[str, str] | None = None) -> ExecutionCompilation:
     """Compile named local nodes after strict draft validation.
 
     An opaque binding is resolved by V3Store before admission and checksum-
@@ -278,14 +262,10 @@ def compile_execution(payload: str | bytes, *, capabilities: Mapping[str, Capabi
             tuple(logical_nodes[d] for d in audio["depends_on"]), canonical(request), audio["id"],
             "audio" if kind == "audio" else "json", ".wav" if kind == "audio" else ".json"))
     sources = tuple(node.node_id for node in nodes)
-    render_request = {"timeline_asset_id": "_timeline"}
-    if (quiet_joins is True and scope.account_id == "owner"
-            and sum(node.kind == "audio" for node in nodes) >= 2):
-        render_request[_QUIET_JOIN_PIN] = QUIET_JOIN_MIX_PROFILE
     nodes.extend((
         NodeSpec("compile:timeline", "timeline", sources, canonical({"schema_version": "cutline.timeline.v1"}),
                  "_timeline", "json", ".json"),
-        NodeSpec("render:video", "render", ("compile:timeline",), canonical(render_request),
+        NodeSpec("render:video", "render", ("compile:timeline",), canonical({"timeline_asset_id": "_timeline"}),
                  "_render", "video", ".mp4"),
         NodeSpec("render:captions", "captions", ("compile:timeline",), canonical({"timeline_asset_id": "_timeline"}),
                  "_captions", "captions", ".vtt"),
