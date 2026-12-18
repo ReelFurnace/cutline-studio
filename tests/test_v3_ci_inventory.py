@@ -356,6 +356,56 @@ class InventoryQualificationTests(unittest.TestCase):
         missing = subprocess.run(verify + results[:1], env=env, capture_output=True, text=True)
         self.assertEqual(missing.returncode, 1)
 
+    def test_development_partition_cuts_only_safe_named_blocks_and_binds_receipts(self):
+        for suffix in ("d", "e"):
+            self.write_module(suffix, "import unittest\nclass Cases(unittest.TestCase):\n    def test_one(self): pass\n")
+        self.commit()
+        profile = ci.DEVELOPMENT_PARTITION
+        names = tuple(f"{self.prefix}_{suffix}" for suffix in ("b", "c", "e"))
+        with patch.object(ci, "DEVELOPMENT_CUT_MODULES", names):
+            count = self.plan(4)
+            plan, _ = ci.make_plan(self.root, self.sha, 4, profile)
+            self.assertNotIn("partition_profile", count)
+            self.assertEqual(plan["partition_profile"], {"requested": profile, "applied": profile})
+            self.assertEqual(plan["test_ids"], count["test_ids"])
+            self.assertEqual([i for s in plan["shards"] for i in s["test_ids"]], count["test_ids"])
+            self.assertEqual([len(s["test_ids"]) for s in plan["shards"]], [3, 2, 2, 1])
+            with patch("sys.stderr", new_callable=io.StringIO):
+                results = [ci.run_shard(self.root, self.sha, plan, i, "run-123", 2, partition_profile=profile)
+                           for i in range(4)]
+            self.assertEqual(ci.verify_results(self.root, self.sha, plan, results, "run-123", 2, profile)["tests"], 8)
+            with self.assertRaises(ci.QualificationError):
+                ci.run_shard(self.root, self.sha, plan, 0, "run-123", 2)
+            with self.assertRaises(ci.QualificationError):
+                self.verify(plan, results)
+            with self.assertRaises(ci.QualificationError):
+                ci.verify_results(self.root, self.sha, count, results, "run-123", 2, profile)
+            for replacement in ("count", "foreign_profile"):
+                stale = deepcopy(plan)
+                stale["partition_profile"]["applied"] = replacement
+                stale["inventory_digest"] = ci._digest({k: v for k, v in stale.items() if k != "inventory_digest"})
+                with self.subTest(layout=replacement), self.assertRaises(ci.QualificationError):
+                    ci.validate_plan(self.root, self.sha, stale, profile)
+            with self.assertRaisesRegex(ci.QualificationError, "requires four"):
+                ci.make_plan(self.root, self.sha, 3, profile)
+
+    def test_development_partition_falls_back_for_missing_or_coalesced_cut(self):
+        for suffix in ("d", "e"):
+            self.write_module(suffix, "import unittest\nclass Cases(unittest.TestCase):\n    def test_one(self): pass\n")
+        self.write_module("between", f"from {self.prefix}_a import Cases as Imported\n")
+        self.commit()
+        profile = ci.DEVELOPMENT_PARTITION
+        count = self.plan(4)
+        for middle in ("b", "missing"):
+            names = tuple(f"{self.prefix}_{suffix}" for suffix in (middle, "c", "e"))
+            with self.subTest(unsafe_boundary=middle), patch.object(ci, "DEVELOPMENT_CUT_MODULES", names):
+                plan, _ = ci.make_plan(self.root, self.sha, 4, profile)
+                self.assertEqual(plan["partition_profile"], {"requested": profile, "applied": "count"})
+                self.assertEqual(plan["shards"], count["shards"])
+                self.assertEqual(plan["test_ids"], count["test_ids"])
+                self.assertGreater(len(plan["test_ids"]), len(set(plan["test_ids"])))
+                ci.validate_plan(self.root, self.sha, plan, profile)
+
     def test_duplicate_json_keys_and_nonfinite_values_rejected(self):
         path = self.base / "bad.json"
         for body in ('{"shard": 0, "shard": 1}', '{"count": NaN}', '{"count": Infinity}'):
