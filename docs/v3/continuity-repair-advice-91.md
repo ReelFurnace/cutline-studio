@@ -29,7 +29,7 @@ scoped stored offline execution and the corresponding prior continuity
 binding. All execution video nodes must explicitly name the assessed footage
 revisions; the same names and manifest alone are insufficient. The stored
 entity context must also express the same coded identity, coat, and declared
-inter-shot changes. Prop and geography remain advice-only here. A human-authored
+inter-shot changes in the same chronological video order. Prop and geography remain advice-only here. A human-authored
 text-only correction targets just the nominated shots. The real existing #90
 planner prepares and saves its immutable impact report; the fixture consumer
 revalidates that report's exact digest under the continuity and review locks,

@@ -196,7 +196,11 @@ class SyntheticContinuityRepairReview:
                          "FIXTURE_REPAIR_ORIGIN_CHANGED")
 
                 _, before_binding = service.continuity._load(origin_binding, "binding")
-                _require(len(before_binding["shots"]) == len(assessed_shots), "FIXTURE_REPAIR_INTENT_CHANGED")
+                placements = before_binding["manifest"]["timeline"]["video"]
+                cut_order = [entry["shot_id"] for entry in sorted(placements, key=lambda entry: entry["start_frame"])]
+                _require(cut_order == [item.shot_id for item in assessed_shots]
+                         and len(before_binding["shots"]) == len(assessed_shots),
+                         "FIXTURE_REPAIR_INTENT_CHANGED")
                 for bound, assessed in zip(before_binding["shots"], assessed_shots, strict=True):
                     entities = bound["entities"]
                     _require(bound["shot_id"] == assessed.shot_id and len(entities) == 1,

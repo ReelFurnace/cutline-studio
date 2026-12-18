@@ -293,6 +293,14 @@ class HostedSyntheticCharacterTests(unittest.TestCase):
         other_binding = bind(different_intent)
         other_intent_run = park({"shot_0": first.revision_id, "shot_1": wrong.revision_id},
                                 "same_footage_other_intent", other_binding)
+        wrong_order = copy.deepcopy(draft)
+        placements = wrong_order["timeline"]["video"]
+        placements.reverse()
+        placements[0]["start_frame"] = 0
+        placements[1]["start_frame"] = placements[0]["duration_frames"]
+        reordered_binding = bind(wrong_order)
+        reordered_run = park({"shot_0": first.revision_id, "shot_1": wrong.revision_id},
+                              "same_footage_other_cut_order", reordered_binding)
         nominated = review.read(selection)["affected_shots"]
         proposed_draft = copy.deepcopy(draft)
         for shot in proposed_draft["shots"]:
@@ -332,6 +340,9 @@ class HostedSyntheticCharacterTests(unittest.TestCase):
         with self.assertRaises(ContinuityError) as wrong_intent:
             verify(run_id=other_intent_run, binding=other_binding)
         self.assertEqual(wrong_intent.exception.code, "FIXTURE_REPAIR_INTENT_CHANGED")
+        with self.assertRaises(ContinuityError) as reordered:
+            verify(run_id=reordered_run, binding=reordered_binding)
+        self.assertEqual(reordered.exception.code, "FIXTURE_REPAIR_INTENT_CHANGED")
         with self.assertRaises(ContinuityError) as wrong_digest:
             verify(digest="f" * 64)
         self.assertEqual(wrong_digest.exception.code, "REPAIR_PLAN_CHANGED")
