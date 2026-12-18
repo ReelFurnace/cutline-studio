@@ -69,7 +69,7 @@ function dom() {
     } else stack.at(-1)._text += text;
   }
   const metadata = {scope: "default", account: "owner", workspace: "default", run: rid, session: ""};
-  doc = {activeElement: null, visibilityState: "visible", getElementById: id => registry.get(id), createElement: tag => new Node(tag),
+  doc = {baseURI: "http://localhost/", activeElement: null, visibilityState: "visible", getElementById: id => registry.get(id), createElement: tag => new Node(tag),
     querySelector(selector) { const key = selector.match(/review-(.*)"/)[1]; return {content: metadata[key]}; },
     addEventListener(type, fn) { docListeners.set(type, fn); }};
   return {doc, metadata, registry, windowListeners, docListeners, window: {addEventListener(type, fn) { windowListeners.set(type, fn); }}};
@@ -88,17 +88,30 @@ function page(shared = new Map(), options = {}) {
     assert.equal(opts.headers["X-Cutline-Review-Scope"], "owner/default");
     if (state.unavailableMotion && path === "/api/v3/capabilities") throw new Error("No capability response");
     if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
-    const hold = state.delayNextRead && message.method === "GET" && (path === api || path.endsWith("/cost-projection"));
+    const hold = state.delayNextRead && message.method === "GET" && (path === "/api/v3/runs" || path === api || path.endsWith("/cost-projection"));
     if (hold) state.delayNextRead = false;
+    const holdSeek = state.delayNextEvidence && message.method === "GET" && path.endsWith("/review-sessions/" + selectedSession);
+    if (holdSeek) state.delayNextEvidence = false;
+    const holdScope = state.delayNextScope && message.method === "GET" && path === "/api/v3/capabilities";
+    if (holdScope) state.delayNextScope = false;
+    const ambiguousScope = holdScope && state.ambiguousScope;
+    const holdSave = state.delayNextReviewSave && message.method === "POST" && path.endsWith("/evidence");
+    if (holdSave) state.delayNextReviewSave = false;
     const holdRehearsal = state.delayNextRehearsal && message.method === "POST" && path.endsWith("/repair-quote-rehearsal/prepare");
     if (holdRehearsal) state.delayNextRehearsal = false;
+    const holdRehearsalProof = path === "/api/v3/repair-workbench"
+      && state.delayRehearsalProbeAfter === state.rehearsalCapabilityReads;
+    if (holdRehearsalProof) state.delayRehearsalProbeAfter = undefined;
     const response = await rpc(message);
     if (holdRehearsal) {
       assert.equal(response.status, 201, "delayed response came from actual WSGI commit");
       state.rehearsalSignal = opts.signal;
       await new Promise(resolve => state.releases.push(resolve));
     }
-    if (hold) await new Promise(resolve => state.releases.push(resolve));
+    if (holdSave) assert.ok(response.status === 200 || response.status === 201, "delayed save actually committed");
+    if (holdRehearsalProof) assert.equal(response.status, 200, "delayed workbench proof is a genuine scoped read");
+    if (hold || holdSeek || holdScope || holdSave || holdRehearsalProof) await new Promise(resolve => state.releases.push(resolve));
+    if (ambiguousScope) throw new Error("Fixture scope proof unavailable after transport delay");
     if (state.loseNextWrite && message.method === "POST") { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
       headers: {get: key => response.headers[key] || null}, json: async () => {
@@ -116,6 +129,10 @@ function page(shared = new Map(), options = {}) {
         }
         if (state.unknownVerifyHold && path.endsWith("/export-technical-status")) value.verify_hold = "unsanitized-private-path";
         if (state.renderResourceResponse && path === api) state.renderResourceResponse(value);
+        if (options.malformedEvidence && path.endsWith("/review-sessions/" + selectedSession)) {
+          value.evidence[0].artifact_sha256 = "0".repeat(64);
+          value.evidence.push({...value.evidence[1], start_frame: -1});
+        }
         if (state.invalidCosts && path.endsWith("/cost-projection")) value.revision_id = "different-revision";
         if (scenario === "future_envelope") value.api_version = "cutline.api.future";
         else if (scenario === "absent_envelope") delete value.api_version;
@@ -165,8 +182,116 @@ async function run() {
     assert.equal(p.n("review-start").disabled, true); assert.equal(postCount(p), 0);
     process.stderr.write("PASS version refusal\n"); return;
   }
-  const p = page(new Map(), {session: selectedSession}); await loaded(p);
-  if (scenario === "technical_export") {
+  const p = page(new Map(), {session: selectedSession});
+  if (scenario === "scope_index_refresh") {
+    const list = p.n("review-runs"), boundary = p.n("review-scoped-content");
+    await until(() => /Saved video list checked/.test(p.n("review-status").textContent) && settled(p), "initial scoped index");
+    assert.equal(boundary.hidden, false);
+    const original = list.children[0];
+    assert.ok(original.querySelectorAll("a").length);
+    p.delayNextRead = true; p.n("review-refresh").click();
+    await until(() => p.releases.length === 1, "old actual index 200 intentionally retained");
+    const originalMedia = p.n("normalization-original-video"), resultMedia = p.n("normalization-result-video");
+    originalMedia.paused = false; resultMedia.paused = false;
+    p.unavailableMotion = true; p.windowListeners.get("focus")();
+    assert.equal(boundary.hidden, true, "scope uncertainty covers the sibling workbenches");
+    assert.equal(originalMedia.paused, true, "old source media paused");
+    assert.equal(resultMedia.paused, true, "old copy media paused");
+    await until(() => /could not be checked/.test(p.n("review-status").textContent), "ambiguous identity proof");
+    p.releases.shift()();
+    await until(() => settled(p), "old index read released its busy state");
+    assert.equal(boundary.hidden, true);
+    assert.equal(p.n("review-index").hidden, true);
+    assert.equal(list.children[0], original, "old response never rerenders index");
+    assert.match(p.n("review-status").textContent, /could not be checked/);
+    p.unavailableMotion = false;
+    // Capability alone cannot restore a previously invalidated display.
+    p.windowListeners.get("focus")(); await tick(); await tick();
+    assert.equal(boundary.hidden, true);
+    p.n("review-refresh").click();
+    await until(() => /Saved video list checked/.test(p.n("review-status").textContent) && settled(p), "explicit fresh scoped list");
+    assert.equal(boundary.hidden, false);
+    assert.notEqual(list.children[0], original);
+    assert.equal(postCount(p), 0);
+    process.stderr.write("PASS scope_index_refresh: authentic old Index response fenced, unrelated private media paused.\n");
+    return;
+  }
+  await loaded(p);
+  if (scenario === "evidence_jumps") {
+    const video = p.n("review-video"), result = p.n("review-result-dimensions"), status = p.n("review-evidence-playback-status");
+    assert.match(video.src, /workspace_scope=default&review_scope=owner%2Fdefault$/);
+    assert.equal(video.children[0].tagName, "TRACK");
+    assert.equal(video.children[0].kind, "captions");
+    video.dispatch("play"); video.dispatch("timeupdate"); video.dispatch("ended");
+    assert.equal(postCount(p), 0, "playback cannot fabricate an attestation");
+    const [failure, uncertain, noEvidence] = result.children;
+    const jump = failure.querySelectorAll("button").at(0);
+    const later = uncertain.querySelectorAll("button").at(0);
+    assert.match(jump.textContent, /00:07\.467 to 00:07\.500 \(frames 224 to 225, end excluded\)/);
+    assert.equal(jump.getAttribute("aria-controls"), "review-video");
+    assert.equal(later.disabled, false);
+    assert.match(failure.textContent, /<b>fixture observation<\/b>/);
+    assert.equal(failure.querySelectorAll("b").length, 0);
+    assert.match(noEvidence.textContent, /No linked playback evidence/);
+    assert.equal(noEvidence.querySelectorAll("button").length, 0);
+    video.readyState = 0; video.duration = 15; video.currentTime = 0;
+    video.currentSrc = new URL(video.src, "http://localhost/").href;
+    jump.click();
+    const sessionPath = api + "/review-sessions/" + selectedSession;
+    await until(() => p.requests.filter(r => r.path === sessionPath).length === 2, "fresh persisted observation");
+    await tick();
+    assert.equal(video.currentTime, 0, "no pre-metadata seek");
+    video.readyState = 1; video.dispatch("loadedmetadata");
+    await until(() => video.currentTime === 224 / 30, "exact frame seek");
+    assert.equal(p.doc.activeElement, video);
+    assert.equal(video.paused, true);
+    assert.equal(p.n("review-evidence-attest").checked, false);
+    assert.match(status.textContent, /Playback positioned at 00:07\.467/);
+
+    const bad = page(new Map(), {session: selectedSession, malformedEvidence: true});
+    await loaded(bad);
+    assert.equal(bad.n("review-result-dimensions").querySelectorAll("button").length, 0);
+    assert.equal(bad.n("review-evidence-list").querySelectorAll("button").length, 0);
+    assert.equal(postCount(bad), 0);
+
+    // Revalidation suspends controls/media immediately, then a valid latest
+    // scope response restores the same reviewed page without auto-playing.
+    video.paused = false;
+    const pauses = video.pauses;
+    p.delayNextScope = true; p.windowListeners.get("focus")();
+    assert.equal(p.n("review-detail").hidden, true);
+    assert.equal(video.pauses, pauses + 1);
+    assert.equal(later.disabled, true);
+    const beforeProbe = p.requests.length;
+    later.click();
+    assert.equal(p.requests.length, beforeProbe, "no jumps while the identity is uncertain");
+    await until(() => p.releases.length === 1, "delayed same-scope identity proof");
+    p.releases.shift()();
+    await until(() => !p.n("review-detail").hidden && !later.disabled, "same-scope detail restored");
+    assert.equal(video.paused, true);
+    assert.equal(video.currentTime, 224 / 30);
+
+    // The old awaited Review GET really returned 200 before the workspace
+    // changed. Release it before the capability refusal, not after it.
+    p.delayNextEvidence = true; later.click();
+    await until(() => p.releases.length === 1, "delayed genuine evidence read");
+    await rpc({control: "switch_workspace"});
+    p.delayNextScope = true; p.windowListeners.get("focus")();
+    assert.equal(p.n("review-detail").hidden, true);
+    assert.equal(later.disabled, true);
+    await until(() => p.releases.length === 2, "delayed real fresh scope denial");
+    p.releases.shift()(); video.dispatch("loadedmetadata"); await tick(); await tick();
+    assert.equal(video.currentTime, 224 / 30, "old 200 cannot seek while capability denial is still pending");
+    assert.equal(p.n("review-detail").hidden, true, "no old review is shown before denial arrives");
+    p.releases.shift()();
+    await until(() => /Review paused/.test(p.n("review-status").textContent), "fresh scope mismatch");
+    assert.equal(video.src, ""); assert.equal(video.children.length, 0);
+    assert.equal(video.currentTime, 224 / 30, "late check did not seek to next interval");
+    assert.equal(later.disabled, true);
+    assert.equal(postCount(p), 0);
+    process.stderr.write("PASS completed evidence jumps, including real scope loss and old 200 fencing.\n");
+    return;
+  } else if (scenario === "technical_export") {
     const button = p.n("review-technical-read"), status = p.n("review-technical-status"), proof = p.n("review-technical-evidence");
     assert.equal(p.n("review-technical").hidden, false);
     assert.equal(p.requests.some(r => r.path.endsWith("/export-technical-status")), false);
@@ -221,9 +346,21 @@ async function run() {
     prep.dispatch("click"); ack.dispatch("click"); await tick();
     assert.equal(postCount(p), before + 1, "a later successful generic capability response is not a scoped refresh");
     const previousChecks = workbenchChecks();
+    // Refresh now rereads discovery capability and then proves the exact
+    // current workbench. Do not use the first read to enable the old basis.
+    p.delayRehearsalProbeAfter = previousChecks + 1;
     p.n("review-refresh").click(); await loaded(p);
-    await until(() => workbenchChecks() > previousChecks && !check.disabled, "fresh Review and scoped quote capability");
-    await tick(); check.click();
+    await until(() => p.releases.length === 1, "fresh dedicated workbench proof deliberately pending");
+    const beforeQuote = p.requests.filter(r => r.path.endsWith("/repair-quote-basis")).length;
+    assert.equal(workbenchChecks(), previousChecks + 1, "only fresh discovery has completed");
+    assert.equal(check.disabled, true); assert.equal(prep.disabled, true);
+    check.dispatch("click"); prep.dispatch("click"); await tick();
+    assert.equal(p.requests.filter(r => r.path.endsWith("/repair-quote-basis")).length, beforeQuote);
+    assert.equal(postCount(p), before + 1);
+    p.releases.shift()();
+    await until(() => workbenchChecks() >= previousChecks + 2 && !check.disabled,
+      "fresh scoped selected-workbench proof");
+    check.click();
     await until(() => !prep.disabled && !section.hidden, "selected basis revalidated");
     prep.click();
     await until(() => /Exact test receipt prepared/.test(note.textContent), "new receipt after refresh");
@@ -400,8 +537,11 @@ async function run() {
     p.n("review-evidence-form").dispatch("submit"); assert.equal(postCount(p), 1);
     for (const kind of ["full_playback", "audio_playback", "caption_comparison"]) await observe(p, kind);
     assert.equal(p.n("review-evidence-list").children.length, 3);
+    const video = p.n("review-video");
+    video.readyState = 1; video.duration = 60; video.currentSrc = new URL(video.src, "http://localhost/").href;
     const jump = p.n("review-evidence-list").children[0].children[0]; jump.click();
-    assert.equal(p.doc.activeElement, p.n("review-video")); assert.equal(p.n("review-video").paused, true);
+    await until(() => p.doc.activeElement === video, "focused exact saved playback");
+    assert.equal(video.paused, true);
     assert.equal(p.n("rating-factual_support-status").options.find(n => n.value === "pass").disabled, true);
     ratings(p);
     const before = postCount(p); p.n("review-ratings-form").dispatch("submit");
@@ -425,6 +565,30 @@ async function run() {
     assert.equal(p.n("review-history").children.length, 1);
     assert.match(p.n("review-history").textContent, /Recorded result: Inconclusive/);
     assert.equal(postCount(p), before + 1);
+  } else if (scenario === "scope_pending_save") {
+    observationFields(p, "full_playback", "Saved immutable note before the ambiguous scope proof.");
+    p.delayNextReviewSave = true; p.n("review-evidence-form").dispatch("submit");
+    await until(() => p.releases.length === 1, "old committed save acknowledgement delayed");
+    const pendingBody = p.pending().body;
+    p.ambiguousScope = true; p.delayNextScope = true; p.windowListeners.get("focus")();
+    await until(() => p.releases.length === 2, "identity proof still pending");
+    p.releases.shift()();
+    await until(() => settled(p), "old acknowledgement completed but fenced");
+    assert.equal(p.pending().body, pendingBody, "scope uncertainty alone must not clear the pending save");
+    assert.equal(p.n("review-scoped-content").hidden, true);
+    p.releases.shift()();
+    await until(() => /could not be checked/.test(p.n("review-status").textContent), "ambiguous scope during save");
+    assert.equal(p.pending().body, pendingBody);
+    assert.equal(p.n("review-retry").disabled, true);
+    assert.equal(postCount(p), 2, "only explicit session and evidence writes");
+    p.ambiguousScope = false; p.n("review-refresh").click(); await loaded(p);
+    assert.equal(p.n("review-scoped-content").hidden, false);
+    assert.equal(p.n("review-evidence-list").children.length, 1, "fresh private read can show the committed record");
+    assert.equal(p.pending().body, pendingBody, "read alone cannot confirm ambiguous write");
+    p.n("review-retry").click();
+    await until(() => !p.pending() && settled(p), "explicit exact replay confirmed");
+    assert.equal(p.requests.filter(r => r.method === "POST").at(-1).body, pendingBody);
+    assert.equal(p.n("review-evidence-list").children.length, 1, "no duplicate observation");
   } else if (scenario === "lost_ack") {
     observationFields(p, "full_playback", "Software test observation: original exact text.");
     p.loseNextWrite = true; p.n("review-evidence-form").dispatch("submit");

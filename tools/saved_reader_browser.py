@@ -132,7 +132,7 @@ def run():
         def js(source):
             return command(api+"/execute/sync", {"script":source,"args":[]})
         def page(path, width, expression):
-            cdp("Emulation.setDeviceMetricsOverride", width=width,height=844,deviceScaleFactor=1,mobile=True)
+            cdp("Emulation.setDeviceMetricsOverride", width=width,height=844,deviceScaleFactor=1,mobile=width < 768)
             command(api+"/url", {"url":origin+path})
             for _ in range(60):
                 if js("return Boolean("+expression+")"):

@@ -40,18 +40,47 @@ def check_normalization_review(command, api, cdp, js, home):
         owner = "http://127.0.0.1:" + str(server.server_port)
         cdp("Network.setExtraHTTPHeaders", headers={"Authorization": studio.credential})
 
-        def page(width):
+        def page(width, *, ready=False):
             cdp("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=1, mobile=True)
             command(api + "/url", {"url": owner + "/reviews"})
-            _wait(lambda: js("return !document.querySelector('#normalization-workbench').hidden"), "normalization workbench")
+            # Reused headless Chrome can navigate visibly while unfocused.
+            # Its first native click takes window focus, which deliberately
+            # hides and reflows private controls until scope is rechecked.
+            # Foreground via the persistent, non-action heading first; keep
+            # both consent and Start as separate native protected clicks.
+            _click(command, api, "#review-title")
+            _wait(lambda: js("const w=document.querySelector('#normalization-workbench');"
+                             "return document.hasFocus() && !!w && !w.closest('[hidden]')"
+                             " && w.getClientRects().length > 0"),
+                  "normalization workbench and verified scope visible")
+            if ready:
+                _wait(lambda: js("const c=document.querySelector('#normalization-confirm');"
+                                 "return document.hasFocus() && !c.disabled && !c.closest('[hidden]')"
+                                 " && c.getClientRects().length > 0"
+                                 " && document.querySelector('#normalization-status').textContent.includes('Original verified.')"),
+                      "interactive authenticated original and explicit normalization confirmation")
             assert js("return innerWidth === " + str(width) + " && document.documentElement.scrollWidth <= innerWidth")
 
-        page(320)
+        page(320, ready=True)
         assert not mutations and not worker.tick()
         assert js("return document.querySelector('#normalization-start').disabled")
         assert js("return document.querySelector('#normalization-result').hidden")
+        js("document.querySelector('#normalization-confirm').scrollIntoView({block:'center',behavior:'instant'});")
+        _wait(lambda: js("const c=document.querySelector('#normalization-confirm');const r=c.getBoundingClientRect();"
+                         "return document.hasFocus() && !c.disabled && !c.closest('[hidden]')"
+                         " && document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)===c"),
+              "native checkbox is the topmost target in the focused window")
         _click(command, api, "#normalization-confirm")
-        assert js("return !document.querySelector('#normalization-start').disabled")
+        assert js("return document.querySelector('#normalization-confirm').checked"
+                  " && !document.querySelector('#normalization-start').disabled")
+        assert js("window.dispatchEvent(new Event('focus'));return document.querySelector('#review-scoped-content').hidden"
+                  " && document.querySelector('#normalization-confirm').disabled"
+                  " && document.querySelector('#normalization-start').disabled")
+        _wait(lambda: js("const b=document.querySelector('#normalization-start');"
+                         "return !b.closest('[hidden]') && !b.disabled"
+                         " && document.querySelector('#normalization-confirm').checked"),
+              "exact same-scope proof retains consent before any explicit Start")
+        assert not mutations
         _click(command, api, "#normalization-start")
         _wait(lambda: js("return document.querySelector('#normalization-status').textContent.includes('Queued')"),
               "authenticated on-page normalization confirmation")
