@@ -12,6 +12,11 @@
   let saved = {version: 1, identity, form: {}, selected: {job: "", plan: "", run: "", timing: ""}, timing: {}, pending: null, rejected: null};
   let review = null, plan = null, run = null, timing = null, timingPlan = null;
   let checked = false, busy = false, halted = false, storageOK = true, generation = 0, controller = null, activeMedia = "";
+  const createHandoff = window.CutlinePlanHandoff;
+  const createNonce = document.querySelector('meta[name="director-create-handoff"]')?.content === "private-offline-v1"
+    && account === "owner" && workspace === scope
+    ? createHandoff?.nonce(location.pathname,location.hash) : null;
+  let handoffBusy = false, handoffUsed = false;
   const videoFields = new Map(), silenceFields = new Map();
   const el = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = String(text); return n; };
   const pin = path => `${path}${path.includes("?") ? "&" : "?"}workspace_scope=${encodeURIComponent(scope)}&review_scope=${encodeURIComponent(identity)}`;
@@ -91,6 +96,13 @@
   $("index-link").href = pin(pageLink());
   function captureForm() { for (const name of formNames) saved.form[name] = $(name).value; persist(); }
   function controls() {
+    if (createNonce && $("create-handoff")) {
+      $("create-handoff").hidden = halted || handoffUsed;
+      $("create-handoff-apply").disabled = !checked || busy || halted || !storageOK || !!saved.pending
+        || handoffBusy || !createHandoff.available();
+      if (saved.pending && !handoffUsed)
+        $("create-handoff-status").textContent = "Resolve the original unfinished save before using a new brief.";
+    }
     const ready = checked && !halted && !busy && storageOK, fresh = ready && !saved.pending;
     $("import-fields").disabled = !ready;
     $("minimum").disabled = $("minimum-mode").value !== "on";
@@ -458,6 +470,30 @@
     return {kind: "timing", ...saved.selected, path: `/api/v3/runs/${run.id}/timing-plans`, body: JSON.stringify({api_version: version, request_id: requestID(), parent_execution_digest: timing.parent_execution_digest, reason, video, silence})};
   }
   function attempt(fn) { try { const result = fn(); if (result?.catch) result.catch(e => error(e.message, true)); } catch (e) { error(e.message, true); } }
+  $("create-handoff-apply")?.addEventListener("click", async () => {
+    if (!createNonce || $("create-handoff-apply").disabled) return;
+    const before = $("brief").value, token = generation;
+    handoffBusy = true; controls();
+    const status = $("create-handoff-status");
+    status.textContent = "Checking the private workspace…";
+    try {
+      await createHandoff.apply(scope, createNonce,
+        () => token === generation && checked && !busy && !halted && storageOK && !saved.pending && $("brief").value === before,
+        brief => {
+          const previous = saved.form.brief;
+          saved.form.brief = brief;
+          if (!persist()) { saved.form.brief = previous; return; }
+          $("brief").value = brief;
+          handoffUsed = true;
+          history.replaceState(null, "", location.pathname + location.search);
+          status.textContent = "";
+          $("status").textContent = "Brief brought from Create. Nothing has been saved or started.";
+          $("brief").focus();
+        });
+    } catch (_) {
+      status.textContent = "This brief transfer expired, was already used, or is no longer safe in this workspace. Return to Create to try again.";
+    } finally { handoffBusy = false; controls(); }
+  });
   $("import-form").addEventListener("input", captureForm);
   $("import-form").addEventListener("change", captureForm);
   $("minimum-mode").addEventListener("change", controls);

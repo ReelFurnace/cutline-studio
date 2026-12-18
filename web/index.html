@@ -7,6 +7,8 @@
 <title>Create | ReelFurnace</title>
 <link rel="icon" href="/home-mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/studio.css">
+<!-- create-brief-handoff-eligibility -->
+<script defer src="/plan-handoff.js"></script>
 <script defer src="/studio.js"></script>
 <link rel="stylesheet" href="/shell.css">
 <link rel="stylesheet" href="/edit-bay.css">
@@ -32,6 +34,11 @@
 <label class="sr-only" for="topic">Creative brief</label>
 <textarea id="topic" name="topic" minlength="4" maxlength="750" required placeholder="A brisk science explainer about why sunsets on Mars look blue…" rows="6" aria-describedby="brief-help"></textarea>
 <p id="brief-help" class="field-note">Name the hook, audience, and what viewers should take away.</p>
+<div id="create-brief-handoff" hidden>
+<button id="create-brief-handoff-start" type="button" class="secondary" disabled aria-describedby="create-brief-handoff-help">Continue to offline plan import</button>
+<p id="create-brief-handoff-help" class="field-note">Carry only this brief. You’ll still need a structured response to import. This won’t start a Short or use Gemini.</p>
+<p id="create-brief-handoff-status" class="small" role="status"></p>
+</div>
 <div id="topic-suggestions" hidden>
 <button type="button" id="suggest-topic" class="secondary" disabled aria-describedby="suggest-note">✦ Suggest a topic</button>
 <p id="suggest-note" class="small">Drafts a Short prompt for this workspace. Uses one Gemini text request, which may incur a charge. It won’t start a video.</p>

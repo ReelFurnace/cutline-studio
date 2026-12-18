@@ -116,6 +116,7 @@ def check_director_brief(command, api, cdp, js, home):
                 assert js("return document.getElementById('director-audio').textContent.includes('Intentional silence')")
                 assert js("return document.documentElement.scrollWidth <= innerWidth")
                 assert writes == [("POST", "/api/v3/director/contexts"), ("POST", "/api/v3/director/jobs")] * (index + 1), writes
+            check_create_handoff(command, api, cdp, js, wait, key, studio, server.server_port, writes)
             scope = TrustedScope("owner", "default")
             with V3Store(root, scope).tx(False) as con:
                 for table in ("v3_runs", "budget_records"):
@@ -127,3 +128,125 @@ def check_director_brief(command, api, cdp, js, home):
             command(api + "/url", {"url": "about:blank"})
             server.shutdown()
             thread.join(timeout=5)
+
+
+def check_create_handoff(command, api, cdp, js, wait, key, studio, port, writes):
+    """Exercise two real tabs with copied session envelopes against one lease."""
+    origin = f"http://127.0.0.1:{port}"
+    token_key = "cutline.plan-handoff.input.v1:owner/default"
+    ledger_key = "cutline.plan-handoff.leases.v1"
+    status = "document.getElementById('director-create-handoff-status').textContent"
+    brief_base = "Carry this synthetic private brief, not a key or authorization."
+    current_input = brief_base
+    previous = list(writes)
+    first = command(api + "/window")
+
+    def activate(handle):
+        command(api + "/window", {"handle": handle})
+        cdp("Network.enable")
+        cdp("Network.setExtraHTTPHeaders", headers={"Authorization": studio.credential})
+
+    def tab_to_id(element):
+        for _ in range(75):
+            if js("return document.activeElement.id === " + json.dumps(element)):
+                return
+            key("\ue004")
+        raise AssertionError("Handoff control not keyboard reachable: " + element)
+
+    def stage(suffix):
+        nonlocal current_input
+        current_input = brief_base + " " + suffix
+        cdp("Emulation.setDeviceMetricsOverride", width=390,height=844,deviceScaleFactor=1,mobile=True)
+        command(api+"/url", {"url": origin + "/create"})
+        wait("document.querySelector('#create-brief-handoff-start')?.disabled === false")
+        assert js("return document.getElementById('queue').disabled")
+        js("document.getElementById('topic').value=" + json.dumps(current_input))
+        tab_to_id("create-brief-handoff-start")
+        key("\ue007")
+        wait("location.pathname === '/director' && document.querySelector('#director-create-handoff-apply')?.disabled === false")
+        url = js("return location.href")
+        assert current_input not in url and "synthetic" not in url and "#create-brief=" in url
+        assert js("return document.getElementById('director-brief').value") != current_input
+        assert current_input not in js("return localStorage.getItem(" + json.dumps(ledger_key) + ")")
+        return url
+
+    def apply():
+        tab_to_id("director-create-handoff-apply")
+        key("\ue007")
+
+    target = stage("first")
+    # Pending imports are authoritative, even with a valid handoff present.
+    old = js("return sessionStorage.getItem('cutline.director-ui.v1:owner/default')")
+    restore = json.loads(old)
+    restore["pending"] = {"kind": "context", "path": "/api/v3/director/contexts",
+        "body": json.dumps({"api_version":"cutline.api.v3","request_id":"existing-context","sources":[]}),
+        "continuation": {"request_id":"existing-job","mode":"offline_import","responses":["retained pending input"]}}
+    retained = json.dumps(restore)
+    js("sessionStorage.setItem('cutline.director-ui.v1:owner/default'," + json.dumps(retained) + ")")
+    command(api+"/refresh", {})
+    wait("document.querySelector('#director-pending')?.hidden === false && !document.getElementById('director-import-fields').disabled")
+    assert js("return document.getElementById('director-create-handoff-apply').disabled")
+    after_pending = json.loads(js("return sessionStorage.getItem('cutline.director-ui.v1:owner/default')"))
+    assert after_pending["pending"] == restore["pending"]
+    js("sessionStorage.setItem('cutline.director-ui.v1:owner/default'," + json.dumps(old) + ")")
+    command(api+"/refresh", {})
+    wait("document.querySelector('#director-create-handoff-apply')?.disabled === false")
+    apply()
+    wait("document.getElementById('director-brief').value === " + json.dumps(current_input))
+    assert js("return document.activeElement.id") == "director-brief"
+    assert js("return document.getElementById('director-create-handoff').hidden")
+    target = stage("race")
+    copied = js("return sessionStorage.getItem(" + json.dumps(token_key) + ")")
+    assert json.loads(copied)["brief"] == current_input
+    # New WebDriver tab has its own sessionStorage. Reproduce a duplicate tab
+    # by copying only the synthetic handoff envelope into it.
+    second = command(api + "/window/new", {"type": "tab"})["handle"]
+    try:
+        activate(second)
+        command(api+"/url", {"url": target})
+        wait("document.querySelector('#director-create-handoff-apply')?.disabled === false")
+        js("sessionStorage.setItem(" + json.dumps(token_key) + "," + json.dumps(copied) + ")")
+        activate(first)
+        js("""navigator.locks.request('cutline.plan-handoff.v1', () => new Promise(resolve => {
+            window.releaseHandoffTestLock=resolve;
+        }));""")
+        wait("typeof window.releaseHandoffTestLock === 'function'")
+        # Compete in the shipped helper itself. UI refresh from shifting window
+        # focus is exercised separately, not allowed to serialize this race.
+        race = """const h=window.CutlinePlanHandoff, token=h.nonce(location.pathname,location.hash);
+            window.race={state:'waiting'};
+            h.apply('default',token,()=>true,brief=>{window.race={state:'used',brief}})
+             .catch(()=>{window.race={state:'rejected'}});"""
+        js(race)
+        wait("window.race?.state === 'waiting'")
+        activate(second)
+        js(race)
+        wait("window.race?.state === 'waiting'")
+        activate(first)
+        js("window.releaseHandoffTestLock()")
+        outcomes = []
+        for handle in (first, second):
+            activate(handle)
+            wait("['used','rejected'].includes(window.race?.state)")
+            result = js("return window.race")
+            if result["state"] == "used":
+                assert result["brief"] == current_input
+            outcomes.append(result["state"] == "used")
+        assert outcomes.count(True) == 1, outcomes
+    finally:
+        activate(second)
+        command(api + "/window", method="DELETE")
+        activate(first)
+
+    stage("scope check")
+    other = studio.workspaces.create("Synthetic handoff alternate")
+    installed = cdp("Network.setCookie", url=origin, name="reelfurnace-workspace",
+                    value=other, path="/", httpOnly=True)
+    assert installed.get("success", True)
+    apply()
+    wait(status + ".includes('no longer safe')")
+    assert js("return document.getElementById('director-brief').value") != current_input
+    cdp("Network.clearBrowserCookies")
+    assert writes == previous, writes
+    print("PASS: actual Create→Plan Review keyboard handoff, no automatic apply, pending command retained, "
+          "two-tab simultaneous single-use lease, stale workspace refusal, and zero HTTP writes.", flush=True)

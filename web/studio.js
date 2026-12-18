@@ -22,7 +22,42 @@ let recoveryAvailable = true;
 const suggestionScope = data => data.workspace_scope || data.active || data.workspace_id;
 let suggestionReady=false, suggesting=false, suggestedBrief=null, loadedBrief=null, workspaceChanged=false;
 let pendingSuggestion=null;
+const createHandoffWorkspace = document.querySelector?.('meta[name="create-brief-handoff"]')?.content || "";
+let createHandoffBusy=false;
+function canCarryBrief() {
+  return createHandoffWorkspace && pageWorkspace===createHandoffWorkspace && pageScope===pageWorkspace
+    && accountConnected && !liveEnabled && !locked && !suggesting && !submission && recoveryAvailable && !workspaceChanged;
+}
+function createHandoffControls() {
+  const panel=$("create-brief-handoff");
+  if (!panel) return;
+  const handoff=window.CutlinePlanHandoff;
+  panel.hidden=!(createHandoffWorkspace && pageWorkspace===createHandoffWorkspace && accountConnected);
+  const button=$("create-brief-handoff-start");
+  if (button) button.disabled=!canCarryBrief()||createHandoffBusy||!handoff?.available();
+  if (!panel.hidden && !handoff?.available())
+    $("create-brief-handoff-status").textContent="This browser can’t transfer a brief safely. Open Plan Review and paste it there.";
+}
+$("create-brief-handoff-start")?.addEventListener("click",async () => {
+  const handoff=window.CutlinePlanHandoff, status=$("create-brief-handoff-status");
+  if (!canCarryBrief() || createHandoffBusy || !handoff?.available()) return;
+  const before=$("topic").value, scope=pageScope;
+  if (before.trim().length<4) {
+    status.textContent="Enter a creative brief first.";
+    $("topic").focus(); return;
+  }
+  createHandoffBusy=true; createHandoffControls();
+  status.textContent="Checking the private workspace…";
+  try {
+    const link=await handoff.stage(scope,before,()=>canCarryBrief() && pageScope===scope && $("topic").value===before);
+    if (!canCarryBrief() || pageScope!==scope || $("topic").value!==before) return;
+    location.assign(link);
+  } catch (_) {
+    status.textContent="The brief wasn’t transferred. Check the current workspace and brief, then try again.";
+  } finally { createHandoffBusy=false; createHandoffControls(); }
+});
 function suggestionControls() {
+  createHandoffControls();
   if (!$("suggest-topic")) return;
   const button=$("suggest-topic");
   const label=pendingSuggestion?"Check saved suggestion":"✦ Suggest a topic";
