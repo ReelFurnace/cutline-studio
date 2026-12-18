@@ -1,10 +1,13 @@
-"""Hosted-only real admitted local-disk recovery and command custody."""
+"""Hosted-only real admitted local Render holds and command custody."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import multiprocessing
 import os
+from pathlib import Path
 import shutil
 import signal
+import subprocess
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -17,9 +20,10 @@ from cutline.v3.api import API_VERSION
 from cutline.v3.assets import AssetStore
 from cutline.v3.execution import TrustedScope, canonical, digest_json
 from cutline.v3.integration import WorkspaceWorker, api_for
+from cutline.v3.media_probe import ToolRunner
 from cutline.v3.offline_recovery_commands import ACTION, BINDING_EVENT, INTENT, TABLE, OfflineRenderRecovery
 from cutline.v3.render import offline_handlers
-from cutline.v3.store import V3Store
+from cutline.v3.store import MAX_LOCAL_ATTEMPTS, V3Store
 from cutline.v3.worker import Worker
 import test_v3_routes as fixtures
 
@@ -300,6 +304,184 @@ class LocalRenderRecoveryTests(unittest.TestCase):
         self.assertEqual(self.exact_outcome(data)[2], receipt)
         self.assertEqual(self.resumes(), 2)
         self.assertEqual(self.graph.completed_assets(self.run), self.original)
+        self.assertEqual(self.finance(), before)
+        self.no_network.assert_not_called()
+
+    def test_real_local_render_timeout_recovery_preserves_earlier_command_and_export(self):
+        prior = self.verified_sibling()
+        before = self.finance()
+        old = self.command()
+        status, _, old_receipt = self.call(self.commands_url, data=old)
+        self.assertEqual(status, 201, old_receipt)
+        self.assertEqual(self.resumes(), 1)
+        original_slot = self.slot()
+        self.assertEqual(original_slot["state"], "active")
+
+        work = AssetStore(self.graph).private_directory("work")
+        scratch_before = set(work.iterdir())
+        ffmpeg = Path(shutil.which("ffmpeg")).resolve(strict=True)
+        real_run, real_popen = ToolRunner.run, subprocess.Popen
+        stopped = []
+        budget_seconds = 2.0
+
+        def is_normalizer(output):
+            target = Path(output)
+            # Worker adds its own node-* temp directory outside Render's
+            # v3-render-* directory. Match only this first native normalizer.
+            return (target.name == "segment_000.mp4" and target.parent.name.startswith("v3-render-")
+                    and target.parent.parent.name.startswith("node-") and target.parent.parent.parent == work)
+
+        def bounded_run(runner, tool, args, **kwargs):
+            if tool == "ffmpeg" and is_normalizer(args[-1]):
+                self.assertGreater(kwargs["timeout"], budget_seconds)
+                kwargs = {**kwargs, "timeout": budget_seconds}
+            return real_run(runner, tool, args, **kwargs)
+
+        def park_native_process(command, **kwargs):
+            process = real_popen(command, **kwargs)
+            if not is_normalizer(command[-1]):
+                return process
+            try:
+                self.assertTrue(kwargs["start_new_session"])
+                self.assertEqual(Path(command[command.index("--") + 1]).resolve(strict=True), ffmpeg)
+                image = Path("/proc") / str(process.pid) / "exe"
+                deadline = time.monotonic() + 1.0
+                while time.monotonic() < deadline and process.poll() is None:
+                    try:
+                        if image.samefile(ffmpeg):
+                            self.assertEqual(os.getpgid(process.pid), process.pid)
+                            os.killpg(process.pid, signal.SIGSTOP)
+                            self.assertIsNone(process.poll())
+                            self.assertTrue(image.samefile(ffmpeg))
+                            stopped.append(process)
+                            return process
+                    except FileNotFoundError:
+                        pass
+                    time.sleep(0.005)
+                self.fail("The ordinary Render normalizer did not reach the expected native executable.")
+            except BaseException:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=5)
+                process.stdout.close()
+                process.stderr.close()
+                raise
+
+        def run_an_actual_timeout(expected_attempts):
+            # Change only the normalizer process budget. The live timeout owns
+            # its failed attempt, durable hold, teardown and output cleanup.
+            self.assertEqual(stopped, [])
+            with patch.object(ToolRunner, "run", new=bounded_run), patch(
+                    "cutline.v3.media_probe.subprocess.Popen", side_effect=park_native_process):
+                worker = WorkspaceWorker(self.studio, None, "default", self.root)
+                authority = self.studio.tenants.admission
+                worker.set_dispatch_guard(lambda rid, **contract: authority.require_slot(None, "default", rid, **contract))
+                self.assertTrue(worker.tick())
+            normalizer, = stopped
+            stopped.clear()
+            self.assertEqual(normalizer.returncode, -signal.SIGKILL)
+            self.assertTrue(normalizer.stdout.closed and normalizer.stderr.closed)
+            self.assertEqual(set(work.iterdir()), scratch_before)
+            held = self.call(self.run_url)[2]
+            self.assertEqual((held["state"], held["exports"]), ("hold", []))
+            self.assertTrue(held["public_error"].startswith("MEDIA_TIMEOUT:"))
+            self.assertEqual(self.graph.completed_assets(self.run), self.original)
+            with self.root.tx(False) as cx:
+                attempts = cx.execute("SELECT a.state,a.transport,a.receipt,a.asset_revision_id "
+                                      "FROM v3_attempts a JOIN v3_nodes n USING (run_id,node_id) "
+                                      "WHERE a.run_id=? AND n.kind='render' ORDER BY a.rowid", (self.run,)).fetchall()
+                self.assertEqual([tuple(row) for row in attempts], [("failed", "local", None, None)] * expected_attempts)
+                self.assertFalse(cx.execute("SELECT 1 FROM v3_events WHERE run_id=? AND kind='attempt_limit'",
+                                            (self.run,)).fetchone())
+            self.studio.tenants.admission.refresh()
+            self.assertEqual(self.slot(), {**original_slot, "state": "inactive"})
+            return held
+
+        def expected_timeout_incarnation():
+            # Construct the protocol's canonical command binding independently
+            # from committed graph rows, without calling the product guard or
+            # changing its cap. Check equivalence against an available server
+            # intent first, then construct the otherwise matching capped intent.
+            revision = self.graph.load_revision(self.run)
+            with self.root.tx(False) as cx:
+                rows = cx.execute("SELECT node_id,kind,state,generation,asset_revision_id FROM v3_nodes "
+                                  "WHERE run_id=? ORDER BY ordinal", (self.run,)).fetchall()
+                failed, = [row for row in rows if row["kind"] == "render" and row["state"] == "failed"]
+                attempt = cx.execute("SELECT id,request_digest FROM v3_attempts WHERE run_id=? AND node_id=? "
+                                     "ORDER BY rowid DESC LIMIT 1", (self.run, failed["node_id"])).fetchone()
+                events = cx.execute("SELECT id,kind,detail FROM v3_events WHERE run_id=? AND node_id=? "
+                                    "ORDER BY id", (self.run, failed["node_id"])).fetchall()
+                claims = [event["id"] for event in events if event["kind"] == "local_claim"]
+                failure, = [event for event in events if event["id"] > claims[-1]]
+                self.assertEqual(failure["kind"], "failed")
+                self.assertTrue(failure["detail"].startswith("MEDIA_TIMEOUT:"))
+                self.assertEqual(failed["generation"], len(claims))
+                tail = cx.execute("SELECT max(id) FROM v3_events WHERE run_id=?", (self.run,)).fetchone()[0]
+                count = cx.execute("SELECT count(*) FROM v3_attempts WHERE run_id=?", (self.run,)).fetchone()[0]
+            return digest_json({"schema_version": INTENT, "scope": {"account_id": "owner", "workspace_id": "default"},
+                                "run_id": self.run, "execution_digest": revision.digest, "last_run_event": tail,
+                                "attempt_count": count, "render_attempt_id": attempt["id"],
+                                "render_attempt_digest": attempt["request_digest"], "render_claim_event": claims[-1],
+                                "render_failure_event": failure["id"], "render_failure_code": "MEDIA_TIMEOUT",
+                                "nodes": [[row["node_id"], row["state"], row["generation"], row["asset_revision_id"]]
+                                          for row in rows]})
+
+        self.assertEqual(MAX_LOCAL_ATTEMPTS, 3, "Fixture proves both sides of the current worker threshold")
+        held = run_an_actual_timeout(MAX_LOCAL_ATTEMPTS - 1)
+
+        self.studio = Studio(Store(self.root.root, require_existing=True), "local-fixture-password")
+        status, _, view = self.call(self.run_url + "/offline-recovery")
+        self.assertEqual(status, 200, view)
+        self.assertEqual(view["recovery"]["local_resume"]["reason_code"], "READY_LOCAL_RESUME")
+        self.assertIs(view["recovery"]["local_resume"]["may_start_paid_work"], False)
+        current = self.command()
+        self.assertEqual(current["execution_digest"], old["execution_digest"])
+        self.assertNotEqual(current["incarnation"], old["incarnation"])
+        self.assertEqual(current["incarnation"], expected_timeout_incarnation())
+        self.assertEqual(self.exact_outcome(current)[2]["outcome"], "unknown")
+        self.assertEqual(self.call(self.commands_url, data=old)[::2], (200, old_receipt))
+        self.assertEqual(self.call(self.commands_url, data={**old, "request_id": current["request_id"]})[0], 409)
+        self.assertEqual(self.exact_outcome(current)[2]["outcome"], "unknown")
+        self.assertEqual(self.call(self.run_url)[2], held)
+        self.assertEqual(self.resumes(), 1)
+        self.assertEqual(self.slot(), {**original_slot, "state": "inactive"})
+
+        status, _, receipt = self.call(self.commands_url, data=current)
+        self.assertEqual(status, 201, receipt)
+        self.assertEqual(receipt["outcome"], "local_transition_committed")
+        self.assertIs(receipt["provider_dispatch_authorized"], False)
+        self.assertEqual(self.exact_outcome(current)[2], receipt)
+        self.assertEqual(self.exact_outcome(old)[2], old_receipt)
+        self.assertEqual(self.call(self.commands_url, data=current)[::2], (200, receipt))
+        self.assertEqual(self.resumes(), 2)
+        self.assertEqual(self.slot(), original_slot)
+        queued = self.call(self.run_url)[2]
+        self.assertEqual((queued["state"], queued["exports"]), ("queued", []))
+
+        # Run the final legitimately admitted attempt and let native timeout
+        # again. No later Worker claim has written the attempt-limit sentinel.
+        exhausted = run_an_actual_timeout(MAX_LOCAL_ATTEMPTS)
+        self.studio = Studio(Store(self.root.root, require_existing=True), "local-fixture-password")
+        status, _, denial = self.call(self.intent_url)
+        self.assertEqual((status, denial["code"]), (409, "LOCAL_RECOVERY_HELD"))
+        exhausted_incarnation = expected_timeout_incarnation()
+        self.assertNotIn(exhausted_incarnation, {old["incarnation"], current["incarnation"], "0" * 64})
+        fresh = {**current, "request_id": "rr_" + uuid4().hex, "incarnation": exhausted_incarnation}
+        status, _, denial = self.call(self.commands_url, data=fresh)
+        self.assertEqual((status, denial["code"]), (409, "LOCAL_RECOVERY_HELD"))
+        self.assertEqual(self.exact_outcome(fresh)[2]["outcome"], "unknown")
+        self.assertEqual(self.call(self.commands_url, data=old)[::2], (200, old_receipt))
+        self.assertEqual(self.call(self.commands_url, data=current)[::2], (200, receipt))
+        self.assertEqual(self.exact_outcome(old)[2], old_receipt)
+        self.assertEqual(self.exact_outcome(current)[2], receipt)
+        self.assertEqual(self.call(self.run_url)[2], exhausted)
+        self.assertEqual(self.resumes(), 2)
+        self.assertEqual(self.slot(), {**original_slot, "state": "inactive"})
+        self.assertEqual(self.graph.completed_assets(self.run), self.original)
+        self.assertEqual(AssetStore(self.graph).path(self.saved_asset, verify=True).read_bytes(), self.saved_bytes)
+        self.assertEqual(self.verified_sibling(prior[0]), prior)
         self.assertEqual(self.finance(), before)
         self.no_network.assert_not_called()
 
