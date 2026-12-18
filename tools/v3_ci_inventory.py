@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline unittest shard-qualification candidate, NOT an installed CI gate.
+"""Offline unittest shard planner and exact execution verifier.
 
 CLI (all artifact paths MUST be outside the clean checkout):
   python tools/v3_ci_inventory.py plan --root . --expected-commit "$GITHUB_SHA" \
@@ -110,31 +110,67 @@ def discover(root):
     return cases
 
 
-def partition(cases, shards):
+def _load_module_weights(root):
+    # This reviewed source file is a scheduling hint only. A missing, unknown,
+    # or invalid profile restores the original equal-occurrence allocator.
+    path = Path(root) / "tools" / "v3_ci_shard_weights_v1.json"
+    try:
+        if path.stat().st_size > 16_384:
+            return {}
+        profile = _read(path)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if (type(profile) is not dict or set(profile) != {"schema", "module_ms"}
+            or type(profile["schema"]) is not int or profile["schema"] != 1):
+        return {}
+    weights = profile["module_ms"]
+    if (type(weights) is not dict or not 1 <= len(weights) <= 256 or any(
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]{0,100}", module) is None
+            or type(weight) is not int or not 1_000 <= weight <= 600_000
+            for module, weight in weights.items()
+    )):
+        return {}
+    return weights
+
+
+def partition(cases, shards, *, module_ms=None):
     # Any repeated module locks its entire first-to-last interval. Extending the
     # interval while scanning coalesces overlaps transitively (A,B,A,C,B).
-    last = {type(case).__module__: i for i, case in enumerate(cases)}
+    modules = [type(case).__module__ for case in cases]
+    last = {module: i for i, module in enumerate(modules)}
     blocks = []
     start = 0
     while start < len(cases):
-        end = last[type(cases[start]).__module__]
+        end = last[modules[start]]
         cursor = start
         while cursor <= end:
-            end = max(end, last[type(cases[cursor]).__module__])
+            end = max(end, last[modules[cursor]])
             cursor += 1
         blocks.append((start, end + 1))
         start = end + 1
     _require(type(shards) is int and 1 <= shards <= len(blocks),
              "Requested safe nonempty shard count is impossible")
+    prefix = list(range(len(cases) + 1))
+    if module_ms:
+        # Weight only safe block boundaries, never execution or qualification.
+        # Dividing each observed module estimate among its current occurrences
+        # preserves its total even if discovery interleaves those occurrences.
+        counts = Counter(modules)
+        prefix = [0]
+        for module in modules:
+            count = counts[module]
+            estimate = (module_ms.get(module, 0) + count - 1) // count
+            prefix.append(prefix[-1] + max(100, estimate))
     groups = []
     for index in range(shards):
         remaining_shards = shards - index
-        remaining_count = blocks[-1][1] - blocks[0][0]
+        start_weight = prefix[blocks[0][0]]
+        remaining_weight = prefix[blocks[-1][1]] - start_weight
         # Choose only a prefix of whole safe blocks, reserving >=1 block for
         # every later shard. Integer distance makes tie-breaking deterministic.
         take = min(range(1, len(blocks) - remaining_shards + 2),
-                   key=lambda n: (abs((blocks[n-1][1] - blocks[0][0]) * remaining_shards
-                                      - remaining_count), n))
+                   key=lambda n: (abs((prefix[blocks[n-1][1]] - start_weight) * remaining_shards
+                                      - remaining_weight), n))
         chosen = cases[blocks[0][0]:blocks[take-1][1]]
         groups.append({"index": index,
                        "modules": sorted({type(case).__module__ for case in chosen}),
@@ -146,9 +182,10 @@ def partition(cases, shards):
 def make_plan(root, expected_commit, shards):
     source = source_identity(root, expected_commit)
     cases = discover(root)
+    weights = _load_module_weights(root) if shards == 4 else {}
     body = {"schema": 1, "source": source,
             "discovery": {"start": "tests", "pattern": "test*.py", "top_level": "tests"},
-            "shards": partition(cases, shards), "test_ids": [case.id() for case in cases]}
+            "shards": partition(cases, shards, module_ms=weights), "test_ids": [case.id() for case in cases]}
     # Import hooks must not silently change the checkout after its fingerprint.
     _require(source_identity(root, expected_commit) == source, "Source changed during discovery")
     return {**body, "inventory_digest": _digest(body)}, cases

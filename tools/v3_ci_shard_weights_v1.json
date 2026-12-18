@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "module_ms": {
+    "test_prism_owner_test": 27600,
+    "test_prism_owner_trace": 32600,
+    "test_studio": 41500,
+    "test_v3_continuity_review_projection": 44800,
+    "test_v3_director_execution": 60500,
+    "test_v3_export_revalidation": 25200,
+    "test_v3_hard_cut_native_mux": 30300,
+    "test_v3_hard_cut_native_visual_observer": 27900,
+    "test_v3_long_silent_app": 27300,
+    "test_v3_long_silent_duration_edges": 93100,
+    "test_v3_measured_edit": 45100,
+    "test_v3_media": 85700,
+    "test_v3_offline_normalization_review": 28100,
+    "test_v3_ordinary_export_coverage": 47800,
+    "test_v3_private_gain_execution": 66200,
+    "test_v3_private_gain_media": 24600,
+    "test_v3_private_gain_review_packet": 24300,
+    "test_v3_private_narrated_dissolve_rehearsal": 46300,
+    "test_v3_private_native_visual_interval_holds": 41300,
+    "test_v3_repair_selection_app": 210700,
+    "test_v3_restore_rehearsal": 104200,
+    "test_v3_review_service": 61100,
+    "test_v3_review_service_correction_review": 33500,
+    "test_v3_review_ui": 65700,
+    "test_v3_routes": 66900,
+    "test_v3_timing_review": 62200,
+    "test_v3_timing_revisions": 231200,
+    "test_worker_artifact_recovery": 24900
+  }
+}
