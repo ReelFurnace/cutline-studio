@@ -1,0 +1,98 @@
+name: Private Plan Inspector native browser
+on:
+  pull_request:
+    branches: [development]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'frontend/src/**'
+      - 'frontend/package.json'
+      - 'frontend/package-lock.json'
+      - 'frontend/vite.config.mjs'
+      - 'web/plan-inspector.html'
+      - 'web/controls.css'
+      - 'web/shell.css'
+      - 'web/shell.js'
+      - 'web/studio.css'
+      - 'web/director.css'
+      - 'tools/inspector_browser_fixture.py'
+      - 'tools/plan_inspector_native_browser.py'
+      - '.github/workflows/plan-inspector-browser.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  private-plan-inspector-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind exact candidate and require runner browser
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$MERGE"
+          test "$(git show -s --format=%P HEAD)" = "$BASE $HEAD_SHA"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$(git rev-parse "$HEAD_SHA^{tree}")" = "$tree"
+          printf 'Exact Inspector base=%s head=%s merge=%s tree=%s attempt=%s\n' "$BASE" "$HEAD_SHA" "$MERGE" "$tree" "$GITHUB_RUN_ATTEMPT"
+          command -v google-chrome
+          command -v chromedriver
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.22.3"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Fetch locked dependencies without candidate lifecycle scripts
+        run: |
+          set -euo pipefail
+          test "$(cat requirements.txt)" = 'cryptography==51.0.1'
+          python -m pip install --only-binary=:all: \
+            cryptography==51.0.1 cffi==2.1.1 pycparser==3.12
+          (cd "$RUNNER_TEMP"; npm install --global npm@11.21.3 --ignore-scripts)
+          test "$(node --version)" = v24.22.3
+          test "$(npm --version)" = 11.21.3
+          npm --prefix frontend ci --ignore-scripts
+      - name: Build once and exercise the actual Inspector, loopback only
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture_home="$(mktemp -d)"
+          output="$RUNNER_TEMP/inspector-native-${GITHUB_RUN_ATTEMPT}"
+          trap 'rm -rf "$fixture_home" "$GITHUB_WORKSPACE/evidence"' EXIT
+          test ! -e "$output"
+          node_bin="$(dirname "$(command -v node)")"
+          test "$(command -v npm)" = "$node_bin/npm"
+          sudo unshare --net /bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups /usr/bin/env -i \
+              HOME="$3" PATH="$6:/usr/local/bin:/usr/bin:/bin" LANG=C.UTF-8 \
+              /usr/bin/timeout 110 /bin/bash -ec '"'"'
+                "$3/npm" --offline --prefix frontend run build
+                exec "$1" tools/plan_inspector_native_browser.py "$2"
+              '"'"' _ "$4" "$5" "$6"
+          ' _ "$(id -u)" "$(id -g)" "$fixture_home" "$(command -v python)" "$output" "$node_bin"
+          test -s "$output/inspector-native.json"
+          test -s "$output/inspector-320.png"
+          test -s "$output/inspector-390.png"
+      - name: Retain strictly selected synthetic UI evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: inspector-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/inspector-native-${{ github.run_attempt }}/inspector-native.json
+            ${{ runner.temp }}/inspector-native-${{ github.run_attempt }}/inspector-320.png
+            ${{ runner.temp }}/inspector-native-${{ github.run_attempt }}/inspector-390.png
+          if-no-files-found: error
+          retention-days: 7
