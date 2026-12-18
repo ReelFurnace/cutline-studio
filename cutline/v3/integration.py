@@ -165,7 +165,8 @@ class WorkspaceWorker:
             if studio.v3_offline_enabled:
                 scope = TrustedScope(member or "owner", workspace_id)
                 long_silent = _long_silent_worker(studio, member)
-                handlers = offline_handlers()
+                from .quiet_join_render_handlers import with_quiet_join_handlers
+                handlers = with_quiet_join_handlers(offline_handlers())
                 if long_silent:
                     from .long_silent_run import with_long_silent_handlers
                     handlers = with_long_silent_handlers(handlers)
