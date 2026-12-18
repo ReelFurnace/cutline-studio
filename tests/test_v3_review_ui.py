@@ -652,6 +652,36 @@ class HumanReviewUI(unittest.TestCase):
         self.assertIsNotNone(history["sessions"][0]["review_id"])
         self.assertEqual(history["sessions"][0]["recorded_creative_status"], "inconclusive")
 
+    def test_dom_scoped_dimension_jumps_only_use_current_readonly_evidence(self):
+        from cutline.v3.quality_report import DIMENSIONS
+        from cutline.v3.review_service import PLAYBACK_ATTESTATION, RATING_ATTESTATION
+
+        view = self.post(self.api + "/review-sessions", {"request_id": "fixture-evidence-jump-open"})
+        endpoint = self.api + "/review-sessions/" + view["session_id"]
+        for index, (start, end) in enumerate(((224, 225), (300, 330))):
+            view = self.post(endpoint + "/evidence", {
+                "request_id": f"fixture-evidence-jump-{index}", "kind": "temporal_segment",
+                "start_frame": start, "end_frame": end, "attestation": PLAYBACK_ATTESTATION,
+                "note": "<b>fixture observation</b>; programmatic test setup, not a human review."})
+        reported = []
+        for index, dimension in enumerate(DIMENSIONS):
+            applicable = dimension in view["applicable_dimensions"]
+            status = ("fail" if index == 0 else "inconclusive") if applicable else "not_applicable"
+            ids = [view["evidence"][index]["id"]] if index < 2 else []
+            reported.append({"dimension": dimension, "status": status, "score": 3 if status == "fail" else None,
+                             "reason": "Programmatic fixture, not a human rating.", "critical": False, "evidence": ids})
+        saved = self.post(endpoint + "/submit", {"request_id": "fixture-evidence-jump-submit",
+                                                "dimensions": reported, "attestation": RATING_ATTESTATION})
+        self.assertEqual(saved["review"]["decision"]["dimensions"][0]["status"], "fail")
+        requests = self.dom("evidence_jumps", session_id=view["session_id"])
+        self.assertTrue(all(r.get("method") == "GET" for r in requests))
+        self.assertGreaterEqual(sum(r["path"] == endpoint for r in requests), 4)
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_review_sessions").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_review_evidence").fetchone()[0], 2)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_review_decisions").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0], 0)
+
     def test_dom_lost_ack_exact_retry_survives_reload_and_changed_fields(self):
         requests = self.dom("lost_ack")
         writes = [r for r in requests if r.get("method") == "POST"]

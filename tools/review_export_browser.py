@@ -5,10 +5,13 @@ import re
 import shutil
 import time
 
+from cutline.v3.api import API_VERSION
 from cutline.v3.assets import AssetStore
 from cutline.v3.audio import synthesize_offline
 from cutline.v3.execution import TrustedScope
 from cutline.v3.integration import WorkspaceWorker
+from cutline.v3.quality_report import DIMENSIONS
+from cutline.v3.review_service import PLAYBACK_ATTESTATION, RATING_ATTESTATION
 from cutline.v3.store import V3Store
 from tools.v3_render_fixture import SCRIPT, fixture_manifest
 
@@ -110,6 +113,7 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
         assert js("return document.documentElement.scrollWidth <= innerWidth")
 
     assert fixture.call(run_url + "/reviews")[2]["sessions"] == []
+    check_evidence_playback(fixture, command, api, cdp, js, home, page, run_url, run, observed["timeline"])
     with fixture.root.tx(False) as cx:
         assert cx.execute("SELECT count(*) FROM budget_records").fetchone()[0] == 0
         assert cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0] == 0
@@ -117,3 +121,105 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
           "saved file sizes and SHA-256s match the committed output; coverage limits are visible. "
           "No creative rating or spend.",
           flush=True)
+
+
+def check_evidence_playback(fixture, command, api, cdp, js, home, page, run_url, run, timeline):
+    # Direct fixture setup via the genuine scoped WSGI service. The headless
+    # browser is separately limited to GET/HEAD for the entire harness.
+    scope = {"HTTP_X_CUTLINE_REVIEW_SCOPE": "owner/default"}
+
+    def save(path, **fields):
+        status, _, view = fixture.call(path, headers=scope, data={"api_version": API_VERSION, **fields})
+        assert status in (200, 201), (status, view.get("code"))
+        return view
+
+    session = save(run_url + "/review-sessions", request_id="browser-interval-session")
+    endpoint = run_url + "/review-sessions/" + session["session_id"]
+    for i, (start, end) in enumerate(((224, 225), (300, 330))):
+        session = save(endpoint + "/evidence", request_id=f"browser-interval-{i}",
+                       kind="temporal_segment", start_frame=start, end_frame=end,
+                       attestation=PLAYBACK_ATTESTATION,
+                       note="<b>Fixture finding</b>: programmatically seeded, not a human review.")
+    judgments = []
+    for index, dimension in enumerate(DIMENSIONS):
+        applies = dimension in session["applicable_dimensions"]
+        verdict = ("fail" if index == 0 else "inconclusive") if applies else "not_applicable"
+        judgments.append({"dimension": dimension, "status": verdict, "score": 3 if verdict == "fail" else None,
+                          "critical": False, "reason": "Test fixture finding, not a human rating.",
+                          "evidence": [session["evidence"][index]["id"]] if index < 2 else []})
+    exact = save(endpoint + "/submit", request_id="browser-interval-review",
+                 dimensions=judgments, attestation=RATING_ATTESTATION)
+    assert exact["quality_accepted"] is False and exact["current_creative_status"] == "fail"
+    result = "#review-result-dimensions"
+    selector = result + " .status-fail .observation-jump"
+    location = f"/reviews/{run}?session={session['session_id']}&workspace_scope=default&review_scope=owner%2Fdefault"
+    for width in (320, 390, 1280):
+        page(location, width, f"document.querySelector({json.dumps(selector)})?.disabled === false")
+        button = command(api + "/element", {"using": "css selector", "value": selector})
+        key = button["element-6066-11e4-a52e-4f735466cecf"]
+        assert js(f"return document.querySelector({json.dumps(selector)}).textContent") == (
+            "Jump to 00:07.467 to 00:07.500 (frames 224 to 225, end excluded)")
+        assert js(f"return document.querySelector({json.dumps(selector)}).getAttribute('aria-controls')") == "review-video"
+        assert js(f"return document.querySelector({json.dumps(result + ' .status-fail b')}) === null")
+        assert "No linked playback evidence" in js(f"return document.querySelector({json.dumps(result)}).innerText")
+        # WebDriver sends a real keyboard activation, not a direct call to the
+        # click handler; the native player receives focus and stays paused.
+        activation = "\ue007" if width != 390 else "\ue00d"  # Enter or Space
+        command(api + "/element/" + key + "/value", {"text": activation})
+        _wait(lambda: js("return document.querySelector('#review-evidence-playback-status').textContent"
+                         ".includes('Playback positioned at 00:07.467')"), "checked evidence jump")
+        _wait(lambda: js("const v=document.querySelector('#review-video');"
+                         "return v.paused && !v.seeking && document.activeElement===v"
+                         " && Math.abs(v.currentTime-224/30) < 1/30"), "native paused seek")
+        assert js("return document.documentElement.scrollWidth <= innerWidth")
+
+    # Use the already-hashed, separate retained caption sidecar to choose one
+    # real crossing; do not infer that the fixture jump above is a cut.
+    text = (home / "ordinary-review-downloads-320" / "captions.vtt").read_text()
+    times = re.findall(r"(\d+:\d{2}:\d{2}\.\d{3}) --> (\d+:\d{2}:\d{2}\.\d{3})", text)
+
+    def seconds(stamp):
+        hours, minutes, rest = stamp.split(":")
+        return int(hours) * 3600 + int(minutes) * 60 + float(rest)
+
+    candidates = [(min(cut-a, b-cut), cut, a, b) for a, b in ((seconds(a), seconds(b)) for a, b in times)
+                  for cut in (entry["start_frame"] / 30 for entry in timeline["video"][1:]) if a < cut < b]
+    assert candidates, "actual saved captions must include a cue crossing a video cut"
+    _, cut, start, end = max(candidates)
+    js("const v=document.querySelector('#review-video');v.textTracks[0].mode='hidden';v.currentTime=0;"
+       "const button=document.createElement('button');button.id='test-play-saved-video';"
+       "button.textContent='Play test video';button.onclick=()=>{button.remove();void v.play()};"
+       "document.querySelector('.review-playback').append(button);")
+    _wait(lambda: js("const v=document.querySelector('#review-video');"
+                     "return !v.seeking && v.currentTime===0 && !!v.textTracks[0].cues?.length"), "authentic loaded VTT")
+    # Record native active-cue observations during a continuous 1x play.
+    js(f"const v=document.querySelector('#review-video');window.fixtureCueSides=[false,false];"
+       f"v.addEventListener('timeupdate',()=>{{const cue=[...v.textTracks[0].activeCues].some(c=>"
+       f"Math.abs(c.startTime-{start})<0.002 && Math.abs(c.endTime-{end})<0.002);"
+       f"if(cue)window.fixtureCueSides[v.currentTime<{cut}?0:1]=true;}});")
+    _click(command, api, "#test-play-saved-video")
+    _wait(lambda: js("return document.querySelector('#review-video').ended"), "one continuous full native play", seconds=36)
+    assert js("const v=document.querySelector('#review-video');return v.playbackRate===1 && v.played.length===1"
+              " && v.played.start(0)<0.1 && v.played.end(0)>v.duration-0.1"
+              " && window.fixtureCueSides.every(Boolean) && !document.querySelector('#review-evidence-attest').checked")
+
+    # Exercise loss of the real active workspace without rewriting the run.
+    another = fixture.studio.workspaces.create("Browser evidence detached workspace")
+    cdp("Network.setCookie", name="reelfurnace-workspace", value=another, domain="127.0.0.1", path="/")
+    try:
+        js(f"document.querySelector({json.dumps(selector)}).click()")
+        _wait(lambda: js("const v=document.querySelector('#review-video');"
+                         "return !v.hasAttribute('src') && !v.querySelector('track')"
+                         " && document.querySelector('#review-result-dimensions .observation-jump').disabled"),
+              "different real workspace cannot seek buffered media")
+    finally:
+        cdp("Network.deleteCookies", name="reelfurnace-workspace", domain="127.0.0.1", path="/")
+    restored = fixture.call(endpoint, headers=scope)
+    assert restored[0] == 200 and restored[2]["review"] == exact["review"]
+    assert restored[2]["evidence"] == exact["evidence"]
+    with fixture.root.tx(False) as cx:
+        assert cx.execute("SELECT count(*) FROM v3_review_sessions").fetchone()[0] == 1
+        assert cx.execute("SELECT count(*) FROM v3_review_evidence").fetchone()[0] == 2
+        assert cx.execute("SELECT count(*) FROM v3_review_decisions").fetchone()[0] == 1
+    print("PASS: real Chrome scoped dimension links and native full playback through an active cross-cut VTT cue; "
+          "read-only, synthetic media, no human or production judgment.", flush=True)

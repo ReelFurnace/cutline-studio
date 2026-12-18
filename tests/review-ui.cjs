@@ -69,7 +69,7 @@ function dom() {
     } else stack.at(-1)._text += text;
   }
   const metadata = {scope: "default", account: "owner", workspace: "default", run: rid, session: ""};
-  doc = {activeElement: null, visibilityState: "visible", getElementById: id => registry.get(id), createElement: tag => new Node(tag),
+  doc = {baseURI: "http://localhost/", activeElement: null, visibilityState: "visible", getElementById: id => registry.get(id), createElement: tag => new Node(tag),
     querySelector(selector) { const key = selector.match(/review-(.*)"/)[1]; return {content: metadata[key]}; },
     addEventListener(type, fn) { docListeners.set(type, fn); }};
   return {doc, metadata, registry, windowListeners, docListeners, window: {addEventListener(type, fn) { windowListeners.set(type, fn); }}};
@@ -90,6 +90,8 @@ function page(shared = new Map(), options = {}) {
     if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
     const hold = state.delayNextRead && message.method === "GET" && (path === api || path.endsWith("/cost-projection"));
     if (hold) state.delayNextRead = false;
+    const holdSeek = state.delayNextEvidence && message.method === "GET" && path.endsWith("/review-sessions/" + selectedSession);
+    if (holdSeek) state.delayNextEvidence = false;
     const holdRehearsal = state.delayNextRehearsal && message.method === "POST" && path.endsWith("/repair-quote-rehearsal/prepare");
     if (holdRehearsal) state.delayNextRehearsal = false;
     const response = await rpc(message);
@@ -98,7 +100,7 @@ function page(shared = new Map(), options = {}) {
       state.rehearsalSignal = opts.signal;
       await new Promise(resolve => state.releases.push(resolve));
     }
-    if (hold) await new Promise(resolve => state.releases.push(resolve));
+    if (hold || holdSeek) await new Promise(resolve => state.releases.push(resolve));
     if (state.loseNextWrite && message.method === "POST") { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
       headers: {get: key => response.headers[key] || null}, json: async () => {
@@ -116,6 +118,10 @@ function page(shared = new Map(), options = {}) {
         }
         if (state.unknownVerifyHold && path.endsWith("/export-technical-status")) value.verify_hold = "unsanitized-private-path";
         if (state.renderResourceResponse && path === api) state.renderResourceResponse(value);
+        if (options.malformedEvidence && path.endsWith("/review-sessions/" + selectedSession)) {
+          value.evidence[0].artifact_sha256 = "0".repeat(64);
+          value.evidence.push({...value.evidence[1], start_frame: -1});
+        }
         if (state.invalidCosts && path.endsWith("/cost-projection")) value.revision_id = "different-revision";
         if (scenario === "future_envelope") value.api_version = "cutline.api.future";
         else if (scenario === "absent_envelope") delete value.api_version;
@@ -166,7 +172,49 @@ async function run() {
     process.stderr.write("PASS version refusal\n"); return;
   }
   const p = page(new Map(), {session: selectedSession}); await loaded(p);
-  if (scenario === "technical_export") {
+  if (scenario === "evidence_jumps") {
+    const video = p.n("review-video"), result = p.n("review-result-dimensions"), status = p.n("review-evidence-playback-status");
+    const [failure, uncertain, noEvidence] = result.children;
+    const jump = failure.querySelectorAll("button").at(0);
+    const later = uncertain.querySelectorAll("button").at(0);
+    assert.match(jump.textContent, /00:07\.467 to 00:07\.500 \(frames 224 to 225, end excluded\)/);
+    assert.equal(jump.getAttribute("aria-controls"), "review-video");
+    assert.equal(later.disabled, false);
+    assert.match(failure.textContent, /<b>fixture observation<\/b>/);
+    assert.equal(failure.querySelectorAll("b").length, 0);
+    assert.match(noEvidence.textContent, /No linked playback evidence/);
+    assert.equal(noEvidence.querySelectorAll("button").length, 0);
+    video.readyState = 0; video.duration = 15; video.currentTime = 0;
+    video.currentSrc = new URL(video.src, "http://localhost/").href;
+    jump.click();
+    const sessionPath = api + "/review-sessions/" + selectedSession;
+    await until(() => p.requests.filter(r => r.path === sessionPath).length === 2, "fresh persisted observation");
+    await tick();
+    assert.equal(video.currentTime, 0, "no pre-metadata seek");
+    video.readyState = 1; video.dispatch("loadedmetadata");
+    await until(() => video.currentTime === 224 / 30, "exact frame seek");
+    assert.equal(p.doc.activeElement, video);
+    assert.equal(video.paused, true);
+    assert.equal(p.n("review-evidence-attest").checked, false);
+    assert.match(status.textContent, /Playback positioned at 00:07\.467/);
+
+    const bad = page(new Map(), {session: selectedSession, malformedEvidence: true});
+    await loaded(bad);
+    assert.equal(bad.n("review-result-dimensions").querySelectorAll("button").length, 0);
+    assert.equal(bad.n("review-evidence-list").querySelectorAll("button").length, 0);
+    assert.equal(postCount(bad), 0);
+
+    p.delayNextEvidence = true; later.click();
+    await until(() => p.releases.length === 1, "delayed genuine evidence read");
+    await rpc({control: "switch_workspace"});
+    p.windowListeners.get("focus")();
+    await until(() => /Review paused/.test(p.n("review-status").textContent), "fresh scope mismatch");
+    p.releases.shift()(); video.dispatch("loadedmetadata"); await tick(); await tick();
+    assert.equal(video.src, ""); assert.equal(video.children.length, 0);
+    assert.equal(video.currentTime, 224 / 30, "late check did not seek to next interval");
+    assert.equal(later.disabled, true);
+    assert.equal(postCount(p), 0);
+  } else if (scenario === "technical_export") {
     const button = p.n("review-technical-read"), status = p.n("review-technical-status"), proof = p.n("review-technical-evidence");
     assert.equal(p.n("review-technical").hidden, false);
     assert.equal(p.requests.some(r => r.path.endsWith("/export-technical-status")), false);
@@ -400,8 +448,11 @@ async function run() {
     p.n("review-evidence-form").dispatch("submit"); assert.equal(postCount(p), 1);
     for (const kind of ["full_playback", "audio_playback", "caption_comparison"]) await observe(p, kind);
     assert.equal(p.n("review-evidence-list").children.length, 3);
+    const video = p.n("review-video");
+    video.readyState = 1; video.duration = 60; video.currentSrc = new URL(video.src, "http://localhost/").href;
     const jump = p.n("review-evidence-list").children[0].children[0]; jump.click();
-    assert.equal(p.doc.activeElement, p.n("review-video")); assert.equal(p.n("review-video").paused, true);
+    await until(() => p.doc.activeElement === video, "focused exact saved playback");
+    assert.equal(video.paused, true);
     assert.equal(p.n("rating-factual_support-status").options.find(n => n.value === "pass").disabled, true);
     ratings(p);
     const before = postCount(p); p.n("review-ratings-form").dispatch("submit");

@@ -38,7 +38,8 @@
   let run = null, session = null, busy = false, halted = false, storageOK = true, checked = false;
   let costRequest = null, technicalRequest = null, scopeEpoch = 0, costScopeChecked = false;
   let generation = 0, controller = null, builtSession = "", activeMedia = "", confirmation = null;
-  const fields = new Map();
+  const fields = new Map(), evidenceJumps = new Set();
+  let evidenceSeek = null;
   const el = (tag, text, className) => {
     const n = document.createElement(tag);
     if (text !== undefined) n.textContent = text;
@@ -54,10 +55,16 @@
   const canEdit = () => checked && !halted && !busy && storageOK && !saved.pending && session?.state === "open" && session.current_binding;
   const draft = () => saved.drafts[session?.session_id] || {evidence: {}, ratings: {}};
 
+  function cancelEvidenceSeek() {
+    if (evidenceSeek) { clearTimeout(evidenceSeek.timer); evidenceSeek.controller.abort(); evidenceSeek = null; }
+  }
   function unloadMedia() {
+    cancelEvidenceSeek();
+    $("review-evidence-playback-status").textContent = "";
     const player = $("review-video");
     player.pause(); player.removeAttribute("src"); player.replaceChildren(); player.load();
     activeMedia = ""; $("review-downloads").replaceChildren();
+    updateEvidenceJumps();
     $("review-media-status").textContent = "Playback is unavailable until this review's account, workspace and saved video can be checked.";
   }
   function stopForScope() {
@@ -155,6 +162,7 @@
     $("review-cost-read").disabled = halted || busy || !checked || !costScopeChecked || !run;
     $("review-retry").disabled = halted || busy || !storageOK || !saved.pending;
     $("review-pending").hidden = !saved.pending;
+    updateEvidenceJumps();
     if (saved.pending) $("review-pending-text").textContent = "The last save has not been confirmed in this tab. It may already be saved. Retry sends the identical saved request, including the original notes, ratings and request identifier. It does not use edited fields. Refresh reads saved state without sending a save.";
   }
   function pairs(container, values) {
@@ -295,16 +303,113 @@
     }
     if (!history.sessions.length) $("review-history").append(el("li", "No review has been saved yet.", "review-empty"));
   }
+  function evidenceRegistry(view) {
+    const frames = view.binding?.context?.frames, hash = view.binding?.artifacts?._render?.sha256;
+    const byId = new Map(), duplicates = new Set();
+    if (!Number.isSafeInteger(frames) || frames < 1 || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)
+        || !Array.isArray(view.evidence)) return byId;
+    for (const item of view.evidence) {
+      const id = item?.id;
+      if (typeof id !== "string" || !/^evidence_[a-f0-9]{32}$/.test(id)) continue;
+      if (byId.has(id) || duplicates.has(id)) { byId.delete(id); duplicates.add(id); continue; }
+      if (item.session_id !== view.session_id || item.artifact_sha256 !== hash
+          || !Object.hasOwn(kindLabels, item.kind)
+          || !Number.isSafeInteger(item.start_frame) || !Number.isSafeInteger(item.end_frame)
+          || item.start_frame < 0 || item.start_frame >= item.end_frame || item.end_frame > frames) {
+        duplicates.add(id); continue;
+      }
+      byId.set(id, item);
+    }
+    return byId;
+  }
+  function frameTime(frame) {
+    const ms = Math.round(frame * 1000 / 30);
+    const pad = (value, length) => String(value).padStart(length, "0");
+    return `${pad(Math.floor(ms / 60000), 2)}:${pad(Math.floor(ms / 1000) % 60, 2)}.${pad(ms % 1000, 3)}`;
+  }
+  function evidenceRange(item) {
+    return `${frameTime(item.start_frame)} to ${frameTime(item.end_frame)} (frames ${item.start_frame} to ${item.end_frame}, end excluded)`;
+  }
+  const canSeekEvidence = () => !halted && checked && !busy && !!activeMedia && session?.current_binding === true;
+  function updateEvidenceJumps() {
+    for (const button of evidenceJumps) button.disabled = !canSeekEvidence();
+  }
+  function evidenceButton(item) {
+    const boundSession = session;
+    const jump = el("button", `Jump to ${evidenceRange(item)}`, "secondary observation-jump");
+    jump.type = "button"; jump.setAttribute("aria-controls", "review-video");
+    jump.addEventListener("click", () => { if (session === boundSession) void jumpToEvidence(item); });
+    evidenceJumps.add(jump);
+    return jump;
+  }
+  function seekIsCurrent(pending) {
+    return evidenceSeek === pending && canSeekEvidence() && pending.generation === generation
+      && pending.epoch === scopeEpoch && pending.session === session && pending.src === activeMedia;
+  }
+  function evidenceUnavailable(message) {
+    checked = false;
+    unloadMedia();
+    updateControls();
+    $("review-evidence-playback-status").textContent = message;
+  }
+  function seekWhenReady() {
+    const pending = evidenceSeek, player = $("review-video");
+    if (!pending || !pending.checked || !seekIsCurrent(pending) || player.readyState < 1) return;
+    const start = pending.item.start_frame / 30;
+    const end = pending.item.end_frame / 30;
+    try {
+      const expected = new URL(pending.src, document.baseURI).href;
+      if (player.currentSrc !== expected || !Number.isFinite(player.duration) || start >= player.duration
+          || end > player.duration + 1e-6) throw new Error("Playback timeline unavailable");
+      player.currentTime = start;
+      player.focus();
+      $("review-evidence-playback-status").textContent = `Playback positioned at ${evidenceRange(pending.item)}.`;
+      cancelEvidenceSeek();
+    } catch (_) {
+      evidenceUnavailable("This saved playback interval is unavailable. Refresh the review before trying again.");
+    }
+  }
+  async function jumpToEvidence(item) {
+    if (!canSeekEvidence()) return;
+    cancelEvidenceSeek();
+    const pending = {session, generation, epoch: scopeEpoch, src: activeMedia, item,
+      checked: false, controller: new AbortController()};
+    evidenceSeek = pending;
+    pending.timer = setTimeout(() => {
+      if (seekIsCurrent(pending)) evidenceUnavailable("The playback interval did not load. Refresh the review before trying again.");
+    }, 12000);
+    $("review-evidence-playback-status").textContent = "Checking the saved playback interval…";
+    try {
+      const fresh = await request(`${api}/review-sessions/${session.session_id}`, undefined, pending.controller.signal, true);
+      if (!seekIsCurrent(pending)) return;
+      checkSession(fresh, pending.session.session_id);
+      const boundRender = pending.session.binding.artifacts._render, freshRender = fresh.binding.artifacts?._render;
+      const current = evidenceRegistry(fresh).get(item.id);
+      if (fresh.current_binding !== true || freshRender?.revision_id !== boundRender.revision_id
+          || freshRender?.sha256 !== boundRender.sha256 || fresh.binding.context?.frames !== pending.session.binding.context.frames
+          || fresh.binding.manifest_sha256 !== pending.session.binding.manifest_sha256
+          || fresh.binding.execution_digest !== pending.session.binding.execution_digest
+          || fresh.review?.id !== pending.session.review?.id
+          || !current || current.kind !== item.kind
+          || current.start_frame !== item.start_frame || current.end_frame !== item.end_frame) {
+        evidenceUnavailable("This interval no longer matches the saved video. Refresh the review before trying again.");
+        return;
+      }
+      pending.checked = true;
+      seekWhenReady();
+    } catch (_) {
+      if (seekIsCurrent(pending)) evidenceUnavailable("This saved playback interval could not be checked. Refresh the review before trying again.");
+    }
+  }
   function renderEvidence() {
+    evidenceJumps.clear();
     $("review-evidence-list").replaceChildren();
-    for (const item of session.evidence) {
-      const row = el("li"), jump = el("button", `${(item.start_frame / 30).toFixed(1)}–${(item.end_frame / 30).toFixed(1)} sec`, "secondary observation-jump");
-      jump.type = "button"; jump.disabled = !session.current_binding; jump.setAttribute("aria-controls", "review-video");
-      jump.addEventListener("click", () => { if (!halted && session.current_binding && activeMedia) { $("review-video").currentTime = item.start_frame / 30; $("review-video").focus(); } });
-      row.append(jump, el("strong", kindLabels[item.kind] || "Observation"), el("p", item.note));
+    for (const item of evidenceRegistry(session).values()) {
+      const row = el("li");
+      row.append(evidenceButton(item), el("strong", kindLabels[item.kind]), el("p", item.note));
       $("review-evidence-list").append(row);
     }
-    if (!session.evidence.length) $("review-evidence-list").append(el("li", "No observations saved. Playback alone does not add one."));
+    if (!$("review-evidence-list").children.length) $("review-evidence-list").append(el("li", "No observations saved. Playback alone does not add one."));
     for (const field of fields.values()) {
       const old = new Set([...field.choices.querySelectorAll("input")].filter(n => n.checked).map(n => n.value));
       field.choices.replaceChildren();
@@ -435,11 +540,26 @@
     $("review-retained-draft").hidden = session.state === "open" || !notes.length;
     $("review-result").hidden = !session.review;
     if (session.review) {
+      const evidenceById = evidenceRegistry(session);
       $("review-result-summary").textContent = `Recorded creative result: ${statusLabels[decision.creative_status] || "Inconclusive"}. ${session.current_binding ? "The export still matches this record." : "This record no longer establishes a current result."} Factual and production holds remain separate.`;
       $("review-result-dimensions").replaceChildren(...decision.dimensions.map(item => {
         const row = el("section", undefined, `result-row status-${item.status}`);
         row.append(el("h3", `${labels[item.dimension]} · ${statusLabels[item.status]}${item.score === null ? "" : ` · ${item.score}/5`}${item.critical ? " · Critical defect" : ""}`), el("p", item.reason));
         if (item.gate_reason) row.append(el("p", "The required supporting checks for a pass are incomplete.", "small"));
+        if (item.status === "fail" || item.status === "inconclusive") {
+          const matched = Array.isArray(item.evidence) ? [...new Set(item.evidence)].map(id => evidenceById.get(id)).filter(Boolean) : [];
+          if (matched.length) {
+            const list = el("ul");
+            for (const observation of matched) {
+              const entry = el("li");
+              entry.append(evidenceButton(observation), el("p", observation.note));
+              list.append(entry);
+            }
+            row.append(list);
+          } else {
+            row.append(el("p", "No linked playback evidence for this result.", "small"));
+          }
+        }
         return row;
       }));
     }
@@ -1233,6 +1353,8 @@
     clearRepairRehearsal(true);
     if (halted || busy) return;
     const epoch = scopeEpoch; costScopeChecked = false;
+    cancelEvidenceSeek();
+    $("review-evidence-playback-status").textContent = "";
     captureDraft(); resetCosts(); resetTechnical(); controller?.abort(); controller = new AbortController(); const token = ++generation;
     busy = true; checked = false; updateControls(); if (storageOK) error(""); status("Checking saved state…");
     $("review-run-hold").hidden = true; $("review-run-hold").textContent = "";
@@ -1286,6 +1408,8 @@
   async function sendPending() {
     if (!saved.pending || busy || halted || !storageOK) return;
     resetCosts();
+    cancelEvidenceSeek();
+    $("review-evidence-playback-status").textContent = "";
     const operation = saved.pending; busy = true; const token = ++generation; controller?.abort(); controller = new AbortController(); updateControls();
     error(""); status("Saving your review record…");
     try {
@@ -1411,6 +1535,12 @@
       error("The active account and workspace could not be checked. Refresh saved state before continuing.");
     }
   }
+  $("review-video").addEventListener("loadedmetadata", seekWhenReady);
+  $("review-video").addEventListener("error", () => {
+    if (evidenceSeek && seekIsCurrent(evidenceSeek)) {
+      evidenceUnavailable("The saved video could not be loaded. Refresh the review before trying again.");
+    }
+  });
   window.addEventListener("focus", () => { void checkActiveScope(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void checkActiveScope(); });
   window.addEventListener("pagehide", () => { clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); clearQuietJoin(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
