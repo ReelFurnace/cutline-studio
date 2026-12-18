@@ -19,6 +19,7 @@ from .speech import CAPTION_COMPILER_VERSION
 _QUIET_JOIN_REVISION = re.compile(rf"/api/v3/runs/({_RUN})/quiet-join-revision")
 _DIRECTOR_REVIEW = re.compile(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})/review")
 _EXPORT_TECHNICAL_STATUS = re.compile(rf"/api/v3/runs/({_RUN})/export-technical-status")
+_OFFLINE_RECOVERY = re.compile(rf"/api/v3/runs/({_RUN})/offline-recovery")
 _REPAIR_QUOTE_BASIS = re.compile(rf"/api/v3/runs/({_RUN})/repair-quote-basis")
 _REPAIR = re.compile(rf"/api/v3/runs/({_RUN})/repair-selection")
 _REPAIR_ASSET = re.compile(r"asset_[a-f0-9]{32}")
@@ -35,7 +36,8 @@ _REPAIR_REHEARSAL = re.compile(rf"/api/v3/runs/({_RUN})/repair-quote-rehearsal(?
 class MotionPreviewAPI(V3API):
     def __init__(self, *args, repair_selection_enabled=False, long_silent_enabled=False,
                  private_native_readback=None, export_technical_status_enabled=False,
-                 repair_quote_rehearsal_epoch=None, offline_normalization=None, quiet_join_mix_enabled=False, **kwargs):
+                 repair_quote_rehearsal_epoch=None, offline_normalization=None, quiet_join_mix_enabled=False,
+                 offline_recovery_enabled=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.quiet_join_mix_enabled = quiet_join_mix_enabled is True and self.scope.account_id == "owner"
         self.repair_selection_enabled = repair_selection_enabled is True
@@ -49,6 +51,27 @@ class MotionPreviewAPI(V3API):
         self.offline_normalization = offline_normalization if self.scope.to_dict() == {
             "account_id": "owner", "workspace_id": "default"} else None
         self.export_technical_status_enabled = export_technical_status_enabled is True and self.scope.account_id == "owner"
+        self.offline_recovery_enabled = offline_recovery_enabled is True and self.scope.account_id == "owner"
+
+    def _offline_recovery(self, run_id):
+        def unavailable():
+            return APIError(404, "OFFLINE_RECOVERY_UNAVAILABLE", "Offline recovery status is unavailable.")
+
+        if not self.offline_recovery_enabled:
+            raise unavailable()
+        # Only this resource opts in. Ordinary run/store reads still use the
+        # historical envelope, even in the same private workspace.
+        with self.store.tx(False, share_reads=True):
+            run = self.store.get_run(run_id, include_offline_recovery=True)
+            if run is None or "recovery" not in run:
+                raise unavailable()
+            revision = self._saved_revision(run_id)
+            if (run["id"] != run_id or run["revision_id"] != revision.revision_id
+                    or revision.revision_id != "execution_" + revision.digest or revision.scope != self.scope):
+                raise unavailable()
+            return {"api_version": API_VERSION, "scope": self.scope.to_dict(), "run_id": run_id,
+                    "revision_id": revision.revision_id, "execution_digest": revision.digest,
+                    "state": run["state"], "recovery": run["recovery"]}
 
     def _repair_selection(self, run_id, data=None):
         if not self.repair_selection_enabled or self.scope.account_id != "owner":
@@ -181,6 +204,9 @@ class MotionPreviewAPI(V3API):
             if not self.export_technical_status_enabled:
                 raise unavailable()
             return current_status(self, technical.group(1))
+        recovery = _OFFLINE_RECOVERY.fullmatch(path)
+        if recovery:
+            return self._offline_recovery(recovery.group(1))
         rehearsal = _REPAIR_REHEARSAL.fullmatch(path)
         if rehearsal and rehearsal.group(2) is None:
             return self._repair_rehearsal(rehearsal.group(1))
