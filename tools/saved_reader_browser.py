@@ -32,6 +32,7 @@ from cutline.v3.store import V3Store
 from test_v3_pinned_caption_alignment import CASE as PINNED_AUDIO, scene
 from test_v3_routes import V3Routes
 from settings_key_feedback_browser import check_key_feedback, check_lifecycle
+from director_brief_browser import check_director_brief
 from workspace_names_browser import check_workspace_names, prepare_local_cert
 from repair_workbench_browser import check_repair_workbench
 from review_export_browser import check_owner_export
@@ -177,6 +178,7 @@ def run():
         check_workspace_names(command, api, cdp, js, home)
         check_key_feedback(command,api,cdp,js)
         check_lifecycle(command,api,cdp,js)
+        check_director_brief(command, api, cdp, js, home)
         check_repair_workbench(command, api, cdp, js, home)
         check_normalization_review(command, api, cdp, js, home)
         check_quiet_join_review(command, api, cdp, js, home)
