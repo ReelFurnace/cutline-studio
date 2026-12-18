@@ -39,7 +39,7 @@
   let costRequest = null, technicalRequest = null, scopeEpoch = 0, costScopeChecked = false;
   let generation = 0, controller = null, builtSession = "", activeMedia = "", confirmation = null;
   const fields = new Map(), evidenceJumps = new Set();
-  let evidenceSeek = null;
+  let evidenceSeek = null, scopeCheck = null;
   const el = (tag, text, className) => {
     const n = document.createElement(tag);
     if (text !== undefined) n.textContent = text;
@@ -52,7 +52,7 @@
   const status = text => { $("review-status").textContent = text; };
   const error = text => { $("review-error").textContent = text; $("review-error").hidden = !text; };
   const validText = text => typeof text === "string" && text.trim().length > 0 && text.length <= 600 && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text);
-  const canEdit = () => checked && !halted && !busy && storageOK && !saved.pending && session?.state === "open" && session.current_binding;
+  const canEdit = () => checked && !halted && !busy && !scopeCheck && storageOK && !saved.pending && session?.state === "open" && session.current_binding;
   const draft = () => saved.drafts[session?.session_id] || {evidence: {}, ratings: {}};
 
   function cancelEvidenceSeek() {
@@ -68,6 +68,7 @@
     $("review-media-status").textContent = "Playback is unavailable until this review's account, workspace and saved video can be checked.";
   }
   function stopForScope() {
+    scopeCheck?.abort(); scopeCheck = null;
     clearPrivateNative(); clearNormalization(); clearQuietJoin();
     halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia();
     repair.controller?.abort(); $("repair-workbench").hidden = true;
@@ -331,7 +332,8 @@
   function evidenceRange(item) {
     return `${frameTime(item.start_frame)} to ${frameTime(item.end_frame)} (frames ${item.start_frame} to ${item.end_frame}, end excluded)`;
   }
-  const canSeekEvidence = () => !halted && checked && !busy && !!activeMedia && session?.current_binding === true;
+  const canSeekEvidence = () => !halted && checked && !busy && !scopeCheck
+    && document.visibilityState !== "hidden" && !!activeMedia && session?.current_binding === true;
   function updateEvidenceJumps() {
     for (const button of evidenceJumps) button.disabled = !canSeekEvidence();
   }
@@ -1406,7 +1408,7 @@
     } catch (failure) {
       if (token !== generation || halted || failure.name === "AbortError") return;
       unloadMedia(); error(failure.message); status("Saved state could not be checked. Your notes are retained.");
-    } finally { if (token === generation) { busy = false; updateControls(); } }
+    } finally { if (token === generation) { busy = false; updateControls(); showScopedReview(); } }
   }
   async function sendPending() {
     if (!saved.pending || busy || halted || !storageOK) return;
@@ -1479,7 +1481,7 @@
     const wasOpen = $("review-confirm").open;
     if (wasOpen) $("review-confirm").close(); confirmation = null;
     $("review-ratings-attest").checked = false; $("review-confirm-save").disabled = true;
-    if (wasOpen && !halted) $("review-submit-open").focus();
+    if (wasOpen && !halted && !scopeCheck) $("review-submit-open").focus();
   }
   $("review-cost-read").addEventListener("click", () => { void readCosts(); });
   $("review-refresh").addEventListener("click", () => { void refresh(); });
@@ -1523,19 +1525,44 @@
     if (!canEdit() || !confirmation || !$("review-ratings-attest").checked) return;
     const rows = confirmation; closeConfirmation(); startMutation("submit", {dimensions: rows, attestation: ratingAttestation});
   });
+  function showScopedReview() {
+    const available = checked && !halted && !scopeCheck;
+    $("review-index").hidden = !available || !!runID;
+    $("review-detail").hidden = !available || !runID;
+  }
+  function suspendEvidencePlayback() {
+    cancelEvidenceSeek();
+    const player = $("review-video");
+    if (!player.paused) player.pause();
+    $("review-evidence-playback-status").textContent = "";
+    updateEvidenceJumps();
+  }
   async function checkActiveScope() {
     if (halted) return;
-    try { await request("/api/v3/capabilities"); }
-    catch (_) {
-      if (halted) return;
+    scopeCheck?.abort();
+    const active = new AbortController();
+    scopeCheck = active;
+    // The old session GET can still finish before this scope read. Fence it
+    // synchronously, including the case where abort is not honored by fetch.
+    suspendEvidencePlayback(); closeConfirmation();
+    showScopedReview(); updateControls();
+    try {
+      await request("/api/v3/capabilities", undefined, active.signal, true);
+    } catch (failure) {
+      if (scopeCheck !== active || halted) return;
+      if (failure.scopeFailure === true) { stopForScope(); return; }
       // An old canonical response, a pending save or a later successful
       // capability read cannot restore costs. Only a fresh scoped load can.
       scopeEpoch++; costScopeChecked = false; checked = false;
       clearRepairRehearsal(true); repairButtons();
       clearPrivateNative(); clearNormalization(); clearQuietJoin();
-      resetCosts(); resetTechnical(); unloadMedia(); updateControls();
+      resetCosts(); resetTechnical(); unloadMedia();
       status("Saved state could not be checked. Your notes are retained.");
       error("The active account and workspace could not be checked. Refresh saved state before continuing.");
+    } finally {
+      if (scopeCheck === active) {
+        scopeCheck = null; showScopedReview(); updateControls();
+      }
     }
   }
   $("review-video").addEventListener("loadedmetadata", seekWhenReady);
@@ -1545,8 +1572,11 @@
     }
   });
   window.addEventListener("focus", () => { void checkActiveScope(); });
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void checkActiveScope(); });
-  window.addEventListener("pagehide", () => { clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); clearQuietJoin(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void checkActiveScope();
+    else suspendEvidencePlayback();
+  });
+  window.addEventListener("pagehide", () => { scopeCheck?.abort(); scopeCheck = null; clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); clearQuietJoin(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
   window.addEventListener("pageshow", event => { if (event.persisted) { halted = false; busy = false; void refresh(); } });
   $("review-list-link").href = "/reviews";
   $("review-separate-tab").href = pin(`/reviews/${runID}`);

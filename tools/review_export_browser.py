@@ -173,6 +173,14 @@ def check_evidence_playback(fixture, command, api, cdp, js, home, page, run_url,
                          " && Math.abs(v.currentTime-224/30) < 1/30"), "native paused seek")
         assert js("return document.documentElement.scrollWidth <= innerWidth")
 
+    # A genuine scoped recheck after focus restores keyboard access but does
+    # not start playback or move the native player's exact position.
+    js("window.dispatchEvent(new Event('focus'));")
+    _wait(lambda: js(f"return !document.querySelector('#review-detail').hidden"
+                     f" && document.querySelector({json.dumps(selector)}).disabled===false"
+                     f" && document.querySelector('#review-video').paused"), "same-scope Review restored")
+    assert js("return Math.abs(document.querySelector('#review-video').currentTime-224/30) < 1/30")
+
     # Use the already-hashed, separate retained caption sidecar to choose one
     # real crossing; do not infer that the fixture jump above is a cut.
     text = (home / "ordinary-review-downloads-320" / "captions.vtt").read_text()

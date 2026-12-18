@@ -92,6 +92,8 @@ function page(shared = new Map(), options = {}) {
     if (hold) state.delayNextRead = false;
     const holdSeek = state.delayNextEvidence && message.method === "GET" && path.endsWith("/review-sessions/" + selectedSession);
     if (holdSeek) state.delayNextEvidence = false;
+    const holdScope = state.delayNextScope && message.method === "GET" && path === "/api/v3/capabilities";
+    if (holdScope) state.delayNextScope = false;
     const holdRehearsal = state.delayNextRehearsal && message.method === "POST" && path.endsWith("/repair-quote-rehearsal/prepare");
     if (holdRehearsal) state.delayNextRehearsal = false;
     const response = await rpc(message);
@@ -100,7 +102,7 @@ function page(shared = new Map(), options = {}) {
       state.rehearsalSignal = opts.signal;
       await new Promise(resolve => state.releases.push(resolve));
     }
-    if (hold || holdSeek) await new Promise(resolve => state.releases.push(resolve));
+    if (hold || holdSeek || holdScope) await new Promise(resolve => state.releases.push(resolve));
     if (state.loseNextWrite && message.method === "POST") { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
       headers: {get: key => response.headers[key] || null}, json: async () => {
@@ -204,12 +206,37 @@ async function run() {
     assert.equal(bad.n("review-evidence-list").querySelectorAll("button").length, 0);
     assert.equal(postCount(bad), 0);
 
+    // Revalidation suspends controls/media immediately, then a valid latest
+    // scope response restores the same reviewed page without auto-playing.
+    video.paused = false;
+    const pauses = video.pauses;
+    p.delayNextScope = true; p.windowListeners.get("focus")();
+    assert.equal(p.n("review-detail").hidden, true);
+    assert.equal(video.pauses, pauses + 1);
+    assert.equal(later.disabled, true);
+    const beforeProbe = p.requests.length;
+    later.click();
+    assert.equal(p.requests.length, beforeProbe, "no jumps while the identity is uncertain");
+    await until(() => p.releases.length === 1, "delayed same-scope identity proof");
+    p.releases.shift()();
+    await until(() => !p.n("review-detail").hidden && !later.disabled, "same-scope detail restored");
+    assert.equal(video.paused, true);
+    assert.equal(video.currentTime, 224 / 30);
+
+    // The old awaited Review GET really returned 200 before the workspace
+    // changed. Release it before the capability refusal, not after it.
     p.delayNextEvidence = true; later.click();
     await until(() => p.releases.length === 1, "delayed genuine evidence read");
     await rpc({control: "switch_workspace"});
-    p.windowListeners.get("focus")();
-    await until(() => /Review paused/.test(p.n("review-status").textContent), "fresh scope mismatch");
+    p.delayNextScope = true; p.windowListeners.get("focus")();
+    assert.equal(p.n("review-detail").hidden, true);
+    assert.equal(later.disabled, true);
+    await until(() => p.releases.length === 2, "delayed real fresh scope denial");
     p.releases.shift()(); video.dispatch("loadedmetadata"); await tick(); await tick();
+    assert.equal(video.currentTime, 224 / 30, "old 200 cannot seek while capability denial is still pending");
+    assert.equal(p.n("review-detail").hidden, true, "no old review is shown before denial arrives");
+    p.releases.shift()();
+    await until(() => /Review paused/.test(p.n("review-status").textContent), "fresh scope mismatch");
     assert.equal(video.src, ""); assert.equal(video.children.length, 0);
     assert.equal(video.currentTime, 224 / 30, "late check did not seek to next interval");
     assert.equal(later.disabled, true);
