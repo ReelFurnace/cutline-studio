@@ -123,7 +123,8 @@ def check_browser(output, chrome, chromedriver):
             session = command("/session", {"capabilities": {"alwaysMatch": {"browserName": "chrome",
                 "goog:loggingPrefs": {"performance": "ALL"},
                 "goog:chromeOptions": {"binary": chrome, "args": ["--headless=new", "--disable-background-networking",
-                    "--disable-sync", "--no-first-run", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+                    "--disable-sync", "--no-first-run", "--remote-debugging-pipe",
+                    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
                     "--user-data-dir=" + str(home / "browser")]}}}}, timeout=15)
             api = "/session/" + session["sessionId"]
         except (OSError, ValueError, KeyError, TypeError) as failure:
