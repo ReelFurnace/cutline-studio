@@ -82,23 +82,64 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         lines = (Path(__file__).resolve().parents[1] / "web/director.js").read_text().splitlines()
         focus_line = lines.index('  window.addEventListener("focus", () => attempt(refresh));') + 1
         visibility_line = lines.index('    if (document.visibilityState === "visible") attempt(refresh);') + 1
-        js("""const original = window.fetch, seen = [];
+        source_lines = {"focus": focus_line, "visibility": visibility_line}
+        for tag, source in {
+            "startup": "  controls(); refresh();",
+            "manual": '  $("refresh").addEventListener("click", () => { error(""); attempt(refresh); });',
+            "after-save": '      await refresh(); if (!halted) $("state-title").focus();',
+        }.items():
+            assert lines.count(source) == 1, tag
+            source_lines[tag] = lines.index(source) + 1
+        js("""const original = window.fetch, seen = [], diagnostic = [];
             const sourceLine = LIFECYCLE_LINES;
-            let eventProof = null;
+            let eventProof = null, observedLifecycle = null, phase = 'before-first-tab';
+            const targetKind = target => target === window ? 'window' :
+                target === document ? 'document' : 'other';
+            function recordLifecycle(kind, event) {
+                observedLifecycle = {kind, target:targetKind(event.target), trusted:event.isTrusted,
+                    visible:document.visibilityState === 'visible', clock:performance.now()};
+            }
             function onFocus(event) {
+                recordLifecycle('focus', event);
                 if (event.isTrusted && event.target === window)
                     eventProof = {kind:'focus', clock:performance.now()};
             }
             function onVisibility(event) {
+                recordLifecycle('visibility', event);
                 if (event.isTrusted && event.target === document && document.visibilityState === 'visible')
                     eventProof = {kind:'visibility', clock:performance.now()};
             }
+            function onKey(event) {
+                if (!event.isTrusted) return;
+                const id = event.target?.id;
+                if (event.key === 'Tab') phase = 'tab';
+                else if (event.key === 'Escape') phase = 'escape';
+                else if (event.key === 'Enter' && id === 'director-import-save') phase = 'required-submit-key';
+                else if (id === 'director-narration-chooser') phase = 'narration-key';
+                else if (id === 'director-factual-chooser') phase = 'factual-key';
+            }
+            function onPointer(event) {
+                if (event.isTrusted && event.pointerType === 'touch')
+                    phase = event.type === 'pointerdown' ? 'touch-down' : 'touch-up';
+            }
+            function onInvalid(event) {
+                if (event.isTrusted && event.target?.id === 'director-factual')
+                    phase = 'required-invalid';
+            }
             window.addEventListener('focus', onFocus, true);
             document.addEventListener('visibilitychange', onVisibility, true);
-            window.__cutline179RequestAudit = {seen, stop: () => {
+            document.addEventListener('keydown', onKey, true);
+            document.addEventListener('pointerdown', onPointer, true);
+            document.addEventListener('pointerup', onPointer, true);
+            document.addEventListener('invalid', onInvalid, true);
+            window.__cutline179RequestAudit = {seen, diagnostic, stop: () => {
                 window.fetch = original;
                 window.removeEventListener('focus', onFocus, true);
                 document.removeEventListener('visibilitychange', onVisibility, true);
+                document.removeEventListener('keydown', onKey, true);
+                document.removeEventListener('pointerdown', onPointer, true);
+                document.removeEventListener('pointerup', onPointer, true);
+                document.removeEventListener('invalid', onInvalid, true);
             }};
             window.fetch = function(input, options) {
                 const director = location.origin + '/director.js:';
@@ -114,10 +155,29 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
                     !Object.hasOwn(options, 'body') &&
                     options.headers?.['X-Cutline-Workspace'] === 'default' &&
                     options.headers?.['X-Cutline-Review-Scope'] === 'owner/default';
+                if (diagnostic.length < 8) {
+                    // Exact recognized external-script URL and numeric source line,
+                    // independent of its function-name prefix or surrounding parentheses.
+                    const calls = Object.entries(sourceLine).filter(([,line]) =>
+                        frames.some(frame => frame.includes(director + line + ':'))).map(([tag]) => tag);
+                    const event = observedLifecycle;
+                    const delta = event ? performance.now() - event.clock : null;
+                    diagnostic.push({phase, calls, get:options?.method === 'GET',
+                        history:input === '/api/v3/director/jobs',
+                        signature:options?.credentials === 'same-origin' && options.cache === 'no-store' &&
+                            options.redirect === 'error' && !Object.hasOwn(options, 'body'),
+                        workspace:options?.headers?.['X-Cutline-Workspace'] === 'default',
+                        scope:options?.headers?.['X-Cutline-Review-Scope'] === 'owner/default',
+                        refreshNamed:frames.some(frame => frame.startsWith('at refresh (' + director) ||
+                            frame.startsWith('at async refresh (' + director)),
+                        lifecycle:event && {kind:event.kind, target:event.target, trusted:event.trusted,
+                            visible:event.visible, lag:delta < 25 ? 'under-25ms' : delta < 500 ? 'under-500ms' : 'stale'},
+                        bound:Boolean(bound)});
+                }
                 if (bound) eventProof = null; // One accepted read per observed event.
                 seen.push(bound ? proof.kind : null);
                 return Reflect.apply(original, this, arguments);
-            };""".replace("LIFECYCLE_LINES", json.dumps({"focus": focus_line, "visibility": visibility_line})))
+            };""".replace("LIFECYCLE_LINES", json.dumps(source_lines)))
         try:
             exercise_intent_pickers(values, width)
         finally:
@@ -197,14 +257,17 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
             wait("document.getElementById('director-narration').value === " + json.dumps(opposite))
             assert js("return " + focused("narration")) and not js("return " + opened("narration"))
             choose("narration", values["narration"], "\ue010" if values["narration"] == "none" else "\ue011")
-        seen = js("return window.__cutline179RequestAudit.seen")
+        audit = js("const {seen,diagnostic}=window.__cutline179RequestAudit;return {seen,diagnostic}")
+        seen, diagnostic = audit["seen"], audit["diagnostic"]
         actual = api_requests[start:]
         if width == 320:
-            assert not actual and not seen, (actual, seen)
+            assert not actual and not seen, (len(actual), len(seen), seen[:8], diagnostic)
         else:
             stock_read = ("GET", "/api/v3/director/jobs", "default", "owner/default")
-            assert len(actual) <= len(seen) <= 2 and all(item in ("focus", "visibility") for item in seen), (actual, seen)
-            assert all(row == stock_read for row in actual), actual
+            actual_signature = [row == stock_read for row in actual[:8]]
+            assert len(actual) <= len(seen) <= 2 and all(item in ("focus", "visibility") for item in seen), (
+                len(actual), actual_signature, len(seen), seen[:8], diagnostic)
+            assert all(row == stock_read for row in actual), (len(actual), actual_signature, len(seen), seen[:8], diagnostic)
             if seen:
                 print(f"Director 390px: attributed stock refresh GET(s) to trusted lifecycle events: {seen}", flush=True)
 
