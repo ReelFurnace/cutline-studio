@@ -16,6 +16,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
@@ -135,6 +136,58 @@ class HumanReviewUI(unittest.TestCase):
             corrupted.write(b" ")
         result = json.loads(self.call(endpoint)["body"])
         self.assertEqual((result["status"], result["reason"], result["evidence"]), ("hold", "EVIDENCE_MISMATCH", None))
+
+    def test_real_render_disk_hold_shows_action_without_enabling_review(self):
+        graph = V3Store(self.store, TrustedScope("owner", "default"))
+        prior = json.loads(self.call(self.api + "/export-technical-status")["body"])
+        self.assertEqual(prior["reason"], "VERIFY_PASSED")
+        edited = graph.load_revision(self.run_id).manifest
+        edited["shots"][0]["purpose"] += " Framing of the resource-hold fixture."
+        offer = self.post("/api/v3/plans", {"mode": "offline", "manifest": edited})
+        run_id = self.post("/api/v3/runs", {"plan_id": offer["plan_id"], "request_id": "actual-render-disk-hold",
+                                          "confirmed_offline": True})["id"]
+        handlers = offline_handlers()
+        render = handlers["render"]
+
+        def disk_is_full(context, destination):
+            # Change only the real preflight observation within the Render
+            # call. All other worker, run, asset, and WSGI checks are genuine.
+            with patch("cutline.v3.media_probe.shutil.disk_usage", return_value=SimpleNamespace(free=0)):
+                return render(context, destination)
+
+        handlers["render"] = disk_is_full
+        Worker(graph, handlers=handlers).run_until_idle(run_id)
+        held = json.loads(self.call("/api/v3/runs/" + run_id)["body"])
+        self.assertEqual((held["state"], held["exports"]), ("hold", []), held)
+        self.assertTrue(held["public_error"].startswith("MEDIA_DISK_SPACE:"))
+        failed, = [node for node in held["nodes"] if node["kind"] == "render" and node["state"] == "failed"]
+        self.assertEqual((failed["asset_revision_id"], failed["reason"]), (None, held["public_error"]))
+        execution_tables = ("v3_workspace", "v3_execution_revisions", "v3_runs", "v3_nodes", "v3_attempts",
+                            "v3_assets", "v3_events", "v3_spend_reservations", "v3_spend_events", "budget_records")
+        review_tables = ("v3_review_schema", "v3_review_sessions", "v3_review_evidence", "v3_review_decisions")
+
+        def saved_rows(tables):
+            with graph.tx(False) as cx:
+                return {table: [tuple(row) for row in cx.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+                        for table in tables}
+
+        # The first history GET can legitimately install the empty Review
+        # schema. Check that it leaves all execution/spend data unchanged,
+        # then compare logical history rather than SQLite page/WAL bytes.
+        cold = saved_rows(execution_tables)
+        history = self.call("/api/v3/runs/" + run_id + "/reviews")
+        self.assertEqual(history["status"], 200, history["body"])
+        self.assertEqual(json.loads(history["body"])["sessions"], [])
+        self.assertEqual(saved_rows(execution_tables), cold)
+        before = saved_rows(execution_tables + review_tables)
+        for table in review_tables[1:]:
+            self.assertEqual(before[table], [], table)
+        with patch.object(self, "run_id", run_id):
+            requests = self.dom("render_resource_hold")
+        self.assertTrue(requests and all(r["method"] == "GET" for r in requests))
+        self.assertEqual(saved_rows(execution_tables + review_tables), before)
+        self.assertEqual(json.loads(self.call("/api/v3/runs/" + run_id)["body"]), held)
+        self.assertEqual(json.loads(self.call(self.api + "/export-technical-status")["body"]), prior)
 
     def test_real_verify_hold_names_current_failure_without_untrusted_detail(self):
         graph = V3Store(self.store, TrustedScope("owner", "default"))
