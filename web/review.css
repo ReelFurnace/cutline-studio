@@ -13,3 +13,12 @@
 #long-silent-workbench { margin-block: 1rem; }
 #long-silent-workbench fieldset { min-width: 0; display: grid; gap: .4rem; grid-template-columns: minmax(5rem, 1fr) minmax(0, 1fr); }
 #long-silent-workbench input[type="number"] { min-width: 0; max-width: 100%; }
+
+#normalization-workbench video {
+  display: block;
+  width: 100%;
+  max-width: 18rem;
+  max-height: 32rem;
+  margin-block: .5rem;
+  background: #131420;
+}

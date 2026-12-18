@@ -33,7 +33,7 @@ _REPAIR_REHEARSAL = re.compile(rf"/api/v3/runs/({_RUN})/repair-quote-rehearsal(?
 class MotionPreviewAPI(V3API):
     def __init__(self, *args, repair_selection_enabled=False, long_silent_enabled=False,
                  private_native_readback=None, export_technical_status_enabled=False,
-                 repair_quote_rehearsal_epoch=None, **kwargs):
+                 repair_quote_rehearsal_epoch=None, offline_normalization=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.repair_selection_enabled = repair_selection_enabled is True
         self.repair_quote_rehearsal_epoch = (repair_quote_rehearsal_epoch if type(repair_quote_rehearsal_epoch) is str
@@ -42,6 +42,8 @@ class MotionPreviewAPI(V3API):
         self.long_silent_enabled = long_silent_enabled is True and self.scope.account_id == "owner"
         self.store._long_silent_resume = self.long_silent_enabled
         self.private_native_readback = private_native_readback if self.scope.to_dict() == {
+            "account_id": "owner", "workspace_id": "default"} else None
+        self.offline_normalization = offline_normalization if self.scope.to_dict() == {
             "account_id": "owner", "workspace_id": "default"} else None
         self.export_technical_status_enabled = export_technical_status_enabled is True and self.scope.account_id == "owner"
 
@@ -154,6 +156,11 @@ class MotionPreviewAPI(V3API):
             raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
 
     def get(self, path):
+        if path.startswith("/api/v3/offline-narration-normalization"):
+            from .offline_normalization_review import OfflineNormalizationReview, unavailable
+            if type(self.offline_normalization) is not OfflineNormalizationReview:
+                raise unavailable()
+            return self.offline_normalization.read(path)
         if path.startswith("/api/v3/private-native-export"):
             from .private_native_readback import PrivateNativeReadback, available_path, unavailable
             if type(self.private_native_readback) is not PrivateNativeReadback or not available_path(path):
@@ -204,6 +211,11 @@ class MotionPreviewAPI(V3API):
         return result
 
     def post(self, path, data):
+        if path.startswith("/api/v3/offline-narration-normalization"):
+            from .offline_normalization_review import OfflineNormalizationReview, URL, unavailable
+            if path != URL or type(self.offline_normalization) is not OfflineNormalizationReview:
+                raise unavailable()
+            return self.offline_normalization.start(data)
         rehearsal = _REPAIR_REHEARSAL.fullmatch(path)
         if rehearsal and rehearsal.group(2) is not None:
             value = self._repair_rehearsal(*rehearsal.groups(), data=data)
