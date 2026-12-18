@@ -33,13 +33,25 @@
     REVIEW_SESSION_EXPIRED: "This review session expired. Your notes remain here; start a new review to continue.",
     REVIEW_STALE: "The saved video changed. This record no longer describes the current export."
   };
+  const localRecoveryCopy = Object.freeze({
+    READY_LOCAL_RESUME: "Saved work is eligible for local resume as of this check. This page has not started it.",
+    RUN_NOT_HELD: "There is no local resume action for the saved state. Use the existing review controls when a video is ready.",
+    PRIVATE_REEXECUTION_REQUIRED: "This isolated attempt needs a separate compatible execution. Refresh will not create one.",
+    LONG_SILENT_WORKER_UNAVAILABLE: "The compatible offline render worker is unavailable. Keep this saved run and check again after it is restored.",
+    ORIGINAL_APPROVAL_HELD: "The original approval is on hold. Check the saved costs and reconcile the original work before considering further spending.",
+    ORIGINAL_OPERATION_UNRESOLVED: "The original operation still needs to be checked or reconciled. Refresh shows saved status only and will not send another operation.",
+    LOCAL_ATTEMPT_LIMIT_REACHED: "The local retry limit was reached. Keep the saved work; refreshing will not reset the limit.",
+    ORIGINAL_PLAN_REVIEW_REQUIRED: "The original approval needs review. This page does not authorize a replacement.",
+    ORIGINAL_SPEND_REVIEW_REQUIRED: "This run has a saved spending record. Review the original record before trying recovery. No payment is available here."
+  });
   const storageKey = `cutline.review-ui.v1:${identityScope}:${runID}`;
   let saved = {version: 1, selected: "", drafts: {}, pending: null};
   let run = null, session = null, busy = false, halted = false, storageOK = true, checked = false;
   let costRequest = null, technicalRequest = null, scopeEpoch = 0, costScopeChecked = false;
   let generation = 0, controller = null, builtSession = "", activeMedia = "", confirmation = null;
   const fields = new Map(), evidenceJumps = new Set();
-  let evidenceSeek = null, scopeCheck = null;
+  let evidenceSeek = null, scopeCheck = null, recoveryRead = 0, recoveryRequest = null;
+  let localCommandContext = null, localCommandOwner = null, localCommandChoice = null;
   const el = (tag, text, className) => {
     const n = document.createElement(tag);
     if (text !== undefined) n.textContent = text;
@@ -70,6 +82,7 @@
   function stopForScope() {
     scopeCheck?.abort(); scopeCheck = null;
     $("review-scoped-content").hidden = true;
+    clearRunRecovery();
     clearPrivateNative(); clearNormalization(); clearQuietJoin();
     halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia();
     repair.controller?.abort(); $("repair-workbench").hidden = true;
@@ -294,6 +307,264 @@
     $("review-downloads").replaceChildren(...exports.map(item => link(`Download ${item.label.toLowerCase()}`, pin(item.url))));
     $("review-media-status").textContent = "Protected saved export. Captions are available in the player's controls when a caption track exists.";
   }
+  function clearRunRecovery() {
+    clearLocalCommand();
+    recoveryRead++;
+    recoveryRequest?.abort(); recoveryRequest = null;
+    $("review-recovery").hidden = true;
+    $("review-recovery-reason").textContent = "";
+  }
+  async function syncRunRecovery(canonical, token, epoch, recoveryToken) {
+    const exactScope = value => value?.account_id === account && value.workspace_id === workspace;
+    const current = () => checked && !halted && !scopeCheck && document.visibilityState === "visible"
+      && recoveryToken === recoveryRead && token === generation && epoch === scopeEpoch && run === canonical;
+    if (!current() || recoveryRequest || account !== "owner" || canonical?.id !== runID
+        || !exactScope(canonical.scope) || typeof canonical.execution_digest !== "string"
+        || !/^[a-f0-9]{64}$/.test(canonical.execution_digest)
+        || canonical.revision_id !== "execution_" + canonical.execution_digest
+        || !["queued", "running", "hold", "review", "cancelled"].includes(canonical.state)) return;
+    const owner = new AbortController();
+    recoveryRequest = owner;
+    try {
+      const value = await request(api + "/offline-recovery", undefined, owner.signal, true);
+      if (recoveryRequest !== owner || !current()) return;
+      const recovery = value?.recovery, local = recovery?.local_resume;
+      const serverObject = item => item && typeof item === "object" && !Array.isArray(item);
+      if (!serverObject(value) || Object.keys(value).sort().join(",") !== "api_version,execution_digest,recovery,revision_id,run_id,scope,state"
+          || value.run_id !== canonical.id || !exactScope(value.scope)
+          || !serverObject(value.scope) || Object.keys(value.scope).sort().join(",") !== "account_id,workspace_id"
+          || value.revision_id !== canonical.revision_id || value.execution_digest !== canonical.execution_digest
+          || value.state !== canonical.state
+          || !serverObject(recovery) || Object.keys(recovery).sort().join(",") !== "local_resume,schema_version"
+          || recovery.schema_version !== "cutline.offline-run-recovery.v1"
+          || !serverObject(local) || Object.keys(local).sort().join(",") !== "eligible,may_start_paid_work,message,reason_code"
+          || typeof local.eligible !== "boolean" || local.may_start_paid_work !== false || !validText(local.message)
+          || typeof local.reason_code !== "string" || !Object.hasOwn(localRecoveryCopy, local.reason_code)
+          || local.eligible !== (local.reason_code === "READY_LOCAL_RESUME")
+          || (local.eligible && !["hold", "cancelled"].includes(canonical.state))) return;
+      // The dedicated scoped read is descriptive; its copy cannot create
+      // controls, and it cannot authorize a command or keep its place in line.
+      $("review-recovery-reason").textContent = localRecoveryCopy[local.reason_code];
+      $("review-recovery").hidden = false;
+      void openLocalCommand(canonical, current, local.eligible);
+    } catch (failure) {
+      if (recoveryRequest === owner && current() && failure.scopeFailure === true) stopForScope();
+      // An unavailable status never blocks verified Review or starts another GET.
+    } finally {
+      if (recoveryRequest === owner) recoveryRequest = null;
+    }
+  }
+  const recoveryIntentSchema = "cutline.offline-render-recovery-intent.v1";
+  const recoveryCommandSchema = "cutline.offline-render-recovery-command.v1";
+  const recoveryCommandKind = "resume_local_render";
+  const recoveryIntentPath = api + "/offline-render-recovery-intent";
+  const recoveryCommandPath = api + "/offline-render-recovery-commands";
+  const localCommandKey = "cutline.local-render-recovery.v1:" + identityScope + ":" + runID;
+  const commandHash = value => typeof value === "string" && value.length === 64 && /^[a-f0-9]{64}$/.test(value);
+  const commandID = value => typeof value === "string" && value.length === 35 && /^rr_[a-f0-9]{32}$/.test(value);
+  const recordKeys = (value, keys) => value && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).sort().join(",") === keys;
+  const localCommandScope = value => recordKeys(value, "account_id,workspace_id")
+    && value.account_id === account && value.workspace_id === workspace;
+  const orderedJSON = value => JSON.stringify(value, (_, item) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+  const savedCommandStatus = "A local request is saved here. Check its exact outcome before any retry.";
+  const committedStatus = "Local recovery was recorded. The original work remains saved. This does not tell you whether rendering has finished.";
+  const unknownStatus = "This request is not proven rejected. Keep the exact saved request. Do not start a replacement.";
+  const localOnlyCopy = "This resumes the saved local render using the same inputs. No new provider request or payment.";
+  function localCommandSupport() {
+    return window.isSecureContext === true && typeof navigator !== "undefined"
+      && typeof navigator.locks?.request === "function" && typeof crypto.randomUUID === "function"
+      && typeof crypto.subtle?.digest === "function";
+  }
+  function localCommandUI(message = "", choice = null) {
+    localCommandChoice = choice;
+    $("recovery-command-status").textContent = message;
+    $("recovery-command").hidden = !message;
+    $("recovery-command-check").disabled = !localCommandContext || !!localCommandOwner;
+    $("recovery-command-send").hidden = !choice;
+    $("recovery-command-send").disabled = !choice || !!localCommandOwner;
+    $("recovery-command-send").textContent = choice?.retry ? "Retry the same local command" : "Resume local render";
+  }
+  function clearLocalCommand() {
+    localCommandOwner?.abort(); localCommandOwner = null;
+    localCommandContext = null; localCommandUI();
+  }
+  function savedLocalCommand(ctx) {
+    const raw = localStorage.getItem(localCommandKey);
+    if (raw === null) return null;
+    if (typeof raw !== "string" || raw.length > 4096) throw new Error("Invalid saved recovery");
+    const data = JSON.parse(raw);
+    if (!recordKeys(data, "api_version,confirmed_offline,execution_digest,incarnation,intent,intent_version,request_id")
+        || data.api_version !== version || data.confirmed_offline !== true || data.intent !== recoveryCommandKind
+        || data.intent_version !== recoveryIntentSchema || data.execution_digest !== ctx.canonical.execution_digest
+        || !commandID(data.request_id) || !commandHash(data.incarnation)
+        || orderedJSON(data) !== raw) throw new Error("Invalid saved recovery");
+    return {raw, data};
+  }
+  function commandActive(ctx, owner) {
+    return ctx === localCommandContext && owner === localCommandOwner && !owner.signal.aborted && ctx.current();
+  }
+  async function localIntent(ctx, owner) {
+    // A new GET must still agree with the exact admitted held run already
+    // proven by this Review GET. Pending outcome reads still work in any state.
+    if (ctx.canonical.state !== "hold") throw new Error("Local intent needs a checked hold");
+    const value = await request(recoveryIntentPath, undefined, owner.signal, true);
+    if (!recordKeys(value, "api_version,execution_digest,incarnation,intent,may_start_paid_work,run_id,schema_version,scope")
+        || value.api_version !== version || value.schema_version !== recoveryIntentSchema
+        || value.intent !== recoveryCommandKind || value.may_start_paid_work !== false
+        || value.run_id !== runID || !localCommandScope(value.scope)
+        || value.execution_digest !== ctx.canonical.execution_digest
+        || !commandHash(value.incarnation)) {
+      throw new Error("Unbound local intent");
+    }
+    return value;
+  }
+  async function commandResult(value, saved) {
+    const common = value?.api_version === version && value.schema_version === recoveryCommandSchema
+      && value.run_id === runID && localCommandScope(value.scope) && value.request_id === saved.data.request_id
+      && value.provider_dispatch_authorized === false;
+    if (!common) throw new Error("Unbound local outcome");
+    if (value.outcome === "unknown"
+        && recordKeys(value, "api_version,outcome,provider_dispatch_authorized,request_id,run_id,schema_version,scope")) return "unknown";
+    if (value.outcome !== "local_transition_committed"
+        || !recordKeys(value, "api_version,binding_event,command_sha256,execution_digest,incarnation,outcome,provider_dispatch_authorized,request_id,resume_event,run_id,schema_version,scope")
+        || value.execution_digest !== saved.data.execution_digest || value.incarnation !== saved.data.incarnation
+        || !Number.isSafeInteger(value.resume_event) || value.resume_event < 1
+        || !Number.isSafeInteger(value.binding_event) || value.binding_event !== value.resume_event + 1) {
+      throw new Error("Unbound local receipt");
+    }
+    const raw = orderedJSON({scope: {account_id: account, workspace_id: workspace}, run_id: runID, command: saved.data});
+    const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw)))]
+      .map(byte => byte.toString(16).padStart(2, "0")).join("");
+    if (value.command_sha256 !== digest) throw new Error("Unbound local receipt");
+    return "committed";
+  }
+  async function readLocalOutcome(saved, owner) {
+    return commandResult(await request(recoveryCommandPath + "/" + saved.data.request_id,
+                                       undefined, owner.signal, true), saved);
+  }
+  function commandChoice(saved, outcome, intent) {
+    if (!intent) return null;
+    if (!saved || (outcome === "committed" && intent.incarnation !== saved.data.incarnation)) {
+      return {raw: saved?.raw || null, incarnation: intent.incarnation, retry: false};
+    }
+    if (outcome === "unknown" && intent.incarnation === saved.data.incarnation) {
+      return {raw: saved.raw, incarnation: intent.incarnation, retry: true};
+    }
+    return null;
+  }
+  async function openLocalCommand(canonical, current, descriptiveEligible) {
+    if (!current() || !localCommandSupport() || localCommandContext) return;
+    const ctx = localCommandContext = {canonical, current};
+    try {
+      if (savedLocalCommand(ctx)) { localCommandUI(savedCommandStatus); return; }
+      if (!descriptiveEligible) { clearLocalCommand(); return; }
+    } catch (_) { localCommandUI("Local recovery is read-only because the saved command could not be checked."); return; }
+    // This discovery is read-only; the opt-in controls only appear after the
+    // owner-specific command service has provided a fresh exact intent.
+    const owner = localCommandOwner = new AbortController();
+    try {
+      const intent = await localIntent(ctx, owner);
+      if (!commandActive(ctx, owner)) return;
+      const saved = savedLocalCommand(ctx);
+      localCommandOwner = null;
+      localCommandUI(saved ? savedCommandStatus : localOnlyCopy, saved ? null : commandChoice(null, null, intent));
+    } catch (failure) {
+      if (!commandActive(ctx, owner)) return;
+      if (failure.scopeFailure === true) stopForScope();
+      else clearLocalCommand();
+    }
+  }
+  async function checkLocalCommand() {
+    const ctx = localCommandContext;
+    if (!ctx?.current() || localCommandOwner) return;
+    const owner = localCommandOwner = new AbortController();
+    localCommandUI("Checking the saved local recovery…");
+    let saved = null, outcome = null, intent = null, failed = false;
+    try {
+      saved = savedLocalCommand(ctx);
+      if (saved) outcome = await readLocalOutcome(saved, owner);
+      if (!commandActive(ctx, owner)) return;
+      try { intent = await localIntent(ctx, owner); }
+      catch (error) { if (error.scopeFailure === true) throw error; }
+    } catch (error) {
+      if (commandActive(ctx, owner) && error.scopeFailure === true) stopForScope();
+      failed = true;
+    } finally {
+      if (commandActive(ctx, owner)) {
+        localCommandOwner = null;
+        const choice = failed ? null : commandChoice(saved, outcome, intent);
+        localCommandUI(failed ? "Could not check local recovery. Any saved command was not replaced."
+          : outcome === "committed" && choice
+            ? "The earlier local recovery was recorded. This is a new saved interruption. " + localOnlyCopy
+          : outcome === "committed" ? committedStatus
+          : outcome === "unknown" ? unknownStatus
+          : intent ? localOnlyCopy : "No local render command is available for this saved state.", choice);
+      }
+    }
+  }
+  async function sendLocalCommand() {
+    const ctx = localCommandContext, pick = localCommandChoice;
+    if (!ctx?.current() || !pick || localCommandOwner) return;
+    const hadFocus = document.activeElement === $("recovery-command-send");
+    const owner = localCommandOwner = new AbortController();
+    localCommandUI("Rechecking this exact local command…");
+    let message = "Local recovery was not submitted. Check the saved state again.";
+    try {
+      await navigator.locks.request(localCommandKey, {mode:"exclusive", ifAvailable:true}, async lock => {
+        if (!commandActive(ctx, owner)) return;
+        if (!lock) { message = "Another tab is checking or sending local recovery. Check the saved outcome."; return; }
+        let saved = savedLocalCommand(ctx);
+        if ((saved?.raw || null) !== pick.raw) { message = savedCommandStatus; return; }
+        // A click consumes the prior UI check. Under the one origin lock
+        // recheck exact receipt (if present) and fresh server intent before
+        // writing a new record or retrying the same stored bytes.
+        const outcome = saved ? await readLocalOutcome(saved, owner) : null;
+        if (!commandActive(ctx, owner)) return;
+        if (pick.retry && outcome === "committed") { message = committedStatus; return; }
+        const intent = await localIntent(ctx, owner);
+        if (!commandActive(ctx, owner)) return;
+        const choice = commandChoice(saved, outcome, intent);
+        if (!choice || choice.retry !== pick.retry || choice.incarnation !== pick.incarnation) {
+          message = saved ? unknownStatus : "Local recovery changed before submission. Check the saved state again.";
+          return;
+        }
+        if (!pick.retry) {
+          const data = {api_version:version, confirmed_offline:true, execution_digest:intent.execution_digest,
+                        incarnation:intent.incarnation, intent:recoveryCommandKind, intent_version:recoveryIntentSchema,
+                        request_id:"rr_" + crypto.randomUUID().replaceAll("-", "")};
+          const raw = orderedJSON(data);
+          localStorage.setItem(localCommandKey, raw);
+          saved = savedLocalCommand(ctx);
+          if (saved?.raw !== raw) throw new Error("Could not retain exact local command");
+        }
+        if (!commandActive(ctx, owner) || savedLocalCommand(ctx)?.raw !== saved.raw) { message = savedCommandStatus; return; }
+        message = unknownStatus;
+        const reply = await request(recoveryCommandPath, saved.raw, owner.signal, true);
+        if (!commandActive(ctx, owner)) return;
+        if (await commandResult(reply, saved) === "committed") message = committedStatus;
+      });
+    } catch (error) {
+      if (commandActive(ctx, owner) && error.scopeFailure === true) stopForScope();
+    } finally {
+      if (commandActive(ctx, owner)) {
+        localCommandOwner = null;
+        localCommandUI(message);
+        if (hadFocus && (document.activeElement === document.body || document.activeElement === $("recovery-command-send"))) {
+          $("recovery-command-check").focus();
+        }
+      }
+    }
+  }
+  $("recovery-command-check").addEventListener("click", () => { void checkLocalCommand(); });
+  $("recovery-command-send").addEventListener("click", () => { void sendLocalCommand(); });
+  window.addEventListener("storage", event => {
+    if ((event.key !== localCommandKey && event.key !== null) || !localCommandContext?.current()) return;
+    localCommandOwner?.abort(); localCommandOwner = null;
+    localCommandUI("Local recovery changed in another tab. Check the saved outcome before continuing.");
+  });
   function renderHistory(history) {
     if (history.run_id !== runID || !Array.isArray(history.sessions)) throw new Error("Review history could not be checked.");
     $("review-history").replaceChildren();
@@ -1370,6 +1641,8 @@
     clearRepairRehearsal(true);
     if (halted || busy) return;
     const epoch = scopeEpoch; costScopeChecked = false;
+    clearRunRecovery();
+    const recoveryToken = recoveryRead;
     cancelEvidenceSeek();
     $("review-evidence-playback-status").textContent = "";
     captureDraft(); resetCosts(); resetTechnical(); controller?.abort(); controller = new AbortController(); const token = ++generation;
@@ -1415,6 +1688,7 @@
         pairs($("review-state"), [["Video", run.state === "review" ? "Ready for review" : "Not ready"], ["Review", "Not started"], ["Production release", "Unavailable here"]]);
         media();
       }
+      void syncRunRecovery(current, token, epoch, recoveryToken);
       costScopeChecked = true; void syncRepair();
       status(saved.pending ? "Saved state checked. The unfinished save still needs an explicit retry." : "Saved state checked. Your unfinished notes are retained.");
     } catch (failure) {
@@ -1426,6 +1700,7 @@
   async function sendPending() {
     if (!saved.pending || !checked || scopeCheck || busy || halted || !storageOK) return;
     const epoch = scopeEpoch;
+    clearRunRecovery();
     resetCosts();
     cancelEvidenceSeek();
     $("review-evidence-playback-status").textContent = "";
@@ -1547,6 +1822,7 @@
     $("review-detail").hidden = !available || !runID;
   }
   function suspendEvidencePlayback() {
+    clearRunRecovery();
     cancelEvidenceSeek();
     for (const player of $("review-scoped-content").querySelectorAll("video")) {
       if (!player.paused) player.pause();
@@ -1600,7 +1876,7 @@
     if (document.visibilityState === "visible") void checkActiveScope();
     else suspendEvidencePlayback();
   });
-  window.addEventListener("pagehide", () => { scopeCheck?.abort(); scopeCheck = null; clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); clearQuietJoin(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); showScopedReview(); });
+  window.addEventListener("pagehide", () => { scopeCheck?.abort(); scopeCheck = null; clearRunRecovery(); clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); clearQuietJoin(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); showScopedReview(); });
   window.addEventListener("pageshow", event => { if (event.persisted) { halted = false; busy = false; void refresh(); } });
   $("review-list-link").href = "/reviews";
   $("review-separate-tab").href = pin(`/reviews/${runID}`);

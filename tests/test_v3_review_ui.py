@@ -157,8 +157,10 @@ class HumanReviewUI(unittest.TestCase):
 
         handlers["render"] = disk_is_full
         Worker(graph, handlers=handlers).run_until_idle(run_id)
-        held = json.loads(self.call("/api/v3/runs/" + run_id)["body"])
+        endpoint = "/api/v3/runs/" + run_id
+        held = json.loads(self.call(endpoint)["body"])
         self.assertEqual((held["state"], held["exports"]), ("hold", []), held)
+        self.assertNotIn("recovery", held)
         self.assertTrue(held["public_error"].startswith("MEDIA_DISK_SPACE:"))
         failed, = [node for node in held["nodes"] if node["kind"] == "render" and node["state"] == "failed"]
         self.assertEqual((failed["asset_revision_id"], failed["reason"]), (None, held["public_error"]))
@@ -175,19 +177,70 @@ class HumanReviewUI(unittest.TestCase):
         # schema. Check that it leaves all execution/spend data unchanged,
         # then compare logical history rather than SQLite page/WAL bytes.
         cold = saved_rows(execution_tables)
-        history = self.call("/api/v3/runs/" + run_id + "/reviews")
+        history = self.call(endpoint + "/reviews")
         self.assertEqual(history["status"], 200, history["body"])
         self.assertEqual(json.loads(history["body"])["sessions"], [])
         self.assertEqual(saved_rows(execution_tables), cold)
         before = saved_rows(execution_tables + review_tables)
         for table in review_tables[1:]:
             self.assertEqual(before[table], [], table)
+        assets = AssetStore(graph)
+        previous = json.loads(self.call(self.api)["body"])
+        retained = [assets.get(item["revision_id"]) for item in previous["exports"]
+                    if item["label"] in {"Clean video", "Captions"}]
+        self.assertEqual(len(retained), 2)
+        original_bytes = [assets.path(item, verify=True).read_bytes() for item in retained]
+        recovery_endpoint = endpoint + "/offline-recovery"
+        reply = self.call(recovery_endpoint)
+        self.assertEqual(reply["status"], 200, reply["body"])
+        saved_status = json.loads(reply["body"])
+        self.assertEqual((saved_status["run_id"], saved_status["scope"], saved_status["revision_id"],
+                          saved_status["execution_digest"], saved_status["state"]),
+                         (run_id, held["scope"], held["revision_id"], held["execution_digest"], held["state"]))
+        action = saved_status["recovery"]["local_resume"]
+        self.assertEqual((action["eligible"], action["reason_code"], action["may_start_paid_work"]),
+                         (True, "READY_LOCAL_RESUME", False))
         with patch.object(self, "run_id", run_id):
             requests = self.dom("render_resource_hold")
+            recovery = self.dom("offline_recovery_status")
         self.assertTrue(requests and all(r["method"] == "GET" for r in requests))
+        self.assertTrue(recovery and all(r["method"] == "GET" for r in recovery))
+        self.assertGreaterEqual(sum(r["path"] == recovery_endpoint for r in recovery), 6)
+        self.assertTrue(all(r["headers"]["X-Cutline-Review-Scope"] == "owner/default" and
+                            r["headers"]["X-Cutline-Workspace"] == "default" for r in recovery))
+        self.cookie = ""  # The recovery harness switches both tabs away from the original account scope.
         self.assertEqual(saved_rows(execution_tables + review_tables), before)
-        self.assertEqual(json.loads(self.call("/api/v3/runs/" + run_id)["body"]), held)
+        self.assertEqual(json.loads(self.call(endpoint)["body"]), held)
         self.assertEqual(json.loads(self.call(self.api + "/export-technical-status")["body"]), prior)
+        self.assertEqual([assets.path(item, verify=True).read_bytes() for item in retained], original_bytes)
+
+        # Reuse that genuine held Render only after the independent GET-only
+        # panel evidence passed. The next scenario is the exact opt-in command
+        # UI against real WSGI, not native browser/Web Locks acceptance.
+        finance_tables = ("v3_spend_reservations", "v3_spend_events", "budget_records")
+        completed_sources = graph.completed_assets(run_id)
+        self.assertTrue(completed_sources)
+        before_finance = saved_rows(finance_tables)
+        with patch.object(self.studio, "v3_local_render_recovery", True), patch.object(self, "run_id", run_id):
+            command_requests = self.dom("offline_recovery_command")
+        self.cookie = ""
+        posts = [r for r in command_requests if r["method"] == "POST"]
+        command_path = endpoint + "/offline-render-recovery-commands"
+        self.assertEqual([r["path"] for r in posts], [command_path])
+        command = json.loads(posts[0]["body"])
+        self.assertEqual(posts[0]["body"], canonical(command))
+        outcome_path = command_path + "/" + command["request_id"]
+        self.assertTrue(any(r["method"] == "GET" and r["path"] == outcome_path for r in command_requests))
+        self.assertTrue(all(r["headers"]["X-Cutline-Review-Scope"] == "owner/default" and
+                            r["headers"]["X-Cutline-Workspace"] == "default" for r in command_requests))
+        with graph.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_events WHERE run_id=? AND kind='resume'",
+                                        (run_id,)).fetchone()[0], 1)
+        self.assertEqual(json.loads(self.call(endpoint)["body"])["state"], "queued")
+        self.assertEqual(graph.completed_assets(run_id), completed_sources)
+        self.assertEqual(saved_rows(finance_tables), before_finance)
+        self.assertEqual(json.loads(self.call(self.api + "/export-technical-status")["body"]), prior)
+        self.assertEqual([assets.path(item, verify=True).read_bytes() for item in retained], original_bytes)
 
     def test_real_verify_hold_names_current_failure_without_untrusted_detail(self):
         graph = V3Store(self.store, TrustedScope("owner", "default"))
@@ -600,8 +653,11 @@ class HumanReviewUI(unittest.TestCase):
                 message = json.loads(line)
                 if "control" in message:
                     if message["control"] == "switch_workspace":
-                        new_id = self.studio.workspaces.create("Another review workspace")
-                        self.cookie = "reelfurnace-workspace=" + new_id
+                        # Separate DOM invocations in this test may switch away and
+                        # back; reuse the distinct real workspace, never the original.
+                        if not hasattr(self, "_other_review_workspace"):
+                            self._other_review_workspace = self.studio.workspaces.create("Another review workspace")
+                        self.cookie = "reelfurnace-workspace=" + self._other_review_workspace
                     elif message["control"] == "expire_session":
                         # Advance only the service clock, without changing stored history.
                         future = time.time() + 7200

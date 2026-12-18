@@ -169,6 +169,19 @@
 <section class="panel" aria-labelledby="review-state-title">
 <h2 id="review-state-title">Review status</h2>
 <p class="small" id="review-run-hold" role="status" hidden></p>
+<section id="review-recovery" aria-labelledby="review-recovery-title" hidden>
+<h3 id="review-recovery-title">Saved run recovery</h3>
+<p id="review-recovery-reason" class="small"></p>
+<p class="small">Use Refresh saved state to check again. It does not restart work or reserve money.</p>
+</section>
+<section id="recovery-command" aria-labelledby="recovery-command-heading" hidden>
+<h3 id="recovery-command-heading">Local render recovery</h3>
+<p id="recovery-command-status" class="small" role="status" aria-live="polite"></p>
+<div class="buttons">
+<button id="recovery-command-check" class="secondary" type="button">Check local recovery</button>
+<button id="recovery-command-send" type="button" disabled hidden>Resume local render</button>
+</div>
+</section>
 <dl id="review-state" class="review-state"></dl>
 <ul id="review-holds" class="review-holds"></ul>
 <p id="review-identity" class="small"></p>

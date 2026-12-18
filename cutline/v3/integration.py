@@ -46,6 +46,7 @@ def capacity_snapshot(store):
 
 def install(studio):
     studio.v3_offline_enabled = os.getenv("CUTLINE_V3_OFFLINE") == "1"
+    studio.v3_local_render_recovery = os.getenv("CUTLINE_V3_LOCAL_RENDER_RECOVERY") == "1"
     # The spending GET uses this fixed startup flag; a request cannot override it.
     studio.store.suggestion_spending_read_enabled = studio.v3_offline_enabled
     studio.v3_review_ui_enabled = studio.v3_offline_enabled and os.getenv("CUTLINE_V3_REVIEW_UI") == "1"
@@ -141,7 +142,9 @@ def api_for(studio, member, workspace_id, store):
                      and not studio.accounts.public_signup and not studio.live.deployment_enabled),
                   offline_recovery_enabled=(member is None and studio.v3_review_ui_enabled
                       and studio.v3_offline_enabled and not studio.accounts.public_signup
-                      and not studio.live.deployment_enabled))
+                      and not studio.live.deployment_enabled),
+                  offline_recovery_guard=(studio.tenants.admission.guard
+                      if getattr(studio, "v3_local_render_recovery", False) else None))
     return api
 
 

@@ -7,6 +7,8 @@ on:
       - 'cutline/**'
       - 'tests/test_v3_routes.py'
       - 'tools/saved_reader_browser.py'
+      - 'tools/local_recovery_browser.py'
+      - 'tests/test_v3_offline_render_recovery_commands.py'
       - 'tools/director_brief_browser.py'
       - 'tools/review_export_browser.py'
       - 'tools/normalization_review_browser.py'
@@ -66,3 +68,118 @@ jobs:
           path: ${{ steps.browser.outputs.director_evidence }}/*.png
           if-no-files-found: error
           retention-days: 7
+
+  local-recovery-browser:
+    name: Local recovery browser qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Classify exact local recovery qualification
+        id: scope
+        shell: bash
+        env:
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_MERGE: ${{ github.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git fetch --no-tags --depth=2 origin "$EXPECTED_MERGE"
+          python3 - <<'PY'
+          import os
+          import subprocess
+
+          def git(*args):
+              return subprocess.run(["git", *args], stdout=subprocess.PIPE, check=True).stdout
+
+          base, head, merged = [os.environ[key] for key in ("EXPECTED_BASE", "EXPECTED_HEAD", "EXPECTED_MERGE")]
+          parents = git("rev-list", "--parents", "-n", "1", merged).decode().split()
+          if parents != [merged, base, head]:
+              raise SystemExit("Pull request composite does not bind current event base and head.")
+          changed = set(os.fsdecode(path) for path in git("diff", "--no-renames", "--name-only", "-z", base, head).split(b"\0") if path)
+          service = "cutline/v3/offline_recovery_commands.py"
+          direct = {
+              service,
+              "tests/test_v3_offline_render_recovery_commands.py",
+              "tools/local_recovery_browser.py",
+          }
+          shared = {
+              ".github/workflows/saved-reader-browser.yml",
+              "cutline/v3/integration.py",
+              "cutline/v3/motion_preview.py",
+              "cutline/v3/store.py",
+              "cutline/v3/worker.py",
+              "tests/review-ui.cjs",
+              "tests/test_v3_review_ui.py",
+              "tools/review_export_browser.py",
+              "tools/saved_reader_browser.py",
+              "web/review.html",
+              "web/review.js",
+          }
+          # Direct fixture/implementation changes require native evidence even
+          # on first introduction or on deletion. Before the feature exists,
+          # unrelated shared-file PRs must not take on this new qualification.
+          exists = any(git("ls-tree", "-z", ref, "--", service) for ref in (base, head))
+          applicable = bool(changed & direct or exists and changed & shared)
+          head_tree = git("rev-parse", f"{head}^{{tree}}").decode().strip()
+          merged_tree = git("rev-parse", f"{merged}^{{tree}}").decode().strip()
+          if applicable and head_tree != merged_tree:
+              raise SystemExit("Refresh the recovery branch on the current base; browser head and tested composite differ.")
+          print(f"Recovery browser applicable={applicable} base={base} head={head} merge={merged} tree={head_tree}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("required=" + ("yes" if applicable else "no"), file=output)
+              print("tree=" + head_tree, file=output)
+          PY
+      - name: Prepare focused local browser and media tools
+        if: steps.scope.outputs.required == 'yes'
+        shell: bash
+        run: |
+          packages=()
+          if ! command -v certutil >/dev/null; then packages+=(libnss3-tools); fi
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then packages+=(ffmpeg); fi
+          if ! command -v prlimit >/dev/null; then packages+=(util-linux); fi
+          if (("${#packages[@]}")); then
+            sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${sources[@]}" update -qq
+            sudo apt-get "${sources[@]}" install -y --no-install-recommends "${packages[@]}"
+          fi
+      - name: Exercise real local recovery in Chrome
+        id: chrome
+        if: steps.scope.outputs.required == 'yes'
+        shell: bash
+        env:
+          EXPECTED_TREE: ${{ steps.scope.outputs.tree }}
+        run: |
+          set -eu
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          google-chrome --version
+          chromedriver --version
+          ffmpeg -version | sed -n '1p'
+          fixture_home="$(mktemp -d)"
+          trap 'rm -rf "$fixture_home"' EXIT
+          sudo unshare --net /bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups /usr/bin/env -i \
+              HOME="$3" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+              /usr/bin/timeout 150 /usr/bin/python3 tools/saved_reader_browser.py --local-recovery-only
+          ' _ "$(id -u)" "$(id -g)" "$fixture_home"
+      - name: Require applicable native proof
+        if: always()
+        shell: bash
+        env:
+          SCOPE: ${{ steps.scope.outcome }}
+          REQUIRED: ${{ steps.scope.outputs.required }}
+          CHROME: ${{ steps.chrome.outcome }}
+          TREE: ${{ steps.scope.outputs.tree }}
+        run: |
+          set -eu
+          test "$SCOPE" = success
+          case "$REQUIRED:$CHROME" in
+            yes:success) printf 'Qualified native local recovery tree %s\n' "$TREE" | tee -a "$GITHUB_STEP_SUMMARY";;
+            no:skipped) echo 'Not applicable: no local recovery proof recorded.' | tee -a "$GITHUB_STEP_SUMMARY";;
+            *) echo 'Required native local recovery proof is missing or failed.' >&2; exit 1;;
+          esac
