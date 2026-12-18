@@ -115,6 +115,15 @@ function page(shared = new Map(), options = {}) {
       throw new Error("Fixture lost transport before real WSGI received the saved command");
     }
     const response = await rpc(message);
+    if (options.heldCommandIntent && path === intentPath) {
+      // Only mask the real scoped read in this negative DOM transport. The
+      // native capped timeout is independently exercised in the WSGI suite.
+      assert.equal(response.status, 200);
+      assert.equal(JSON.parse(response.body).scope.workspace_id, "default");
+      return {status: state.intentUnavailable ? 503 : 409, ok: false, headers: {get: () => null},
+        json: async () => ({code: state.intentUnavailable ? "LOCAL_RECOVERY_OUTCOME_UNCONFIRMED" : "LOCAL_RECOVERY_HELD",
+          error: "untrusted-fixture-detail"})};
+    }
     if (commandPost && state.loseCommandAfterCommit) {
       assert.equal(response.status, 201, "an actual WSGI command committed before lost acknowledgement");
       assert.equal(JSON.parse(response.body).outcome, "local_transition_committed");
@@ -523,6 +532,24 @@ async function run() {
     assert.equal(weak.n("recovery-command").hidden, true);
     assert.equal(dispatches(weak).length, 0);
 
+    const held = openTab({heldCommandIntent: true});
+    await loaded(held);
+    await until(() => /No local resume command is available/.test(status(held)), "held command is visible as status only");
+    assert.match(held.n("review-recovery-reason").textContent, /Checking does not start a render/);
+    assert.equal(held.n("recovery-command").hidden, false);
+    assert.equal(send(held).hidden, true);
+    assert.equal(send(held).disabled, true);
+    assert.doesNotMatch(status(held), /untrusted-fixture-detail/);
+    check(held).click();
+    await until(() => /No local resume command is available/.test(status(held)), "checking the held command stays read-only");
+    held.intentUnavailable = true;
+    check(held).click();
+    await until(() => /Could not check local recovery/.test(status(held)), "failed read is not a confirmed hold");
+    assert.equal(send(held).hidden, true);
+    assert.doesNotMatch(status(held), /untrusted-fixture-detail/);
+    assert.equal(sharedCommand.values.size, 0);
+    assert.equal(dispatches(held).length, 0);
+
     await until(() => ready(p), "explicit local command after genuine scoped intent");
     p.commandStoreBroken = true;
     send(p).click();
@@ -555,8 +582,19 @@ async function run() {
       check(tab).click();
       await until(() => ready(tab), "real unknown outcome plus matching fresh held intent permits an explicit retry");
       assert.equal(send(tab).textContent, "Retry the same local command");
+      assert.match(status(tab), /Only the exact saved local command can be retried/);
       assert.ok(tab.requests.some(r => r.method === "GET" && r.path === commandPath + "/" + requestID));
     }
+    // A changed scoped intent during a status check cannot offer a retry.
+    a.intentResponse = value => { value.incarnation = "0".repeat(64); };
+    check(a).click();
+    await until(() => /No retry is available from this check/.test(status(a)), "changed intent is status only");
+    assert.equal(ready(a), false);
+    assert.equal(send(a).hidden, true);
+    assert.equal([...sharedCommand.values.values()][0], saved);
+    assert.equal(dispatches(a).length, 0);
+    a.intentResponse = null;
+    check(a).click(); await until(() => ready(a), "matching exact intent restores only original-byte retry");
     // A changed (even well-shaped) intent returned only inside the action
     // lock cannot swap the original saved request or make a POST.
     a.intentResponse = value => { value.incarnation = "0".repeat(64); };
@@ -597,7 +635,7 @@ async function run() {
   }
   if (scenario === "offline_recovery_status") {
     const boundary = p.n("review-scoped-content"), panel = p.n("review-recovery"), reason = p.n("review-recovery-reason");
-    const ready = /eligible for local resume as of this check/;
+    const ready = /Checking does not start a render/;
     const blank = () => { assert.equal(panel.hidden, true); assert.equal(reason.textContent, ""); };
     const statusShown = async (target = p) => until(() => ready.test(target.n("review-recovery-reason").textContent),
                                                     "bound offline recovery status");

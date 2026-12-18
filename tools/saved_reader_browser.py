@@ -166,7 +166,8 @@ def run(evidence_dir=None, *, local_recovery_only=False):
             _click(command, api, "#review-refresh")
             _wait(lambda: js("const panel=document.querySelector('#review-recovery');"
                              "return !panel.closest('[hidden]')"
-                             " && panel.innerText.includes('eligible for local resume as of this check')"),
+                             " && panel.innerText.includes('Check whether this saved work can resume locally.')"
+                             " && panel.innerText.includes('Checking does not start a render.')"),
                   "bound read-only held recovery at the current mobile size")
             assert js("return !document.querySelector('#review-recovery').querySelector('button,a,input,form')")
             js("document.querySelector('.review-run-details summary').click()")
