@@ -34,8 +34,9 @@ _REPAIR_REHEARSAL = re.compile(rf"/api/v3/runs/({_RUN})/repair-quote-rehearsal(?
 class MotionPreviewAPI(V3API):
     def __init__(self, *args, repair_selection_enabled=False, long_silent_enabled=False,
                  private_native_readback=None, export_technical_status_enabled=False,
-                 repair_quote_rehearsal_epoch=None, offline_normalization=None, **kwargs):
+                 repair_quote_rehearsal_epoch=None, offline_normalization=None, quiet_join_mix_enabled=False, **kwargs):
         super().__init__(*args, **kwargs)
+        self.quiet_join_mix_enabled = quiet_join_mix_enabled is True and self.scope.account_id == "owner"
         self.repair_selection_enabled = repair_selection_enabled is True
         self.repair_quote_rehearsal_epoch = (repair_quote_rehearsal_epoch if type(repair_quote_rehearsal_epoch) is str
             and _REPAIR_SHA.fullmatch(repair_quote_rehearsal_epoch) and self.repair_selection_enabled

@@ -59,8 +59,8 @@ def install(studio):
         and os.getenv("CUTLINE_V3_LONG_SILENT_RENDER") == "1" and not studio.accounts.public_signup
         and not studio.live.deployment_enabled)
     studio.v3_quiet_join_mix_enabled = (studio.v3_review_ui_enabled
-        and os.getenv("CUTLINE_V3_QUIET_JOINS") == "1" and not studio.accounts.public_signup
-        and not studio.live.deployment_enabled)
+        and os.getenv("CUTLINE_V3_QUIET_JOINS") == "1"
+        and not studio.accounts.public_signup and not studio.live.deployment_enabled)
     studio.v3_repair_quote_rehearsal_epoch = None
     if (studio.v3_review_ui_enabled and studio.v3_repair_selection_enabled
             and os.getenv("CUTLINE_V3_REPAIR_QUOTE_REHEARSAL") == "1"):
@@ -170,7 +170,8 @@ class WorkspaceWorker:
             if studio.v3_offline_enabled:
                 scope = TrustedScope(member or "owner", workspace_id)
                 long_silent = _long_silent_worker(studio, member)
-                handlers = offline_handlers()
+                from .quiet_join_render_handlers import with_quiet_join_handlers
+                handlers = with_quiet_join_handlers(offline_handlers())
                 if long_silent:
                     from .long_silent_run import with_long_silent_handlers
                     handlers = with_long_silent_handlers(handlers)

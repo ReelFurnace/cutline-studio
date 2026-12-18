@@ -142,6 +142,11 @@
 <video id="review-video" controls preload="metadata" playsinline aria-label="Saved video for this review"></video>
 <p id="review-media-status" class="small" role="status"></p>
 <div id="review-downloads" class="buttons"></div>
+<details class="review-run-details"><summary>Story, saved steps and audio</summary>
+<h3>Scenes and shots</h3><ol id="review-scenes"></ol>
+<h3>Saved steps</h3><ul id="review-steps"></ul>
+<h3>Audio placements</h3><ol id="review-audio"></ol>
+</details>
 <details id="review-quiet-joins" class="review-run-details" hidden>
 <summary>Quiet narration joins</summary>
 <p class="small">Make a separate local video from these same saved takes and captions. Cutline only adjusts verified quiet joins outside spoken sections. The original stays available. No new voice or paid calls.</p>
@@ -149,11 +154,6 @@
 <div class="buttons"><button type="button" id="quiet-join-submit" disabled>Render a quiet-join copy</button></div>
 <p id="quiet-join-status" class="small" role="status" aria-live="polite"></p>
 <div id="quiet-join-result" class="buttons"></div>
-</details>
-<details class="review-run-details"><summary>Story, saved steps and audio</summary>
-<h3>Scenes and shots</h3><ol id="review-scenes"></ol>
-<h3>Saved steps</h3><ul id="review-steps"></ul>
-<h3>Audio placements</h3><ol id="review-audio"></ol>
 </details>
 <details class="review-run-details">
 <summary>Costs and reservations</summary>
