@@ -74,9 +74,9 @@ jobs:
       run: ${{ github.run_id }}
       attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-24.04
-    # Retain #153's 30m bound for monolithic fallback: its inspector Docker build
-    # previously outlasted 20m. Development shards stay 20m; final offline stays 2m.
-    timeout-minutes: 30
+    # S2 staging run 50243894469 hit 30m mid-suite, before recovery and image checks.
+    # Give only staging PRs/pushes more time; other monolithic paths keep the 30m bound.
+    timeout-minutes: ${{ (github.base_ref == 'staging' || github.ref == 'refs/heads/staging') && 50 || 30 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
