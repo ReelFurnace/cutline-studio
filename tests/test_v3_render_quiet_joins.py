@@ -121,7 +121,7 @@ class OrdinaryQuietJoinRender(unittest.TestCase):
         self.assertEqual(self.reply(409, "/api/v3/runs", {"plan_id": opted_in["plan_id"],
             "request_id": "not-admitted-before-disable", "confirmed_offline": True})["code"],
             "QUIET_JOIN_PROFILE_DISABLED")
-        replay = self.reply(200, "/api/v3/runs", {"plan_id": opted_in["plan_id"],
+        replay = self.reply(201, "/api/v3/runs", {"plan_id": opted_in["plan_id"],
             "request_id": "ordinary-quiet-join", "confirmed_offline": True})
         self.assertEqual((replay["id"], replay["replayed"]), (rid, True))
         worker = WorkspaceWorker(self.studio, None, "default", legacy).v3
