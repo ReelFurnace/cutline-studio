@@ -40,6 +40,27 @@
 <h2 id="review-index-title">Saved videos</h2><p>Open a completed video to record your observations and review its quality.</p>
 <ul id="review-runs" class="review-list"></ul>
 </section>
+<section id="normalization-workbench" class="panel" aria-labelledby="normalization-title" hidden>
+<h2 id="normalization-title">Narration level check</h2>
+<p class="small">Use this saved offline video’s existing narration. Cutline can lower the level, but won’t boost quiet narration, replace the original, or generate new speech.</p>
+<div id="normalization-original" hidden>
+<h3>Original saved video</h3>
+<video id="normalization-original-video" controls preload="none" playsinline aria-label="Original saved narration"></video>
+<div id="normalization-original-links" class="buttons"></div>
+</div>
+<div id="normalization-controls" hidden>
+<label class="check"><input id="normalization-confirm" type="checkbox"> Check and adjust the narration in this exact saved video.</label>
+<button id="normalization-start" type="button" disabled>Check narration level</button>
+</div>
+<p id="normalization-status" class="small" role="status" aria-live="polite"></p>
+<button id="normalization-refresh" type="button" class="secondary" hidden>Refresh narration status</button>
+<div id="normalization-result" hidden>
+<h3>Verified comparison video</h3>
+<video id="normalization-result-video" controls preload="none" playsinline aria-label="Verified narration comparison"></video>
+<div id="normalization-result-links" class="buttons"></div>
+<p class="small">Play both at the same player volume. Video timing and captions are unchanged. The level check doesn't judge voice quality.</p>
+</div>
+</section>
 <section id="private-native-evidence" class="panel" aria-labelledby="private-native-title" hidden>
 <h2 id="private-native-title">Isolated native test export</h2>
 <p id="private-native-status" class="small" role="status"></p>

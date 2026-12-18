@@ -35,6 +35,7 @@ from settings_key_feedback_browser import check_key_feedback, check_lifecycle
 from workspace_names_browser import check_workspace_names, prepare_local_cert
 from repair_workbench_browser import check_repair_workbench
 from review_export_browser import check_owner_export
+from normalization_review_browser import check_normalization_review
 
 
 def seed(f):
@@ -176,6 +177,7 @@ def run():
         check_key_feedback(command,api,cdp,js)
         check_lifecycle(command,api,cdp,js)
         check_repair_workbench(command, api, cdp, js, home)
+        check_normalization_review(command, api, cdp, js, home)
 
 
 if __name__ == "__main__":

@@ -66,14 +66,20 @@ def install(studio):
         from .execution import digest_json
         studio.v3_repair_quote_rehearsal_epoch = digest_json({"boot": uuid.uuid4().hex})
     studio.v3_private_native_readback = None
+    studio.v3_offline_normalization = None
+    if (studio.v3_review_ui_enabled and not studio.accounts.public_signup and not studio.live.deployment_enabled
+            and os.getenv("CUTLINE_V3_OFFLINE_NORMALIZATION_REVIEW") == "1"):
+        from .offline_normalization_review import OfflineNormalizationReview
+        studio.v3_offline_normalization = OfflineNormalizationReview.from_startup(os.environ, studio.store.root)
     if (studio.v3_review_ui_enabled and not studio.accounts.public_signup
             and not studio.live.deployment_enabled and (os.getenv("CUTLINE_V3_PRIVATE_EXPORT_VAULT")
                  or os.getenv("CUTLINE_V3_PRIVATE_GAIN_REVIEW_PACKET")
                  or os.getenv("CUTLINE_V3_PRIVATE_NARRATED_DISSOLVE_REVIEW_PACKET"))):
-        from .private_native_readback import PrivateNativeReadback, install_private_stream_lifetime
+        from .private_native_readback import PrivateNativeReadback
         studio.v3_private_native_readback = PrivateNativeReadback.from_startup(os.environ, studio.store.root)
-        if studio.v3_private_native_readback is not None:
-            install_private_stream_lifetime(studio)
+    if studio.v3_private_native_readback is not None or studio.v3_offline_normalization is not None:
+        from .private_native_readback import install_private_stream_lifetime
+        install_private_stream_lifetime(studio)
     studio.tenants.admission.register_kind("v3", 1, capacity_snapshot)
 
 
@@ -123,10 +129,18 @@ def api_for(studio, member, workspace_id, store):
                      if member is None and workspace_id == "default" and studio.v3_review_ui_enabled
                      and studio.v3_offline_enabled and not studio.accounts.public_signup
                      and not studio.live.deployment_enabled else None),
+                 offline_normalization=_offline_normalization(studio, member, workspace_id),
                  export_technical_status_enabled=(member is None
                      and getattr(studio, "v3_export_technical_status_enabled", False)
                      and studio.v3_review_ui_enabled and studio.v3_offline_enabled
                      and not studio.accounts.public_signup and not studio.live.deployment_enabled))
+
+
+def _offline_normalization(studio, member, workspace_id):
+    if (member is None and workspace_id == "default" and getattr(studio, "v3_review_ui_enabled", False)
+            and studio.v3_offline_enabled and not studio.accounts.public_signup and not studio.live.deployment_enabled):
+        return getattr(studio, "v3_offline_normalization", None)
+    return None
 
 
 def _long_silent_worker(studio, member):
@@ -157,6 +171,8 @@ class WorkspaceWorker:
                     handlers = with_long_silent_handlers(handlers)
                 self.v3 = Worker(V3Store(store, scope, long_silent_worker=long_silent), handlers=handlers)
         self.prefer_v3 = True
+        self.private_normalization = _offline_normalization(studio, member, workspace_id)
+        self.prefer_normalization = True
 
     def set_dispatch_guard(self, guard):
         self.legacy.dispatch_guard = guard
@@ -168,7 +184,15 @@ class WorkspaceWorker:
             return self.legacy.tick()
         first, second = (self.v3, self.legacy) if self.prefer_v3 else (self.legacy, self.v3)
         self.prefer_v3 = not self.prefer_v3
-        return first.tick() or second.tick()
+        # Share time fairly, but never submit private work to the normal
+        # admission/dispatch guard. Its separate worker knows only local nodes.
+        if self.private_normalization is None:
+            return first.tick() or second.tick()
+        prefer_normalization = self.prefer_normalization
+        self.prefer_normalization = not prefer_normalization
+        if prefer_normalization:
+            return self.private_normalization.tick() or first.tick() or second.tick()
+        return first.tick() or second.tick() or self.private_normalization.tick()
 
 
 def worker_factory(studio):

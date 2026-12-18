@@ -61,7 +61,7 @@
     $("review-media-status").textContent = "Playback is unavailable until this review's account, workspace and saved video can be checked.";
   }
   function stopForScope() {
-    clearPrivateNative();
+    clearPrivateNative(); clearNormalization();
     halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia();
     repair.controller?.abort(); $("repair-workbench").hidden = true;
     clearRepairRehearsal(true);
@@ -896,6 +896,131 @@
       finally { longBusy = false; longButtons(); }
     })();
   });
+  const normalizationURL = "/api/v3/offline-narration-normalization";
+  const normalizationSchema = "cutline.offline-normalization-review.v1";
+  const normalizationSha = /^[a-f0-9]{64}$/;
+  const normalizationRun = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  let narrationRequest = null, narrationSource = null, narrationPoll = null, narrationPolls = 0;
+  let narrationPhase = "";
+  function narrationControls() {
+    $("normalization-controls").hidden = narrationPhase !== "ready";
+    $("normalization-start").disabled = narrationPhase !== "ready" || !!narrationRequest
+      || !$("normalization-confirm").checked || halted;
+    $("normalization-refresh").hidden = !["queued", "running", "unknown"].includes(narrationPhase);
+    $("normalization-refresh").disabled = !!narrationRequest;
+  }
+  function narrationMedia(id, files) {
+    const panel = $(id), player = $(id + "-video"), links = $(id + "-links");
+    panel.hidden = !files;
+    if (!files) {
+      player.pause(); player.removeAttribute("src"); player.replaceChildren(); player.load();
+      links.replaceChildren();
+      return;
+    }
+    const href = pin(files.mp4.path);
+    if (player.getAttribute("src") !== href) {
+      player.src = href;
+      const track = el("track");
+      track.kind = "captions"; track.label = "Captions"; track.srclang = "en"; track.src = pin(files.vtt.path);
+      player.replaceChildren(track);
+    }
+    links.replaceChildren(link("Download MP4", href), link("Download captions", pin(files.vtt.path)));
+  }
+  function clearNormalization() {
+    narrationRequest?.abort(); narrationRequest = null; clearTimeout(narrationPoll);
+    narrationPoll = null; narrationSource = null; narrationPolls = 0; narrationPhase = "";
+    $("normalization-workbench").hidden = true;
+    $("normalization-confirm").checked = false; $("normalization-status").textContent = "";
+    narrationMedia("normalization-original", null); narrationMedia("normalization-result", null);
+    narrationControls();
+  }
+  function validateNormalization(data) {
+    const validFiles = (files, side, digest) => normalizationSha.test(digest)
+      && ["mp4", "vtt"].every(kind => files?.[kind]?.path === `${normalizationURL}/${side}/${digest}/${kind}`
+        && normalizationSha.test(files[kind].sha256) && Number.isSafeInteger(files[kind].bytes)
+        && files[kind].bytes > 0 && files[kind].bytes <= (kind === "mp4" ? 67108864 : 1048576));
+    if (data.schema_version !== normalizationSchema || data.scope?.account_id !== account
+        || data.scope?.workspace_id !== workspace || data.provider_dispatch_authorized !== false
+        || data.publication_authorized !== false || !normalizationRun.test(data.source_run_id)
+        || !["ready", "queued", "running", "held", "verified"].includes(data.status)
+        || !validFiles(data.original, "original", data.source_sha256)
+        || (data.status === "verified" ? (!validFiles(data.normalized, "normalized", data.result_sha256)
+          || !["unchanged", "reduced"].includes(data.level_change)
+          || data.normalized.vtt.sha256 !== data.original.vtt.sha256
+          || data.normalized.vtt.bytes !== data.original.vtt.bytes) : data.normalized !== null)
+        || (narrationSource && data.source_sha256 !== narrationSource)) throw new Error("Unsupported narration evidence.");
+  }
+  async function syncNormalization() {
+    if (runID || account !== "owner" || workspace !== "default" || halted || narrationRequest) return;
+    const token = generation, epoch = scopeEpoch, owner = new AbortController();
+    narrationRequest = owner;
+    narrationControls();
+    try {
+      const data = await request(normalizationURL, undefined, owner.signal, true);
+      if (owner !== narrationRequest || token !== generation || epoch !== scopeEpoch || halted) return;
+      validateNormalization(data);
+      narrationSource = data.source_sha256;
+      narrationPhase = data.status;
+      narrationMedia("normalization-original", data.original); narrationMedia("normalization-result", data.normalized);
+      $("normalization-workbench").hidden = false;
+      const stateCopy = {
+        ready: "Original verified. Start a separate offline check when you’re ready.",
+        queued: "Queued. The original stays available.",
+        running: "Checking the level and verifying the comparison video. The original stays available.",
+        held: data.hold_reason === "too_quiet" ? "Narration is below the supported level. Cutline didn’t boost it or change the original."
+          : data.hold_reason === "outside_trial" ? "No supported adjustment was found. The original hasn’t changed."
+          : "The comparison could not be verified. The original hasn’t changed.",
+        verified: data.level_change === "unchanged" ? "Verified: no level change was needed." : "Verified: the narration level was reduced."
+      };
+      $("normalization-status").textContent = stateCopy[narrationPhase];
+      if (["queued", "running"].includes(narrationPhase) && narrationPolls++ < 18 && document.visibilityState !== "hidden") {
+        narrationPoll = setTimeout(() => { narrationPoll = null; void syncNormalization(); }, 3500);
+      }
+    } catch (failure) {
+      if (owner !== narrationRequest || halted) return;
+      if (failure.status === 404 || !narrationSource || failure.message === "Unsupported narration evidence.") {
+        clearNormalization();
+      } else {
+        narrationPhase = "unknown";
+        narrationMedia("normalization-result", null);
+        $("normalization-status").textContent = "Status couldn’t be checked. Refresh to see whether the request was saved.";
+      }
+    } finally {
+      if (owner === narrationRequest) { narrationRequest = null; narrationControls(); }
+    }
+  }
+  for (const [playing, other] of [["original", "result"], ["result", "original"]]) {
+    $(`normalization-${playing}-video`).addEventListener("play", () => $(`normalization-${other}-video`).pause());
+  }
+  $("normalization-confirm").addEventListener("change", narrationControls);
+  $("normalization-refresh").addEventListener("click", () => {
+    clearTimeout(narrationPoll); narrationPoll = null; narrationPolls = 0; void syncNormalization();
+  });
+  $("normalization-start").addEventListener("click", () => {
+    if ($("normalization-start").disabled || !narrationSource || halted) return;
+    void (async () => {
+      const owner = new AbortController(), savedSource = narrationSource;
+      narrationRequest = owner; narrationPhase = "unknown";
+      $("normalization-confirm").checked = false;
+      $("normalization-status").textContent = "Saving the offline request…";
+      narrationControls();
+      try {
+        const reply = await request(normalizationURL, JSON.stringify({api_version: version,
+          source_sha256: savedSource, confirmed_offline: true}), owner.signal, true);
+        if (owner !== narrationRequest || halted) return;
+        if (reply.schema_version !== normalizationSchema || reply.status !== "submitted"
+            || reply.source_sha256 !== savedSource || reply.scope?.account_id !== account
+            || reply.scope?.workspace_id !== workspace) throw new Error("Unsupported narration receipt.");
+      } catch (_) {
+        if (owner !== narrationRequest || halted) return;
+      }
+      if (owner === narrationRequest) {
+        narrationRequest = null; narrationPolls = 0;
+        await syncNormalization(); // Recover the saved request without another POST.
+      }
+    })();
+  });
+
   const privateNativeURL = "/api/v3/private-native-export";
   let privateNativeRequest = null;
   function clearPrivateNative() {
@@ -1049,7 +1174,7 @@
   $("review-technical-read").addEventListener("click", () => { void readTechnical(); });
 
   async function refresh() {
-    clearPrivateNative();
+    clearPrivateNative(); clearNormalization();
     clearRepairRehearsal(true);
     if (halted || busy) return;
     const epoch = scopeEpoch; costScopeChecked = false;
@@ -1066,7 +1191,7 @@
         }));
         if (!data.runs.length) $("review-runs").append(el("li", "No saved videos in this workspace yet.", "review-empty"));
         checked = true; status("Saved video list checked."); void syncRepair(); void syncLongSilent();
-        void syncPrivateNative(token, epoch); return;
+        void syncPrivateNative(token, epoch); void syncNormalization(); return;
       }
       const id = selectedSession || session?.session_id || saved.selected;
       const values = await Promise.all([request(api, undefined, controller.signal), request(`${api}/reviews`, undefined, controller.signal),
@@ -1225,7 +1350,7 @@
       // capability read cannot restore costs. Only a fresh scoped load can.
       scopeEpoch++; costScopeChecked = false; checked = false;
       clearRepairRehearsal(true); repairButtons();
-      clearPrivateNative();
+      clearPrivateNative(); clearNormalization();
       resetCosts(); resetTechnical(); unloadMedia(); updateControls();
       status("Saved state could not be checked. Your notes are retained.");
       error("The active account and workspace could not be checked. Refresh saved state before continuing.");
@@ -1233,7 +1358,7 @@
   }
   window.addEventListener("focus", () => { void checkActiveScope(); });
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void checkActiveScope(); });
-  window.addEventListener("pagehide", () => { clearRepairRehearsal(true); clearPrivateNative(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
+  window.addEventListener("pagehide", () => { clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); });
   window.addEventListener("pageshow", event => { if (event.persisted) { halted = false; busy = false; void refresh(); } });
   $("review-list-link").href = "/reviews";
   $("review-separate-tab").href = pin(`/reviews/${runID}`);

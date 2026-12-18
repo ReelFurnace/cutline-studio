@@ -394,13 +394,19 @@ class _PrivateDownloadResponse:
 
 
 def install_private_stream_lifetime(studio):
-    """Wrap only the opted-in native download response, not ordinary WSGI or FilePart."""
+    """Wrap only opted-in sealed download responses, not ordinary WSGI or FilePart."""
     dispatch = studio._dispatch
 
     def dispatch_with_private_custody(environ, start):
         method, path = environ["REQUEST_METHOD"], environ["PATH_INFO"]
-        if method not in ("GET", "HEAD") or not _DOWNLOAD.fullmatch(path):
+        if method not in ("GET", "HEAD"):
             return dispatch(environ, start)
+        if not _DOWNLOAD.fullmatch(path):
+            if getattr(studio, "v3_offline_normalization", None) is None:
+                return dispatch(environ, start)
+            from .offline_normalization_review import DOWNLOAD
+            if not DOWNLOAD.fullmatch(path):
+                return dispatch(environ, start)
         custody, transferred = [], None
         token = _STREAM_CUSTODY.set(custody)
         try:
