@@ -12,6 +12,13 @@
   let saved = {version: 1, identity, form: {}, selected: {job: "", plan: "", run: "", timing: ""}, timing: {}, pending: null, rejected: null};
   let review = null, plan = null, run = null, timing = null, timingPlan = null;
   let checked = false, busy = false, halted = false, storageOK = true, generation = 0, controller = null, activeMedia = "";
+  let constraintEdit = null, estimateLine = null, exposureLine = null;
+  let preflightHistoryOffered = false, preflightHistoryVerified = false;
+  const originalProfile = $("profile-help").textContent;
+  const noVerifiedProfile = "The supported offline profile hasn’t been verified.";
+  const offlineEstimate = "Unavailable for this offline draft; no spending authorization";
+  const noVerifiedEstimate = "Not verified; do not rely on this as a price";
+  const noVerifiedExposure = "Not verified; no authorization shown";
   const createHandoff = window.CutlinePlanHandoff;
   const createNonce = account === "owner" && workspace === scope
     ? createHandoff?.nonce(location.pathname,location.hash) : null;
@@ -34,6 +41,7 @@
   }
   function stopForScope() {
     halted = true; checked = false; generation++; controller?.abort(); unloadMedia();
+    resetPreflight();
     for (const name of ["detail", "index", "import", "pending"]) $(name).hidden = true;
     status("Plan review paused: the signed-in account or workspace changed.");
     error("Open Plan review in the current account and workspace. The original inputs and exact unfinished save remain retained under the original scope in this tab.", true);
@@ -103,6 +111,8 @@
         $("create-handoff-status").textContent = "Resolve the original unfinished save before using a new brief.";
     }
     const ready = checked && !halted && !busy && storageOK, fresh = ready && !saved.pending;
+    $("edit-constraint").hidden = !fresh || !constraintEdit;
+    $("edit-constraint-focus").disabled = !fresh || !constraintEdit;
     $("import-fields").disabled = !ready;
     $("minimum").disabled = $("minimum-mode").value !== "on";
     $("minimum").required = !$("minimum").disabled;
@@ -142,6 +152,67 @@
     return value;
   }
   function facts(target, rows) { target.replaceChildren(); for (const [key, value] of rows) target.append(el("dt", key), el("dd", value)); }
+  function resetPreflight() {
+    const wasOffered = preflightHistoryOffered || !!exposureLine;
+    preflightHistoryOffered = preflightHistoryVerified = false;
+    constraintEdit = null;
+    showProfile(wasOffered, false);
+    $("edit-constraint").hidden = true;
+    $("edit-constraint-help").textContent = "";
+    if (exposureLine) {
+      estimateLine.textContent = noVerifiedEstimate;
+      exposureLine.textContent = noVerifiedExposure;
+    }
+  }
+  const hasPreflight = value => !!value && Object.hasOwn(value, "planning_preflight");
+  const exactKeys = (value, expected) => value !== null && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).sort().join(",") === expected;
+  function trustedPreflight(value) {
+    const p = value.planning_preflight;
+    if (value.provider_dispatch_authorized !== false ||
+        !exactKeys(p, "authorized_exposure,paid_estimate,profile,provider_dispatch_authorized,schema_version") ||
+        p.schema_version !== "cutline.director-preflight.v1" || p.provider_dispatch_authorized !== false ||
+        !exactKeys(p.paid_estimate, "cents,state") || p.paid_estimate.state !== "unavailable" ||
+        p.paid_estimate.cents !== null || !exactKeys(p.authorized_exposure, "maximum_cents,state") ||
+        p.authorized_exposure.state !== "not_authorized" || p.authorized_exposure.maximum_cents !== null ||
+        !exactKeys(p.profile, "height,kind,model,profile_id,provider,revision,width") ||
+        p.profile.kind !== "local_synthetic_portrait" || p.profile.profile_id !== "fixture-video" ||
+        p.profile.revision !== "offline-motion-1" || p.profile.provider !== "fixture" ||
+        p.profile.model !== "moving-test-pattern" || p.profile.width !== 720 || p.profile.height !== 1280)
+      return false;
+    return true;
+  }
+  function showProfile(offered, verified) {
+    const node = $("profile-help"), text = !offered || verified ? originalProfile : noVerifiedProfile;
+    if (offered) node.setAttribute("role", "status");
+    else node.removeAttribute("role");
+    if (node.textContent !== text) node.textContent = text;
+  }
+  function findEditableConstraint(value, verified) {
+    if (!verified || value.can_prepare !== false || !Array.isArray(value.review.issues) ||
+        !Array.isArray(value.preview_findings)) return null;
+    const {state, review: savedReview, preview_findings: holds} = value;
+    const originalIssue = (code, path) => savedReview.issues.some(i => i?.code === code && i.path === path);
+    if (state === "invalid_request" && savedReview.manifest === null) {
+      if (originalIssue("UNSUPPORTED_REQUIREMENT", "$.required_video_modes"))
+        return {field: "modes", help: "This offline profile cannot meet an explicitly required mode. Review the required modes and supply a compatible response. The saved review will not change."};
+      if (originalIssue("DURATION_POLICY", "$.duration_policy"))
+        return {field: "target", help: "Check the preferred length, maximum and optional minimum against the original brief. The saved review will not change."};
+    }
+    if (state === "rejected" && savedReview.manifest === null) {
+      if (originalIssue("MISSING_FIELD", "$.duration_policy.target_frames") ||
+          originalIssue("BRIEF_DURATION_CHANGED", "$.manifest.duration_policy"))
+        return {field: "response", help: "Supply a corrected response whose duration matches the original brief. The saved review will not change."};
+      if (savedReview.issues.some(i =>
+        (i?.code === "UNKNOWN_CAPABILITY" && /^\$\.shots\[[0-9]+\]\.generation\.capability_id$/.test(i.path)) ||
+        (i?.code === "UNSUPPORTED_MODE" && /^\$\.shots\[[0-9]+\]\.generation\.mode$/.test(i.path))))
+        return {field: "response", help: "Supply a corrected response using supported local media settings. The saved review will not change."};
+    }
+    if (state === "valid_draft" && savedReview.manifest && typeof savedReview.manifest === "object" &&
+        holds.some(i => i?.code === "OFFLINE_CONDITIONING_UNSUPPORTED" && i.path === "$.shots"))
+      return {field: "response", help: "The local preview cannot use reference conditioning. Supply a compatible response without changing the original saved review."};
+    return null;
+  }
   // Match only planned intervals, never words. One full voice take can
   // straddle several shots, even if the claim mentions only one of them.
   function renderClaimChecks(r, events, shots, audio) {
@@ -193,16 +264,29 @@
     if (value.job_id !== saved.selected.job) throw new Error("The returned plan does not match the selected saved job.");
     review = value; $("detail").hidden = false;
     const r = value.review, m = r.manifest;
-    const policy = r.brief.duration_policy;
+    const policy = r.brief.duration_policy || {};
+    const offered = preflightHistoryOffered || hasPreflight(value);
+    const readDuration = frames => !offered || (Number.isSafeInteger(frames) && frames > 0)
+      ? seconds(frames) : "Not stated in saved input";
+    const verified = preflightHistoryVerified && trustedPreflight(value);
+    showProfile(offered, verified);
+    constraintEdit = findEditableConstraint(value, verified);
+    $("edit-constraint-help").textContent = constraintEdit?.help || "";
     facts($("state"), [["Saved state", value.state], ["Original intent", r.brief.factual_mode], ["Source support", "Unverified supplied material"],
-      ["Response origin", "Caller-supplied import; no model call"], ["Optional minimum", policy.minimum_frames === null ? "Disabled" : seconds(policy.minimum_frames)],
-      ["Preferred length", seconds(policy.target_frames)], ["Maximum", seconds(policy.maximum_frames)],
+      ["Response origin", "Caller-supplied import; no model call"], ["Optional minimum", policy.minimum_frames === null ? "Disabled" : readDuration(policy.minimum_frames)],
+      ["Preferred length", readDuration(policy.target_frames)], ["Maximum", readDuration(policy.maximum_frames)],
       ...(m ? [["Planned cut", `${seconds(m.timeline.duration_frames)} · ${m.timeline.video.length} ${m.timeline.video.length === 1 ? "shot" : "shots"}`]] : []),
       ["Planning budget ceiling", isQuoteCap(value.planning_quote_constraint_cents)
         ? `${dollars(value.planning_quote_constraint_cents)} USD · not spending approval`
         : value.planning_quote_constraint_cents === null ? "Not set" : "Not available"],
-      ["Paid generation estimate", "Unavailable for this offline draft; no spending authorization"],
-      ["Source revision", value.source_context_revision_id]]);
+      ...(!offered ? [["Paid generation estimate", offlineEstimate], ["Source revision", value.source_context_revision_id]] : [])]);
+    estimateLine = exposureLine = null;
+    if (offered) {
+      estimateLine = el("dd", verified ? offlineEstimate : noVerifiedEstimate);
+      exposureLine = el("dd", verified ? "No paid spending authorized" : noVerifiedExposure);
+      $("state").append(el("dt", "Paid generation estimate"), estimateLine, el("dt", "Authorized paid exposure"), exposureLine,
+        el("dt", "Source revision"), el("dd", value.source_context_revision_id));
+    }
     $("brief-view").textContent = r.brief.brief;
     $("issues").replaceChildren(...r.issues.map(i => el("li", `${i.code}: ${i.message}${i.path ? ` (${i.path})` : ""}${i.action ? ` — ${i.action}` : ""}`)));
     for (const i of value.preview_findings || []) {
@@ -263,11 +347,16 @@
   }
   async function refresh() {
     if (busy || halted) return;
-    const token = ++generation; controller?.abort(); controller = new AbortController(); checked = false; controls();
+    const token = ++generation; controller?.abort(); controller = new AbortController(); checked = false;
+    resetPreflight(); controls();
     const current = () => token === generation && !halted;
     try {
       const history = await request(`${base}/jobs`, undefined, controller.signal); if (!current()) return;
-      checkScope(history.scope); $("jobs").replaceChildren();
+      checkScope(history.scope);
+      preflightHistoryOffered = hasPreflight(history);
+      preflightHistoryVerified = trustedPreflight(history);
+      showProfile(preflightHistoryOffered, preflightHistoryVerified);
+      $("jobs").replaceChildren();
       for (const item of history.jobs) {
         if (!patterns.job.test(item.id)) throw new Error("A saved plan link could not be checked.");
         const row = el("li"); row.append(link(`Imported plan · ${new Date(item.created * 1000).toLocaleString()} · ${item.request_id}`, pageLink(item.id))); $("jobs").append(row);
@@ -293,10 +382,10 @@
         catch (_) { if (!current()) return; handoffEligible = false; }
       }
       checked = true; persist(); status(saved.pending ? "Saved state read. The original unfinished save still needs an explicit retry." : "Saved state checked. Imports, preview decisions and admissions each require an explicit action.");
-    } catch (e) { if (current()) { unloadMedia(); error(e.message, true); status("Saved state could not be checked. Inputs and unfinished saves are retained."); } }
+    } catch (e) { if (current()) { resetPreflight(); unloadMedia(); error(e.message, true); status("Saved state could not be checked. Inputs and unfinished saves are retained."); } }
     finally { if (current()) controls(); }
   }
-  function identityChanged() { generation++; controller?.abort(); checked = false; review = plan = run = timing = timingPlan = null; unloadMedia(); $("detail").hidden = true; $("run-section").hidden = true; $("timing-form").hidden = true; $("local-confirm").checked = false; }
+  function identityChanged() { generation++; controller?.abort(); checked = false; review = plan = run = timing = timingPlan = null; resetPreflight(); unloadMedia(); $("detail").hidden = true; $("run-section").hidden = true; $("timing-form").hidden = true; $("local-confirm").checked = false; }
   function selectJob(job) {
     if (!patterns.job.test(job)) throw new Error("The returned job identifier is invalid.");
     if (saved.selected.job !== job) { saved.selected = {job, plan: "", run: "", timing: ""}; }
@@ -473,6 +562,13 @@
     return {kind: "timing", ...saved.selected, path: `/api/v3/runs/${run.id}/timing-plans`, body: JSON.stringify({api_version: version, request_id: requestID(), parent_execution_digest: timing.parent_execution_digest, reason, video, silence})};
   }
   function attempt(fn) { try { const result = fn(); if (result?.catch) result.catch(e => error(e.message, true)); } catch (e) { error(e.message, true); } }
+  $("edit-constraint-focus").addEventListener("click", () => {
+    if (!constraintEdit || !checked || busy || halted || !storageOK || saved.pending ||
+        review?.job_id !== saved.selected.job || $("edit-constraint-focus").disabled) return;
+    if (constraintEdit.field === "modes") $("source-options").open = true;
+    const field = $(constraintEdit.field);
+    if (!field.disabled) field.focus();  // Navigation only: no form updates, persistence or network.
+  });
   $("create-handoff-apply")?.addEventListener("click", async () => {
     if (!createNonce || $("create-handoff-apply").disabled) return;
     const before = $("brief").value, token = generation;

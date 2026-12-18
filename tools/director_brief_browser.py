@@ -375,6 +375,12 @@ def check_create_handoff(command, api, cdp, js, wait, key, studio, port, writes,
     assert js("return document.getElementById('director-shots').children.length === 4")
     assert js("return document.getElementById('director-audio').textContent.includes('crosses 3 visual cuts')")
     assert js("return document.getElementById('director-admit').disabled")
+    amounts = js("""return Object.fromEntries([...document.querySelectorAll('#director-state dt')]
+      .map(term => [term.textContent, term.nextElementSibling.textContent]))""")
+    assert amounts["Planning budget ceiling"] == "$5.07 USD · not spending approval"
+    assert amounts["Paid generation estimate"] == "Unavailable for this offline draft; no spending authorization"
+    assert amounts["Authorized paid exposure"] == "No paid spending authorized"
+    assert "$0.00" not in (amounts["Paid generation estimate"] + amounts["Authorized paid exposure"])
     capture("03-valid-4-shots-mobile-390", "state-title")
     # Genuine reload happens only after the continuous journey succeeds; it
     # reads the same saved job and is not an import, render or purchase.
@@ -384,3 +390,33 @@ def check_create_handoff(command, api, cdp, js, wait, key, studio, port, writes,
     assert writes == one_import, writes
     print("PASS: typed brief → explicit carry and apply → explicit supplied-response import → same persisted four-shot Review; "
           "no write before import, exactly two scoped import POSTs, GET-only reload.", flush=True)
+
+    # One real local input rejection in this same Chrome/WSGI fixture. No
+    # renderer, media source setup, provider, or extra browser startup.
+    command(api + "/url", {"url": origin + "/director"})
+    wait("document.querySelector('#director-import-save')?.disabled === false")
+    input_fields = dict(journey_fields, modes=json.dumps(["reference_to_video"]))
+    set_fields(input_fields)
+    assert writes == one_import, writes
+    tab_to_id("director-import-save")
+    key("\ue007")
+    wait("document.getElementById('director-state').textContent.includes('invalid_request') && "
+         "document.getElementById('director-issues').textContent.includes('UNSUPPORTED_REQUIREMENT') && "
+         "document.getElementById('director-edit-constraint-focus').disabled === false")
+    held_path = js("return location.pathname")
+    assert re.fullmatch(r"/director/director_job_[a-f0-9]{32}", held_path) and held_path != job_path
+    two_imports = one_import + [("POST", "/api/v3/director/contexts"), ("POST", "/api/v3/director/jobs")]
+    assert writes == two_imports, writes
+    tab_to_id("director-edit-constraint-focus")
+    key("\ue007")
+    assert js("return document.activeElement.id === 'director-modes' && "
+              "document.getElementById('director-source-options').open")
+    actual = js("""return Object.fromEntries(["brief","modes","target","maximum","quote-cap","response"]
+      .map(name=>[name,document.getElementById("director-"+name).value]))""")
+    assert actual == {name: input_fields[name] for name in actual}
+    assert js("return location.pathname") == held_path
+    assert js("return document.getElementById('director-prepare').disabled && "
+              "document.getElementById('director-admit').disabled")
+    assert writes == two_imports, writes
+    print("PASS: native offline cost rows are distinct; keyboard Edit constraints focused the supported field "
+          "after a real scoped rejection without any additional write, run, or price assertion.", flush=True)

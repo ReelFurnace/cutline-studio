@@ -77,7 +77,7 @@
 </div>
 <p id="director-duration-help" class="small">Enter the timing from the original brief, not the measured video length. A minimum is a floor. An imported response must declare a preferred length and maximum. This offline preview supports up to 60 seconds. Longer plans are not shortened to fit.</p>
 <p id="director-quote-help" class="small">The ceiling is saved with this imported draft. Offline checks do not price paid generation or decide whether your budget covers it. Saving the draft never authorizes spending.</p>
-<details><summary>Supplied sources and required modes</summary>
+<details id="director-source-options"><summary>Supplied sources and required modes</summary>
 <label for="director-sources">Source records</label>
 <textarea id="director-sources" rows="5" spellcheck="false">[]</textarea>
 <p class="small">Paste up to eight source objects with id, title, text and url (HTTPS or null). These are saved excerpts; the application does not fetch or verify the links.</p>
@@ -97,6 +97,10 @@
 <h2 id="director-state-title" tabindex="-1">Saved plan</h2>
 <dl id="director-state" class="director-facts"></dl>
 <p id="director-brief-view"></p>
+<div id="director-edit-constraint" hidden>
+<p id="director-edit-constraint-help" class="small"></p>
+<button id="director-edit-constraint-focus" type="button" class="secondary" aria-describedby="director-edit-constraint-help">Edit constraints</button>
+</div>
 <ul id="director-issues" class="director-issues"></ul>
 </section>
 <div class="director-grid">

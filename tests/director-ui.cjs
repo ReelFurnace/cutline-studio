@@ -97,6 +97,27 @@ function page(shared = new Map(), options = {}) {
         const value = JSON.parse(response.body);
         if (scenario === "future_envelope") value.api_version = "cutline.api.future";
         else if (scenario === "absent_envelope") delete value.api_version;
+        if (path === "/api/v3/director/jobs" || path.endsWith("/review")) {
+          if (scenario === "preflight_absent" && path.endsWith("/review")) delete value.planning_preflight;
+          if (scenario === "preflight_authority_conflict" && value.planning_preflight)
+            value.planning_preflight.provider_dispatch_authorized = true;
+          if (scenario === "preflight_future" && value.planning_preflight)
+            value.planning_preflight.schema_version = "cutline.director-preflight.future";
+          if (scenario === "preflight_false_profile" && value.planning_preflight)
+            value.planning_preflight.profile = null;
+          if (scenario === "preflight_numeric_claim" && value.planning_preflight)
+            value.planning_preflight.paid_estimate.cents = 0;
+          if (scenario === "preflight_same_shape_other_profile" && value.planning_preflight)
+            value.planning_preflight.profile.provider = "different-provider";
+          if (scenario === "preflight_extra_state" && value.planning_preflight)
+            value.planning_preflight.authorized_exposure.currency = "USD";
+          if (scenario === "preflight_future_held_state" && path.endsWith("/review"))
+            value.state = "future_invalid_state";
+          if (scenario === "preflight_wrong_conditioning_path" && path.endsWith("/review")) {
+            value.can_prepare = false;
+            value.preview_findings = [{code:"OFFLINE_CONDITIONING_UNSUPPORTED", path:"$.assets", message:"Fixture only"}];
+          }
+        }
         return value;
       }};
   };
@@ -268,6 +289,8 @@ async function main() {
       p.n("import-form").dispatch("submit"); await settled(p);
       assert.match(p.n("state").textContent, new RegExp("30\\.00 s \\(900 frames\\) · " + size + " shots"));
       assert.match(p.n("state").textContent, /Paid generation estimateUnavailable/);
+      assert.match(p.n("state").textContent, /Authorized paid exposureNo paid spending authorized/);
+      assert.match(p.n("profile-help").textContent, /720 × 1280 portrait plan using synthetic local media/);
       assert.match(p.n("audio").textContent, /Intentional silence/);
       assert.equal(p.n("shots").children.length, size);
       assert.equal(p.n("admit").disabled, true);
@@ -299,6 +322,71 @@ async function main() {
     assert.equal(q.n("minimum").value, "30");
     assert.equal(q.n("minimum").disabled, true);
     assert.equal(postCount(q), 0);
+  } else if (scenario === "preflight_default_legacy_copy") {
+    const p = page(); await ready(p);
+    fill(p, fixture); p.n("modes").value = JSON.stringify(["reference_to_video"]);
+    p.n("import-form").dispatch("submit"); await settled(p);
+    assert.match(p.n("issues").textContent, /UNSUPPORTED_REQUIREMENT/);
+    assert.match(p.n("profile-help").textContent, /720 × 1280 portrait plan using synthetic local media/);
+    assert.match(p.n("state").textContent, /Paid generation estimateUnavailable for this offline draft; no spending authorization/);
+    assert.doesNotMatch(p.n("state").textContent, /Authorized paid exposure/);
+    assert.equal(p.n("edit-constraint").hidden, true);
+    assert.equal(postCount(p), 2);
+  } else if (["preflight_future_held_state", "preflight_wrong_conditioning_path"].includes(scenario)) {
+    const p = page(); await ready(p);
+    fill(p, fixture);
+    if (scenario === "preflight_future_held_state") p.n("modes").value = JSON.stringify(["reference_to_video"]);
+    p.n("import-form").dispatch("submit"); await settled(p);
+    assert.match(p.n("state").textContent, /Authorized paid exposureNo paid spending authorized/);
+    assert.equal(p.n("edit-constraint").hidden, true);
+    p.n("edit-constraint-focus").click();
+    assert.notEqual(p.doc.activeElement, p.n("response"));
+    assert.notEqual(p.doc.activeElement, p.n("modes"));
+    assert.equal(postCount(p), 2);
+  } else if (["preflight_absent", "preflight_authority_conflict", "preflight_future", "preflight_false_profile",
+      "preflight_numeric_claim", "preflight_same_shape_other_profile", "preflight_extra_state"].includes(scenario)) {
+    const p = page(); await ready(p);
+    fill(p, fixture); p.n("modes").value = JSON.stringify(["reference_to_video"]);
+    p.n("import-form").dispatch("submit"); await settled(p);
+    assert.match(p.n("state").textContent, /invalid_request/);
+    assert.match(p.n("issues").textContent, /UNSUPPORTED_REQUIREMENT/);
+    assert.match(p.n("profile-help").textContent, /hasn’t been verified/);
+    assert.match(p.n("state").textContent, /Paid generation estimateNot verified/);
+    assert.match(p.n("state").textContent, /Authorized paid exposureNot verified/);
+    assert.ok(!p.n("state").textContent.includes("$0.00"));
+    assert.equal(p.n("edit-constraint").hidden, true);
+    p.n("edit-constraint-focus").click();
+    assert.notEqual(p.doc.activeElement, p.n("modes"));
+    assert.equal(postCount(p), 2);
+  } else if (scenario === "scoped_preflight_focus") {
+    const p = page(); await ready(p);
+    assert.match(p.n("profile-help").textContent, /720 × 1280 portrait plan using synthetic local media/);
+    fill(p, fixture); p.n("modes").value = JSON.stringify(["reference_to_video"]);
+    const modes = p.n("modes").value, brief = p.n("brief").value, savedResponse = p.n("response").value;
+    p.n("import-form").dispatch("submit"); await settled(p);
+    assert.match(p.n("state").textContent, /invalid_request/);
+    assert.match(p.n("issues").textContent, /UNSUPPORTED_REQUIREMENT/);
+    assert.match(p.n("state").textContent, /Authorized paid exposureNo paid spending authorized/);
+    assert.equal(p.n("edit-constraint").hidden, false);
+    p.n("edit-constraint-focus").click();
+    assert.equal(p.doc.activeElement, p.n("modes"));
+    assert.equal(p.n("source-options").open, true);
+    assert.equal(p.n("modes").value, modes);
+    assert.equal(p.n("brief").value, brief);
+    assert.equal(p.n("response").value, savedResponse);
+    assert.equal(postCount(p), 2);
+    assert.equal(p.n("prepare").disabled, true);
+    assert.equal(p.n("admit").disabled, true);
+    // Start a distinct explicit import, lose the context ACK, and try the old
+    // affordance. The view may still have a hold; the retained command wins.
+    p.loseNextWrite = true;
+    p.n("import-form").dispatch("submit");
+    await until(() => !p.n("error").hidden && !!p.pending(), "held review’s new pending import");
+    const pending = p.pending(), before = postCount(p);
+    assert.equal(p.n("edit-constraint").hidden, true);
+    p.n("edit-constraint-focus").click();
+    assert.deepEqual(p.pending(), pending);
+    assert.equal(postCount(p), before);
   } else if (["unsupported_capability", "absent_manifest_target"].includes(scenario)) {
     const p = page(); await ready(p);
     const manifest = fixture.candidate.manifest;
@@ -316,6 +404,10 @@ async function main() {
     assert.equal(p.n("response").value, originalResponse);
     assert.equal(JSON.parse(posts(p).at(-1).body).responses[0], originalResponse);
     assert.equal(p.n("shots").children.length, 0);
+    assert.equal(p.n("edit-constraint").hidden, false);
+    p.n("edit-constraint-focus").click();
+    assert.equal(p.doc.activeElement, p.n("response"));
+    assert.equal(postCount(p), 2);
     p.n("local-confirm").checked = true; p.n("local-confirm").dispatch("change");
     assert.equal(p.n("prepare").disabled, true);
     assert.equal(p.n("admit").disabled, true);
@@ -410,6 +502,9 @@ async function main() {
     p.releases.shift()(); await tick(); await tick();
     assert.equal(p.n("detail").hidden, true); assert.equal(p.n("index").hidden, true); assert.equal(p.n("import").hidden, true);
     assert.equal(p.n("import-save").disabled, true); assert.equal(postCount(p), 2); assert.equal(p.n("video").src, "");
+    assert.equal(p.n("edit-constraint").hidden, true);
+    assert.match(p.n("profile-help").textContent, /hasn’t been verified/);
+    assert.match(p.n("state").textContent, /Authorized paid exposureNot verified/);
     const q = page(storage); await until(() => !q.n("error").hidden, "reloaded wrong scope refused"); assert.equal(postCount(q), 0);
   } else if (scenario === "safe_text_and_read_failure") {
     const p = page(); await ready(p); const original = fixture.brief.sources[0].text;

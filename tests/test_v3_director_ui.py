@@ -4,6 +4,7 @@ This tests save recovery and scope boundaries, not browser rendering, keyboard
 hardware, visual quality or human creative acceptance. All records are isolated
 software fixtures; no HTTP server, network, provider or external credential.
 """
+from dataclasses import replace
 import json
 import os
 import selectors
@@ -24,6 +25,13 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
     def setUp(self):
         fixtures.fixtures.DirectorJournalTests.setUp(self)
         self.setup_bridge()
+
+    def enable_private_preflight(self):
+        with patch.dict(os.environ, {"CUTLINE_V3_REVIEW_UI": "1"}):
+            self.studio = type(self.studio)(self.legacy, "director-fixture-only")
+        self.setup_bridge()
+        self.assertTrue(self.studio.v3_export_technical_status_enabled)
+        self.assertTrue(self.studio.v3_director_journal_enabled)
 
     def dom(self, scenario, initial_job=""):
         child = subprocess.Popen(["node", "tests/director-ui.cjs", scenario, initial_job],
@@ -208,12 +216,102 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
         self.dom("duration_import")
 
     def test_equal_duration_drafts_show_real_shots_and_non_authorizing_quote_constraints(self):
-        from cutline.v3.registry import offline_profiles
-        self.assertEqual(tuple(profile.sizes for profile in offline_profiles().values()), (((720, 1280),),))
-        response = self.call("/director")
-        self.assertEqual(response["status"], 200)
-        self.assertIn("720 × 1280 portrait plan using synthetic local media", response["body"])
+        self.enable_private_preflight()
         self.dom("dynamic_constraints")
+
+    def test_scoped_offline_preflight_projection_has_no_price_or_authority(self):
+        self.enable_private_preflight()
+        for path in ("/api/v3/director/jobs", "/api/v3/director/jobs/" + self.ready() + "/review"):
+            with self.subTest(path=path):
+                before = self.counts()
+                response = self.call(path)
+                self.assertEqual(response["status"], 200)
+                preflight = json.loads(response["body"])["planning_preflight"]
+                self.assertEqual(preflight, {
+                    "schema_version": "cutline.director-preflight.v1",
+                    "profile": {"kind": "local_synthetic_portrait", "profile_id": "fixture-video",
+                                "revision": "offline-motion-1", "provider": "fixture", "model": "moving-test-pattern",
+                                "width": 720, "height": 1280},
+                    "paid_estimate": {"state": "unavailable", "cents": None},
+                    "authorized_exposure": {"state": "not_authorized", "maximum_cents": None},
+                    "provider_dispatch_authorized": False,
+                })
+                for denied in (self.call(path, authenticated=False), self.call(
+                        path, headers={"X-Cutline-Review-Scope": "other/default"})):
+                    self.assertNotEqual(denied["status"], 200)
+                    self.assertNotIn("planning_preflight", denied["body"])
+                self.assertEqual(self.counts(), before)
+
+    def test_default_private_without_review_opt_in_keeps_original_body_and_copy(self):
+        path = "/api/v3/director/jobs"
+        self.assertFalse(self.studio.v3_export_technical_status_enabled)
+        original = self.call(path)
+        self.assertEqual(original["status"], 200)
+        self.assertNotIn("planning_preflight", original["body"])
+        self.dom("preflight_default_legacy_copy")
+
+    def test_disabled_public_and_live_never_project_preflight(self):
+        self.enable_private_preflight()
+        job = self.ready()
+        paths = ("/api/v3/director/jobs", "/api/v3/director/jobs/" + job + "/review")
+        eligible = {p: json.loads(self.call(p)["body"]) for p in paths}
+        for label, guard, scope in (
+                ("Review opt-in off", patch.object(self.studio, "v3_review_ui_enabled", False), "default"),
+                ("public owner", patch.object(self.studio.accounts, "public_signup", True), "owner/default"),
+                ("live startup", patch.dict(os.environ, {"CUTLINE_ENABLE_LIVE": "1"}), "default")):
+            with self.subTest(label=label), guard:
+                for path in paths:
+                    result = self.call(path, headers={"X-Cutline-Workspace": scope})
+                    self.assertEqual(result["status"], 200, result)
+                    expected = {k: val for k, val in eligible[path].items() if k != "planning_preflight"}
+                    self.assertEqual(json.loads(result["body"]), expected)
+        with patch.object(self.studio, "v3_director_journal_enabled", False):
+            self.assertEqual(self.call(paths[0])["status"], 404)
+            self.assertNotIn("planning_preflight", self.call(paths[1])["body"])
+
+    def test_authenticated_other_principal_does_not_get_owner_preflight(self):
+        self.enable_private_preflight()
+        member = "a" * 32
+        owner_job = self.ready()
+        with (patch.object(self.studio.accounts, "member", return_value=member),
+              patch.object(self.studio.accounts, "members", return_value=(member,)),
+              patch.object(self.studio.tenants, "members", return_value=(member,))):
+            response = self.call("/api/v3/director/jobs", authenticated=False,
+                                 headers={"X-Cutline-Review-Scope": member + "/default"})
+            self.assertEqual(response["status"], 200, response)
+            payload = json.loads(response["body"])
+            self.assertEqual(payload["scope"]["account_id"], member)
+            self.assertNotIn("planning_preflight", payload)
+            foreign = self.call("/api/v3/director/jobs/" + owner_job + "/review", authenticated=False,
+                                headers={"X-Cutline-Review-Scope": member + "/default"})
+            self.assertNotEqual(foreign["status"], 200)
+            self.assertNotIn("planning_preflight", foreign["body"])
+
+    def test_same_shape_with_wrong_provider_identity_is_not_a_supported_profile(self):
+        from cutline.v3.registry import OFFLINE
+        self.enable_private_preflight()
+        with patch("cutline.v3.registry.offline_profiles", return_value={
+                "fixture-video": replace(OFFLINE, provider="not-the-local-fixture")}):
+            response = self.call("/api/v3/director/jobs")
+        self.assertEqual(response["status"], 200)
+        self.assertIsNone(json.loads(response["body"])["planning_preflight"]["profile"])
+
+    def test_scoped_preflight_focus_is_edit_only_and_cannot_override_pending(self):
+        self.enable_private_preflight()
+        self.dom("scoped_preflight_focus")
+
+    def test_untrusted_offline_preflight_shows_no_price_authorization_or_action(self):
+        self.enable_private_preflight()
+        for scenario in ("preflight_absent", "preflight_authority_conflict", "preflight_future", "preflight_false_profile",
+                         "preflight_numeric_claim", "preflight_same_shape_other_profile", "preflight_extra_state"):
+            with self.subTest(scenario=scenario):
+                self.dom(scenario)
+
+    def test_future_state_and_wrong_conditioning_path_cannot_enable_edit(self):
+        self.enable_private_preflight()
+        for scenario in ("preflight_future_held_state", "preflight_wrong_conditioning_path"):
+            with self.subTest(scenario=scenario):
+                self.dom(scenario)
 
     def test_old_form_minimum_is_preserved_but_explicit_opt_out_survives_reload(self):
         self.dom("legacy_minimum")
@@ -231,9 +329,11 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
         self.dom("lost_job_floor_off")
 
     def test_unsupported_manifest_capability_retains_editable_inputs_without_dispatch(self):
+        self.enable_private_preflight()
         self.dom("unsupported_capability")
 
     def test_absent_manifest_target_is_not_silently_replaced_by_form_default(self):
+        self.enable_private_preflight()
         self.dom("absent_manifest_target")
 
     def test_lost_preview_and_run_acknowledgements_never_duplicate_admission(self):
@@ -243,6 +343,7 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
         self.dom("disabled_pending")
 
     def test_storage_failure_and_late_scope_responses_cannot_send_or_reveal_another_save(self):
+        self.enable_private_preflight()
         self.dom("storage_and_scope")
 
     def test_source_markup_is_text_and_failed_read_preserves_inputs(self):
