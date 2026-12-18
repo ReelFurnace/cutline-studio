@@ -166,6 +166,9 @@ class WorkspaceWorker:
                 scope = TrustedScope(member or "owner", workspace_id)
                 long_silent = _long_silent_worker(studio, member)
                 handlers = offline_handlers()
+                if member is None and not studio.accounts.public_signup and not studio.live.deployment_enabled:
+                    from .ordinary_export_handlers import with_ordinary_export_checks
+                    handlers = with_ordinary_export_checks(handlers)
                 if long_silent:
                     from .long_silent_run import with_long_silent_handlers
                     handlers = with_long_silent_handlers(handlers)

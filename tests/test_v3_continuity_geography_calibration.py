@@ -158,3 +158,18 @@ class HostedSyntheticGeographyTests(unittest.TestCase):
         changed = self._assess(shots)
         self.assertEqual((changed["status"], changed["findings"][1]["reason"]), ("inconclusive", "fixture_custody_changed"))
         self.assertIsNone(changed["findings"][1]["decoded_rgb_sha256"])
+
+    def test_repair_advice_only_suggests_the_unplanned_location_change(self):
+        from cutline.v3.continuity_repair_advice import SyntheticContinuityRepairReview
+
+        a = self._shot(0, "workshop", "establish", self._media("shot_0", "workshop"))
+        wrong = self._shot(1, "workshop", "stay", self._media("shot_1", "station"))
+        c = self._shot(2, "workshop", "stay", self._media("shot_2", "workshop"))
+        review = SyntheticContinuityRepairReview(self.assets)
+        shots = (a, wrong, c)
+        selected = review.select_geography(shots, expected_binding_sha256=geography_binding_digest(shots))
+        advice = review.read(selected)
+        self.assertEqual(advice["affected_shots"], [wrong.shot_id])
+        self.assertEqual(advice["unaffected_shots"], [a.shot_id, c.shot_id])
+        self.assertEqual(advice["reasons"][0]["dimension"], "location")
+        self.assertEqual(advice["reasons"][0]["frames"], [[24, 48]])

@@ -1,6 +1,7 @@
 """Hosted ordinary Worker verification of actual mux defects and authored controls."""
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -9,18 +10,19 @@ import unittest
 from unittest.mock import patch
 
 from cutline.db import Store
+from cutline.server import Studio
 from cutline.v3.api import APIError
 from cutline.v3.assets import AssetStore
 from cutline.v3.audio import synthesize_offline
 from cutline.v3.execution import TrustedScope, canonical, compile_execution
+from cutline.v3.integration import WorkspaceWorker
 from cutline.v3.media_probe import MediaError, ToolRunner, probe_video, sha256_file
 from cutline.v3.motion_preview import MotionPreviewAPI
-from cutline.v3.ordinary_export_evidence import _scan_fence
+from cutline.v3.ordinary_export_evidence import _scan_fence, video_placement_filters
 from cutline.v3.registry import offline_profiles
-from cutline.v3.render import offline_handlers, validate_export
+from cutline.v3.render import validate_export
 from cutline.v3.store import V3Store
 from cutline.v3.timeline import read_timeline
-from cutline.v3.worker import Worker
 from tools.v3_render_fixture import fixture_manifest
 
 
@@ -122,8 +124,11 @@ class OrdinaryExportCoverageHostedTest(unittest.TestCase):
     def test_brief_visual_contradictions_and_lost_late_audio_cannot_open_exports(self):
         network = self.enterContext(patch("socket.socket", side_effect=AssertionError("Offline only")))
         root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"PATH": os.environ.get("PATH", os.defpath),
+            "CUTLINE_V3_OFFLINE": "1", "CUTLINE_ENABLE_LIVE": "0", "CUTLINE_V3_REVIEW_UI": "1"}, clear=True))
         scope = TrustedScope("owner", "default")
         legacy = Store(root / "workspace", allow_legacy_key=False)
+        studio = Studio(legacy, "ordinary-export-coverage-fixture")
         store = V3Store(legacy, scope)
         assets = AssetStore(store)
         bindings = {}
@@ -145,8 +150,22 @@ class OrdinaryExportCoverageHostedTest(unittest.TestCase):
         self.assertTrue(compiled.valid, compiled.issues)
 
         good_run = store.create(compiled.revision, request_id="ordinary-coverage-control")
-        Worker(store, handlers=offline_handlers()).run_until_idle(good_run)
+        command = ToolRunner.run
+        render_filters = []
+
+        def observe_filters(runner, tool, args, **kwargs):
+            argv = tuple(map(str, args))
+            if tool == "ffmpeg" and Path(argv[-1]).name.startswith("segment_") and "-vf" in argv:
+                render_filters.append(argv[argv.index("-vf") + 1])
+            return command(runner, tool, args, **kwargs)
+
+        with patch.object(ToolRunner, "run", observe_filters):
+            WorkspaceWorker(studio, None, "default", legacy).v3.run_until_idle(good_run)
         self.assertEqual(store.get_run(good_run)["state"], "review", store.get_run(good_run)["public_error"])
+        # Historical render.py is source-locked. Observe its real filters
+        # rather than editing historical code to import a new Verify helper.
+        self.assertEqual(render_filters, [video_placement_filters(0, _CUT),
+                                          video_placement_filters(11, _FRAMES - _CUT)])
         api = MotionPreviewAPI(legacy, scope, enabled=True, export_technical_status_enabled=True)
         good = assets.get(store.artifact_for_run(good_run, "_render"))
         good_path = assets.path(good, verify=True)
@@ -181,7 +200,9 @@ class OrdinaryExportCoverageHostedTest(unittest.TestCase):
                     shutil.copyfile(variant, destination)
                     return dict(good.metadata)
 
-                Worker(store, handlers={**offline_handlers(), "render": renderer_fault}).run_until_idle(run)
+                worker = WorkspaceWorker(studio, None, "default", legacy).v3
+                worker.handlers["render"] = renderer_fault
+                worker.run_until_idle(run)
                 state = store.get_run(run)
                 self.assertEqual(state["state"], "hold", state)
                 self.assertTrue(state["public_error"].startswith(code + ":"), state)
