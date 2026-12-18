@@ -348,6 +348,9 @@ class DirectorExecution:
         return {"job_id": job_id, "scope": self.scope, "state": view["state"], "preview_findings": findings,
                 "source_context_revision_id": view["source_context_revision_id"],
                 "source_context_sha256": view["source_context_sha256"], "review": self._projection(view),
+                # Read-only projection from immutable job input. Do not fold this into the
+                # admission projection, or present the user ceiling as a provider quote.
+                "planning_quote_constraint_cents": view["request"]["input"].get("quote_ceiling_cents"),
                 "can_prepare": view["state"] == "valid_draft" and not findings and bool(binding and binding["valid_offline_structure"]),
                 "plans": plans, "source_reviewed": False, "provider_dispatch_authorized": False,
                 "production_qualified": False}
