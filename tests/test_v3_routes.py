@@ -772,8 +772,11 @@ class V3Routes(unittest.TestCase):
                          headers={"HTTP_X_CUTLINE_REVIEW_SCOPE": "different/default"})[0], 409)
         self.assertEqual(self.call(endpoint + suffix, data=body, headers=pin)[0], 404)
         self.assertEqual(self.call(endpoint + suffix + "/extra", headers=pin)[0], 404)
-        missing = self.call("/api/v3/runs/11111111-1111-1111-1111-111111111111" + suffix, headers=pin)
-        self.assertEqual((missing[0], missing[2]["code"]), (404, "OFFLINE_RECOVERY_UNAVAILABLE"))
+        missing_url = "/api/v3/runs/11111111-1111-1111-1111-111111111111" + suffix
+        missing = self.call(missing_url, headers=pin)
+        self.assertEqual((missing[0], missing[2]), (404, {
+            "api_version": API_VERSION, "code": "OFFLINE_RECOVERY_UNAVAILABLE",
+            "error": "Offline recovery status is unavailable."}))
         other = self.studio.workspaces.create("Different offline recovery workspace")
         foreign = self.call(endpoint + suffix, cookie="reelfurnace-workspace=" + other,
                             scope=other, headers={"HTTP_X_CUTLINE_REVIEW_SCOPE": "owner/" + other})
@@ -798,10 +801,18 @@ class V3Routes(unittest.TestCase):
             self.assertEqual((live_mode_read[0], live_mode_read[2]), (200, ready))
             hidden = self.call(endpoint + suffix, headers=pin)
             self.assertEqual((hidden[0], hidden[2]), (missing[0], missing[2]))
-        for name in ("v3_offline_enabled", "v3_review_ui_enabled"):
-            with patch.object(self.studio, name, False):
-                hidden = self.call(endpoint + suffix, headers=pin)
+        with patch.object(self.studio, "v3_review_ui_enabled", False):
+            for url in (endpoint + suffix, missing_url):
+                hidden = self.call(url, headers=pin)
                 self.assertEqual((hidden[0], hidden[2]), (missing[0], missing[2]))
+        with patch.object(self.studio, "v3_offline_enabled", False):
+            # The existing V3 constructor denies all these resources before
+            # the private route is selected; this reveals no run identity.
+            blocked = (404, {"api_version": API_VERSION, "code": "V3_DISABLED",
+                             "error": "V3 local execution is not enabled in this environment."})
+            for url in (endpoint, endpoint + suffix, missing_url):
+                disabled = self.call(url, headers=pin)
+                self.assertEqual((disabled[0], disabled[2]), blocked)
         # A real request-level reservation through the existing ledger is
         # possible without a plan_reserved event. It is not a billed request.
         finance_id = self.admit(self.plan())[2]["id"]
