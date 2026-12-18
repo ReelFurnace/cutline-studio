@@ -362,6 +362,24 @@
     const captionOption = [...$("review-evidence-kind").options].find(n => n.value === "caption_comparison");
     captionOption.disabled = !session.binding.context.captions || !session.binding.caption_evidence_available;
   }
+  const resourceHoldCopy = {
+    MEDIA_DISK_SPACE: "Render stopped at the disk check. Make sure the render volume is available and has enough free space before resuming. The saved inputs were kept.",
+    MEDIA_TIMEOUT: "Render reached its time limit. Try again when the render computer is idle. If it keeps timing out, use a shorter supported edit. The saved inputs were kept.",
+    TOOL_CAPABILITY: "The installed FFmpeg lacks a feature this render requires. Use the supported FFmpeg build before resuming. The saved inputs were kept."
+  };
+  function renderResourceHoldCopy(value) {
+    if (account !== "owner" || value.mode !== "offline" || value.state !== "hold" || value.cancel_requested !== false
+        || typeof value.public_error !== "string" || !Array.isArray(value.nodes)) return null;
+    const code = value.public_error.split(":", 1)[0];
+    // Match the exact current local Render failure, not a prior event, a
+    // different node, an unrecognized reason, or arbitrary tool text.
+    if (!Object.hasOwn(resourceHoldCopy, code) || value.public_error !==
+        code + ": A local node stopped. Saved inputs were kept; review the issue before resuming.") return null;
+    const failed = value.nodes.filter(node => node?.kind === "render" && node.state === "failed");
+    return failed.length === 1 && failed[0].asset_revision_id === null && failed[0].reason === value.public_error
+      ? resourceHoldCopy[code] : null;
+  }
+
   function speechHoldCopy(value) {
     const item = value.speech_timing_hold;
     if (value.state !== "hold" || item?.schema_version !== "cutline.speech-timing-hold.v1"
@@ -1062,7 +1080,7 @@
       $("review-technical-read").disabled = account !== "owner";
       $("review-run-hold").hidden = run.state !== "hold";
       $("review-run-hold").textContent = run.state === "hold"
-        ? (speechHoldCopy(run) || `Video on hold: ${run.public_error || "No run-level reason was recorded. Check the saved steps below."}`) : "";
+        ? (speechHoldCopy(run) || renderResourceHoldCopy(run) || `Video on hold: ${run.public_error || "No run-level reason was recorded. Check the saved steps below."}`) : "";
       $("review-scenes").replaceChildren(...(run.storyboard || []).map(item =>
         el("li", `${item.scene_id} · ${item.id}: ${item.purpose}`)));
       $("review-steps").replaceChildren(...(run.nodes || []).map(item =>
