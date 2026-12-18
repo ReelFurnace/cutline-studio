@@ -9,9 +9,9 @@
 <link rel="icon" href="/home-mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/director.css">
+<script defer src="/shell.js"></script>
 <script defer src="/director.js"></script>
 <link rel="stylesheet" href="/shell.css">
-<script defer src="/shell.js"></script>
 <link rel="stylesheet" href="/controls.css">
 </head>
 <body class="studio-shell director-page">
@@ -53,6 +53,11 @@
 <section id="director-import" class="panel" aria-labelledby="director-import-title">
 <h2 id="director-import-title">Import a structured response</h2>
 <p>This saves and checks a response you already have. It does not call an AI model or start a video. Imported facts and citations remain unverified.</p>
+<div id="director-create-handoff" class="notice" hidden>
+<p id="director-create-handoff-help">Use the brief you carried from Create in place of the current brief. Other fields and saved requests won’t change.</p>
+<button id="director-create-handoff-apply" type="button" class="secondary" aria-describedby="director-create-handoff-help">Use brief from Create</button>
+<p id="director-create-handoff-status" class="small" role="status"></p>
+</div>
 <form id="director-import-form">
 <fieldset id="director-import-fields">
 <legend>Original creative brief</legend>

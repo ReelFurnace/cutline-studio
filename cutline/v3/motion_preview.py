@@ -159,6 +159,12 @@ class MotionPreviewAPI(V3API):
             raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
 
     def get(self, path):
+        if path == "/api/v3/director/create-brief-handoff":
+            # Reuse the installed, stricter private offline owner workbench
+            # boundary; Studio already bound current authentication and scope.
+            if not self.director_enabled or not self.export_technical_status_enabled:
+                raise APIError(404, "DIRECTOR_HANDOFF_UNAVAILABLE", "Private offline brief handoff is unavailable.")
+            return {"version": 1, "eligible": True, **self.scope.to_dict()}
         if path.startswith("/api/v3/offline-narration-normalization"):
             from .offline_normalization_review import OfflineNormalizationReview, unavailable
             if type(self.offline_normalization) is not OfflineNormalizationReview:
