@@ -31,7 +31,8 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
     def application(environ, respond):
         method, path = environ["REQUEST_METHOD"], environ["PATH_INFO"]
         if path.startswith("/api/"):
-            api_requests.append((method, path))
+            api_requests.append((method, path, environ.get("HTTP_X_CUTLINE_WORKSPACE"),
+                                 environ.get("HTTP_X_CUTLINE_REVIEW_SCOPE")))
         if method not in {"GET", "HEAD"}:
             writes.append((method, path))
             if method != "POST" or path not in accepted_posts:
@@ -76,6 +77,54 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         }""".replace("VALUES", json.dumps(values)))
 
     def check_intent_pickers(values, width):
+        # Capture trusted lifecycle events before the stock listeners run.
+        # Observe the actual native fetch without altering args or responses.
+        lines = (Path(__file__).resolve().parents[1] / "web/director.js").read_text().splitlines()
+        focus_line = lines.index('  window.addEventListener("focus", () => attempt(refresh));') + 1
+        visibility_line = lines.index('    if (document.visibilityState === "visible") attempt(refresh);') + 1
+        js("""const original = window.fetch, seen = [];
+            const sourceLine = LIFECYCLE_LINES;
+            let eventProof = null;
+            function onFocus(event) {
+                if (event.isTrusted && event.target === window)
+                    eventProof = {kind:'focus', clock:performance.now()};
+            }
+            function onVisibility(event) {
+                if (event.isTrusted && event.target === document && document.visibilityState === 'visible')
+                    eventProof = {kind:'visibility', clock:performance.now()};
+            }
+            window.addEventListener('focus', onFocus, true);
+            document.addEventListener('visibilitychange', onVisibility, true);
+            window.__cutline179RequestAudit = {seen, stop: () => {
+                window.fetch = original;
+                window.removeEventListener('focus', onFocus, true);
+                document.removeEventListener('visibilitychange', onVisibility, true);
+            }};
+            window.fetch = function(input, options) {
+                const director = location.origin + '/director.js:';
+                const frames = String(new Error().stack || '').split('\\n').map(frame => frame.trim());
+                const proof = eventProof;
+                const stock = proof && performance.now() - proof.clock < 500 &&
+                    frames.some(frame => frame.startsWith('at refresh (' + director) ||
+                                         frame.startsWith('at async refresh (' + director)) &&
+                    frames.some(frame => frame.includes(director + sourceLine[proof.kind] + ':'));
+                const bound = stock && input === '/api/v3/director/jobs' &&
+                    options?.method === 'GET' && options.credentials === 'same-origin' &&
+                    options.cache === 'no-store' && options.redirect === 'error' &&
+                    !Object.hasOwn(options, 'body') &&
+                    options.headers?.['X-Cutline-Workspace'] === 'default' &&
+                    options.headers?.['X-Cutline-Review-Scope'] === 'owner/default';
+                if (bound) eventProof = null; // One accepted read per observed event.
+                seen.push(bound ? proof.kind : null);
+                return Reflect.apply(original, this, arguments);
+            };""".replace("LIFECYCLE_LINES", json.dumps({"focus": focus_line, "visibility": visibility_line})))
+        try:
+            exercise_intent_pickers(values, width)
+        finally:
+            js("""window.__cutline179RequestAudit.stop();
+                delete window.__cutline179RequestAudit;""")
+
+    def exercise_intent_pickers(values, width):
         # Both real DOM controls enhance in place; their form values and native
         # validity still belong to the original selects. The duration control
         # and the existing submit/retry path must not change.
@@ -88,6 +137,9 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         assert js("return document.getElementById('director-factual').required")
         assert js("return document.getElementById('director-factual-chooser').getAttribute('aria-required') === 'true'")
         start = len(api_requests)
+
+        def call_counts():
+            return len(api_requests), js("return window.__cutline179RequestAudit.seen.length")
 
         def opened(field):
             return f"document.getElementById('director-{field}-chooser-list').matches(':popover-open')"
@@ -105,6 +157,7 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
             assert js("return " + focused(field)) and not js("return " + opened(field))
 
         tab_to("narration-chooser")
+        before_open = call_counts()
         key("\ue007")
         wait(opened("narration"))
         rect = js("const r=document.getElementById('director-narration-chooser-list').getBoundingClientRect();"
@@ -112,6 +165,7 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         assert 0 <= rect[0] < rect[1] <= rect[4] and 0 <= rect[2] < rect[3] <= rect[5], rect
         key("\ue00c")
         wait("!(" + opened("narration") + ")")
+        assert call_counts() == before_open, "Opening and dismissing the picker made an API call"
         assert js("return " + focused("narration"))
         assert js("return document.getElementById('director-narration').value") == values["narration"]
         opposite = "none" if values["narration"] == "english" else "english"
@@ -121,8 +175,10 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         key("\ue004")
         choose("factual", "", "\ue011")
         tab_to("import-save")
+        before_invalid = call_counts()
         key("\ue007")
         wait(focused("factual"))
+        assert call_counts() == before_invalid, "Invalid picker submission made an API call"
         assert js("return document.getElementById('director-factual').validity.valueMissing")
         assert js("return document.getElementById('director-factual-chooser').getAttribute('aria-invalid') === 'true'")
         choose("factual", values["factual"], "\ue010" if values["factual"] == "nonfiction" else "\ue015")
@@ -141,7 +197,16 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
             wait("document.getElementById('director-narration').value === " + json.dumps(opposite))
             assert js("return " + focused("narration")) and not js("return " + opened("narration"))
             choose("narration", values["narration"], "\ue010" if values["narration"] == "none" else "\ue011")
-        assert len(api_requests) == start, api_requests[start:]
+        seen = js("return window.__cutline179RequestAudit.seen")
+        actual = api_requests[start:]
+        if width == 320:
+            assert not actual and not seen, (actual, seen)
+        else:
+            stock_read = ("GET", "/api/v3/director/jobs", "default", "owner/default")
+            assert len(actual) <= len(seen) <= 2 and all(item in ("focus", "visibility") for item in seen), (actual, seen)
+            assert all(row == stock_read for row in actual), actual
+            if seen:
+                print(f"Director 390px: attributed stock refresh GET(s) to trusted lifecycle events: {seen}", flush=True)
 
     def check_intent_restore(values, page):
         # Simulate a browser without the Popover feature only on this reload.
