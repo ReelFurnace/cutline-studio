@@ -154,21 +154,20 @@ class StagedTransport:
             return [b""]
         status = []
         captured = list(self.seed.app(env, lambda code, hdrs: status.extend((code, hdrs))))
-        if path in {DATA, SCOPE}:
-            with self.lock:
-                self.received.append((path, int(status[0].split()[0])))
-                staged = self.pending if path == DATA else None
-                if staged is not None:
-                    self.pending = None
+        with self.lock:
+            self.received.append((path, int(status[0].split()[0])))
+            staged = self.pending if path == DATA else None
             if staged is not None:
-                # The active owner read and its exact locator really finished.
-                assert status[0].startswith("200 ") and json.loads(b"".join(captured))["observation"] == "saved_caption_match"
-                ready, deliver = staged
-                ready.set()
-                if not deliver.wait(40):
-                    self.failure = True
-                    start("504 Gateway Timeout", [("Content-Length", "0")])
-                    return [b""]
+                self.pending = None
+        if staged is not None:
+            # The active owner read and its exact locator really finished.
+            assert status[0].startswith("200 ") and json.loads(b"".join(captured))["observation"] == "saved_caption_match"
+            ready, deliver = staged
+            ready.set()
+            if not deliver.wait(40):
+                self.failure = True
+                start("504 Gateway Timeout", [("Content-Length", "0")])
+                return [b""]
         start(*status)
         return captured
 
@@ -286,8 +285,35 @@ def run():
         first = command(wd + "/window")
         command(wd + "/url", {"url": origin + PAGE})
         select(first)
-        until(lambda: js("return document.hasFocus() && document.visibilityState==='visible' "
-                         "&& Boolean(document.querySelector('#observe'));"), "Expected fixture page isn't focused.")
+
+        def readiness():
+            state = js("return {exactPage: location.origin===arguments[0] && location.pathname===arguments[1], "
+                       "complete: document.readyState==='complete', control: Boolean(document.querySelector('#observe')), "
+                       "statusLine: Boolean(document.querySelector('#observation')), "
+                       "focused: document.hasFocus(), visible: document.visibilityState==='visible'};", origin, PAGE)
+            with transport.lock:
+                # Keep only bounded numeric HTTP statuses for known fixture paths.
+                state["pageHttp"] = [code for path, code in transport.received if path == PAGE][-3:]
+                state["scriptHttp"] = [code for path, code in transport.received if path == PAGE + "/browser.js"][-3:]
+            return state
+
+        def ready_fixture(require, phase):
+            last = {}
+            def checked():
+                last.update(readiness())
+                return require(last)
+            try:
+                until(checked, "Warm fixture browser readiness: " + phase)
+            except AssertionError:
+                print(json.dumps({"warm_fixture_readiness": phase, **last}, sort_keys=True), flush=True)
+                raise
+
+        ready_fixture(lambda s: s["exactPage"] and s["complete"] and s["control"] and s["statusLine"]
+                      and s["pageHttp"][-1:] == [200] and s["scriptHttp"][-1:] == [200], "authenticated_page_load")
+        # Bring the real WebDriver-selected target forward before native input;
+        # this does not spoof focus or inject a focus event.
+        cdp("Page.bringToFront")
+        ready_fixture(lambda s: s["exactPage"] and s["focused"] and s["visible"], "native_foreground")
         js(INSTRUMENT, DATA, SCOPE)
         assert js("return innerWidth===390 && document.documentElement.scrollWidth<=390 "
                   "&& !document.querySelector('video');")
@@ -331,7 +357,9 @@ def run():
             assert ready_response.wait(15), "No genuine held positive same-scope result."
             other_tab = command(wd + "/window/new", {"type": "tab"})["handle"]
             select(other_tab)
+            cdp("Page.bringToFront")
             select(first)
+            cdp("Page.bringToFront")
             until(lambda: lifecycle() > events_before and js("return document.hasFocus() && "
                   "document.visibilityState==='visible';"), "WebDriver did not trigger actual focus/visibility.")
             assert shown() == ""
