@@ -50,17 +50,37 @@ jobs:
           from pathlib import Path
           import sys
 
-          arm, *argv = sys.argv[1:]
-          if arm not in {"count", "minimax"}:
-              raise SystemExit("Invalid diagnostic arm")
-          spec = importlib.util.spec_from_file_location(
-              "_diagnostic_ci_cli", Path.cwd() / "tools/v3_ci_inventory.py")
-          cli = importlib.util.module_from_spec(spec)
-          spec.loader.exec_module(cli)
-          if arm == "count":
-              cli._load_module_weights = lambda _root: {}
-          raise SystemExit(cli.main(argv))
+          def main():
+              arm, *argv = sys.argv[1:]
+              if arm not in {"count", "minimax"}:
+                  raise SystemExit("Invalid diagnostic arm")
+              if argv == ["spawn-smoke"]:
+                  import unittest
+
+                  # Exercise the genuine previously failing lost-ACK test in
+                  # this exact wrapper process before scheduling any matrix.
+                  sys.path[:0] = [str(Path.cwd() / "tests"), str(Path.cwd())]
+                  suite = unittest.defaultTestLoader.loadTestsFromName(
+                      "test_crash_recovery_journal_model.Cases.test_lost_ack")
+                  result = unittest.TextTestRunner(verbosity=2).run(suite)
+                  return 0 if result.testsRun == 1 and result.wasSuccessful() and not (
+                      result.skipped or result.expectedFailures or result.unexpectedSuccesses) else 1
+              spec = importlib.util.spec_from_file_location(
+                  "_diagnostic_ci_cli", Path.cwd() / "tools/v3_ci_inventory.py")
+              cli = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(cli)
+              if arm == "count":
+                  cli._load_module_weights = lambda _root: {}
+              return cli.main(argv)
+
+          # Multiprocessing's spawn bootstrap reimports the entry path as
+          # __mp_main__; do not dispatch the CLI inside that child bootstrap.
+          if __name__ == "__main__":
+              raise SystemExit(main())
           PY
+      - name: Require the real multiprocessing lost-ACK smoke before fan-out
+        shell: bash
+        run: python "$RUNNER_TEMP/paired/run-arm.py" count spawn-smoke
       - name: Produce both exact plans from one source
         shell: bash
         run: |
