@@ -257,20 +257,24 @@ class HostedSyntheticCharacterTests(unittest.TestCase):
         store = self.assets.store
         continuity = ContinuityService(store)
         principal = ReviewPrincipal(FIXTURE_SCOPE, "fixture_reviewer", "bounded_fixture_review")
-        bible = continuity.publish_bible("lead_fixture", [
-            {"id": "lead", "kind": "character", "identity": {"code": "amber"},
-             "states": {"established": {"coat": "green"}}, "reference_requirement": "optional"}
-        ], principal=principal)
+        entity_records = [{"id": "lead", "kind": "character", "identity": {"code": "amber"},
+                           "states": {"established": {"coat": "green"}, "declared_blue": {"coat": "blue"}},
+                           "reference_requirement": "optional"}]
+        bible = continuity.publish_bible("lead_fixture", entity_records, principal=principal)
 
         def bind(document):
             return continuity.bind(canonical(document), bible_revision=bible.revision_id)
 
         draft = fixture_manifest(2)
+        draft["entities"] = [{"id": "lead", "description": "The coded Amber fixture character."}]
+        for shot in draft["shots"]:
+            shot["entity_states"] = [{"entity_id": "lead", "start_state": "established",
+                                      "end_state": "established", "change_reason": None}]
         previous = bind(draft)
         real_repair = ContinuityRepairService(continuity)
 
-        def park(bindings, request_id):
-            compiled = compile_execution(canonical(previous.manifest), capabilities=offline_profiles(),
+        def park(bindings, request_id, binding=previous):
+            compiled = compile_execution(canonical(binding.manifest), capabilities=offline_profiles(),
                                          scope=FIXTURE_SCOPE, asset_bindings=bindings)
             self.assertTrue(compiled.valid, compiled.issues)
             run_id = store.create(compiled.revision, request_id=request_id)
@@ -282,6 +286,13 @@ class HostedSyntheticCharacterTests(unittest.TestCase):
         # different footage as the selected assessment's source.
         unrelated = park({"shot_0": first.revision_id,
                           "shot_1": self._media(1, "amber", "green").revision_id}, "other_fixture")
+        different_intent = copy.deepcopy(draft)
+        different_intent["shots"][1]["entity_states"][0].update(
+            start_state="declared_blue", end_state="declared_blue",
+            change_reason="The planned coat change is intentional.")
+        other_binding = bind(different_intent)
+        other_intent_run = park({"shot_0": first.revision_id, "shot_1": wrong.revision_id},
+                                "same_footage_other_intent", other_binding)
         nominated = review.read(selection)["affected_shots"]
         proposed_draft = copy.deepcopy(draft)
         for shot in proposed_draft["shots"]:
@@ -292,9 +303,10 @@ class HostedSyntheticCharacterTests(unittest.TestCase):
                                             proposed_binding=proposed.asset.revision_id)
         saved = real_repair.read_impact(suggested.revision_id)
 
-        def verify(*, run_id=source, candidate=proposed, impact=suggested, digest=saved["repair_set_digest"]):
+        def verify(*, run_id=source, binding=previous, candidate=proposed, impact=suggested,
+                   digest=saved["repair_set_digest"]):
             return review.verify_bounded_repair(selection, origin_run_id=run_id,
-                origin_binding=previous.asset.revision_id, repair_revision=impact.revision_id,
+                origin_binding=binding.asset.revision_id, repair_revision=impact.revision_id,
                 expected_repair_sha256=digest, proposed_binding=candidate.asset.revision_id)
 
         def totals():
@@ -317,10 +329,25 @@ class HostedSyntheticCharacterTests(unittest.TestCase):
         with self.assertRaises(ContinuityError) as mismatched:
             verify(run_id=unrelated)
         self.assertEqual(mismatched.exception.code, "FIXTURE_REPAIR_ORIGIN_CHANGED")
+        with self.assertRaises(ContinuityError) as wrong_intent:
+            verify(run_id=other_intent_run, binding=other_binding)
+        self.assertEqual(wrong_intent.exception.code, "FIXTURE_REPAIR_INTENT_CHANGED")
         with self.assertRaises(ContinuityError) as wrong_digest:
             verify(digest="f" * 64)
         self.assertEqual(wrong_digest.exception.code, "REPAIR_PLAN_CHANGED")
         self.assertEqual(totals(), before)
+
+        # Even an identical Bible body with new authority/revision is not a
+        # prompt-only repair of this frozen assessment.
+        new_bible = continuity.publish_bible("lead_fixture", entity_records, principal=principal,
+                                             previous_revision=bible.revision_id)
+        rebound = continuity.bind(canonical(proposed_draft), bible_revision=new_bible.revision_id)
+        rebound_impact = real_repair.save_impact(previous_binding=previous.asset.revision_id,
+                                                 proposed_binding=rebound.asset.revision_id)
+        rebound_report = real_repair.read_impact(rebound_impact.revision_id)
+        with self.assertRaises(ContinuityError) as changed_basis:
+            verify(candidate=rebound, impact=rebound_impact, digest=rebound_report["repair_set_digest"])
+        self.assertEqual(changed_basis.exception.code, "FIXTURE_REPAIR_OUTSIDE_ADVICE")
 
         proposed_draft["shots"][0]["prompt"] += " Also replace this unrelated shot."
         broad = bind(proposed_draft)

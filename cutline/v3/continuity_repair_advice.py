@@ -145,7 +145,7 @@ class SyntheticContinuityRepairReview:
             if states == {"pass"}:
                 advice["unaffected_shots"].append(shot.shot_id)
         pin = FixtureReviewPin(token_hex(16), report["binding_sha256"], digest_json(report))
-        self._active = (pin, tuple(pins), advice)
+        self._active = (pin, tuple(pins), advice, (module, args, shots))
         return pin
 
     def read(self, expected):
@@ -177,6 +177,9 @@ class SyntheticContinuityRepairReview:
             advice = self._read_current(expected)
             _require(advice["status"] == "fail" and advice["affected_shots"],
                      "FIXTURE_REPAIR_ADVICE_NOT_CURRENT")
+            module, authored, assessed_shots = self._active[3]
+            _require(module is character, "FIXTURE_REPAIR_INTENT_UNSUPPORTED")
+            lead_id, face = authored
             nominated = set(advice["affected_shots"])
             footage = {asset.asset_id: asset.revision_id for asset in self._active[1]}
             service = ContinuityRepairService(ContinuityService(self._assets.store))
@@ -191,6 +194,23 @@ class SyntheticContinuityRepairReview:
                          and parked is not None and parked["state"] == "cancelled"
                          and parked["attempt_count"] == 0,
                          "FIXTURE_REPAIR_ORIGIN_CHANGED")
+
+                _, before_binding = service.continuity._load(origin_binding, "binding")
+                _require(len(before_binding["shots"]) == len(assessed_shots), "FIXTURE_REPAIR_INTENT_CHANGED")
+                for bound, assessed in zip(before_binding["shots"], assessed_shots, strict=True):
+                    entities = bound["entities"]
+                    _require(bound["shot_id"] == assessed.shot_id and len(entities) == 1,
+                             "FIXTURE_REPAIR_INTENT_CHANGED")
+                    lead = entities[0]
+                    declared_change = assessed.entry == "declared_wardrobe_change"
+                    _require(lead["entity_id"] == lead_id and lead["kind"] == "character"
+                             and lead["identity"] == {"code": face}
+                             and lead["start_state"] == lead["end_state"] == {"coat": assessed.coat}
+                             and lead["permitted_change_keys"] == []
+                             and lead["between_appearances_change_keys"] == (["coat"] if declared_change else [])
+                             and ((type(lead["change_reason"]) is str and bool(lead["change_reason"].strip()))
+                                  if declared_change else lead["change_reason"] is None),
+                             "FIXTURE_REPAIR_INTENT_CHANGED")
 
                 report = service._verify_impact_locked(repair_revision, expected_digest=expected_repair_sha256,
                     proposed_binding=proposed_binding, proposed_lineage=None)
@@ -207,7 +227,10 @@ class SyntheticContinuityRepairReview:
                 before = revision.manifest
                 observed = after["manifest"]
                 old_rows, new_rows = before["shots"], observed["shots"]
-                _require({k: v for k, v in before.items() if k != "shots"}
+                mutable_fields = {"draft", "draft_digest", "manifest", "manifest_digest"}
+                _require({k: v for k, v in before_binding.items() if k not in mutable_fields}
+                         == {k: v for k, v in after.items() if k not in mutable_fields}
+                         and {k: v for k, v in before.items() if k != "shots"}
                          == {k: v for k, v in observed.items() if k != "shots"}
                          and [{k: v for k, v in row.items() if k != "prompt"} for row in old_rows]
                          == [{k: v for k, v in row.items() if k != "prompt"} for row in new_rows]
