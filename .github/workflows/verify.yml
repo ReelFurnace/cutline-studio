@@ -11,6 +11,12 @@ permissions:
 jobs:
   frontend:
     needs: ci_route
+    outputs:
+      stage_source: ${{ steps.stage_frontend.outputs.source }}
+      stage_tree: ${{ steps.stage_frontend.outputs.tree }}
+      stage_run: ${{ steps.stage_frontend.outputs.run }}
+      stage_attempt: ${{ steps.stage_frontend.outputs.attempt }}
+      stage_inventory_digest: ${{ steps.stage_frontend.outputs.inventory_digest }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -37,6 +43,15 @@ jobs:
           python -m cutline.frontend_preflight --inventory "$RUNNER_TEMP/inspector-build.json"
           npm --prefix frontend run build
           python -m cutline.frontend_preflight --compare "$RUNNER_TEMP/inspector-build.json"
+      - name: Bind successful staging frontend to its exact build inventory
+        id: stage_frontend
+        if: needs.ci_route.outputs.mode == 'staging_parallel'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet HEAD --
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          inventory_digest="$(sha256sum "$RUNNER_TEMP/inspector-build.json")"
+          printf 'source=%s\ntree=%s\nrun=%s\nattempt=%s\ninventory_digest=%s\n' "$GITHUB_SHA" "$tree" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "${inventory_digest%% *}" >> "$GITHUB_OUTPUT"
   # Exact-case routing is computed without checkout, not by case-insensitive expressions.
   ci_route:
     runs-on: ubuntu-latest
@@ -51,7 +66,7 @@ jobs:
         name: Select complete parallel or release-fallback execution
         run: |
           python - <<'PY'
-          import os
+          import os, re
           event, ref = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]
           if event == "workflow_dispatch":
               name = ref.removeprefix("refs/heads/")
@@ -62,8 +77,11 @@ jobs:
           parallel = (event == "workflow_dispatch"
                       or (event == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "development")
                       or (event == "push" and ref == "refs/heads/development"))
+          staged = ((event == "push" and ref == "refs/heads/staging")
+                    or (event == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "staging"
+                        and re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref) is not None))
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write("mode=" + ("parallel" if parallel else "monolithic") + "\n")
+              output.write("mode=" + ("parallel" if parallel else "staging_parallel" if staged else "monolithic") + "\n")
           PY
 
   offline_monolithic:
@@ -122,7 +140,10 @@ jobs:
       - name: Verify the built inspector through real WSGI in the isolated Python image
         run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.frontend_preflight --require-no-node
   staging_image_arm64:
+    needs: ci_route
     outputs:
+      stage_tree: ${{ steps.stage_arm.outputs.tree }}
+      stage_image: ${{ steps.stage_arm.outputs.image }}
       source: ${{ github.sha }}
       run: ${{ github.run_id }}
       attempt: ${{ github.run_attempt }}
@@ -140,8 +161,20 @@ jobs:
         run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-arm64:local python -m cutline.frontend_preflight --require-no-node
 
 
+      - name: Bind successful staging media and inspector to its native ARM64 image
+        id: stage_arm
+        if: needs.ci_route.outputs.mode == 'staging_parallel'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet HEAD --
+          test "$(uname -m)" = aarch64
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' cutline-v3-arm64:local)" = linux/arm64
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          image="$(docker image inspect --format '{{.Id}}' cutline-v3-arm64:local)"
+          printf 'tree=%s\nimage=%s\n' "$tree" "$image" >> "$GITHUB_OUTPUT"
+
   dev_inventory:
-    if: needs.ci_route.outputs.mode == 'parallel'
+    if: needs.ci_route.outputs.mode == 'parallel' || needs.ci_route.outputs.mode == 'staging_parallel'
     needs: ci_route
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -174,7 +207,7 @@ jobs:
           retention-days: 3
 
   dev_shards:
-    if: needs.ci_route.outputs.mode == 'parallel'
+    if: needs.ci_route.outputs.mode == 'parallel' || needs.ci_route.outputs.mode == 'staging_parallel'
     needs: [ci_route, dev_inventory]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -237,11 +270,13 @@ jobs:
           retention-days: 3
 
   dev_evidence:
-    if: needs.ci_route.outputs.mode == 'parallel'
+    if: needs.ci_route.outputs.mode == 'parallel' || needs.ci_route.outputs.mode == 'staging_parallel'
     needs: ci_route
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
+      stage_evidence_id: ${{ steps.evidence_upload.outputs.artifact-id }}
+      stage_evidence_digest: ${{ steps.evidence_upload.outputs.artifact-digest }}
       source: ${{ github.sha }}
       run: ${{ github.run_id }}
       attempt: ${{ github.run_attempt }}
@@ -264,7 +299,8 @@ jobs:
           python tools/v3_candidate_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/cutline-v3-evidence"
           python tools/v3_candidate_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/cutline-v3-evidence" --verify
       - name: Upload actual evidence including held cases
-        if: ${{ !cancelled() && steps.evidence.outcome != 'skipped' }}
+        id: evidence_upload
+        if: ${{ always() && (needs.ci_route.outputs.mode == 'staging_parallel' || !cancelled()) && steps.evidence.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: offline-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
@@ -273,8 +309,10 @@ jobs:
           retention-days: 3
           compression-level: 0
       - name: Retain an exact-source local Flite caption fixture for listening
+        if: needs.ci_route.outputs.mode == 'parallel'
         run: python tools/v3_pinned_caption_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/pinned-caption-evidence"
       - name: Upload local Flite MP4, caption and native evidence
+        if: needs.ci_route.outputs.mode == 'parallel'
         uses: actions/upload-artifact@v4
         with:
           name: offline-pinned-caption-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
@@ -283,8 +321,10 @@ jobs:
           retention-days: 3
           compression-level: 0
       - name: Retain exact-source local Flite phrase and caption evidence
+        if: needs.ci_route.outputs.mode == 'parallel'
         run: python tools/v3_caption_phrase_packet.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/caption-phrase-packet"
       - name: Upload the separate local Flite phrase listening packet
+        if: needs.ci_route.outputs.mode == 'parallel'
         uses: actions/upload-artifact@v4
         with:
           name: offline-caption-phrase-packet-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
@@ -294,7 +334,7 @@ jobs:
           compression-level: 0
 
   dev_image:
-    if: needs.ci_route.outputs.mode == 'parallel'
+    if: needs.ci_route.outputs.mode == 'parallel' || needs.ci_route.outputs.mode == 'staging_parallel'
     needs: ci_route
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -312,6 +352,7 @@ jobs:
         shell: bash
         env:
           CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
+          STAGE_QUALIFY: ${{ needs.ci_route.outputs.mode == 'staging_parallel' }}
         run: |
           set -euo pipefail
           umask 077
@@ -337,6 +378,10 @@ jobs:
           printf '%s\n' '::group::Build the development image'
           ci_docker compose config --quiet
           ci_docker build --tag cutline-v3-ci:local .
+          if [[ "$STAGE_QUALIFY" == true ]]; then
+            test "$(uname -m)" = x86_64
+            test "$(ci_docker image inspect --format '{{.Os}}/{{.Architecture}}' cutline-v3-ci:local)" = linux/amd64
+          fi
           printf '%s\n' '::endgroup::' '::group::Verify media in the built image without network access'
           ci_docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.v3.preflight
           printf '%s\n' '::endgroup::' '::group::Verify the built inspector through real WSGI in the isolated Python image'
@@ -345,11 +390,14 @@ jobs:
           printf '%s\n' '::endgroup::'
 
   dev_inventory_verify:
-    if: ${{ !cancelled() && needs.ci_route.outputs.mode == 'parallel' }}
+    if: ${{ !cancelled() && (needs.ci_route.outputs.mode == 'parallel' || needs.ci_route.outputs.mode == 'staging_parallel') }}
     needs: [ci_route, dev_inventory, dev_shards]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
+      stage_union_id: ${{ steps.upload_union.outputs.artifact-id }}
+      stage_union_digest: ${{ steps.upload_union.outputs.artifact-digest }}
+      stage_tree: ${{ steps.stage_union.outputs.tree }}
       source: ${{ github.sha }}
       run: ${{ github.run_id }}
       attempt: ${{ github.run_attempt }}
@@ -407,13 +455,114 @@ jobs:
                   raise SystemExit("Unexpected shard artifact content")
           PY
       - name: Verify every ordered occurrence and source/run/attempt binding
+        if: needs.ci_route.outputs.mode == 'parallel'
         run: python tools/v3_ci_inventory.py verify --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --results "$RUNNER_TEMP"/ci-results/*/result-*.json
+      - name: Verify and retain the exact staging execution union
+        if: needs.ci_route.outputs.mode == 'staging_parallel'
+        run: python tools/v3_ci_inventory.py verify --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --results "$RUNNER_TEMP"/ci-results/*/result-*.json --output "$RUNNER_TEMP/staging-union.json"
+      - name: Upload the verified staging execution union
+        id: upload_union
+        if: needs.ci_route.outputs.mode == 'staging_parallel'
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-union-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/staging-union.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Bind exact completed staging execution union
+        id: stage_union
+        if: needs.ci_route.outputs.mode == 'staging_parallel'
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          printf 'tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
+
+  staging_receipt:
+    if: ${{ !cancelled() && needs.ci_route.outputs.mode == 'staging_parallel' }}
+    needs: [ci_route, frontend, staging_image_arm64, dev_evidence, dev_image, dev_inventory_verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      artifact_id: ${{ steps.upload_qualification.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload_qualification.outputs.artifact-digest }}
+      source: ${{ steps.seal.outputs.source }}
+      tree: ${{ steps.seal.outputs.tree }}
+      run: ${{ steps.seal.outputs.run }}
+      attempt: ${{ steps.seal.outputs.attempt }}
+      digest: ${{ steps.seal.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: seal
+        name: Seal current staging execution and independent frontend/ARM64 requirements
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          export CHECKOUT_TREE="$(git rev-parse 'HEAD^{tree}')"
+          python - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          event, ref = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]
+          staged = ((event == "push" and ref == "refs/heads/staging")
+                    or (event == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "staging"
+                        and re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref) is not None))
+          required = {"ci_route", "frontend", "staging_image_arm64", "dev_evidence", "dev_image", "dev_inventory_verify"}
+          tree = os.environ["CHECKOUT_TREE"]
+          receipt = {"source": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"],
+                     "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
+          if (not staged or re.fullmatch("[0-9a-f]{40}", tree) is None or set(needs) != required
+                  or any(needs[j]["result"] != "success" for j in required)):
+              raise SystemExit("Staging qualification prerequisites failed")
+          for job in required:
+              outputs = needs[job]["outputs"]
+              prefix = "stage_" if job == "frontend" else ""
+              if any(outputs.get(prefix + key) != value for key, value in receipt.items()):
+                  raise SystemExit(f"Staging qualification rejects stale {job} identity; rerun all jobs")
+          if needs["ci_route"]["outputs"].get("mode") != "staging_parallel":
+              raise SystemExit("Staging qualification route mismatch")
+          for job in ("frontend", "staging_image_arm64", "dev_inventory_verify"):
+              if needs[job]["outputs"].get("stage_tree") != tree:
+                  raise SystemExit(f"Staging qualification rejects foreign {job} tree")
+          frontend = needs["frontend"]["outputs"].get("stage_inventory_digest", "")
+          arm64 = needs["staging_image_arm64"]["outputs"].get("stage_image", "")
+          if re.fullmatch("[0-9a-f]{64}", frontend) is None or re.fullmatch("sha256:[0-9a-f]{64}", arm64) is None:
+              raise SystemExit("Staging qualification missing frontend build or native ARM64 image evidence")
+          artifacts = {}
+          for job, kind in (("dev_evidence", "evidence"), ("dev_inventory_verify", "union")):
+              outputs = needs[job]["outputs"]
+              artifact_id = outputs.get(f"stage_{kind}_id", "")
+              artifact_digest = outputs.get(f"stage_{kind}_digest", "")
+              if re.fullmatch("[1-9][0-9]*", artifact_id) is None or re.fullmatch("[0-9a-f]{64}", artifact_digest) is None:
+                  raise SystemExit(f"Staging qualification requires successful {kind} artifact retention")
+              artifacts[kind] = {"id": artifact_id, "digest": artifact_digest}
+          if artifacts["evidence"]["id"] == artifacts["union"]["id"]:
+              raise SystemExit("Staging qualification received overlapping artifact identities")
+          payload = json.dumps({"schema": 1, **receipt, "tree": tree, "frontend_inventory_digest": frontend,
+                                "arm64_image_id": arm64, "artifacts": artifacts, "completed": sorted(required)},
+                               sort_keys=True, separators=(",", ":")).encode() + b"\n"
+          (Path(os.environ["RUNNER_TEMP"]) / "staging-qualification.json").write_bytes(payload)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              for key, value in {**receipt, "tree": tree, "digest": hashlib.sha256(payload).hexdigest()}.items():
+                  output.write(f"{key}={value}\n")
+          PY
+      - name: Retain exact staging qualification report
+        id: upload_qualification
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-qualification-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/staging-qualification.json
+          if-no-files-found: error
+          retention-days: 3
 
   # The single stable final result is NEVER skipped by branch/dependency conditions.
   # Always runs only bounded status checks: no source checkout, downloads, or network.
   offline:
     if: ${{ always() }}
-    needs: [ci_route, offline_monolithic, dev_inventory, dev_shards, dev_evidence, dev_image, dev_inventory_verify, staging_image_arm64]
+    needs: [ci_route, offline_monolithic, dev_inventory, dev_shards, dev_evidence, dev_image, dev_inventory_verify, staging_image_arm64, staging_receipt]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -426,7 +575,7 @@ jobs:
           ARM_APPLICABLE: ${{ github.event_name != 'workflow_dispatch' && (github.ref == 'refs/heads/staging' || github.base_ref == 'staging') }}
         run: |
           python - <<'PY'
-          import json, os
+          import json, os, re
           needs = json.loads(os.environ["NEEDS_JSON"])
           event, ref = os.environ["GITHUB_EVENT_NAME"], os.environ["GITHUB_REF"]
           if event == "workflow_dispatch":
@@ -438,10 +587,14 @@ jobs:
           parallel = (event == "workflow_dispatch"
                       or (event == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "development")
                       or (event == "push" and ref == "refs/heads/development"))
-          mode = "parallel" if parallel else "monolithic"
-          required = {"ci_route": "success", "offline_monolithic": "skipped" if parallel else "success",
-                      "staging_image_arm64": "success" if os.environ["ARM_APPLICABLE"] == "true" else "skipped"}
-          required.update({j: "success" if parallel else "skipped" for j in
+          staged = ((event == "push" and ref == "refs/heads/staging")
+                    or (event == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "staging"
+                        and re.fullmatch(r"refs/pull/[1-9][0-9]*/merge", ref) is not None))
+          mode = "parallel" if parallel else "staging_parallel" if staged else "monolithic"
+          required = {"ci_route": "success", "offline_monolithic": "skipped" if (parallel or staged) else "success",
+                      "staging_image_arm64": "success" if os.environ["ARM_APPLICABLE"] == "true" else "skipped",
+                      "staging_receipt": "success" if staged else "skipped"}
+          required.update({j: "success" if (parallel or staged) else "skipped" for j in
                            ("dev_inventory", "dev_shards", "dev_evidence", "dev_image", "dev_inventory_verify")})
           receipt = {"source": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
           if os.environ["ARM_APPLICABLE"] not in ("true", "false") or set(needs) != set(required):
@@ -453,6 +606,17 @@ jobs:
                   raise SystemExit(f"Offline verification rejects stale source/run/attempt for {job}; rerun all jobs")
           if needs["ci_route"]["outputs"].get("mode") != mode:
               raise SystemExit("Offline verification route mismatch")
+          if staged:
+              stamp = needs["staging_receipt"]["outputs"]
+              tree = stamp.get("tree", "")
+              if (os.environ["ARM_APPLICABLE"] != "true" or re.fullmatch("[0-9a-f]{40}", tree) is None
+                      or re.fullmatch("[0-9a-f]{64}", stamp.get("digest", "")) is None
+                      or re.fullmatch("[1-9][0-9]*", stamp.get("artifact_id", "")) is None
+                      or re.fullmatch("[0-9a-f]{64}", stamp.get("artifact_digest", "")) is None):
+                  raise SystemExit("Missing exact staged qualification report")
+              if any(needs[job]["outputs"].get("stage_tree") != tree
+                     for job in ("staging_image_arm64", "dev_inventory_verify")):
+                  raise SystemExit("Staged qualification tree does not match ARM64 and execution union")
           print("All applicable offline gates passed for this exact source, run and attempt")
           PY
       - name: Explicitly reject cancellation arriving during status verification
