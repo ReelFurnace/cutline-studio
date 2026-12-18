@@ -159,5 +159,6 @@ class SyntheticContinuityRepairReview:
             for asset in current[1]:
                 self._assets.path(asset, verify=True)
         except (Conflict, OSError):
+            self._active = None  # observed broken custody cannot revive a historical selection
             return _empty("stale", "fixture_custody_changed")
         return deepcopy(current[2])

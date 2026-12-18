@@ -228,4 +228,9 @@ class HostedSyntheticCharacterTests(unittest.TestCase):
             target.seek(0)
             target.write(bytes((byte[0] ^ 0xff,)))
         self.assertEqual(review.read(pin)["reason"], "fixture_custody_changed")
-        self.assertIsNone(review.select_character("lead", "amber", shots, expected_binding_sha256=expected))
+        with path.open("r+b") as target:
+            target.write(byte)
+        self.assertEqual(review.read(pin)["reason"], "selection_changed")
+        fresh = review.select_character("lead", "amber", shots, expected_binding_sha256=expected)
+        self.assertNotEqual(fresh.selection_id, pin.selection_id)
+        self.assertEqual(review.read(fresh)["status"], "inconclusive")
