@@ -104,6 +104,10 @@
     }
   } catch (_) { storageOK = false; error("Saved notes in this tab could not be read safely. No request will be sent. Preserve any visible notes and use a new tab to review saved history."); }
 
+  function scopeFailure(message, optional) {
+    if (!optional) stopForScope();
+    return Object.assign(new Error(message), {scopeFailure: true});
+  }
   async function request(path, body, signal, optional = false) {
     const response = await fetch(path, {method: body === undefined ? "GET" : "POST", credentials: "same-origin",
       cache: "no-store", signal, redirect: "error", headers: {"X-Cutline-Workspace": scope,
@@ -111,22 +115,19 @@
         ...(body === undefined ? {} : {"Content-Type": "application/json", "X-Cutline-Intent": "studio"})},
       ...(body === undefined ? {} : {body})});
     if (response.status === 401 || response.status === 403) {
-      if (!optional) stopForScope();
-      throw new Error("This review's account or workspace is no longer active.");
+      throw scopeFailure("This review's account or workspace is no longer active.", optional);
     }
     let value;
     try { value = await response.json(); } catch (_) { throw new Error("The server response could not be checked. Keep the same save and retry when available."); }
     if (value?.code === "WORKSPACE_CHANGED") {
-      if (!optional) stopForScope();
-      throw new Error("This review's account or workspace is no longer active.");
+      throw scopeFailure("This review's account or workspace is no longer active.", optional);
     }
     if (!response.ok) {
       const failure = new Error(value.error || "Saved review data is unavailable. Your notes are retained.");
       failure.code = value.code; failure.status = response.status; throw failure;
     }
     if (response.headers.get("X-Cutline-Workspace") !== scope || response.headers.get("X-Cutline-Review-Scope") !== identityScope) {
-      if (!optional) stopForScope();
-      throw new Error("The response does not match this review's account and workspace.");
+      throw scopeFailure("The response does not match this review's account and workspace.", optional);
     }
     const supported = path === "/api/v3/capabilities"
       ? value?.schema_version === "cutline.capabilities.v1" : value?.api_version === version;
@@ -397,8 +398,10 @@
       }
       pending.checked = true;
       seekWhenReady();
-    } catch (_) {
-      if (seekIsCurrent(pending)) evidenceUnavailable("This saved playback interval could not be checked. Refresh the review before trying again.");
+    } catch (failure) {
+      if (!seekIsCurrent(pending)) return;
+      if (failure.scopeFailure === true) stopForScope();
+      else evidenceUnavailable("This saved playback interval could not be checked. Refresh the review before trying again.");
     }
   }
   function renderEvidence() {

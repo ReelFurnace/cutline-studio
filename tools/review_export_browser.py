@@ -209,7 +209,7 @@ def check_evidence_playback(fixture, command, api, cdp, js, home, page, run_url,
     try:
         js(f"document.querySelector({json.dumps(selector)}).click()")
         _wait(lambda: js("const v=document.querySelector('#review-video');"
-                         "return !v.hasAttribute('src') && !v.querySelector('track')"
+                         "return document.querySelector('#review-detail').hidden && !v.hasAttribute('src') && !v.querySelector('track')"
                          " && document.querySelector('#review-result-dimensions .observation-jump').disabled"),
               "different real workspace cannot seek buffered media")
     finally:
