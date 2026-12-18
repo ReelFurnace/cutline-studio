@@ -734,6 +734,97 @@ class V3Routes(unittest.TestCase):
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_runs").fetchone()[0], 1)
             self.assertEqual(cx.execute("SELECT count(*) FROM admission_slots WHERE kind='v3' AND state='active'").fetchone()[0], 1)
 
+    def test_owner_offline_recovery_projection_preserves_legacy_actions_and_retained_holds(self):
+        from unittest.mock import PropertyMock
+
+        from cutline.v3.costing import BudgetLedger
+        from test_v3_costing import quote, reserve
+
+        self.enterContext(patch("socket.socket", side_effect=AssertionError("Offline recovery only")))
+        rid = self.admit(self.plan())[2]["id"]
+        endpoint = "/api/v3/runs/" + rid
+        body = {"api_version": API_VERSION}
+        self.assertEqual(self.call(endpoint, headers={"HTTP_AUTHORIZATION": ""})[0], 401)
+        self.assertEqual(self.call(endpoint, headers={"HTTP_X_CUTLINE_REVIEW_SCOPE": "different/default"})[0], 409)
+        queued = self.call(endpoint)[2]
+        self.assertEqual(queued["actions"], {"resume": False, "cancel": True})
+        self.assertEqual(queued["recovery"]["local_resume"]["reason_code"], "RUN_NOT_HELD")
+        self.assertEqual(self.call(endpoint + "/cancel", data=body)[0], 200)
+        ready = self.call(endpoint)[2]
+        self.assertTrue(ready["actions"]["resume"])
+        self.assertEqual(ready["recovery"]["local_resume"]["reason_code"], "READY_LOCAL_RESUME")
+        with patch.object(self.studio.accounts, "public_signup", True):
+            hosted = self.call(endpoint, scope="owner/default")
+            self.assertEqual(hosted[0], 200, hosted[2])
+            self.assertNotIn("recovery", hosted[2])
+            self.assertEqual(hosted[2]["actions"], ready["actions"])
+        with patch.object(type(self.studio.live), "deployment_enabled", new_callable=PropertyMock, return_value=True):
+            live_mode_read = self.call(endpoint)
+            self.assertEqual(live_mode_read[0], 200, live_mode_read[2])
+            self.assertNotIn("recovery", live_mode_read[2])
+            self.assertEqual(live_mode_read[2]["actions"], ready["actions"])
+        # A real request-level reservation through the existing ledger is
+        # possible without a plan_reserved event. It is not a billed request.
+        finance_id = self.admit(self.plan())[2]["id"]
+        finance_url = "/api/v3/runs/" + finance_id
+        self.assertEqual(self.call(finance_url + "/cancel", data=body)[0], 200)
+        saved = self.call(finance_url)[2]
+        ledger = BudgetLedger(self.root, "owner/default")
+        exact_quote = replace(quote(run=finance_id, amount=100_000), revision_id=saved["revision_id"],
+                              request_digest=saved["execution_digest"])
+        reserve(ledger, exact_quote, "recovery-existing-held-request")
+
+        def records():
+            with self.root.tx(False) as cx:
+                return {table: cx.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+                        for table in ("v3_runs", "v3_events", "v3_attempts", "v3_spend_reservations",
+                                      "v3_spend_events", "budget_records")}
+
+        before = records()
+        self.assertFalse(any(row["run_id"] == finance_id and row["kind"] == "plan_reserved"
+                             for row in before["v3_events"]))
+        self.assertEqual(len(before["v3_spend_reservations"]), 1)
+        self.assertEqual(before["v3_spend_reservations"][0]["state"], "prepared")
+        self.assertEqual(self.call(endpoint)[2]["recovery"]["local_resume"]["reason_code"], "READY_LOCAL_RESUME")
+        for _ in range(2):
+            status, _, result = self.call(finance_url)
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["actions"], saved["actions"], "historical Boolean semantics remain separate")
+            action = result["recovery"]["local_resume"]
+            self.assertEqual((action["eligible"], action["reason_code"], action["may_start_paid_work"]),
+                             (False, "ORIGINAL_SPEND_REVIEW_REQUIRED", False))
+        self.assertEqual(records(), before)
+
+        with self.root.tx() as cx:
+            # Model a retained cohort marker without an attached ledger row.
+            cx.execute("INSERT INTO v3_events(run_id,kind,detail) VALUES (?,'plan_reserved',?)",
+                       (rid, "Existing synthetic cohort marker"))
+        marker_before = records()
+        self.assertFalse(any(row["scope"] == "owner/default" and row["run_id"] == rid
+                             for row in marker_before["v3_spend_reservations"]))
+        marked = self.call(endpoint)[2]
+        self.assertEqual(marked["actions"], ready["actions"])
+        action = marked["recovery"]["local_resume"]
+        self.assertEqual((action["eligible"], action["reason_code"], action["may_start_paid_work"]),
+                         (False, "ORIGINAL_PLAN_REVIEW_REQUIRED", False))
+        self.assertEqual(records(), marker_before)
+
+        with self.root.tx() as cx:
+            # A durable legacy/synthetic quarantine record, not a provider call.
+            cx.execute("UPDATE v3_runs SET state='hold' WHERE id=?", (rid,))
+            cx.execute("UPDATE v3_nodes SET state='uncertain' WHERE run_id=? AND ordinal=0", (rid,))
+        held = self.call(endpoint)[2]
+        self.assertFalse(held["actions"]["resume"])
+        self.assertEqual(held["recovery"]["local_resume"]["reason_code"], "ORIGINAL_OPERATION_UNRESOLVED")
+        self.assertIs(held["recovery"]["local_resume"]["may_start_paid_work"], False)
+        denied = self.call(endpoint + "/resume", data=body)
+        self.assertEqual(denied[0], 409)
+        self.assertEqual(self.call(endpoint)[2], held)
+        self.assertEqual(self.call(endpoint + "/resume", data={**body, "may_start_paid_work": True})[0], 400)
+        with self.root.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT count(*) FROM budget_records").fetchone()[0], 0)
+
     def test_cancel_resume_and_disable_preserve_capacity_semantics(self):
         rid = self.admit(self.plan())[2]["id"]
         endpoint = "/api/v3/runs/" + rid

@@ -188,6 +188,52 @@ class LongSilentAppTests(unittest.TestCase):
         self.assertTrue(WorkspaceWorker(self.studio, None, "default", self.legacy).tick())
         first = self.graph.artifact_for_run(run, "shot_0")
         self.assertIsNotNone(first)
+        first_asset = self.assets.get(first)
+        first_bytes = self.assets.path(first_asset, verify=True).read_bytes()
+
+        # Use the same saved run, with an actual completed source, for the
+        # availability drift and no-mutation check. No second native render.
+        endpoint = f"/api/v3/runs/{run}"
+        self.assertEqual(self.call(endpoint + "/cancel", data={"api_version": API_VERSION})[2]["state"], "cancelled")
+        tables = ("v3_runs", "v3_nodes", "v3_attempts", "v3_execution_revisions",
+                  "v3_assets", "v3_events", "v3_spend_reservations", "budget_records")
+
+        authority = self.studio.tenants.admission.root
+
+        def durable():
+            with self.graph.tx(False) as cx:
+                graph = {table: cx.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables}
+            with authority.tx(False) as cx:
+                admission = {table: cx.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+                             for table in ("admission_slots", "admission_requests", "admission_events")}
+            return graph, admission
+
+        before = durable()
+        self.studio.v3_long_silent_enabled = False
+        status, headers, held = self.call(endpoint)
+        self.assertEqual(status, 200, held)
+        self.assertEqual(headers["Cache-Control"], "private, no-store")
+        self.assertFalse(held["actions"]["resume"])
+        self.assertEqual(held["recovery"]["schema_version"], "cutline.offline-run-recovery.v1")
+        action = held["recovery"]["local_resume"]
+        self.assertEqual((action["eligible"], action["reason_code"], action["may_start_paid_work"]),
+                         (False, "LONG_SILENT_WORKER_UNAVAILABLE", False))
+        rejected = self.call(endpoint + "/resume", data={"api_version": API_VERSION})
+        self.assertEqual((rejected[0], rejected[2]["code"]), (409, action["reason_code"]))
+        self.assertEqual(durable(), before)
+        self.assertEqual(self.call(endpoint, headers={"HTTP_X_CUTLINE_REVIEW_SCOPE": "owner/other"})[0], 409)
+
+        self.studio.v3_long_silent_enabled = True
+        valid = self.call(endpoint)[2]
+        self.assertTrue(valid["actions"]["resume"])
+        local = valid["recovery"]["local_resume"]
+        self.assertEqual((local["eligible"], local["reason_code"], local["may_start_paid_work"]),
+                         (True, "READY_LOCAL_RESUME", False))
+        self.assertEqual(valid["execution_digest"], revision.digest)
+        self.assertEqual(durable(), before)
+        self.assertEqual(self.assets.path(first_asset, verify=True).read_bytes(), first_bytes)
+        self.assertEqual(self.call(endpoint + "/resume", data={"api_version": API_VERSION})[0], 200)
+
         restarted = Store(self.legacy.root, require_existing=True)
         self.studio = Studio(restarted, "offline-long-app-fixture")
         worker = WorkspaceWorker(self.studio, None, "default", restarted)
@@ -198,6 +244,9 @@ class LongSilentAppTests(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertEqual(result["state"], "review", result)
         self.assertEqual(self.graph.artifact_for_run(run, "shot_0"), first)
+        self.assertEqual(self.assets.path(first_asset, verify=True).read_bytes(), first_bytes)
+        self.assertEqual(result["execution_digest"], revision.digest)
+        self.assertFalse(result["recovery"]["local_resume"]["eligible"])
         outputs = {value["label"]: value for value in result["exports"]}
         assert "Clean video" in outputs
         report = self.assets.get(outputs["Technical evidence"]["revision_id"])

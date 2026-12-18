@@ -140,6 +140,7 @@ class V3Store:
         self._gain_tick_owner = ContextVar("v3_gain_tick_owner", default=None)
         self._long_silent_worker = long_silent_worker is True and fixture_plan_digest is None
         self._long_silent_resume = False
+        self._owner_offline_recovery_read = False
         private_workers = (private_claimed_worker, private_narrated_worker, private_dissolve_worker,
                            private_gain_admission, private_gain_execution, private_narrated_dissolve_worker, private_normalization)
         if (any(type(flag) is not bool for flag in private_workers) or sum(private_workers) > 1
@@ -501,7 +502,10 @@ class V3Store:
     def get_run(self, run_id):
         with self.tx(False) as cx:
             row = cx.execute("SELECT id,revision_id,state,cancel_requested,public_error,created,updated FROM v3_runs WHERE id=?", (run_id,)).fetchone()
-            if row is None or not self._compiler_visible(self._saved_compiler(cx, run_id)):
+            if row is None:
+                return None
+            compiler = self._saved_compiler(cx, run_id)
+            if not self._compiler_visible(compiler):
                 return None
             result = dict(row)
             result["nodes"] = [dict(n) for n in cx.execute(
@@ -510,6 +514,33 @@ class V3Store:
                 "SELECT node_id,kind,detail,created FROM v3_events WHERE run_id=? ORDER BY id DESC LIMIT 50", (run_id,))]
             result["attempt_count"] = cx.execute("SELECT count(*) FROM v3_attempts WHERE run_id=?", (run_id,)).fetchone()[0]
             barrier = self._plan_barrier(cx, run_id)
+            if (self._owner_offline_recovery_read and self.scope.account_id == "owner"
+                    and self._private_compiler is None):
+                resume_hold = self._resume_hold(cx, run_id, row["state"], compiler, lambda: barrier)
+                # A run cohort marker and exact workspace/run spending rows are
+                # independent evidence. Neither may be labeled local-only.
+                cohort = cx.execute("SELECT 1 FROM v3_events WHERE run_id=? "
+                                    "AND kind='plan_reserved' LIMIT 1", (run_id,)).fetchone()
+                scope_key = f"{self.scope.account_id}/{self.scope.workspace_id}"
+                spending = cx.execute("SELECT 1 FROM v3_spend_reservations WHERE scope=? "
+                                      "AND run_id=? LIMIT 1", (scope_key, run_id)).fetchone()
+                # A persisted quote barrier can project a queued run as held.
+                # Explain that visible hold without changing the write order.
+                reason = resume_hold
+                if barrier and row["state"] != "review" and not row["cancel_requested"] and (
+                        reason is None or reason[0] == "RUN_NOT_HELD"):
+                    reason = ("ORIGINAL_APPROVAL_HELD", barrier)
+                if reason is None and cohort:
+                    reason = ("ORIGINAL_PLAN_REVIEW_REQUIRED",
+                              "This saved approval needs its original recovery authority.")
+                if reason is None and spending:
+                    reason = ("ORIGINAL_SPEND_REVIEW_REQUIRED",
+                              "Review this run's original spending record before using a local-only recovery action.")
+                code, message = reason or ("READY_LOCAL_RESUME",
+                                           "Saved work is eligible for local resume. No new provider request; the server checks again before queueing.")
+                result["recovery"] = {"schema_version": "cutline.offline-run-recovery.v1",
+                                      "local_resume": {"eligible": reason is None, "reason_code": code,
+                                                       "message": message, "may_start_paid_work": False}}
         if barrier:
             result["public_error"] = barrier
             if not result["cancel_requested"] and result["state"] != "review":
@@ -518,9 +549,11 @@ class V3Store:
                 ("SPEECH_WINDOW_SHORT: The ", "SPEECH_WINDOW_EXTRA_SILENCE: The ")):
             from .caption_hold import current_public_hold
             result["public_error"] = current_public_hold(result)
-        blocked = self._private_compiler is not None or bool(barrier) or any(
-            n["state"] in ("dispatching", "accepted", "uncertain")
-            or (n["reason"] or "").startswith("ATTEMPT_LIMIT_REACHED") for n in result["nodes"])
+        # Keep existing-client booleans except for the disabled-worker drift.
+        blocked = (self._private_compiler is not None or bool(barrier)
+                   or self._long_silent_resume_unavailable(compiler) or any(
+                       n["state"] in ("dispatching", "accepted", "uncertain")
+                       or (n["reason"] or "").startswith("ATTEMPT_LIMIT_REACHED") for n in result["nodes"]))
         result.update({"api_version": "cutline.api.v3", "execution_schema": "cutline.execution.v1", "mode": "offline",
                        "provider_dispatch_authorized": False, "production_qualified": False,
                        "creative_quality": "inconclusive", "cancel_requested": bool(result["cancel_requested"]),
@@ -1120,28 +1153,43 @@ class V3Store:
             "FROM v3_runs r JOIN v3_execution_revisions e ON e.id=r.revision_id WHERE r.id=?", (run_id,)).fetchone()
         return row[0] if row else None
 
+    def _long_silent_resume_unavailable(self, compiler):
+        return not self._long_silent_resume and compiler == LONG_SILENT_COMPILER
+
     def _require_long_silent_resume(self, cx, run_id):
-        # MotionPreviewAPI also uses this original long-profile precheck.
-        if not self._long_silent_resume and self._saved_compiler(cx, run_id) == LONG_SILENT_COMPILER:
+        # Preserve the existing app precheck and its public response code.
+        if self._long_silent_resume_unavailable(self._saved_compiler(cx, run_id)):
             raise Conflict("The compatible private offline long-render worker is not enabled.")
 
-    def _require_resume_compiler(self, cx, run_id):
-        if self._is_private_native_run(cx, run_id) or self._private_compiler is not None:
-            raise Conflict("An interrupted or held private native run needs a new private execution.")
-        self._require_long_silent_resume(cx, run_id)
+    def _resume_hold(self, cx, run_id, state, compiler, read_barrier):
+        """Read-only denial shared by the saved-state read and locked writer."""
+        if state not in ("hold", "cancelled"):
+            return "RUN_NOT_HELD", "Only a held or cancelled offline execution can resume."
+        if compiler in _PRIVATE_NATIVE_READERS or self._private_compiler is not None:
+            return "PRIVATE_REEXECUTION_REQUIRED", "An interrupted or held private native run needs a new private execution."
+        if self._long_silent_resume_unavailable(compiler):
+            return "LONG_SILENT_WORKER_UNAVAILABLE", "The compatible private offline long-render worker is not enabled."
+        if barrier := read_barrier():
+            return "ORIGINAL_APPROVAL_HELD", barrier
+        if cx.execute("SELECT 1 FROM v3_nodes WHERE run_id=? AND state IN ('dispatching','accepted','uncertain')",
+                      (run_id,)).fetchone():
+            return ("ORIGINAL_OPERATION_UNRESOLVED",
+                    "This run requires polling or reconciliation of its original operation; it cannot be resubmitted.")
+        if cx.execute("SELECT 1 FROM v3_nodes WHERE run_id=? AND reason LIKE 'ATTEMPT_LIMIT_REACHED%'",
+                      (run_id,)).fetchone():
+            return ("LOCAL_ATTEMPT_LIMIT_REACHED",
+                    "The local attempt limit is reached; review a new execution revision instead of resetting history.")
+        return None
 
     def resume(self, run_id):
         with self.tx() as cx:
             row = cx.execute("SELECT state FROM v3_runs WHERE id=?", (run_id,)).fetchone()
-            if row is None or row["state"] not in ("hold", "cancelled"):
+            if row is None:
                 raise Conflict("Only a held or cancelled offline execution can resume.")
-            self._require_resume_compiler(cx, run_id)
-            if barrier := self._plan_barrier(cx, run_id):
-                raise Conflict(barrier)
-            if cx.execute("SELECT 1 FROM v3_nodes WHERE run_id=? AND state IN ('dispatching','accepted','uncertain')", (run_id,)).fetchone():
-                raise Conflict("This run requires polling or reconciliation of its original operation; it cannot be resubmitted.")
-            if cx.execute("SELECT 1 FROM v3_nodes WHERE run_id=? AND reason LIKE 'ATTEMPT_LIMIT_REACHED%'", (run_id,)).fetchone():
-                raise Conflict("The local attempt limit is reached; review a new execution revision instead of resetting history.")
+            hold = self._resume_hold(cx, run_id, row["state"], self._saved_compiler(cx, run_id),
+                                     lambda: self._plan_barrier(cx, run_id))
+            if hold:
+                raise Conflict(hold[1])
             cx.execute("UPDATE v3_nodes SET state='pending',reason=NULL WHERE run_id=? AND state IN ('failed','cancelled')", (run_id,))
             cx.execute("UPDATE v3_runs SET state='queued',cancel_requested=0,public_error=NULL,updated=unixepoch() WHERE id=?", (run_id,))
             self._event(cx, run_id, "resume", "Offline local recovery requested; saved completed assets will be reused.")
