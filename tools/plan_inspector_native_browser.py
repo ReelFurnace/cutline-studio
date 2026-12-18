@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -93,16 +94,18 @@ def check_browser(output, chrome, chromedriver):
         with socket.socket() as port:
             port.bind(("127.0.0.1", 0))
             driver_port = port.getsockname()[1]
+        driver_log = home / "chromedriver-startup.log"
+        stream = cleanup.enter_context(driver_log.open("xb"))
         driver = subprocess.Popen([chromedriver, f"--port={driver_port}"],
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                  stdout=stream, stderr=subprocess.STDOUT)
         cleanup.callback(terminate, driver)
         web = build_opener(ProxyHandler({}))
 
-        def command(path, payload=None, method=None):
+        def command(path, payload=None, method=None, *, timeout=8):
             body = None if payload is None else json.dumps(payload).encode()
             req = Request(f"http://127.0.0.1:{driver_port}" + path, data=body, method=method,
                           headers={"Content-Type": "application/json"})
-            with web.open(req, timeout=8) as reply:
+            with web.open(req, timeout=timeout) as reply:
                 return json.load(reply)["value"]
 
         def ready_driver():
@@ -113,12 +116,40 @@ def check_browser(output, chrome, chromedriver):
                 return False
 
         wait(ready_driver, "ChromeDriver did not start")
-        session = command("/session", {"capabilities": {"alwaysMatch": {"browserName": "chrome",
-            "goog:loggingPrefs": {"performance": "ALL"},
-            "goog:chromeOptions": {"binary": chrome, "args": ["--headless=new", "--disable-background-networking",
-                "--disable-sync", "--no-first-run", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-                "--user-data-dir=" + str(home / "browser")]}}}})
-        api = "/session/" + session["sessionId"]
+        start = time.monotonic()
+        try:
+            # Match the current hosted Saved Reader/WebDriver startup budget.
+            # Ordinary commands retain the shorter timeout; never retry startup.
+            session = command("/session", {"capabilities": {"alwaysMatch": {"browserName": "chrome",
+                "goog:loggingPrefs": {"performance": "ALL"},
+                "goog:chromeOptions": {"binary": chrome, "args": ["--headless=new", "--disable-background-networking",
+                    "--disable-sync", "--no-first-run", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+                    "--user-data-dir=" + str(home / "browser")]}}}}, timeout=15)
+            api = "/session/" + session["sessionId"]
+        except (OSError, ValueError, KeyError, TypeError) as failure:
+            # No raw browser/driver log, API error body, URLs or paths are emitted.
+            with driver_log.open("rb") as observed_log:
+                observed_log.seek(0, os.SEEK_END)
+                observed_log.seek(max(0, observed_log.tell() - 16_384))
+                tail = observed_log.read(16_384).lower()
+            signature = next((label for token, label in (
+                (b"devtoolsactiveport", "devtools_handshake"),
+                (b"version of chromedriver", "driver_version"),
+                (b"no usable sandbox", "sandbox"),
+                (b"not reachable", "browser_unreachable"),
+                (b"chrome failed to start", "browser_launch"),
+            ) if token in tail), "no_known_driver_signature")
+            if isinstance(failure, HTTPError):
+                transport = "driver_http_error"
+            elif isinstance(failure, TimeoutError) or (
+                    isinstance(failure, URLError) and isinstance(failure.reason, TimeoutError)):
+                transport = "session_timeout"
+            elif isinstance(failure, OSError):
+                transport = "driver_transport_error"
+            else:
+                transport = "invalid_session_response"
+            raise AssertionError(f"Chrome startup failed ({transport}, {signature}, "
+                                 f"driver_alive={driver.poll() is None}, elapsed={time.monotonic()-start:.2f}s)") from None
         cleanup.callback(lambda: command(api, method="DELETE"))
 
         def cdp(name, **params):
