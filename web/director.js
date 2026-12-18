@@ -8,7 +8,7 @@
   const patterns = {job: /^director_job_[a-f0-9]{32}$/, plan: /^director_plan_[a-f0-9]{32}$/,
     context: /^source_context_[a-f0-9]{32}$/, timing: /^timing_plan_[a-f0-9]{32}$/,
     run: /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, request: /^[A-Za-z0-9_-]{1,128}$/};
-  const formNames = ["brief", "genre", "audience", "narration", "factual", "target", "maximum", "minimum", "sources", "modes", "response"];
+  const formNames = ["brief", "genre", "audience", "narration", "factual", "target", "maximum", "minimum-mode", "minimum", "quote-cap", "sources", "modes", "response"];
   let saved = {version: 1, identity, form: {}, selected: {job: "", plan: "", run: "", timing: ""}, timing: {}, pending: null, rejected: null};
   let review = null, plan = null, run = null, timing = null, timingPlan = null;
   let checked = false, busy = false, halted = false, storageOK = true, generation = 0, controller = null, activeMedia = "";
@@ -20,6 +20,8 @@
   const status = text => { $("status").textContent = text; };
   const error = (text, focus = false) => { $("error").textContent = text; $("error").hidden = !text; if (text && focus) $("error").focus(); };
   const seconds = frames => `${(frames / 30).toFixed(2)} s (${frames} frames)`;
+  const isQuoteCap = cents => Number.isSafeInteger(cents) && cents >= 1 && cents <= 1000000;
+  const dollars = cents => `$${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}`;
   const checkScope = value => {
     if (value?.account_id !== account || value?.workspace_id !== workspace) { stopForScope(); throw new Error("The saved record belongs to a different account or workspace."); }
   };
@@ -82,11 +84,17 @@
   // An explicit index URL remains the index. Retained requests are still offered.
   if (!initialJob) saved.selected = {job: "", plan: "", run: "", timing: ""};
   for (const name of formNames) if (saved.form[name] !== undefined) $(name).value = saved.form[name];
+  // Older tabs stored a blank-or-number minimum; migrate the form only.
+  // An unfinished request and its continuation always retain their saved bytes.
+  $("minimum-mode").value = ["off", "on"].includes(saved.form["minimum-mode"])
+    ? saved.form["minimum-mode"] : $("minimum").value.trim() ? "on" : "off";
   $("index-link").href = pin(pageLink());
   function captureForm() { for (const name of formNames) saved.form[name] = $(name).value; persist(); }
   function controls() {
     const ready = checked && !halted && !busy && storageOK, fresh = ready && !saved.pending;
     $("import-fields").disabled = !ready;
+    $("minimum").disabled = $("minimum-mode").value !== "on";
+    $("minimum").required = !$("minimum").disabled;
     $("import-save").disabled = !fresh;
     $("refresh").disabled = halted || busy;
     $("retry").disabled = halted || busy || !storageOK || !saved.pending;
@@ -106,9 +114,11 @@
     const response = await fetch(path, {method: body === undefined ? "GET" : "POST", credentials: "same-origin", cache: "no-store", redirect: "error", signal,
       headers: {"X-Cutline-Workspace": scope, "X-Cutline-Review-Scope": identity,
         ...(body === undefined ? {} : {"Content-Type": "application/json", "X-Cutline-Intent": "studio"})}, ...(body === undefined ? {} : {body})});
+    if (signal?.aborted) throw new Error("The saved-state check was superseded.");
     if ([401, 403].includes(response.status)) { stopForScope(); throw new Error("This page's account or workspace is no longer active."); }
     let value;
     try { value = await response.json(); } catch (_) { throw new Error("The response could not be checked. Retain and retry the exact unfinished save."); }
+    if (signal?.aborted) throw new Error("The saved-state check was superseded.");
     if (value?.code === "WORKSPACE_CHANGED") { stopForScope(); throw new Error("This page's account or workspace is no longer active."); }
     if (!response.ok) {
       const e = new Error(value.error || "Saved data is unavailable. The original inputs remain retained.");
@@ -176,6 +186,11 @@
     facts($("state"), [["Saved state", value.state], ["Original intent", r.brief.factual_mode], ["Source support", "Unverified supplied material"],
       ["Response origin", "Caller-supplied import; no model call"], ["Optional minimum", policy.minimum_frames === null ? "Disabled" : seconds(policy.minimum_frames)],
       ["Preferred length", seconds(policy.target_frames)], ["Maximum", seconds(policy.maximum_frames)],
+      ...(m ? [["Planned cut", `${seconds(m.timeline.duration_frames)} · ${m.timeline.video.length} shots`]] : []),
+      ["Planning budget ceiling", isQuoteCap(value.planning_quote_constraint_cents)
+        ? `${dollars(value.planning_quote_constraint_cents)} USD · not spending approval`
+        : value.planning_quote_constraint_cents === null ? "Not set" : "Not available"],
+      ["Paid generation estimate", "Unavailable for this offline draft; no spending authorization"],
       ["Source revision", value.source_context_revision_id]]);
     $("brief-view").textContent = r.brief.brief;
     $("issues").replaceChildren(...r.issues.map(i => el("li", `${i.code}: ${i.message}${i.path ? ` (${i.path})` : ""}${i.action ? ` — ${i.action}` : ""}`)));
@@ -347,12 +362,21 @@
     if (!/^\d+$/.test(value.trim())) throw new Error(`${label} must be a whole number.`);
     const number = Number(value); if (!Number.isSafeInteger(number) || number < low || number > high) throw new Error(`${label} must be between ${low} and ${high}.`); return number;
   }
+  function quoteCap(value) {
+    const input = value.trim();
+    if (!input) return null;
+    const match = /^(\d{1,5})(?:\.(\d{1,2}))?$/.exec(input);
+    const cents = match ? Number(match[1]) * 100 + Number((match[2] || "").padEnd(2, "0")) : NaN;
+    if (!isQuoteCap(cents)) throw new Error("Planning budget must be $0.01–$10,000.00 USD using up to two decimal places. Nothing was sent.");
+    return cents;
+  }
   function importPayload() {
     const target = integer($("target").value, 15, 60, "Preferred length"), maximum = integer($("maximum").value, target, 60, "Maximum length");
-    const floor = $("minimum").value.trim();
+    const floorEnabled = $("minimum-mode").value === "on";
+    const floor = floorEnabled ? $("minimum").value.trim() : "";
     if (/^\d+$/.test(floor) && Number(floor) > 60)
       throw new Error("This offline preview supports up to 60 seconds. Your minimum was not shortened and nothing was sent.");
-    const minimumSeconds = floor ? integer(floor, 15, 60, "Original minimum") : null;
+    const minimumSeconds = floorEnabled ? integer(floor, 15, 60, "Original minimum") : null;
     if (minimumSeconds !== null && minimumSeconds > target)
       throw new Error(`The minimum is ${minimumSeconds} s, but the preferred length is ${target} s. Check both against the original brief; the preferred length cannot be below its minimum. Nothing was sent.`);
     const minimum = minimumSeconds === null ? null : minimumSeconds * 30;
@@ -364,7 +388,8 @@
     if (!Array.isArray(sources) || !Array.isArray(modes)) throw new Error("Sources and required modes must each be a JSON list.");
     const brief = {brief: $("brief").value, genre: $("genre").value.trim() || "Unspecified", audience: $("audience").value.trim() || "Unspecified",
       narration: $("narration").value, factual_mode: $("factual").value, duration_policy: {minimum_frames: minimum, target_frames: target * 30, maximum_frames: maximum * 30}, required_video_modes: modes};
-    const continuation = {request_id: requestID(), mode: "offline_import", brief, responses: [$("response").value]};
+    const continuation = {request_id: requestID(), mode: "offline_import", brief, responses: [$("response").value],
+      quote_ceiling_cents: quoteCap($("quote-cap").value)};
     if (new TextEncoder().encode(JSON.stringify({api_version: version, ...continuation, source_context_revision_id: `source_context_${"0".repeat(32)}`})).length > 262144)
       throw new Error("The complete saved brief and response exceed the supported request size. Reduce the input before saving its context.");
     return {kind: "context", path: `${base}/contexts`, body: JSON.stringify({api_version: version, request_id: requestID(), sources}), continuation};
@@ -435,6 +460,7 @@
   function attempt(fn) { try { const result = fn(); if (result?.catch) result.catch(e => error(e.message, true)); } catch (e) { error(e.message, true); } }
   $("import-form").addEventListener("input", captureForm);
   $("import-form").addEventListener("change", captureForm);
+  $("minimum-mode").addEventListener("change", controls);
   $("import-form").addEventListener("submit", event => { event.preventDefault(); if (!checked || busy || halted || saved.pending || !storageOK) return; attempt(() => { captureForm(); if (storageOK) return queue(importPayload()); }); });
   $("local-confirm").addEventListener("change", controls);
   $("prepare").addEventListener("click", () => { if ($("prepare").disabled) return; attempt(() => queue({kind: "prepare", job: review.job_id, path: `${base}/jobs/${review.job_id}/execution-plans`, body: JSON.stringify({api_version: version, request_id: requestID(), confirmed_offline: true})})); });

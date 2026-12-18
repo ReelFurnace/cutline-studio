@@ -17,6 +17,7 @@ from .speech import CAPTION_COMPILER_VERSION
 
 
 _QUIET_JOIN_REVISION = re.compile(rf"/api/v3/runs/({_RUN})/quiet-join-revision")
+_DIRECTOR_REVIEW = re.compile(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})/review")
 _EXPORT_TECHNICAL_STATUS = re.compile(rf"/api/v3/runs/({_RUN})/export-technical-status")
 _REPAIR_QUOTE_BASIS = re.compile(rf"/api/v3/runs/({_RUN})/repair-quote-basis")
 _REPAIR = re.compile(rf"/api/v3/runs/({_RUN})/repair-selection")
@@ -205,6 +206,24 @@ class MotionPreviewAPI(V3API):
         if repair:
             return self._repair_selection(repair.group(1))
         result = super().get(path)
+        director = _DIRECTOR_REVIEW.fullmatch(path)
+        if director:
+            # The original scoped route above owns access and review admission.
+            # Read only the immutable input through the journal's verified job
+            # loader; do not alter the byte-pinned historical review projection.
+            from .director_journal import DirectorJournal, JournalError
+            try:
+                journal = DirectorJournal(self.store, initialize=False)
+                with journal._tx(False) as cx:
+                    job, _ = journal._job(cx, director.group(1))
+            except JournalError as error:
+                raise APIError(error.status, error.code, error.message) from None
+            except (sqlite3.Error, OSError):
+                raise APIError(503, "DIRECTOR_REVIEW_INPUT_UNAVAILABLE", "The saved planning input could not be read.") from None
+            if (job["scope"] != result["scope"] or job["job_id"] != result["job_id"]
+                    or job["input"]["source_context_revision_id"] != result["source_context_revision_id"]):
+                raise APIError(409, "DIRECTOR_REVIEW_INPUT_HELD", "The saved review no longer matches the planning input.")
+            return {**result, "planning_quote_constraint_cents": job["input"].get("quote_ceiling_cents")}
         if path == "/api/v3/capabilities":
             if self.long_silent_enabled:
                 from .long_silent_admission import describe
