@@ -25,10 +25,13 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         studio = Studio(root, "offline-director-browser-fixture")
     assert studio.v3_director_journal_enabled and studio.worker is None and studio.supervisor is None
     writes = []
+    api_requests = []
     accepted_posts = {"/api/v3/director/contexts", "/api/v3/director/jobs", "/api/v3/director/duration-proposal"}
 
     def application(environ, respond):
         method, path = environ["REQUEST_METHOD"], environ["PATH_INFO"]
+        if path.startswith("/api/"):
+            api_requests.append((method, path))
         if method not in {"GET", "HEAD"}:
             writes.append((method, path))
             if method != "POST" or path not in accepted_posts:
@@ -72,6 +75,97 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
             field.dispatchEvent(new Event("change",{bubbles:true}));
         }""".replace("VALUES", json.dumps(values)))
 
+    def check_intent_pickers(values, width):
+        # Both real DOM controls enhance in place; their form values and native
+        # validity still belong to the original selects. The duration control
+        # and the existing submit/retry path must not change.
+        assert js("return [...document.querySelectorAll('main .choice-trigger')].map(x=>x.id)") == [
+            "director-narration-chooser", "director-factual-chooser"]
+        for field, label in (("narration", "Narration"), ("factual", "Factual intent")):
+            prefix = "document.getElementById(" + json.dumps("director-" + field + "-chooser") + ")"
+            assert js("return " + prefix + ".getAttribute('aria-label')") == label
+            assert js("return " + prefix + ".type") == "button"
+        assert js("return document.getElementById('director-factual').required")
+        assert js("return document.getElementById('director-factual-chooser').getAttribute('aria-required') === 'true'")
+        start = len(api_requests)
+
+        def opened(field):
+            return f"document.getElementById('director-{field}-chooser-list').matches(':popover-open')"
+
+        def focused(field):
+            return f"document.activeElement.id === 'director-{field}-chooser'"
+
+        def choose(field, value, index_key):
+            assert js("return " + focused(field))
+            key("\ue007")
+            wait(opened(field))
+            key(index_key)
+            key("\ue007")
+            wait(f"document.getElementById('director-{field}').value === " + json.dumps(value))
+            assert js("return " + focused(field)) and not js("return " + opened(field))
+
+        tab_to("narration-chooser")
+        key("\ue007")
+        wait(opened("narration"))
+        rect = js("const r=document.getElementById('director-narration-chooser-list').getBoundingClientRect();"
+                  "return [r.left,r.right,r.top,r.bottom,innerWidth,innerHeight]")
+        assert 0 <= rect[0] < rect[1] <= rect[4] and 0 <= rect[2] < rect[3] <= rect[5], rect
+        key("\ue00c")
+        wait("!(" + opened("narration") + ")")
+        assert js("return " + focused("narration"))
+        assert js("return document.getElementById('director-narration').value") == values["narration"]
+        opposite = "none" if values["narration"] == "english" else "english"
+        choose("narration", opposite, "\ue010" if opposite == "none" else "\ue011")
+        choose("narration", values["narration"], "\ue010" if values["narration"] == "none" else "\ue011")
+
+        key("\ue004")
+        choose("factual", "", "\ue011")
+        tab_to("import-save")
+        key("\ue007")
+        wait(focused("factual"))
+        assert js("return document.getElementById('director-factual').validity.valueMissing")
+        assert js("return document.getElementById('director-factual-chooser').getAttribute('aria-invalid') === 'true'")
+        choose("factual", values["factual"], "\ue010" if values["factual"] == "nonfiction" else "\ue015")
+        assert js("return !document.getElementById('director-factual-chooser').hasAttribute('aria-invalid')")
+        if width == 390:
+            tab_to("narration-chooser")
+            key("\ue007")
+            wait(opened("narration"))
+            index = 1 if opposite == "none" else 0
+            x, y = js("const r=document.getElementById('director-narration-chooser-option-" + str(index) +
+                      "').getBoundingClientRect();return [Math.round((r.left+r.right)/2),Math.round((r.top+r.bottom)/2)]")
+            command(api + "/actions", {"actions": [{"type": "pointer", "id": "director-intent-touch",
+                "parameters": {"pointerType": "touch"}, "actions": [
+                    {"type": "pointerMove", "origin": "viewport", "duration": 0, "x": x, "y": y},
+                    {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]}]})
+            wait("document.getElementById('director-narration').value === " + json.dumps(opposite))
+            assert js("return " + focused("narration")) and not js("return " + opened("narration"))
+            choose("narration", values["narration"], "\ue010" if values["narration"] == "none" else "\ue011")
+        assert len(api_requests) == start, api_requests[start:]
+
+    def check_intent_restore(values, page):
+        # Simulate a browser without the Popover feature only on this reload.
+        # The actual native selects, scoped form restore and no-submit behavior
+        # still run without the enhancement; remove before the next load.
+        token = cdp("Page.addScriptToEvaluateOnNewDocument",
+                    source="Reflect.deleteProperty(HTMLElement.prototype,'showPopover')")["identifier"]
+        try:
+            command(api + "/url", {"url": page})
+            wait("document.querySelector('#director-import-save')?.disabled === false")
+            assert js("return !('showPopover' in HTMLElement.prototype) && !document.querySelector('main .choice-trigger')")
+            for field in ("narration", "factual"):
+                assert js(f"return document.getElementById('director-{field}').value") == values[field]
+                assert js(f"return document.getElementById('director-{field}').tabIndex") >= 0
+        finally:
+            cdp("Page.removeScriptToEvaluateOnNewDocument", identifier=token)
+        command(api + "/url", {"url": page})
+        wait("document.querySelector('#director-import-save')?.disabled === false && "
+             "document.getElementById('director-factual-chooser') !== null")
+        for field in ("narration", "factual"):
+            assert js(f"return document.getElementById('director-{field}').value") == values[field]
+            assert js(f"return document.querySelector('#director-{field}-chooser .choice-label').textContent === "
+                      f"document.getElementById('director-{field}').selectedOptions[0].label")
+
     def capture(name, section):
         if evidence_dir is None:
             return
@@ -94,12 +188,30 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
             for index, (width, case_id, shots) in enumerate(((320, "silent_window_30", 2),
                     (390, "science_prism_30", 4), (1440, "science_water_cycle_30", 7))):
                 cdp("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=1, mobile=width < 500)
-                command(api + "/url", {"url": f"http://127.0.0.1:{server.server_port}/director"})
-                wait("document.querySelector('#director-import-save')?.disabled === false")
+                page = f"http://127.0.0.1:{server.server_port}/director"
+                if width == 390:
+                    # Reuse this scenario's normal incoming navigation for
+                    # fallback. The 320px journey already saved both values
+                    # through the actual chooser; one extra load re-enables it.
+                    earlier = field_values(cases["silent_window_30"], "5.07")
+                    prior_writes = list(writes)
+                    check_intent_restore(earlier, page)
+                    assert writes == prior_writes
+                else:
+                    command(api + "/url", {"url": page})
+                cdp("Page.bringToFront")
+                wait("document.visibilityState === 'visible' && document.hasFocus() && "
+                     "document.querySelector('#director-import-save')?.disabled === false && "
+                     "document.getElementById('director-factual-chooser') !== null")
                 assert js("return innerWidth") == width
                 assert js("return document.documentElement.scrollWidth <= innerWidth")
                 values = field_values(cases[case_id], "0.001" if index == 0 else "5.07")
                 set_fields(values)
+                if width in (320, 390):
+                    prior_writes = list(writes)
+                    check_intent_pickers(values, width)
+                    assert writes == prior_writes
+                    print(f"PASS: Director intent picker at {width}px; native keys, zero picker API requests", flush=True)
                 assert js("return document.getElementById('director-minimum').disabled")
                 if index == 0:
                     tab_to("minimum-mode")
