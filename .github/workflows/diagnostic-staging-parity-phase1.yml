@@ -120,7 +120,7 @@ jobs:
                   old_refusals.append(label + ":" + name)
 
           verifier = job(FULL, "dev_inventory_verify")
-          raw = re.search(r"^      - name: Require exact artifact layout before canonical verification\n        run: \|\n(.*?)(?=^      - name:|\Z)", verifier, re.M | re.S)
+          raw = re.search(r"^      - name: Require exact artifact layout before canonical verification\n        run: \|\n          python - <<'PY'\n(.*?)^          PY$", verifier, re.M | re.S)
           if raw is None:
               raise SystemExit("Exact staged workflow artifact-layout validator not found")
           check = compile(textwrap.dedent(raw[1]), "staged verify.yml:artifact-layout", "exec")
