@@ -16,6 +16,7 @@ from .motion_capabilities import (
 from .speech import CAPTION_COMPILER_VERSION
 
 
+_QUIET_JOIN_REVISION = re.compile(rf"/api/v3/runs/({_RUN})/quiet-join-revision")
 _EXPORT_TECHNICAL_STATUS = re.compile(rf"/api/v3/runs/({_RUN})/export-technical-status")
 _REPAIR_QUOTE_BASIS = re.compile(rf"/api/v3/runs/({_RUN})/repair-quote-basis")
 _REPAIR = re.compile(rf"/api/v3/runs/({_RUN})/repair-selection")
@@ -211,6 +212,19 @@ class MotionPreviewAPI(V3API):
         return result
 
     def post(self, path, data):
+        quiet_join = _QUIET_JOIN_REVISION.fullmatch(path)
+        if quiet_join:
+            if not self.quiet_join_mix_enabled:
+                raise APIError(404, "QUIET_JOIN_UNAVAILABLE", "This private offline audio action is unavailable.")
+            fields(data, {"api_version", "parent_execution_digest", "confirmed_offline"})
+            expected = data["parent_execution_digest"]
+            if not isinstance(expected, str) or not _REPAIR_SHA.fullmatch(expected):
+                raise APIError(400, "REQUEST_FIELDS", "Use the exact saved video execution digest.")
+            if data["confirmed_offline"] is not True:
+                raise APIError(409, "OFFLINE_CONSENT", "Confirm a separate offline render using the same saved sources.")
+            from .quiet_join_review import queue_quiet_join_revision
+            result = queue_quiet_join_revision(self, quiet_join.group(1), expected)
+            return (200 if result["replayed"] else 201), result
         if path.startswith("/api/v3/offline-narration-normalization"):
             from .offline_normalization_review import OfflineNormalizationReview, URL, unavailable
             if path != URL or type(self.offline_normalization) is not OfflineNormalizationReview:
@@ -268,6 +282,10 @@ class MotionPreviewAPI(V3API):
         hold = public_timing_hold(value)
         if hold is not None and self._saved_revision(run_id).compiler_version == CAPTION_COMPILER_VERSION:
             return {**value, "speech_timing_hold": hold}
+        if self.quiet_join_mix_enabled and value["state"] == "review":
+            from .quiet_join_review import eligible
+            if eligible(self._saved_revision(run_id)):
+                value["can_try_quiet_join_revision"] = True
         return value
 
     def admit(self, data):

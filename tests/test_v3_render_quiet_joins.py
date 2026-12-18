@@ -35,7 +35,8 @@ class OrdinaryQuietJoinRender(unittest.TestCase):
         self.assertEqual(actual, status, (path, value if isinstance(value, dict) else type(value)))
         return value
 
-    def source_take(self, root, assets, logical, transcript, *, rate, channels, opening):
+    @staticmethod
+    def source_take(root, assets, logical, transcript, *, rate, channels, opening):
         path = root / (logical + ".wav")
         peak, seconds = 5000, 4
         samples = bytearray()

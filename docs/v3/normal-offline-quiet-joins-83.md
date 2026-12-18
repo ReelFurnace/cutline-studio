@@ -14,8 +14,14 @@ graph as unsupported rather than silently rendering with the untapered recipe.
 A saved but not-yet-admitted preview or timing proposal cannot start after
 the opt-in is disabled. Replays and already-admitted work keep the original pin.
 
-This activates the authenticated ordinary V3 preview/worker backend only.
-It does not change the legacy Create form or Director import frontend.
+This activates the authenticated ordinary V3 preview/worker backend and adds
+a private owner action on a completed ordinary **Video Review**. The owner
+explicitly confirms a separate offline render. The action requires the exact
+old execution, original producer/Verify receipt and retained sources, admits
+a new immutable run with bound originals, and remains idempotent for the same
+saved source. If no caption-unprotected candidate boundary is found it holds
+before admission. The normal Review readback grants its MP4 and VTT only after
+actual Render/Verify. No legacy Create form or Director import changes.
 
 Actual Render uses its measured source PCM, not a new voice/model request.
 The measured 10 ms guard on each side must be from different retained
