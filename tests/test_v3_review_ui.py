@@ -162,10 +162,31 @@ class HumanReviewUI(unittest.TestCase):
         self.assertTrue(held["public_error"].startswith("MEDIA_DISK_SPACE:"))
         failed, = [node for node in held["nodes"] if node["kind"] == "render" and node["state"] == "failed"]
         self.assertEqual((failed["asset_revision_id"], failed["reason"]), (None, held["public_error"]))
-        before = self.store.db.read_bytes()
+        execution_tables = ("v3_workspace", "v3_execution_revisions", "v3_runs", "v3_nodes", "v3_attempts",
+                            "v3_assets", "v3_events", "v3_spend_reservations", "v3_spend_events", "budget_records")
+        review_tables = ("v3_review_schema", "v3_review_sessions", "v3_review_evidence", "v3_review_decisions")
+
+        def saved_rows(tables):
+            with graph.tx(False) as cx:
+                return {table: [tuple(row) for row in cx.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+                        for table in tables}
+
+        # The first history GET can legitimately install the empty Review
+        # schema. Check that it leaves all execution/spend data unchanged,
+        # then compare logical history rather than SQLite page/WAL bytes.
+        cold = saved_rows(execution_tables)
+        history = self.call("/api/v3/runs/" + run_id + "/reviews")
+        self.assertEqual(history["status"], 200, history["body"])
+        self.assertEqual(json.loads(history["body"])["sessions"], [])
+        self.assertEqual(saved_rows(execution_tables), cold)
+        before = saved_rows(execution_tables + review_tables)
+        for table in review_tables[1:]:
+            self.assertEqual(before[table], [], table)
         with patch.object(self, "run_id", run_id):
-            self.assertTrue(all(r["method"] == "GET" for r in self.dom("render_resource_hold")))
-        self.assertEqual(self.store.db.read_bytes(), before)
+            requests = self.dom("render_resource_hold")
+        self.assertTrue(requests and all(r["method"] == "GET" for r in requests))
+        self.assertEqual(saved_rows(execution_tables + review_tables), before)
+        self.assertEqual(json.loads(self.call("/api/v3/runs/" + run_id)["body"]), held)
         self.assertEqual(json.loads(self.call(self.api + "/export-technical-status")["body"]), prior)
 
     def test_real_verify_hold_names_current_failure_without_untrusted_detail(self):

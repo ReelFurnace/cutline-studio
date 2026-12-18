@@ -13,8 +13,10 @@ from .hard_cut_native_gain_evidence import observe_private_narration_gain
 from .hard_cut_native_normalize import _check, _live, _sealed_bytes
 from .media_probe import DEFAULT_LIMITS, ToolRunner, disk_preflight
 from .measured_edit import _read_verified
-from .private_gain_execution_revision import (GAIN_EXEC_COMPILER, PrivateGainExecutionRevision,
-    compile_private_gain_render_revision, parked_asset_reader, require_parked_gain_bytes, require_parked_gain_predecessor)
+from .private_gain_execution_revision import (GAIN_EXEC_COMPILER, NORMALIZATION_COMPILER,
+    PrivateGainExecutionRevision, PrivateNormalizationRevision, compile_private_gain_render_revision,
+    compile_private_normalization_revision, parked_asset_reader, require_parked_gain_bytes,
+    require_parked_gain_predecessor)
 from .private_gain_vault import existing_private_gain_assets, existing_private_gain_directory
 from .private_gain_media import (_CANDIDATE, _MOV, _MP4_LIMIT, _PARENT, _PCM, _native_video_frames,
     _prepare_pcm, _read_bound, _same_native_stream_profile, open_verified_private_gain_media)
@@ -25,6 +27,28 @@ _RENDER = "gain_render_staged"
 _VERIFY = "gain_verify_staged"
 _SUCCESS = "gain_technical_completed"
 _SCHEMA = "cutline.private-gain-verification.v1"
+_NORMALIZATION_SCHEMA = "cutline.private-normalization-verification.v1"
+
+
+def _normalization(revision):
+    return type(revision) is PrivateNormalizationRevision and revision.compiler_version == NORMALIZATION_COMPILER
+
+
+def _schema(revision):
+    return _NORMALIZATION_SCHEMA if _normalization(revision) else _SCHEMA
+
+
+def _compiled_child(revision, store):
+    compile_child = compile_private_normalization_revision if _normalization(revision) else compile_private_gain_render_revision
+    return compile_child(revision.manifest["parked_run_id"], execution_store=store)
+
+
+def _verified_measurements(doc, revision):
+    m = doc["measurements"]
+    if _normalization(revision):
+        return m["outcome"] == "normalization_verified" and m["waveform"]["outcome"] in (
+            "gain_verified", "pinned_waveform_verified")
+    return m["gain"]["outcome"] == "gain_verified"
 _MAX = 16_384
 
 
@@ -34,7 +58,8 @@ def _require(value):
 
 
 def _active(store, cx, claim, revision):
-    _require(store._owns_private_gain_tick() and type(revision) is PrivateGainExecutionRevision
+    _require((type(revision) is PrivateGainExecutionRevision or _normalization(revision))
+             and store._owns_private_gain_tick(revision.compiler_version)
              and store._read_revision(cx, claim.run_id) == revision)
     active = store._current(cx, claim, ("running",))
     run = cx.execute("SELECT id,revision_id,state,cancel_requested FROM v3_runs WHERE id=?", (claim.run_id,)).fetchone()
@@ -67,7 +92,7 @@ def _context(context, destination, kind):
 def _stage(store, cx, claim, revision, kind, details):
     parked = _active(store, cx, claim, revision)
     _require(details["parked_sha256"] == parked.digest)
-    doc = {"schema_version": _SCHEMA, "scope": store.scope.to_dict(),
+    doc = {"schema_version": _schema(revision), "scope": store.scope.to_dict(),
            "run_id": claim.run_id, "execution_sha256": revision.digest,
            "attempt_id": claim.attempt_id, "request_sha256": claim.request_digest, **details}
     raw = canonical(doc)
@@ -111,7 +136,8 @@ def _render_evidence(cx, store, rid, revision, render_asset=None):
     render = revision.nodes[0]
     producer = _producer(cx, rid, render.node_id)
     staged = _event_doc(cx, rid, render.node_id, _RENDER)
-    _require((staged["scope"], staged["run_id"], staged["execution_sha256"], staged["attempt_id"],
+    _require(staged["schema_version"] == _schema(revision)
+             and (staged["scope"], staged["run_id"], staged["execution_sha256"], staged["attempt_id"],
               staged["request_sha256"], staged["candidate_sha256"], staged["candidate_bytes"]) ==
              (store.scope.to_dict(), rid, revision.digest, producer["attempt_id"], producer["request_digest"],
               producer["sha256"], producer["size_bytes"]))
@@ -164,20 +190,39 @@ def _fresh_verification(assets, parked, parent, child_assets, render_asset, canc
 
 def _render(context, destination):
     parked = _context(context, destination, "render")
-    assets = parked_asset_reader(context.store)
     r = context.revision
-    with open_verified_private_gain_media(asset_store=assets, run_id=r.manifest["parked_run_id"],
-                                          cancelled=context.cancelled) as observation:
-        _require(observation.execution_sha256 == parked.digest)
-        runner = ToolRunner(cancelled=context.cancelled)
-        stat = _sealed_bytes(observation.candidate, _MP4_LIMIT, runner, copy_to=destination)
-        _require(stat == observation.candidate_seal)
-        details = {"parked_sha256": parked.digest, "parent_receipt_sha256": observation.parent_receipt_sha256,
+    assets = parked_asset_reader(context.store, r.compiler_version)
+    if _normalization(r):
+        from .private_normalization_media import render_private_normalization
+
+        if _compiled_child(r, context.store) != r:
+            raise Conflict("The exact normalization execution source changed.")
+        m = parked.manifest
+        captions = _read_bound(assets, m, "_captions")
+        assets.path(captions, verify=True)
+        stat, measured = render_private_normalization(assets, parked, _read_bound(assets, m, "_parent_render"),
+                                                       destination, context.cancelled)
+        assets.path(captions, verify=True)
+        if _compiled_child(r, context.store) != r:
+            raise Conflict("The exact normalization execution source changed.")
+        details = {"parked_sha256": parked.digest, "parent_receipt_sha256": m["parent"]["receipt_sha256"],
                    "candidate_sha256": stat.sha256, "candidate_bytes": stat.size_bytes,
-                   "video_frame_sequence_sha256": observation.video_frame_sequence_sha256,
-                   "caption_revision_id": observation.caption_revision_id, "caption_sha256": observation.caption_sha256,
-                   "adjusted_pcm_sha256": observation.facts.adjusted_pcm_sha256}
-        frames = observation.video_frames
+                   "caption_revision_id": captions.revision_id, "caption_sha256": captions.sha256,
+                   "normalization": measured}
+        frames = m["duration_frames"]
+    else:
+        with open_verified_private_gain_media(asset_store=assets, run_id=r.manifest["parked_run_id"],
+                                              cancelled=context.cancelled) as observation:
+            _require(observation.execution_sha256 == parked.digest)
+            runner = ToolRunner(cancelled=context.cancelled)
+            stat = _sealed_bytes(observation.candidate, _MP4_LIMIT, runner, copy_to=destination)
+            _require(stat == observation.candidate_seal)
+            details = {"parked_sha256": parked.digest, "parent_receipt_sha256": observation.parent_receipt_sha256,
+                       "candidate_sha256": stat.sha256, "candidate_bytes": stat.size_bytes,
+                       "video_frame_sequence_sha256": observation.video_frame_sequence_sha256,
+                       "caption_revision_id": observation.caption_revision_id, "caption_sha256": observation.caption_sha256,
+                       "adjusted_pcm_sha256": observation.facts.adjusted_pcm_sha256}
+            frames = observation.video_frames
     with context.store.tx() as cx:
         stage = _stage(context.store, cx, context.claim, r, _RENDER, details)
     duration = Fraction(frames, 30)
@@ -193,20 +238,28 @@ def _verify(context, destination):
     with store.tx(False) as cx:
         _active(store, cx, context.claim, r)
         producer, stage = _render_evidence(cx, store, context.run_id, r, actual)
-    assets = parked_asset_reader(store)
-    if compile_private_gain_render_revision(r.manifest["parked_run_id"], execution_store=store) != r:
+    assets = parked_asset_reader(store, r.compiler_version)
+    if _compiled_child(r, store) != r:
         raise Conflict("The exact gain execution source changed.")
     manifest = parked.manifest
-    measured = _fresh_verification(assets, parked, _read_bound(assets, manifest, "_parent_render"),
-                                   context.assets, actual, context.cancelled)
+    if _normalization(r):
+        from .private_normalization_media import verify_private_normalization
+        fresh_verification = verify_private_normalization
+    else:
+        fresh_verification = _fresh_verification
+    measured = fresh_verification(assets, parked, _read_bound(assets, manifest, "_parent_render"),
+                                  context.assets, actual, context.cancelled)
     captions = _read_bound(assets, manifest, "_captions")
     assets.path(captions, verify=True)
-    if compile_private_gain_render_revision(r.manifest["parked_run_id"], execution_store=store) != r:
+    if _compiled_child(r, store) != r:
         raise Conflict("The exact gain execution source changed.")
-    _require((stage["video_frame_sequence_sha256"], stage["adjusted_pcm_sha256"],
-              stage["caption_revision_id"], stage["caption_sha256"]) ==
-             (measured["video_frame_sequence_sha256"], measured["gain"]["adjusted_pcm_sha256"],
-              captions.revision_id, captions.sha256))
+    if _normalization(r):
+        _require(canonical(stage["normalization"]) == canonical(measured["normalization"]))
+    else:
+        _require((stage["video_frame_sequence_sha256"], stage["adjusted_pcm_sha256"]) ==
+                 (measured["video_frame_sequence_sha256"], measured["gain"]["adjusted_pcm_sha256"]))
+    _require((stage["caption_revision_id"], stage["caption_sha256"]) ==
+             (captions.revision_id, captions.sha256))
     details = {"parked_sha256": parked.digest, "parent_receipt_sha256": manifest["parent"]["receipt_sha256"],
                "render": producer, "render_stage_sha256": digest_json(stage), "caption": _asset_pin(captions),
                "measurements": measured, "creative_verdict": "not_assessed", "publication_authorized": False}
@@ -215,7 +268,7 @@ def _verify(context, destination):
         staged = _stage(store, cx, context.claim, r, _VERIFY, details)
     with destination.open("xb") as artifact:
         artifact.write(canonical(staged).encode("utf-8"))
-    return {"schema_version": _SCHEMA, "gain_verify_stage_sha256": digest_json(staged)}
+    return {"schema_version": _schema(r), "gain_verify_stage_sha256": digest_json(staged)}
 
 
 def private_gain_execution_handlers():
@@ -224,7 +277,7 @@ def private_gain_execution_handlers():
 
 def gain_completion_preflight(store, claim, revision, assets):
     """Recheck retained bytes before entering the short terminal writer."""
-    if compile_private_gain_render_revision(revision.manifest["parked_run_id"], execution_store=store) != revision:
+    if _compiled_child(revision, store) != revision:
         raise Conflict("The exact gain execution source changed.")
     with store.tx(False) as cx:
         _active(store, cx, claim, revision)
@@ -252,7 +305,8 @@ def require_gain_completion(store, cx, claim, revision, assets, asset):
     _require(actual_producer is not None and actual_producer[0] == claim.attempt_id)
     render_done = claim.node_id == revision.nodes[0].node_id
     staged = _event_doc(cx, claim.run_id, claim.node_id, _RENDER if render_done else _VERIFY)
-    _require((staged["scope"], staged["run_id"], staged["execution_sha256"], staged["attempt_id"],
+    _require(staged["schema_version"] == _schema(revision)
+             and (staged["scope"], staged["run_id"], staged["execution_sha256"], staged["attempt_id"],
               staged["request_sha256"], staged["parked_sha256"], staged["parent_receipt_sha256"]) ==
              (store.scope.to_dict(), claim.run_id, revision.digest, claim.attempt_id, claim.request_digest,
               parked.digest, parked.manifest["parent"]["receipt_sha256"]))
@@ -264,7 +318,7 @@ def require_gain_completion(store, cx, claim, revision, assets, asset):
     producer, render = _render_evidence(cx, store, claim.run_id, revision)
     media = assets.get(producer["asset_revision_id"])
     _require(staged["render"] == producer and staged["render_stage_sha256"] == digest_json(render)
-             and staged["measurements"]["gain"]["outcome"] == "gain_verified"
+             and _verified_measurements(staged, revision)
              and staged["publication_authorized"] is False and staged["creative_verdict"] == "not_assessed"
              and staged["caption"] == {"asset_revision_id": parked.manifest["inputs"]["_captions"]["revision_id"],
                                       "sha256": parked.manifest["inputs"]["_captions"]["sha256"],
@@ -280,12 +334,22 @@ def require_gain_completion(store, cx, claim, revision, assets, asset):
 
 
 def reopen_private_gain_execution(store, run_id):
+    """Read-only historical fixed gain evidence."""
+    return _reopen_private_execution(store, run_id, GAIN_EXEC_COMPILER)
+
+
+def reopen_private_normalization_execution(store, run_id):
+    """Read-only separate measured normalization evidence."""
+    return _reopen_private_execution(store, run_id, NORMALIZATION_COMPILER)
+
+
+def _reopen_private_execution(store, run_id, expected_compiler):
     """Read-only exact completed evidence, never a normal Review/export route."""
     from .store import V3Store
 
-    _require(type(store) is V3Store and store._private_compiler == GAIN_EXEC_COMPILER)
+    _require(type(store) is V3Store and store._private_compiler == expected_compiler)
     compiled = store.load_revision(run_id)
-    _require(compile_private_gain_render_revision(compiled.manifest["parked_run_id"], execution_store=store) == compiled)
+    _require(compiled.compiler_version == expected_compiler and _compiled_child(compiled, store) == compiled)
     assets = existing_private_gain_assets(store)
     with store.tx(False, share_reads=True) as cx:
         active = store._read_revision(cx, run_id)
@@ -305,7 +369,8 @@ def reopen_private_gain_execution(store, run_id):
                   staged["request_sha256"], staged["render"], staged["render_stage_sha256"],
                   staged["parked_sha256"], staged["parent_receipt_sha256"]) ==
                  (store.scope.to_dict(), run_id, active.digest, verify["attempt_id"], verify["request_digest"],
-                  render, digest_json(render_stage), parked.digest, parked.manifest["parent"]["receipt_sha256"]) and staged["measurements"]["gain"]["outcome"] == "gain_verified"
+                  render, digest_json(render_stage), parked.digest, parked.manifest["parent"]["receipt_sha256"]) and staged["schema_version"] == _schema(active)
+                 and _verified_measurements(staged, active)
                  and staged["publication_authorized"] is False and staged["creative_verdict"] == "not_assessed"
                  and committed == {"verification": _asset_pin(artifact), "verify_attempt_id": verify["attempt_id"],
                                    "basis_sha256": digest_json(staged)}
