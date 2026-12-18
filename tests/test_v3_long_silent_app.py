@@ -214,19 +214,27 @@ class LongSilentAppTests(unittest.TestCase):
         self.assertEqual(status, 200, held)
         self.assertEqual(headers["Cache-Control"], "private, no-store")
         self.assertFalse(held["actions"]["resume"])
-        self.assertEqual(held["recovery"]["schema_version"], "cutline.offline-run-recovery.v1")
-        action = held["recovery"]["local_resume"]
+        self.assertNotIn("recovery", held)
+        recovery_endpoint = endpoint + "/offline-recovery"
+        status, headers, checked = self.call(recovery_endpoint)
+        self.assertEqual(status, 200, checked)
+        self.assertEqual(headers["Cache-Control"], "private, no-store")
+        self.assertEqual((checked["run_id"], checked["revision_id"], checked["execution_digest"], checked["state"]),
+                         (run, revision.revision_id, revision.digest, held["state"]))
+        self.assertEqual(checked["recovery"]["schema_version"], "cutline.offline-run-recovery.v1")
+        action = checked["recovery"]["local_resume"]
         self.assertEqual((action["eligible"], action["reason_code"], action["may_start_paid_work"]),
                          (False, "LONG_SILENT_WORKER_UNAVAILABLE", False))
         rejected = self.call(endpoint + "/resume", data={"api_version": API_VERSION})
         self.assertEqual((rejected[0], rejected[2]["code"]), (409, action["reason_code"]))
         self.assertEqual(durable(), before)
-        self.assertEqual(self.call(endpoint, headers={"HTTP_X_CUTLINE_REVIEW_SCOPE": "owner/other"})[0], 409)
+        self.assertEqual(self.call(recovery_endpoint, headers={"HTTP_X_CUTLINE_REVIEW_SCOPE": "owner/other"})[0], 409)
 
         self.studio.v3_long_silent_enabled = True
         valid = self.call(endpoint)[2]
         self.assertTrue(valid["actions"]["resume"])
-        local = valid["recovery"]["local_resume"]
+        self.assertNotIn("recovery", valid)
+        local = self.call(recovery_endpoint)[2]["recovery"]["local_resume"]
         self.assertEqual((local["eligible"], local["reason_code"], local["may_start_paid_work"]),
                          (True, "READY_LOCAL_RESUME", False))
         self.assertEqual(valid["execution_digest"], revision.digest)
@@ -246,7 +254,8 @@ class LongSilentAppTests(unittest.TestCase):
         self.assertEqual(self.graph.artifact_for_run(run, "shot_0"), first)
         self.assertEqual(self.assets.path(first_asset, verify=True).read_bytes(), first_bytes)
         self.assertEqual(result["execution_digest"], revision.digest)
-        self.assertFalse(result["recovery"]["local_resume"]["eligible"])
+        self.assertNotIn("recovery", result)
+        self.assertFalse(self.call(recovery_endpoint)[2]["recovery"]["local_resume"]["eligible"])
         outputs = {value["label"]: value for value in result["exports"]}
         assert "Clean video" in outputs
         report = self.assets.get(outputs["Technical evidence"]["revision_id"])

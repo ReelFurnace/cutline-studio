@@ -138,9 +138,10 @@ def api_for(studio, member, workspace_id, store):
                  export_technical_status_enabled=(member is None
                      and getattr(studio, "v3_export_technical_status_enabled", False)
                      and studio.v3_review_ui_enabled and studio.v3_offline_enabled
-                     and not studio.accounts.public_signup and not studio.live.deployment_enabled))
-    api.store._owner_offline_recovery_read = (member is None and studio.v3_offline_enabled
-        and not studio.accounts.public_signup and not studio.live.deployment_enabled)
+                     and not studio.accounts.public_signup and not studio.live.deployment_enabled),
+                  offline_recovery_enabled=(member is None and studio.v3_review_ui_enabled
+                      and studio.v3_offline_enabled and not studio.accounts.public_signup
+                      and not studio.live.deployment_enabled))
     return api
 
 

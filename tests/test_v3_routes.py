@@ -744,25 +744,64 @@ class V3Routes(unittest.TestCase):
         rid = self.admit(self.plan())[2]["id"]
         endpoint = "/api/v3/runs/" + rid
         body = {"api_version": API_VERSION}
-        self.assertEqual(self.call(endpoint, headers={"HTTP_AUTHORIZATION": ""})[0], 401)
-        self.assertEqual(self.call(endpoint, headers={"HTTP_X_CUTLINE_REVIEW_SCOPE": "different/default"})[0], 409)
+        self.studio.v3_review_ui_enabled = True
+        suffix = "/offline-recovery"
+        pin = {"HTTP_X_CUTLINE_REVIEW_SCOPE": "owner/default"}
+
+        def read(url):
+            status, headers, value = self.call(url + suffix, headers=pin)
+            self.assertEqual(status, 200, value)
+            self.assertEqual(headers["Cache-Control"], "private, no-store")
+            self.assertEqual(headers["X-Cutline-Workspace"], "default")
+            self.assertEqual(headers["X-Cutline-Review-Scope"], "owner/default")
+            self.assertEqual(set(value), {"api_version", "scope", "run_id", "revision_id",
+                                         "execution_digest", "state", "recovery"})
+            self.assertEqual(value["scope"], {"account_id": "owner", "workspace_id": "default"})
+            current = self.call(url, headers=pin)[2]
+            self.assertNotIn("recovery", current)
+            self.assertEqual((value["api_version"], value["run_id"], value["revision_id"],
+                              value["execution_digest"], value["state"]),
+                             (API_VERSION, current["id"], current["revision_id"],
+                              current["execution_digest"], current["state"]))
+            self.assertEqual(value["revision_id"], "execution_" + value["execution_digest"])
+            self.assertEqual(value["recovery"]["schema_version"], "cutline.offline-run-recovery.v1")
+            return value["recovery"]["local_resume"]
+
+        self.assertEqual(self.call(endpoint + suffix, headers={"HTTP_AUTHORIZATION": ""})[0], 401)
+        self.assertEqual(self.call(endpoint + suffix,
+                         headers={"HTTP_X_CUTLINE_REVIEW_SCOPE": "different/default"})[0], 409)
+        self.assertEqual(self.call(endpoint + suffix, data=body, headers=pin)[0], 404)
+        self.assertEqual(self.call(endpoint + suffix + "/extra", headers=pin)[0], 404)
+        missing = self.call("/api/v3/runs/11111111-1111-1111-1111-111111111111" + suffix, headers=pin)
+        self.assertEqual((missing[0], missing[2]["code"]), (404, "OFFLINE_RECOVERY_UNAVAILABLE"))
+        other = self.studio.workspaces.create("Different offline recovery workspace")
+        foreign = self.call(endpoint + suffix, cookie="reelfurnace-workspace=" + other,
+                            scope=other, headers={"HTTP_X_CUTLINE_REVIEW_SCOPE": "owner/" + other})
+        self.assertEqual((foreign[0], foreign[2]), (missing[0], missing[2]))
         queued = self.call(endpoint)[2]
         self.assertEqual(queued["actions"], {"resume": False, "cancel": True})
-        self.assertEqual(queued["recovery"]["local_resume"]["reason_code"], "RUN_NOT_HELD")
+        self.assertEqual(read(endpoint)["reason_code"], "RUN_NOT_HELD")
         self.assertEqual(self.call(endpoint + "/cancel", data=body)[0], 200)
         ready = self.call(endpoint)[2]
         self.assertTrue(ready["actions"]["resume"])
-        self.assertEqual(ready["recovery"]["local_resume"]["reason_code"], "READY_LOCAL_RESUME")
+        self.assertEqual(read(endpoint)["reason_code"], "READY_LOCAL_RESUME")
+        modern_store = api_for(self.studio, None, "default", self.root).store
+        self.assertNotIn("recovery", modern_store.get_run(rid))
+        self.assertEqual(self.call(endpoint, headers=pin)[2], ready)
         with patch.object(self.studio.accounts, "public_signup", True):
             hosted = self.call(endpoint, scope="owner/default")
-            self.assertEqual(hosted[0], 200, hosted[2])
-            self.assertNotIn("recovery", hosted[2])
-            self.assertEqual(hosted[2]["actions"], ready["actions"])
+            self.assertEqual((hosted[0], hosted[2]), (200, ready))
+            hidden = self.call(endpoint + suffix, scope="owner/default", headers=pin)
+            self.assertEqual((hidden[0], hidden[2]), (missing[0], missing[2]))
         with patch.object(type(self.studio.live), "deployment_enabled", new_callable=PropertyMock, return_value=True):
             live_mode_read = self.call(endpoint)
-            self.assertEqual(live_mode_read[0], 200, live_mode_read[2])
-            self.assertNotIn("recovery", live_mode_read[2])
-            self.assertEqual(live_mode_read[2]["actions"], ready["actions"])
+            self.assertEqual((live_mode_read[0], live_mode_read[2]), (200, ready))
+            hidden = self.call(endpoint + suffix, headers=pin)
+            self.assertEqual((hidden[0], hidden[2]), (missing[0], missing[2]))
+        for name in ("v3_offline_enabled", "v3_review_ui_enabled"):
+            with patch.object(self.studio, name, False):
+                hidden = self.call(endpoint + suffix, headers=pin)
+                self.assertEqual((hidden[0], hidden[2]), (missing[0], missing[2]))
         # A real request-level reservation through the existing ledger is
         # possible without a plan_reserved event. It is not a billed request.
         finance_id = self.admit(self.plan())[2]["id"]
@@ -777,7 +816,8 @@ class V3Routes(unittest.TestCase):
         def records():
             with self.root.tx(False) as cx:
                 return {table: cx.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
-                        for table in ("v3_runs", "v3_events", "v3_attempts", "v3_spend_reservations",
+                        for table in ("v3_runs", "v3_execution_revisions", "v3_nodes", "v3_assets",
+                                      "v3_events", "v3_attempts", "v3_spend_reservations",
                                       "v3_spend_events", "budget_records")}
 
         before = records()
@@ -785,12 +825,10 @@ class V3Routes(unittest.TestCase):
                              for row in before["v3_events"]))
         self.assertEqual(len(before["v3_spend_reservations"]), 1)
         self.assertEqual(before["v3_spend_reservations"][0]["state"], "prepared")
-        self.assertEqual(self.call(endpoint)[2]["recovery"]["local_resume"]["reason_code"], "READY_LOCAL_RESUME")
+        self.assertEqual(read(endpoint)["reason_code"], "READY_LOCAL_RESUME")
         for _ in range(2):
-            status, _, result = self.call(finance_url)
-            self.assertEqual(status, 200, result)
-            self.assertEqual(result["actions"], saved["actions"], "historical Boolean semantics remain separate")
-            action = result["recovery"]["local_resume"]
+            self.assertEqual(self.call(finance_url, headers=pin)[2], saved, "ordinary GET stays equivalent")
+            action = read(finance_url)
             self.assertEqual((action["eligible"], action["reason_code"], action["may_start_paid_work"]),
                              (False, "ORIGINAL_SPEND_REVIEW_REQUIRED", False))
         self.assertEqual(records(), before)
@@ -804,7 +842,8 @@ class V3Routes(unittest.TestCase):
                              for row in marker_before["v3_spend_reservations"]))
         marked = self.call(endpoint)[2]
         self.assertEqual(marked["actions"], ready["actions"])
-        action = marked["recovery"]["local_resume"]
+        self.assertNotIn("recovery", marked)
+        action = read(endpoint)
         self.assertEqual((action["eligible"], action["reason_code"], action["may_start_paid_work"]),
                          (False, "ORIGINAL_PLAN_REVIEW_REQUIRED", False))
         self.assertEqual(records(), marker_before)
@@ -815,12 +854,32 @@ class V3Routes(unittest.TestCase):
             cx.execute("UPDATE v3_nodes SET state='uncertain' WHERE run_id=? AND ordinal=0", (rid,))
         held = self.call(endpoint)[2]
         self.assertFalse(held["actions"]["resume"])
-        self.assertEqual(held["recovery"]["local_resume"]["reason_code"], "ORIGINAL_OPERATION_UNRESOLVED")
-        self.assertIs(held["recovery"]["local_resume"]["may_start_paid_work"], False)
+        self.assertNotIn("recovery", held)
+        action = read(endpoint)
+        self.assertEqual((action["eligible"], action["reason_code"], action["may_start_paid_work"]),
+                         (False, "ORIGINAL_OPERATION_UNRESOLVED", False))
         denied = self.call(endpoint + "/resume", data=body)
         self.assertEqual(denied[0], 409)
         self.assertEqual(self.call(endpoint)[2], held)
         self.assertEqual(self.call(endpoint + "/resume", data={**body, "may_start_paid_work": True})[0], 400)
+        # A fixture-only new row can model imported identity corruption
+        # without editing any saved run or disabling immutable-history guards.
+        invalid_id, invalid_digest = str(uuid4()), "0" * 64
+        self.assertNotEqual(saved["execution_digest"], invalid_digest)
+        with self.root.tx() as cx:
+            cx.execute("INSERT INTO v3_runs(id,revision_id,request_id,request_digest,state) "
+                       "VALUES (?,?,?,?,'hold')",
+                       (invalid_id, saved["revision_id"], str(uuid4()), invalid_digest))
+            cx.execute("INSERT INTO v3_nodes(run_id,node_id,ordinal,kind,state,request_digest,dependencies) "
+                       "SELECT ?,node_id,ordinal,kind,'pending',request_digest,dependencies "
+                       "FROM v3_nodes WHERE run_id=?",
+                       (invalid_id, finance_id))
+        corrupt = records()
+        status, _, invalid = self.call("/api/v3/runs/" + invalid_id + suffix, headers=pin)
+        self.assertEqual(status, 409, invalid)
+        self.assertNotIn("recovery", invalid)
+        self.assertEqual(records(), corrupt)
+        self.assertEqual(self.call(endpoint, headers=pin)[2], held)
         with self.root.tx(False) as cx:
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0], 1)
             self.assertEqual(cx.execute("SELECT count(*) FROM budget_records").fetchone()[0], 0)

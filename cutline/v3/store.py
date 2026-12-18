@@ -140,7 +140,6 @@ class V3Store:
         self._gain_tick_owner = ContextVar("v3_gain_tick_owner", default=None)
         self._long_silent_worker = long_silent_worker is True and fixture_plan_digest is None
         self._long_silent_resume = False
-        self._owner_offline_recovery_read = False
         private_workers = (private_claimed_worker, private_narrated_worker, private_dissolve_worker,
                            private_gain_admission, private_gain_execution, private_narrated_dissolve_worker, private_normalization)
         if (any(type(flag) is not bool for flag in private_workers) or sum(private_workers) > 1
@@ -499,7 +498,7 @@ class V3Store:
             return cx.execute("SELECT 1 FROM v3_nodes WHERE run_id=? AND asset_revision_id=? AND state='done'",
                               (run_id, revision_id)).fetchone() is not None
 
-    def get_run(self, run_id):
+    def get_run(self, run_id, *, include_offline_recovery=False):
         with self.tx(False) as cx:
             row = cx.execute("SELECT id,revision_id,state,cancel_requested,public_error,created,updated FROM v3_runs WHERE id=?", (run_id,)).fetchone()
             if row is None:
@@ -514,7 +513,7 @@ class V3Store:
                 "SELECT node_id,kind,detail,created FROM v3_events WHERE run_id=? ORDER BY id DESC LIMIT 50", (run_id,))]
             result["attempt_count"] = cx.execute("SELECT count(*) FROM v3_attempts WHERE run_id=?", (run_id,)).fetchone()[0]
             barrier = self._plan_barrier(cx, run_id)
-            if (self._owner_offline_recovery_read and self.scope.account_id == "owner"
+            if (include_offline_recovery is True and self.scope.account_id == "owner"
                     and self._private_compiler is None):
                 resume_hold = self._resume_hold(cx, run_id, row["state"], compiler, lambda: barrier)
                 # A run cohort marker and exact workspace/run spending rows are
