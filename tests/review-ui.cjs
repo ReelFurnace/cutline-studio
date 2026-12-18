@@ -823,10 +823,40 @@ async function run() {
   }
   if (scenario === "held_details") {
     assert.match(p.n("review-run-hold").textContent, /Saved audio needs attention/);
-    assert.match(p.n("review-steps").textContent, /failed · Missing local inputs/);
+    const steps = p.n("review-steps");
+    assert.equal(steps.tagName, "OL");
+    assert.equal(steps.getAttribute("aria-labelledby"), "review-steps-title");
+    assert.match(steps.textContent, /Needs attention/);
+    assert.doesNotMatch(steps.textContent, /failed ·|Missing local inputs/);
     assert.match(p.n("review-audio").textContent, /starts at frame 0, lasts/);
     assert.equal(p.n("review-start").disabled, true); assert.equal(postCount(p), 0);
-    assert.equal(p.n("review-video").src, ""); process.stderr.write("PASS held details\n"); return;
+    assert.equal(p.n("review-video").src, "");
+    // Vary the read projection only; the real held run and its eligibility stay unchanged.
+    const transformSteps = async rows => {
+      p.renderResourceResponse = value => { value.nodes = rows; };
+      p.n("review-refresh").click(); await loaded(p);
+    };
+    const fixtureRows = ["accepted", "uncertain", "pending", "running", "dispatching", "done", "cancelled"]
+      .map((state, i) => ({node_id: "private-" + i, reason: "private-" + "x".repeat(600),
+        kind: "video", state}));
+    fixtureRows.push({kind: "constructor", state: "toString", reason: "private-placeholder"});
+    await transformSteps(fixtureRows);
+    assert.deepEqual(steps.children.map(row => row.textContent), [
+      "Shot step 1: Accepted; waiting for a result", "Shot step 2: Outcome not confirmed", "Shot step 3: Waiting",
+      "Shot step 4: Running", "Shot step 5: Sending request", "Shot step 6: Complete", "Shot step 7: Cancelled",
+      "Saved step: Status unavailable"
+    ]);
+    assert.equal(p.n("review-steps-empty").hidden, true);
+    assert.doesNotMatch(steps.textContent, /private-|%/);
+    await transformSteps([]);
+    assert.equal(steps.children.length, 0);
+    assert.equal(p.n("review-steps-empty").hidden, false);
+    await transformSteps(fixtureRows.slice(0, 1));
+    assert.deepEqual(steps.children.map(row => row.textContent), ["Shot step 1: Accepted; waiting for a result"]);
+    assert.equal(p.n("review-steps-empty").hidden, true);
+    assert.match(p.n("review-run-hold").textContent, /Saved audio needs attention/);
+    assert.equal(postCount(p), 0);
+    process.stderr.write("PASS held details and readable saved step states\n"); return;
   }
   assert.equal(postCount(p), 0);
   assert.match(p.n("review-video").src, /workspace_scope=default&review_scope=owner%2Fdefault$/);

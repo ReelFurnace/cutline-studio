@@ -132,6 +132,28 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
         assert js("return innerWidth === " + str(width) +
                   " && document.documentElement.scrollWidth <= innerWidth")
         assert js("return document.getElementById('private-native-evidence').hidden")
+        summary = "#review-story-steps summary"
+        _ready_review_target(js, summary)
+        target = command(api + "/element", {"using": "css selector", "value": summary})
+        identifier = target["element-6066-11e4-a52e-4f735466cecf"]
+        command(api + "/element/" + identifier + "/value", {"text": "\ue007" if width == 320 else "\ue00d"})
+        _wait(lambda: js("return document.querySelector('#review-story-steps').open"),
+              "keyboard opened saved story and steps")
+        assert js("return document.activeElement === document.querySelector('#review-story-steps summary')")
+        assert js("return document.querySelector('#review-steps').tagName === 'OL'"
+                  " && document.querySelector('#review-steps').getAttribute('aria-labelledby') === 'review-steps-title'")
+        labels = js("return Array.from(document.querySelectorAll('#review-steps li'), li => li.innerText)")
+        # This real ordinary fixture is fixed at seven visual steps, one voice
+        # and one silence in compiler order, then its four local export steps.
+        # Verify persisted order separately so an equivalent DOM sort cannot pass.
+        assert [(node["kind"], node["state"]) for node in observed["nodes"]] == [
+            ("video", "done")] * 7 + [(kind, "done") for kind in
+                ("audio", "silence", "timeline", "render", "captions", "verify")]
+        assert labels == [f"Shot step {number}: Complete" for number in range(1, 8)] + [
+            "Narration: Complete", "Silence: Complete", "Timeline: Complete",
+            "Render: Complete", "Captions: Complete", "Technical check: Complete"]
+        assert not any(node["node_id"] in labels[i] for i, node in enumerate(observed["nodes"]))
+        assert js("return document.documentElement.scrollWidth <= innerWidth")
         for label, (revision, name) in expected.items():
             path = run_url + "/exports/" + revision.revision_id
             selector = f'#review-downloads a[href^="{path}?"]'

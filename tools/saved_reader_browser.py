@@ -172,7 +172,9 @@ def run(evidence_dir=None, *, local_recovery_only=False):
             assert js("return !document.querySelector('#review-recovery').querySelector('button,a,input,form')")
             js("document.querySelector('.review-run-details summary').click()")
             assert js("return document.querySelector('#review-scenes').innerText.includes('scene_0 · shot_1')")
-            assert js("return document.querySelector('#review-steps').innerText.includes('failed · Local audio unavailable')")
+            steps = js("return Array.from(document.querySelectorAll('#review-steps li'), item => item.innerText)")
+            assert steps.count("Silence: Needs attention") == 1, steps
+            assert not any("failed" in step.lower() or "Local audio unavailable" in step for step in steps), steps
             assert js("return document.querySelector('#review-audio').innerText.includes('quiet · quiet_placement')")
             assert js("return document.querySelector('#review-start').disabled && !document.querySelector('#review-video').currentSrc")
             assert js("return document.documentElement.scrollWidth <= innerWidth")
