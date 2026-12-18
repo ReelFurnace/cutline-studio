@@ -115,7 +115,7 @@ DEVELOPMENT_PARTITION = "development_media_v1"
 # entire fixture block. Calibrated on two earlier green four-shard runs;
 # another green run and the cap failure were held out. No timing enters CI.
 DEVELOPMENT_CUT_MODULES = (
-    "test_v3_hard_cut_native_mux",
+    "test_v3_long_silent_duration_edges",
     "test_v3_private_narrated_handoff",
     "test_v3_runtime",
 )
