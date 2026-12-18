@@ -52,10 +52,12 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         command(api + "/actions", {"actions": [{"type": "key", "id": "director-brief-keyboard",
             "actions": [{"type": "keyDown", "value": value}, {"type": "keyUp", "value": value}]}]})
 
-    def tab_to(name):
+    def tab_to(name, *, initial_picker=False):
+        enter = "window.__cutline179RequestAudit.beginInitialTab();" if initial_picker else ""
         for _ in range(75):
-            if js("return document.activeElement.id === " + json.dumps("director-" + name)):
+            if js(enter + "return document.activeElement.id === " + json.dumps("director-" + name)):
                 return
+            enter = ""
             key("\ue004")
         raise AssertionError("Director keyboard target unreachable: " + name)
 
@@ -93,6 +95,7 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         js("""const original = window.fetch, seen = [], diagnostic = [];
             const sourceLine = LIFECYCLE_LINES;
             let eventProof = null, observedLifecycle = null, phase = 'before-first-tab';
+            let initialTab = false;
             const targetKind = target => target === window ? 'window' :
                 target === document ? 'document' : 'other';
             function recordLifecycle(kind, event) {
@@ -101,18 +104,20 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
             }
             function onFocus(event) {
                 recordLifecycle('focus', event);
-                if (event.isTrusted && event.target === window)
-                    eventProof = {kind:'focus', clock:performance.now()};
+                // Retain the actual event only for the gated first Tab traversal.
+                // At fetch it must still be synchronously dispatched to the stock
+                // window listener; do not accept a replayed or later element event.
+                if (event.isTrusted && initialTab && phase === 'initial-tab')
+                    eventProof = {kind:'focus', clock:performance.now(), event};
             }
             function onVisibility(event) {
                 recordLifecycle('visibility', event);
-                if (event.isTrusted && event.target === document && document.visibilityState === 'visible')
-                    eventProof = {kind:'visibility', clock:performance.now()};
+                // Visibility remains diagnostic only; it is not a qualifying read.
             }
             function onKey(event) {
                 if (!event.isTrusted) return;
                 const id = event.target?.id;
-                if (event.key === 'Tab') phase = 'tab';
+                if (event.key === 'Tab') phase = initialTab ? 'initial-tab' : 'later-tab';
                 else if (event.key === 'Escape') phase = 'escape';
                 else if (event.key === 'Enter' && id === 'director-import-save') phase = 'required-submit-key';
                 else if (id === 'director-narration-chooser') phase = 'narration-key';
@@ -132,7 +137,10 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
             document.addEventListener('pointerdown', onPointer, true);
             document.addEventListener('pointerup', onPointer, true);
             document.addEventListener('invalid', onInvalid, true);
-            window.__cutline179RequestAudit = {seen, diagnostic, stop: () => {
+            window.__cutline179RequestAudit = {seen, diagnostic,
+                beginInitialTab: () => { initialTab = true; },
+                endInitialTab: () => { initialTab = false; eventProof = null; },
+                stop: () => {
                 window.fetch = original;
                 window.removeEventListener('focus', onFocus, true);
                 document.removeEventListener('visibilitychange', onVisibility, true);
@@ -145,7 +153,11 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
                 const director = location.origin + '/director.js:';
                 const frames = String(new Error().stack || '').split('\\n').map(frame => frame.trim());
                 const proof = eventProof;
-                const stock = proof && performance.now() - proof.clock < 500 &&
+                const synchronousFocus = proof?.event.currentTarget === window &&
+                    (proof.event.eventPhase === Event.AT_TARGET || proof.event.eventPhase === Event.BUBBLING_PHASE) &&
+                    (window.event == null || window.event === proof.event);
+                const stock = WIDTH === 390 && initialTab && phase === 'initial-tab' &&
+                    synchronousFocus && performance.now() - proof.clock < 500 &&
                     frames.some(frame => frame.startsWith('at refresh (' + director) ||
                                          frame.startsWith('at async refresh (' + director)) &&
                     frames.some(frame => frame.includes(director + sourceLine[proof.kind] + ':'));
@@ -172,12 +184,12 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
                             frame.startsWith('at async refresh (' + director)),
                         lifecycle:event && {kind:event.kind, target:event.target, trusted:event.trusted,
                             visible:event.visible, lag:delta < 25 ? 'under-25ms' : delta < 500 ? 'under-500ms' : 'stale'},
-                        bound:Boolean(bound)});
+                        focusDispatch:Boolean(synchronousFocus), bound:Boolean(bound)});
                 }
                 if (bound) eventProof = null; // One accepted read per observed event.
                 seen.push(bound ? proof.kind : null);
                 return Reflect.apply(original, this, arguments);
-            };""".replace("LIFECYCLE_LINES", json.dumps(source_lines)))
+            };""".replace("LIFECYCLE_LINES", json.dumps(source_lines)).replace("WIDTH", str(width)))
         try:
             exercise_intent_pickers(values, width)
         finally:
@@ -198,8 +210,9 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         assert js("return document.getElementById('director-factual-chooser').getAttribute('aria-required') === 'true'")
         start = len(api_requests)
 
-        def call_counts():
-            return len(api_requests), js("return window.__cutline179RequestAudit.seen.length")
+        def call_counts(*, end_initial_tab=False):
+            leave = "window.__cutline179RequestAudit.endInitialTab();" if end_initial_tab else ""
+            return len(api_requests), js(leave + "return window.__cutline179RequestAudit.seen.length")
 
         def opened(field):
             return f"document.getElementById('director-{field}-chooser-list').matches(':popover-open')"
@@ -216,8 +229,10 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
             wait(f"document.getElementById('director-{field}').value === " + json.dumps(value))
             assert js("return " + focused(field)) and not js("return " + opened(field))
 
-        tab_to("narration-chooser")
-        before_open = call_counts()
+        try:
+            tab_to("narration-chooser", initial_picker=True)
+        finally:
+            before_open = call_counts(end_initial_tab=True)
         key("\ue007")
         wait(opened("narration"))
         rect = js("const r=document.getElementById('director-narration-chooser-list').getBoundingClientRect();"
@@ -265,11 +280,11 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         else:
             stock_read = ("GET", "/api/v3/director/jobs", "default", "owner/default")
             actual_signature = [row == stock_read for row in actual[:8]]
-            assert len(actual) <= len(seen) <= 2 and all(item in ("focus", "visibility") for item in seen), (
+            assert len(actual) <= len(seen) <= 2 and all(item == "focus" for item in seen), (
                 len(actual), actual_signature, len(seen), seen[:8], diagnostic)
             assert all(row == stock_read for row in actual), (len(actual), actual_signature, len(seen), seen[:8], diagnostic)
             if seen:
-                print(f"Director 390px: attributed stock refresh GET(s) to trusted lifecycle events: {seen}", flush=True)
+                print(f"Director 390px: attributed {len(seen)} stock refresh attempt(s) during first native Tab traversal", flush=True)
 
     def check_intent_restore(values, page):
         # Simulate a browser without the Popover feature only on this reload.
