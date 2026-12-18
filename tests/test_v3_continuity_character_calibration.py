@@ -234,3 +234,106 @@ class HostedSyntheticCharacterTests(unittest.TestCase):
         fresh = review.select_character("lead", "amber", shots, expected_binding_sha256=expected)
         self.assertNotEqual(fresh.selection_id, pin.selection_id)
         self.assertEqual(review.read(fresh)["status"], "inconclusive")
+
+    def test_review_nominates_a_shot_for_real_bounded_repair_without_dispatch(self):
+        import copy
+        from cutline.v3.continuity import ContinuityError, ContinuityService, ReviewPrincipal
+        from cutline.v3.continuity_repair import ContinuityRepairService
+        from cutline.v3.continuity_repair_advice import SyntheticContinuityRepairReview
+        from cutline.v3.execution import canonical, compile_execution
+        from cutline.v3.registry import offline_profiles
+        from tools.v3_render_fixture import fixture_manifest
+
+        # Two real decoded fixture clips anchor a stored offline execution
+        # revision. This is a planner rehearsal, not a normal-duration render.
+        first = self._media(0, "amber", "green")
+        wrong = self._media(1, "violet", "blue")
+        shots = (self._shot(0, first), self._shot(1, wrong))
+        expected = character_binding_digest("lead", "amber", shots)
+        review = SyntheticContinuityRepairReview(self.assets)
+        selection = review.select_character("lead", "amber", shots, expected_binding_sha256=expected)
+        self.assertEqual(review.read(selection)["affected_shots"], ["shot_1"])
+
+        store = self.assets.store
+        continuity = ContinuityService(store)
+        principal = ReviewPrincipal(FIXTURE_SCOPE, "fixture_reviewer", "bounded_fixture_review")
+        bible = continuity.publish_bible("lead_fixture", [
+            {"id": "lead", "kind": "character", "identity": {"code": "amber"},
+             "states": {"established": {"coat": "green"}}, "reference_requirement": "optional"}
+        ], principal=principal)
+
+        def bind(document):
+            return continuity.bind(canonical(document), bible_revision=bible.revision_id)
+
+        draft = fixture_manifest(2)
+        previous = bind(draft)
+        real_repair = ContinuityRepairService(continuity)
+
+        def park(bindings, request_id):
+            compiled = compile_execution(canonical(previous.manifest), capabilities=offline_profiles(),
+                                         scope=FIXTURE_SCOPE, asset_bindings=bindings)
+            self.assertTrue(compiled.valid, compiled.issues)
+            run_id = store.create(compiled.revision, request_id=request_id)
+            store.cancel(run_id)
+            return run_id
+
+        source = park({"shot_0": first.revision_id, "shot_1": wrong.revision_id}, "assessed_fixture")
+        # An identical manifest and same logical shot ID cannot launder
+        # different footage as the selected assessment's source.
+        unrelated = park({"shot_0": first.revision_id,
+                          "shot_1": self._media(1, "amber", "green").revision_id}, "other_fixture")
+        nominated = review.read(selection)["affected_shots"]
+        proposed_draft = copy.deepcopy(draft)
+        for shot in proposed_draft["shots"]:
+            if shot["id"] in nominated:
+                shot["prompt"] += " Keep the Amber lead in the green coat at this cut."
+        proposed = bind(proposed_draft)
+        suggested = real_repair.save_impact(previous_binding=previous.asset.revision_id,
+                                            proposed_binding=proposed.asset.revision_id)
+        saved = real_repair.read_impact(suggested.revision_id)
+
+        def verify(*, run_id=source, candidate=proposed, impact=suggested, digest=saved["repair_set_digest"]):
+            return review.verify_bounded_repair(selection, origin_run_id=run_id,
+                origin_binding=previous.asset.revision_id, repair_revision=impact.revision_id,
+                expected_repair_sha256=digest, proposed_binding=candidate.asset.revision_id)
+
+        def totals():
+            with store.tx(False) as cx:
+                return tuple(cx.execute("SELECT count(*) FROM " + table).fetchone()[0]
+                             for table in ("v3_runs", "v3_attempts", "v3_assets", "v3_events", "budget_records",
+                                           "v3_spend_reservations", "account_suggestion_spend"))
+
+        before = totals()
+        accepted = verify()
+        self.assertEqual(accepted["status"], "verified_offline_repair_impact")
+        self.assertEqual(accepted["repair_set_sha256"], saved["repair_set_digest"])
+        self.assertEqual(accepted["affected_shots"], ["shot_1"])
+        self.assertEqual(accepted["unchanged_shots"], ["shot_0"])
+        self.assertEqual(accepted["retained_footage"], {"shot_0": first.revision_id})
+        self.assertFalse(accepted["repair_authorized"])
+        self.assertFalse(accepted["provider_dispatch_authorized"])
+        self.assertEqual(totals(), before)
+        self.assertEqual(before[-3:], (0, 0, 0))
+        with self.assertRaises(ContinuityError) as mismatched:
+            verify(run_id=unrelated)
+        self.assertEqual(mismatched.exception.code, "FIXTURE_REPAIR_ORIGIN_CHANGED")
+        with self.assertRaises(ContinuityError) as wrong_digest:
+            verify(digest="f" * 64)
+        self.assertEqual(wrong_digest.exception.code, "REPAIR_PLAN_CHANGED")
+        self.assertEqual(totals(), before)
+
+        proposed_draft["shots"][0]["prompt"] += " Also replace this unrelated shot."
+        broad = bind(proposed_draft)
+        broad_impact = real_repair.save_impact(previous_binding=previous.asset.revision_id,
+                                               proposed_binding=broad.asset.revision_id)
+        broad_report = real_repair.read_impact(broad_impact.revision_id)
+        with self.assertRaises(ContinuityError) as out_of_scope:
+            verify(candidate=broad, impact=broad_impact, digest=broad_report["repair_set_digest"])
+        self.assertEqual(out_of_scope.exception.code, "FIXTURE_REPAIR_OUTSIDE_ADVICE")
+
+        review.select_character("lead", "amber", shots, expected_binding_sha256=expected)
+        before_stale = totals()
+        with self.assertRaises(ContinuityError) as expired:
+            verify()
+        self.assertEqual(expired.exception.code, "FIXTURE_REPAIR_ADVICE_NOT_CURRENT")
+        self.assertEqual(totals(), before_stale)

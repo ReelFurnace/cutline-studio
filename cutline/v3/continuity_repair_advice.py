@@ -14,6 +14,8 @@ from . import continuity_character_calibration as character
 from . import continuity_geography_calibration as geography
 from . import continuity_prop_calibration as prop
 from .assets import AssetStore
+from .continuity import ContinuityService, _require
+from .continuity_repair import ContinuityRepairService
 from .execution import digest_json
 
 
@@ -162,3 +164,67 @@ class SyntheticContinuityRepairReview:
             self._active = None  # observed broken custody cannot revive a historical selection
             return _empty("stale", "fixture_custody_changed")
         return deepcopy(current[2])
+
+    def verify_bounded_repair(self, expected, *, origin_run_id, origin_binding,
+                              repair_revision, expected_repair_sha256, proposed_binding):
+        """Validate a real fixture-only #90 repair record against current #91 advice.
+
+        This compares the same saved origin, assessment and current proposal
+        under the review locks. It is a dry run; no selection or quote authority
+        is created. Only text corrections to exactly nominated shots qualify.
+        """
+        with self._lock:
+            advice = self._read_current(expected)
+            _require(advice["status"] == "fail" and advice["affected_shots"],
+                     "FIXTURE_REPAIR_ADVICE_NOT_CURRENT")
+            nominated = set(advice["affected_shots"])
+            footage = {asset.asset_id: asset.revision_id for asset in self._active[1]}
+            service = ContinuityRepairService(ContinuityService(self._assets.store))
+            with service.continuity._review_lock():
+                predecessor = service._predecessor(origin_binding, origin_run_id)
+                revision = service.store.load_revision(origin_run_id)
+                parked = service.store.get_run(origin_run_id)
+                original_sources = {node.asset_id: node.request.get("source_revision_id")
+                                    for node in revision.nodes if node.kind == "video"}
+                _require(revision.mode == "offline" and footage == original_sources
+                         and revision.digest == predecessor["execution_digest"]
+                         and parked is not None and parked["state"] == "cancelled"
+                         and parked["attempt_count"] == 0,
+                         "FIXTURE_REPAIR_ORIGIN_CHANGED")
+
+                report = service._verify_impact_locked(repair_revision, expected_digest=expected_repair_sha256,
+                    proposed_binding=proposed_binding, proposed_lineage=None)
+                _require(report["previous_binding"] == predecessor["binding"]
+                         and report["previous_lineage"] is None
+                         and report["provider_dispatch_authorized"] is False
+                         and report["quote"]["status"] == "unavailable", "FIXTURE_REPAIR_ORIGIN_CHANGED")
+                _require(set(report["directly_changed_shots"]) == set(report["affected_shots"])
+                         == set(report["rebuild_candidates"]) == nominated
+                         and set(report["unchanged_shots"]) == set(footage) - nominated,
+                         "FIXTURE_REPAIR_OUTSIDE_ADVICE")
+
+                _, after = service.continuity._load(proposed_binding, "binding")
+                before = revision.manifest
+                observed = after["manifest"]
+                old_rows, new_rows = before["shots"], observed["shots"]
+                _require({k: v for k, v in before.items() if k != "shots"}
+                         == {k: v for k, v in observed.items() if k != "shots"}
+                         and [{k: v for k, v in row.items() if k != "prompt"} for row in old_rows]
+                         == [{k: v for k, v in row.items() if k != "prompt"} for row in new_rows]
+                         and {a["id"] for a, b in zip(old_rows, new_rows, strict=True)
+                              if a["prompt"] != b["prompt"]} == nominated,
+                         "FIXTURE_REPAIR_OUTSIDE_ADVICE")
+                _require(service.store.get_run(origin_run_id) == parked, "FIXTURE_REPAIR_ORIGIN_CHANGED")
+                _require(self._read_current(expected) == advice, "FIXTURE_REPAIR_ADVICE_NOT_CURRENT")
+                return {
+                    "status": "verified_offline_repair_impact",
+                    "selection": expected,
+                    "origin_run_id": origin_run_id, "repair_revision": repair_revision,
+                    "repair_set_sha256": report["repair_set_digest"],
+                    "affected_shots": report["affected_shots"], "unchanged_shots": report["unchanged_shots"],
+                    "retained_footage": {k: footage[k] for k in report["unchanged_shots"]},
+                    "current_creative_status": "not_assessed", "selection_authorized": False,
+                    "repair_authorized": False, "provider_dispatch_authorized": False,
+                    "production_qualified": False,
+                }
+
