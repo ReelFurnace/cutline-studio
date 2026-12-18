@@ -23,6 +23,17 @@
   const createNonce = account === "owner" && workspace === scope
     ? createHandoff?.nonce(location.pathname,location.hash) : null;
   let handoffBusy = false, handoffUsed = false, handoffEligible = false;
+  let durationProposalEpoch = 0, durationProposalController = null;
+  const checkingWithoutPreference = () => saved.noPreferredPreview === true;
+  const durationProposalEligible = () => preflightHistoryVerified && account === "owner" && workspace === scope;
+  const durationProposalActive = () => document.visibilityState === "visible" && checked && !busy && !halted
+    && storageOK && !saved.pending && durationProposalEligible() && checkingWithoutPreference();
+  function clearDurationProposal() {
+    durationProposalEpoch++;
+    durationProposalController?.abort();
+    durationProposalController = null;
+    if ($("duration-proposal-status")) $("duration-proposal-status").textContent = "";
+  }
   const videoFields = new Map(), silenceFields = new Map();
   const el = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = String(text); return n; };
   const pin = path => `${path}${path.includes("?") ? "&" : "?"}workspace_scope=${encodeURIComponent(scope)}&review_scope=${encodeURIComponent(identity)}`;
@@ -84,6 +95,7 @@
       if (raw.length > 2 * 1024 * 1024) throw new Error();
       const value = JSON.parse(raw);
       if (value.version !== 1 || value.identity !== identity || !value.form || !value.selected || !value.timing
+          || (Object.hasOwn(value, "noPreferredPreview") && typeof value.noPreferredPreview !== "boolean")
           || (value.pending && !validPending(value.pending))) throw new Error();
       for (const [name, id] of Object.entries(value.selected)) if (!patterns[name] || typeof id !== "string" || (id && !patterns[name].test(id))) throw new Error();
       for (const name of formNames) if (value.form[name] !== undefined && typeof value.form[name] !== "string") throw new Error();
@@ -116,7 +128,17 @@
     $("import-fields").disabled = !ready;
     $("minimum").disabled = $("minimum-mode").value !== "on";
     $("minimum").required = !$("minimum").disabled;
-    $("import-save").disabled = !fresh;
+    const noPreference = checkingWithoutPreference();
+    if ($("duration-proposal-panel")) {
+      const eligible = durationProposalEligible();
+      $("duration-proposal-panel").hidden = halted || !(eligible || noPreference);
+      $("no-preferred-length").checked = noPreference;
+      $("no-preferred-length").disabled = !fresh;
+      $("duration-proposal-check").disabled = !durationProposalActive() || !!durationProposalController;
+      $("target").disabled = noPreference;
+      $("target").required = !noPreference;
+    }
+    $("import-save").disabled = !fresh || noPreference;
     $("refresh").disabled = halted || busy;
     $("retry").disabled = halted || busy || !storageOK || !saved.pending;
     $("pending").hidden = halted || !saved.pending;
@@ -153,6 +175,7 @@
   }
   function facts(target, rows) { target.replaceChildren(); for (const [key, value] of rows) target.append(el("dt", key), el("dd", value)); }
   function resetPreflight() {
+    clearDurationProposal();
     const wasOffered = preflightHistoryOffered || !!exposureLine;
     preflightHistoryOffered = preflightHistoryVerified = false;
     constraintEdit = null;
@@ -474,6 +497,57 @@
     if (!isQuoteCap(cents)) throw new Error("Planning budget must be $0.01–$10,000.00 USD using up to two decimal places. Nothing was sent.");
     return cents;
   }
+  function durationProposalPayload() {
+    const maximum = integer($("maximum").value, 15, 60, "Maximum length");
+    const minimum = $("minimum-mode").value === "on"
+      ? integer($("minimum").value, 15, maximum, "Original minimum") * 30 : null;
+    const sources = JSON.parse($("sources").value), modes = JSON.parse($("modes").value);
+    if (!Array.isArray(sources) || !Array.isArray(modes)) throw new Error();
+    const body = JSON.stringify({api_version: version,
+      duration_intent: {schema_version: "cutline.duration-intent.v1", minimum_frames: minimum, preferred_frames: null},
+      maximum_frames: maximum * 30, quote_ceiling_cents: quoteCap($("quote-cap").value), sources, response: $("response").value,
+      brief: {brief: $("brief").value, genre: $("genre").value.trim() || "Unspecified",
+        audience: $("audience").value.trim() || "Unspecified", narration: $("narration").value,
+        factual_mode: $("factual").value, required_video_modes: modes}});
+    if (new TextEncoder().encode(body).length > 262144) throw new Error();
+    return body;
+  }
+  async function showDurationProposal() {
+    if ($("duration-proposal-check").disabled || !durationProposalActive()) return;
+    clearDurationProposal();
+    const output = $("duration-proposal-status"), token = durationProposalEpoch, view = generation;
+    const signal = new AbortController();
+    const current = () => token === durationProposalEpoch && view === generation && !signal.signal.aborted
+      && durationProposalActive();
+    durationProposalController = signal; controls();
+    try {
+      let body;
+      try { body = durationProposalPayload(); }
+      catch (_) { output.textContent = "Check the original minimum, maximum, sources and required modes before previewing."; return; }
+      output.textContent = "Checking the supplied plan…";
+      const value = await request(base + "/duration-proposal", body, signal.signal);
+      if (!current() || durationProposalPayload() !== body) return;
+      if (!exactKeys(value.scope, "account_id,workspace_id")
+          || typeof value.scope.account_id !== "string" || typeof value.scope.workspace_id !== "string")
+        throw new Error();
+      checkScope(value.scope);
+      const bound = JSON.parse(body), low = bound.duration_intent.minimum_frames ?? 450;
+      const frames = n => Number.isInteger(n) && n >= low && n <= bound.maximum_frames;
+      if (!exactKeys(value, "api_version,fps,length_adopted,planned_frames,preview_digest,proposed_preferred_frames,provider_dispatch_authorized,requested_preferred_frames,schema_version,scope")
+          || value.schema_version !== "cutline.director-duration-proposal.v1" || value.fps !== 30
+          || value.requested_preferred_frames !== null || value.length_adopted !== false || value.provider_dispatch_authorized !== false
+          || typeof value.preview_digest !== "string" || value.preview_digest.length !== 64
+          || !/^[a-f0-9]{64}$/.test(value.preview_digest) || !frames(value.proposed_preferred_frames) || !frames(value.planned_frames))
+        throw new Error();
+      output.textContent = "No preferred length set. The supplied plan proposes " + seconds(value.proposed_preferred_frames)
+        + ". Its planned timeline is " + seconds(value.planned_frames) + ". No length was adopted.";
+    } catch (e) {
+      if (current()) output.textContent = /^DURATION_/.test(e.code || "")
+        ? e.message : "The duration proposal could not be checked. No length was adopted.";
+    } finally {
+      if (token === durationProposalEpoch) { durationProposalController = null; controls(); }
+    }
+  }
   function importPayload() {
     const target = integer($("target").value, 15, 60, "Preferred length"), maximum = integer($("maximum").value, target, 60, "Maximum length");
     const floorEnabled = $("minimum-mode").value === "on";
@@ -593,10 +667,23 @@
       status.textContent = "This brief transfer expired, was already used, or is no longer safe in this workspace. Return to Create to try again.";
     } finally { handoffBusy = false; controls(); }
   });
-  $("import-form").addEventListener("input", captureForm);
-  $("import-form").addEventListener("change", captureForm);
+  function formChanged(event) {
+    clearDurationProposal();
+    if (event.target === $("no-preferred-length") && event.type === "change") {
+      if (!checked || busy || halted || !storageOK || saved.pending) { controls(); return; }
+      saved.noPreferredPreview = event.target.checked === true;  // Same tab/scope only, never part of a job body.
+      captureForm(); controls();
+      return;
+    }
+    if (event.target === $("no-preferred-length")) return;  // Wait for explicit change, not its preceding input.
+    captureForm();
+    if (checkingWithoutPreference()) controls();
+  }
+  $("import-form").addEventListener("input", formChanged);
+  $("import-form").addEventListener("change", formChanged);
+  $("duration-proposal-check")?.addEventListener("click", showDurationProposal);
   $("minimum-mode").addEventListener("change", controls);
-  $("import-form").addEventListener("submit", event => { event.preventDefault(); if (!checked || busy || halted || saved.pending || !storageOK) return; attempt(() => { captureForm(); if (storageOK) return queue(importPayload()); }); });
+  $("import-form").addEventListener("submit", event => { event.preventDefault(); if (!checked || busy || halted || saved.pending || !storageOK || checkingWithoutPreference()) return; attempt(() => { captureForm(); if (storageOK) return queue(importPayload()); }); });
   $("local-confirm").addEventListener("change", controls);
   $("prepare").addEventListener("click", () => { if ($("prepare").disabled) return; attempt(() => queue({kind: "prepare", job: review.job_id, path: `${base}/jobs/${review.job_id}/execution-plans`, body: JSON.stringify({api_version: version, request_id: requestID(), confirmed_offline: true})})); });
   $("admit").addEventListener("click", () => { if ($("admit").disabled) return; attempt(() => queue({kind: "admit", job: review.job_id, plan: plan.plan_id, path: `${base}/execution-plans/${plan.plan_id}/admit`, body: JSON.stringify({api_version: version, request_id: requestID(), confirmed_offline: true})})); });
@@ -612,7 +699,10 @@
   $("timing-form").addEventListener("submit", event => { event.preventDefault(); if (!checked || busy || halted || saved.pending || !storageOK || !timing) return; attempt(() => { timingDraft(); if (storageOK) return queue(timingPayload()); }); });
   $("edit-admit").addEventListener("click", () => { if ($("edit-admit").disabled) return; attempt(() => queue({kind: "edit", ...saved.selected, path: `${base}/timing-plans/${timingPlan.plan_id}/admit`, body: JSON.stringify({api_version: version, request_id: requestID(), confirmed_offline: true})})); });
   window.addEventListener("focus", () => attempt(refresh));
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") attempt(refresh); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") attempt(refresh);
+    else { clearDurationProposal(); controls(); }
+  });
   window.addEventListener("pagehide", () => { identityChanged(); });
   controls(); refresh();
 })();

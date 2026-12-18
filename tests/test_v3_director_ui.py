@@ -242,6 +242,13 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
                     self.assertNotIn("planning_preflight", denied["body"])
                 self.assertEqual(self.counts(), before)
 
+    def test_duration_preview_rejects_forged_and_reversed_late_responses_without_import(self):
+        self.enable_private_preflight()
+        requests = self.dom("duration_proposal_current_and_reload")
+        actual = [r["path"] for r in requests if r.get("method") == "POST"]
+        self.assertEqual(actual, ["/api/v3/director/duration-proposal"] * 5)
+        self.assertEqual(set(self.counts().values()), {0})
+
     def test_default_private_without_review_opt_in_keeps_original_body_and_copy(self):
         path = "/api/v3/director/jobs"
         self.assertFalse(self.studio.v3_export_technical_status_enabled)

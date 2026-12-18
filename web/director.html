@@ -88,6 +88,12 @@
 <label for="director-response">Saved director response</label>
 <textarea id="director-response" rows="8" spellcheck="false" required></textarea>
 <p class="small">Paste the complete structured response envelope. Its original text and any rejection remain in the saved history. This page imports one response per request; it does not invent a correction.</p>
+<div id="director-duration-proposal-panel" class="notice" hidden>
+<label><input id="director-no-preferred-length" type="checkbox" aria-describedby="director-duration-proposal-help"> Check without a preferred length</label>
+<p id="director-duration-proposal-help" class="small">Checks the supplied response without saving or adopting a length. To use the existing import, enter your own preferred length. No paid work is available here.</p>
+<button id="director-duration-proposal-check" type="button" class="secondary" disabled>Check the proposed length</button>
+<p id="director-duration-proposal-status" class="small" role="status"></p>
+</div>
 <button id="director-import-save" type="submit">Save and check imported plan</button>
 </fieldset>
 </form>

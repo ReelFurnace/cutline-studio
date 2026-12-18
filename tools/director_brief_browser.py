@@ -25,13 +25,13 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         studio = Studio(root, "offline-director-browser-fixture")
     assert studio.v3_director_journal_enabled and studio.worker is None and studio.supervisor is None
     writes = []
-    import_paths = {"/api/v3/director/contexts", "/api/v3/director/jobs"}
+    accepted_posts = {"/api/v3/director/contexts", "/api/v3/director/jobs", "/api/v3/director/duration-proposal"}
 
     def application(environ, respond):
         method, path = environ["REQUEST_METHOD"], environ["PATH_INFO"]
         if method not in {"GET", "HEAD"}:
             writes.append((method, path))
-            if method != "POST" or path not in import_paths:
+            if method != "POST" or path not in accepted_posts:
                 respond("405 Method Not Allowed", [("Content-Length", "0")])
                 return [b""]
         return studio(environ, respond)
@@ -420,3 +420,35 @@ def check_create_handoff(command, api, cdp, js, wait, key, studio, port, writes,
     assert writes == two_imports, writes
     print("PASS: native offline cost rows are distinct; keyboard Edit constraints focused the supported field "
           "after a real scoped rejection without any additional write, run, or price assertion.", flush=True)
+
+    # The same ordinary, enrolled Director page can check a preference-free
+    # draft. A body-bearing HTTP read is not a context, job or domain write.
+    command(api + "/url", {"url": origin + "/director"})
+    wait("!document.getElementById('director-duration-proposal-panel').hidden")
+    set_fields(journey_fields)
+    tab_to_id("director-no-preferred-length")
+    key("\ue00d")
+    wait("document.getElementById('director-no-preferred-length').checked && "
+         "document.getElementById('director-import-save').disabled")
+    assert writes == two_imports
+    tab_to_id("director-duration-proposal-check")
+    key("\ue007")
+    proposal_status = "document.getElementById('director-duration-proposal-status').textContent"
+    wait(proposal_status + ".includes('No preferred length set') && " + proposal_status +
+         ".includes('planned timeline') && " + proposal_status + ".includes('No length was adopted')")
+    assert writes == two_imports + [("POST", "/api/v3/director/duration-proposal")], writes
+    assert js("return location.pathname === '/director' && document.getElementById('director-import-save').disabled")
+    assert js("return document.getElementById('director-target').value") == journey_fields["target"]
+    assert js("return JSON.parse(sessionStorage.getItem('cutline.director-ui.v1:owner/default')).pending === null")
+    command(api + "/refresh", {})
+    wait("!document.getElementById('director-import-fields').disabled && "
+         "document.getElementById('director-no-preferred-length').checked && "
+         "document.getElementById('director-import-save').disabled")
+    assert js("return document.getElementById('director-duration-proposal-status').textContent === ''")
+    assert js("return document.getElementById('director-target').value") == journey_fields["target"]
+    tab_to_id("director-no-preferred-length")
+    key("\ue00d")
+    wait("!document.getElementById('director-no-preferred-length').checked && "
+         "!document.getElementById('director-import-save').disabled")
+    assert writes == two_imports + [("POST", "/api/v3/director/duration-proposal")], writes
+    print("PASS: keyboard no-preference proposal performed one scoped HTTP read, no Director import, and did not adopt a duration.", flush=True)
