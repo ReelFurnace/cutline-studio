@@ -85,7 +85,7 @@ def _confirm_binding_rows(store, run_id, revision):
         _guard_gain_parent_rows(cx, revision, root=store.root)
 
 
-def _prepare_pcm(directory, assets, revision, runner):
+def _prepare_gain_source(directory, assets, revision, runner):
     manifest = revision.manifest
     timeline = json.loads(_read_verified(assets, _read_bound(assets, manifest, "_timeline"), limit=262_144))
     plan = compile_offline_mix_plan(timeline)
@@ -102,6 +102,16 @@ def _prepare_pcm(directory, assets, revision, runner):
     take = _prepare_native(directory, plan, placement, voice, _read_verified(assets, voice, limit=24 * 1024 ** 2), stop)
     prepared = {placement["placement_id"]: take.prepared}
     original = assemble_offline_fixture_pcm(timeline, prepared)
+    _check(original.plan_sha256 == manifest["mix_plan_sha256"]
+           and original.pcm_sha256 == manifest["original_pcm_sha256"]
+           and original.samples_per_channel == manifest["duration_frames"] * 1600,
+           "FINAL_GAIN_INPUT", "The exact previous audio assembly changed.")
+    return timeline, prepared, original
+
+
+def _prepare_pcm(directory, assets, revision, runner):
+    timeline, prepared, original = _prepare_gain_source(directory, assets, revision, runner)
+    manifest = revision.manifest
     adjusted = attenuate_offline_fixture_narration(timeline, prepared,
         expected_plan_sha256=manifest["mix_plan_sha256"],
         expected_original_pcm_sha256=manifest["original_pcm_sha256"],

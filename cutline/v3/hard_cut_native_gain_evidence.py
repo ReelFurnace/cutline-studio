@@ -46,9 +46,26 @@ def observe_private_narration_gain(original, adjusted, decoded_pcm, *, expected_
     and fresh decoded media. This observer cannot establish custody, decide a
     mix revision, write a receipt, or grant creative/publication approval.
     """
+    return _observe_attenuation(original, adjusted, decoded_pcm,
+        expected_original_pcm_sha256=expected_original_pcm_sha256, audio_clock=audio_clock, live=live,
+        expected_gain_q15=_GAIN_Q15, evidence_profile=_PROFILE, success_reason="fixed_offline_attenuation_only")
+
+
+def observe_private_normalization_attenuation(original, adjusted, decoded_pcm, *, expected_original_pcm_sha256,
+                                              expected_gain_q15, audio_clock, live):
+    """Trial-only observer; no evidence or compatibility changes to the fixed path."""
+    _check(type(expected_gain_q15) is int and 16_423 <= expected_gain_q15 < 32_768)
+    return _observe_attenuation(original, adjusted, decoded_pcm,
+        expected_original_pcm_sha256=expected_original_pcm_sha256, audio_clock=audio_clock, live=live,
+        expected_gain_q15=expected_gain_q15, evidence_profile="cutline.private-normalization-waveform.v1",
+        success_reason="measured_offline_attenuation_only")
+
+
+def _observe_attenuation(original, adjusted, decoded_pcm, *, expected_original_pcm_sha256,
+                         audio_clock, live, expected_gain_q15, evidence_profile, success_reason):
     _check(type(original) is AssembledFixturePCM and type(adjusted) is NarrationAttenuation
            and adjusted.profile == PROFILE and type(adjusted.gain_q15) is int
-           and adjusted.gain_q15 == _GAIN_Q15 and callable(live))
+           and adjusted.gain_q15 == expected_gain_q15 and callable(live))
     n = original.samples_per_channel
     window = adjusted.output_samples
     _check(type(n) is int and 0 < n <= _MAX_PROGRAM and type(adjusted.samples_per_channel) is int
@@ -64,6 +81,10 @@ def observe_private_narration_gain(original, adjusted, decoded_pcm, *, expected_
            and sha256(adjusted.pcm_s16le).hexdigest() == adjusted.pcm_sha256
            and adjusted.pcm_sha256 != expected_original_pcm_sha256)
     speech_start, speech_stop = window
+    def magnitude(sample):
+        whole, remainder = divmod(abs(sample) * expected_gain_q15, 32_768)
+        return whole + (remainder >= 16_384)
+
     before, target = memoryview(original.pcm_s16le), memoryview(adjusted.pcm_s16le)
     _check(before[:speech_start * _WIDTH] == target[:speech_start * _WIDTH]
            and before[speech_stop * _WIDTH:] == target[speech_stop * _WIDTH:])
@@ -82,8 +103,8 @@ def observe_private_narration_gain(original, adjusted, decoded_pcm, *, expected_
         for (left, right), (scaled_left, scaled_right) in zip(
                 struct.iter_unpack("<hh", before[start * _WIDTH:stop * _WIDTH]),
                 struct.iter_unpack("<hh", target[start * _WIDTH:stop * _WIDTH]), strict=True):
-            # Independent fixed 3/4 signed, half-away-from-zero calculation.
-            want_l, want_r = (3 * abs(left) + 2) // 4, (3 * abs(right) + 2) // 4
+            # Independent signed rational calculation (not the producer's helper).
+            want_l, want_r = magnitude(left), magnitude(right)
             _check((scaled_left, scaled_right) == (-want_l if left < 0 else want_l,
                                                     -want_r if right < 0 else want_r))
     for start in range(first, speech_stop - _WINDOW + 1, _WINDOW):
@@ -106,14 +127,14 @@ def observe_private_narration_gain(original, adjusted, decoded_pcm, *, expected_
         outcome, why = "mismatch", wave.reason
     elif wave.outcome != "pinned_waveform_verified" or min(active) < _MIN_WINDOWS or min(target_total) <= 0:
         outcome, why = "inconclusive", "insufficient_informative_channels"
-    elif any(_HI * target_energy >= 100 * source_energy
+    elif any(_HI * target_energy >= (100 if evidence_profile == _PROFILE else _LO) * source_energy
              for source_energy, target_energy in zip(source_total, target_total, strict=True)):
         outcome, why = "inconclusive", "gain_band_overlaps_original"
     elif any(not _LO * target_energy <= 100 * observed <= _HI * target_energy
              for target_energy, observed in zip(target_total, heard_total, strict=True)):
         outcome, why = "mismatch", "channel_gain_mismatch"
     else:
-        outcome, why = "gain_verified", "fixed_offline_attenuation_only"
-    return PrivateGainFacts(_PROFILE, outcome, why, expected_original_pcm_sha256, adjusted.pcm_sha256,
+        outcome, why = "gain_verified", success_reason
+    return PrivateGainFacts(evidence_profile, outcome, why, expected_original_pcm_sha256, adjusted.pcm_sha256,
                             wave.decoded_pcm_sha256, tuple(active), tuple(source_total),
                             tuple(target_total), tuple(heard_total))

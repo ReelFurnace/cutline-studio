@@ -15,7 +15,8 @@ from .private_claimed_revision import CLAIMED_EXPORT_COMPILER, PrivateClaimedRev
 from .private_narrated_revision import NARRATED_EXPORT_COMPILER, PrivateNarratedRevision
 from .private_narrated_dissolve_revision import NARRATED_DISSOLVE_COMPILER, PrivateNarratedDissolveRevision
 from .private_dissolve_revision import DISSOLVE_COMPILER, PrivateDissolveRevision
-from .private_gain_execution_revision import GAIN_EXEC_COMPILER, PrivateGainExecutionRevision
+from .private_gain_execution_revision import (GAIN_EXEC_COMPILER, NORMALIZATION_COMPILER,
+    PrivateGainExecutionRevision, PrivateNormalizationRevision)
 from .private_gain_revision import (GAIN_COMPILER, GAIN_PARK_EVENT, GAIN_PARK_REASON, PrivateGainRevision,
                                     is_parked_gain_admission)
 from .private_gain_vault import existing_private_gain_assets, require_separate_gain_vault
@@ -45,9 +46,11 @@ _PRIVATE_NATIVE_READERS = {
     DISSOLVE_COMPILER: PrivateDissolveRevision,
     GAIN_COMPILER: PrivateGainRevision,
     GAIN_EXEC_COMPILER: PrivateGainExecutionRevision,
+    NORMALIZATION_COMPILER: PrivateNormalizationRevision,
     NARRATED_DISSOLVE_COMPILER: PrivateNarratedDissolveRevision,
 }
-_PRIVATE_DEDICATED_TICK = (GAIN_EXEC_COMPILER, NARRATED_DISSOLVE_COMPILER)
+_PRIVATE_GAIN_WRITERS = (GAIN_EXEC_COMPILER, NORMALIZATION_COMPILER)
+_PRIVATE_DEDICATED_TICK = (*_PRIVATE_GAIN_WRITERS, NARRATED_DISSOLVE_COMPILER)
 _PRIVATE_PHYSICAL_VAULT = (GAIN_COMPILER, *_PRIVATE_DEDICATED_TICK)
 # An acquired poll counts even if the process dies before the callback returns.
 # Only synthetic adapters use this policy. It authorizes no live reads.
@@ -128,7 +131,7 @@ class V3Store:
     def __init__(self, legacy_store, scope: TrustedScope, *, fixture_plan_digest=None, fixture_receipt=None,
                  fixture_poll_ready=None, initialize=True, long_silent_worker=False, private_claimed_worker=False,
                  private_narrated_worker=False, private_dissolve_worker=False, private_gain_admission=False,
-                 private_gain_execution=False, private_narrated_dissolve_worker=False):
+                 private_gain_execution=False, private_narrated_dissolve_worker=False, private_normalization=False):
         if not isinstance(scope, TrustedScope):
             raise ValueError("A trusted workspace scope is required.")
         self.legacy, self.scope, self.root = legacy_store, scope, legacy_store.root
@@ -138,14 +141,14 @@ class V3Store:
         self._long_silent_worker = long_silent_worker is True and fixture_plan_digest is None
         self._long_silent_resume = False
         private_workers = (private_claimed_worker, private_narrated_worker, private_dissolve_worker,
-                           private_gain_admission, private_gain_execution, private_narrated_dissolve_worker)
+                           private_gain_admission, private_gain_execution, private_narrated_dissolve_worker, private_normalization)
         if (any(type(flag) is not bool for flag in private_workers) or sum(private_workers) > 1
                 or (any(private_workers) and
                     (scope != TrustedScope("owner", "default") or long_silent_worker is not False
                  or fixture_plan_digest is not None or fixture_receipt is not None or fixture_poll_ready is not None
                  or legacy_store.allow_legacy_key is not False or legacy_store.account_budget is not None))):
             raise Conflict("The private native worker requires a separate owner offline scope.")
-        if private_gain_admission or private_gain_execution or private_narrated_dissolve_worker:
+        if private_gain_admission or private_gain_execution or private_narrated_dissolve_worker or private_normalization:
             from .private_gain_vault import require_gain_legacy_layout
 
             if initialize is not False:
@@ -157,6 +160,7 @@ class V3Store:
                                   DISSOLVE_COMPILER if private_dissolve_worker else
                                   GAIN_COMPILER if private_gain_admission else
                                   GAIN_EXEC_COMPILER if private_gain_execution else
+                                  NORMALIZATION_COMPILER if private_normalization else
                                   NARRATED_DISSOLVE_COMPILER if private_narrated_dissolve_worker else None)
         self._fixture_plan_digest = fixture_plan_digest
         self._fixture_receipt = fixture_receipt
@@ -177,7 +181,7 @@ class V3Store:
         # altered asset guard is an explicit offline-upgrade hold, never a hint
         # to silently recreate immutable history protection.
         with self.legacy.tx(initialize) as cx:
-            if private_gain_admission or private_gain_execution or private_narrated_dissolve_worker:
+            if private_gain_admission or private_gain_execution or private_narrated_dissolve_worker or private_normalization:
                 require_separate_gain_vault(cx, self.root)
             existing_graph = asset_history.existing_graph(cx)
             if existing_graph:
@@ -298,7 +302,7 @@ class V3Store:
         if not isinstance(request_id, str) or not _SUBMISSION.fullmatch(request_id):
             raise ValueError("Use a bounded submission identifier.")
         gain_admission = revision.compiler_version == GAIN_COMPILER
-        gain_execution = revision.compiler_version == GAIN_EXEC_COMPILER
+        gain_execution = revision.compiler_version in _PRIVATE_GAIN_WRITERS
         narrated_dissolve = revision.compiler_version == NARRATED_DISSOLVE_COMPILER
         if narrated_dissolve:
             from .private_narrated_dissolve_revision import (_identities, compile_private_narrated_dissolve,
@@ -310,11 +314,13 @@ class V3Store:
                 raise Conflict("The proposed narrated dissolve does not match both exact completed parents.")
         elif gain_execution:
             from .private_gain_execution_revision import (compile_private_gain_render_revision,
-                require_parked_gain_predecessor, require_parked_gain_bytes)
+                compile_private_normalization_revision, require_parked_gain_predecessor, require_parked_gain_bytes)
 
             if any(hook is not None for hook in (precondition, on_new_run, verify_replay)):
                 raise Conflict("Private gain execution does not accept admission callbacks.")
-            actual = compile_private_gain_render_revision(revision.manifest["parked_run_id"], execution_store=self)
+            compile_child = (compile_private_gain_render_revision if revision.compiler_version == GAIN_EXEC_COMPILER
+                             else compile_private_normalization_revision)
+            actual = compile_child(revision.manifest["parked_run_id"], execution_store=self)
             if actual != revision:
                 raise Conflict("The proposed gain execution does not match its exact parked predecessor.")
         elif gain_admission:
@@ -538,8 +544,8 @@ class V3Store:
             raise UnsupportedSavedRevision("Private gain has an admission record only.")
         if worker_claim and not self._compiler_visible(revision.compiler_version):
             raise UnsupportedSavedRevision("The private claimed-export worker cannot claim an ordinary execution.")
-        if worker_claim and revision.compiler_version == GAIN_EXEC_COMPILER:
-            if not self._owns_private_gain_tick():
+        if worker_claim and revision.compiler_version in _PRIVATE_GAIN_WRITERS:
+            if not self._owns_private_gain_tick(revision.compiler_version):
                 raise UnsupportedSavedRevision("The dedicated private gain worker is unavailable.")
             from .private_gain_execution_revision import require_parked_gain_predecessor
 
@@ -943,7 +949,7 @@ class V3Store:
                 and not matches_raw_speech(asset, node.request["speech"])):
             raise Conflict("The completed narration does not match its pinned raw speech request.")
         assets.path(asset, verify=True)
-        if revision.compiler_version == GAIN_EXEC_COMPILER:
+        if revision.compiler_version in _PRIVATE_GAIN_WRITERS:
             from .private_gain_execution import gain_completion_preflight
 
             gain_completion_preflight(self, claim, revision, assets)
@@ -969,7 +975,7 @@ class V3Store:
                 from .private_claimed_export import _require_narrated_render_output
 
                 _require_narrated_render_output(cx, claim, asset)
-            if revision.compiler_version == GAIN_EXEC_COMPILER:
+            if revision.compiler_version in _PRIVATE_GAIN_WRITERS:
                 from .private_gain_execution import require_gain_completion
 
                 require_gain_completion(self, cx, claim, revision, assets, asset)
