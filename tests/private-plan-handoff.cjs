@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm");
 const {randomUUID} = require("node:crypto");
-const source = fs.readFileSync("web/plan-handoff.js", "utf8");
+const source = fs.readFileSync("web/shell.js", "utf8");
 const ledger = new Map(), events = [];
 let now = 1000000, activeScope = "default", pendingLock = Promise.resolve(), delay = null;
 const locks = {request(name, fn) {
@@ -20,7 +20,7 @@ function store(memory) {
 }
 function tab(memory = new Map(), lockSupport = true) {
   const window = {}, scoped = store(memory);
-  vm.runInNewContext(source, {window, isSecureContext: true, crypto: {randomUUID}, navigator: {locks: lockSupport ? locks : null},
+  vm.runInNewContext(source, {window, document: {body:{}, getElementById:()=>null}, isSecureContext: true, crypto: {randomUUID}, navigator: {locks: lockSupport ? locks : null},
     sessionStorage: scoped, localStorage: store(ledger), Date: {now: () => now}, URLSearchParams,
     fetch: async (path, request) => {
       events.push({path, method: request.method});

@@ -22,8 +22,20 @@ let recoveryAvailable = true;
 const suggestionScope = data => data.workspace_scope || data.active || data.workspace_id;
 let suggestionReady=false, suggesting=false, suggestedBrief=null, loadedBrief=null, workspaceChanged=false;
 let pendingSuggestion=null;
-const createHandoffWorkspace = document.querySelector?.('meta[name="create-brief-handoff"]')?.content || "";
-let createHandoffBusy=false;
+let createHandoffWorkspace=null, createHandoffBusy=false, createHandoffProbe=false;
+async function probeCreateHandoff() {
+  if (!$("create-brief-handoff") || !accountConnected || !pageScope || pageScope!==pageWorkspace
+      || liveEnabled || workspaceChanged || createHandoffProbe
+      || !document.querySelector?.('#private-plan-review-entry a[href="/director"]')) return;
+  const handoff=window.CutlinePlanHandoff, scope=pageScope;
+  if (!handoff?.available()) return;
+  createHandoffProbe=true;
+  try {
+    await handoff.verify(scope);
+    if (!workspaceChanged && !liveEnabled && pageScope===scope && accountConnected) createHandoffWorkspace=scope;
+  } catch (_) { createHandoffWorkspace=null; }
+  finally { createHandoffProbe=false; createHandoffControls(); }
+}
 function canCarryBrief() {
   return createHandoffWorkspace && pageWorkspace===createHandoffWorkspace && pageScope===pageWorkspace
     && accountConnected && !liveEnabled && !locked && !suggesting && !submission && recoveryAvailable && !workspaceChanged;
@@ -32,7 +44,8 @@ function createHandoffControls() {
   const panel=$("create-brief-handoff");
   if (!panel) return;
   const handoff=window.CutlinePlanHandoff;
-  panel.hidden=!(createHandoffWorkspace && pageWorkspace===createHandoffWorkspace && accountConnected);
+  panel.hidden=!(createHandoffWorkspace && pageWorkspace===createHandoffWorkspace && accountConnected
+    && !liveEnabled && !workspaceChanged);
   const button=$("create-brief-handoff-start");
   if (button) button.disabled=!canCarryBrief()||createHandoffBusy||!handoff?.available();
   if (!panel.hidden && !handoff?.available())
@@ -770,6 +783,7 @@ async function refresh() {
     listSavedRecovery(data.runs);
     liveEnabled=data.live;
     accountConnected=!!data.account_connected;
+    void probeCreateHandoff();
     if ($("topic-suggestions")) {
       $("topic-suggestions").hidden=!data.topic_suggestions_enabled&&!pendingSuggestion;
       suggestionReady=!!data.topic_suggestions;

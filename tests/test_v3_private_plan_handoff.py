@@ -6,12 +6,15 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
+from cutline.server import Studio
 import test_v3_director_execution as fixtures
 
 
 class PrivatePlanHandoff(fixtures.BridgeFixture, unittest.TestCase):
     def setUp(self):
         fixtures.fixtures.DirectorJournalTests.setUp(self)
+        with patch.dict(os.environ, {"CUTLINE_V3_REVIEW_UI": "1"}):
+            self.studio = Studio(self.legacy, "director-fixture-only")
         self.setup_bridge()
 
     def test_genuine_eligibility_is_read_only_and_scope_exact(self):
@@ -23,8 +26,8 @@ class PrivatePlanHandoff(fixtures.BridgeFixture, unittest.TestCase):
             "version": 1, "eligible": True, "account_id": "owner", "workspace_id": "default"})
         self.assertEqual(response["headers"]["Cache-Control"], "private, no-store")
         self.assertEqual(response["headers"]["X-Cutline-Review-Scope"], "owner/default")
-        self.assertIn('name="create-brief-handoff" content="default"', self.call("/create")["body"])
-        self.assertIn('name="director-create-handoff" content="private-offline-v1"', self.call("/director")["body"])
+        self.assertIn('id="create-brief-handoff" hidden', self.call("/create")["body"])
+        self.assertIn('id="director-create-handoff" class="notice" hidden', self.call("/director")["body"])
         self.assertEqual(self.call(path, headers={"X-Cutline-Review-Scope": ""})["status"], 409)
         self.assertEqual(self.call(path, authenticated=False)["status"], 401)
         self.assertEqual(self.call(path, method="POST")["status"], 404)
@@ -38,16 +41,19 @@ class PrivatePlanHandoff(fixtures.BridgeFixture, unittest.TestCase):
     def test_disabled_journal_does_not_advertise_a_private_handoff(self):
         with patch.object(self.studio, "v3_director_journal_enabled", False):
             self.assertEqual(self.call("/api/v3/director/create-brief-handoff")["status"], 404)
-            self.assertNotIn('name="create-brief-handoff"', self.call("/create")["body"])
+            self.assertNotIn('href="/director"', self.call("/create")["body"])
             self.assertEqual(self.call("/director")["status"], 404)
 
-    def test_production_and_public_surfaces_do_not_advertise_handoff(self):
-        for mode, guard in (("live startup", patch.dict(os.environ, {"CUTLINE_ENABLE_LIVE": "1"})),
-                            ("public studio", patch.object(self.studio.accounts, "public_signup", True))):
+    def test_production_public_and_partial_startup_remain_ineligible(self):
+        for mode, guard, scope in (
+            ("live startup", patch.dict(os.environ, {"CUTLINE_ENABLE_LIVE": "1"}), "default"),
+            ("public studio", patch.object(self.studio.accounts, "public_signup", True), "owner/default"),
+            ("private Review disabled", patch.object(self.studio, "v3_review_ui_enabled", False), "default"),
+        ):
             with self.subTest(mode=mode), guard:
-                self.assertEqual(self.call("/api/v3/director/create-brief-handoff")["status"], 404)
-                self.assertNotIn('name="create-brief-handoff"', self.call("/create")["body"])
-                self.assertNotIn('name="director-create-handoff"', self.call("/director")["body"])
+                outcome = self.call("/api/v3/director/create-brief-handoff",
+                                    headers={"X-Cutline-Workspace": scope})
+                self.assertEqual(outcome["status"], 404, outcome)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for the plan handoff harness")
     def test_tab_scope_expiry_and_single_use_claim(self):

@@ -18,7 +18,7 @@ def check_director_brief(command, api, cdp, js, home):
                          "tests/fixtures/v3_director/corpus.json").read_text())
     cases = {case["id"]: case for case in packet["cases"]}
     root = Store(home / "director-brief-data")
-    with patch.dict(os.environ, {"CUTLINE_V3_OFFLINE": "1", "CUTLINE_V3_DIRECTOR_JOURNAL": "1",
+    with patch.dict(os.environ, {"CUTLINE_V3_OFFLINE": "1", "CUTLINE_V3_DIRECTOR_JOURNAL": "1", "CUTLINE_V3_REVIEW_UI": "1",
                                  "CUTLINE_ENABLE_LIVE": "0", "CUTLINE_PUBLIC_ACCOUNTS": "0"}):
         studio = Studio(root, "offline-director-browser-fixture")
     assert studio.v3_director_journal_enabled and studio.worker is None and studio.supervisor is None
@@ -239,12 +239,20 @@ def check_create_handoff(command, api, cdp, js, wait, key, studio, port, writes)
         activate(first)
 
     stage("scope check")
+    # Prove native keyboard access while the original scope is still live.
+    tab_to_id("director-create-handoff-apply")
+    assert js("return document.activeElement.id === 'director-create-handoff-apply'")
     other = studio.workspaces.create("Synthetic handoff alternate")
     installed = cdp("Network.setCookie", url=origin, name="reelfurnace-workspace",
                     value=other, path="/", httpOnly=True)
     assert installed.get("success", True)
-    apply()
-    wait(status + ".includes('no longer safe')")
+    # Do not Tab into a control already withdrawn by a scoped reread.
+    ready = "document.activeElement.id === 'director-create-handoff-apply' && !document.activeElement.disabled"
+    if js("return " + ready):
+        key("\ue007")
+    wait("(" + status + ".includes('no longer safe')) || "
+         "(document.getElementById('director-create-handoff').hidden && "
+         "document.getElementById('director-status').textContent.includes('account or workspace changed'))")
     assert js("return document.getElementById('director-brief').value") != current_input
     cdp("Network.clearBrowserCookies")
     assert writes == previous, writes

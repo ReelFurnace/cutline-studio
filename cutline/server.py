@@ -42,7 +42,7 @@ ASSETS = {"/controls.css":("controls.css","text/css"),"/controls.js":("controls.
           "/onboarding.js":("onboarding.js","text/javascript"),
           "/studio.js":("studio.js","text/javascript"),
           "/review.js":("review.js","text/javascript"),"/review.css":("review.css","text/css"),
-          "/plan-handoff.js":("plan-handoff.js","text/javascript"),"/director.js":("director.js","text/javascript"),"/director.css":("director.css","text/css"),
+          "/director.js":("director.js","text/javascript"),"/director.css":("director.css","text/css"),
           "/home.css":("home.css","text/css"),"/home.js":("home.js","text/javascript"),"/home-mark.svg":("home-mark.svg","image/svg+xml"),
           "/settings.js":("settings.js","text/javascript"),"/settings.css":("settings.css","text/css"),"/publishing.js":("publishing.js","text/javascript"),
           "/publishing.css":("publishing.css","text/css")}
@@ -219,8 +219,6 @@ class Studio:
         scope=f"{member or 'owner'}/{workspace_id}" if public else workspace_id
         review_scope=f"{member or 'owner'}/{workspace_id}"
         needs_setup=bool(member and self.tenants.needs_onboarding(catalog))
-        brief_handoff=bool(owner_session and not public and not needs_setup
-                           and self.v3_director_journal_enabled and not self.live.deployment_enabled)
         google_signed_in=bool(google_session or member)
         def youtube():
             return self.accounts.youtube_for_workspace(store,member=member,workspace_id=workspace_id)
@@ -270,19 +268,6 @@ class Studio:
                     or (query.get("review_scope") not in (None, [review_scope]))):
                 raise APIError(409, "WORKSPACE_CHANGED", "The active account or workspace changed. Return to the review list before continuing.")
             return query
-
-        if path == "/api/v3/director/create-brief-handoff":
-            if not brief_handoff or method not in ("GET", "HEAD"):
-                return respond("404 Not Found", {"error": "Private offline brief handoff is unavailable."}, private=True)
-            try:
-                if (verify_read_scope() or e.get("HTTP_X_CUTLINE_WORKSPACE") != scope
-                        or e.get("HTTP_X_CUTLINE_REVIEW_SCOPE") != review_scope):
-                    raise APIError(409, "WORKSPACE_CHANGED", "Check the active workspace before continuing.")
-            except APIError as error:
-                return respond(f"{error.status} {HTTPStatus(error.status).phrase}", error.public(), private=True)
-            return respond("200 OK", {"version": 1, "eligible": True, "account_id": "owner",
-                                      "workspace_id": workspace_id},
-                           more=[("X-Cutline-Workspace", scope), ("X-Cutline-Review-Scope", review_scope)], private=True)
 
         if is_v3 and method in ("GET", "HEAD"):
             try:
@@ -381,9 +366,6 @@ class Studio:
                                for key, value in context.items())
                 page = (WEB / "director.html").read_text().replace("<!-- director-context -->", tags)
                 page = page.replace("<!-- director-workspace -->", html.escape(store.workspace()["name"]))
-                if path == "/director" and not selected[0] and brief_handoff:
-                    page = page.replace("<!-- director-create-handoff-eligibility -->",
-                                        '<meta name="director-create-handoff" content="private-offline-v1">')
                 return respond("200 OK", page.encode(), "text/html; charset=utf-8", private=True)
             if review_page:
                 if not self.v3_review_ui_enabled:
@@ -411,11 +393,7 @@ class Studio:
                     raw = raw.replace(b"<!-- v3-review-link -->", b'<a class="link-button secondary" href="/reviews">Review saved videos</a>')
                 if self.v3_director_journal_enabled:
                     raw = raw.replace(b"<!-- v3-director-link -->", b'<a class="link-button secondary" href="/director">Review an imported plan</a>')
-                if path == "/create" and brief_handoff:
-                    raw = raw.replace(b"<!-- create-brief-handoff-eligibility -->",
-                                      ('<meta name="create-brief-handoff" content="' +
-                                       html.escape(workspace_id, quote=True) + '">').encode())
-                return respond("200 OK",raw,"text/html; charset=utf-8", private=path == "/create" and brief_handoff)
+                return respond("200 OK",raw,"text/html; charset=utf-8")
         if method=="GET" and path=="/api/settings":
             sessions={"count":0,"sessions":[]}
             if google_session or member:

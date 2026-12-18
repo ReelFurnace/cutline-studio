@@ -13,10 +13,9 @@
   let review = null, plan = null, run = null, timing = null, timingPlan = null;
   let checked = false, busy = false, halted = false, storageOK = true, generation = 0, controller = null, activeMedia = "";
   const createHandoff = window.CutlinePlanHandoff;
-  const createNonce = document.querySelector('meta[name="director-create-handoff"]')?.content === "private-offline-v1"
-    && account === "owner" && workspace === scope
+  const createNonce = account === "owner" && workspace === scope
     ? createHandoff?.nonce(location.pathname,location.hash) : null;
-  let handoffBusy = false, handoffUsed = false;
+  let handoffBusy = false, handoffUsed = false, handoffEligible = false;
   const videoFields = new Map(), silenceFields = new Map();
   const el = (tag, text) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = String(text); return n; };
   const pin = path => `${path}${path.includes("?") ? "&" : "?"}workspace_scope=${encodeURIComponent(scope)}&review_scope=${encodeURIComponent(identity)}`;
@@ -97,8 +96,8 @@
   function captureForm() { for (const name of formNames) saved.form[name] = $(name).value; persist(); }
   function controls() {
     if (createNonce && $("create-handoff")) {
-      $("create-handoff").hidden = halted || handoffUsed;
-      $("create-handoff-apply").disabled = !checked || busy || halted || !storageOK || !!saved.pending
+      $("create-handoff").hidden = halted || handoffUsed || !handoffEligible;
+      $("create-handoff-apply").disabled = !handoffEligible || !checked || busy || halted || !storageOK || !!saved.pending
         || handoffBusy || !createHandoff.available();
       if (saved.pending && !handoffUsed)
         $("create-handoff-status").textContent = "Resolve the original unfinished save before using a new brief.";
@@ -288,6 +287,10 @@
           const proposal = await request(`/api/v3/timing-plans/${saved.selected.timing}`, undefined, controller.signal); if (!current()) return;
           renderTimingPlan(proposal);
         }
+      }
+      if (createNonce && !handoffUsed && createHandoff.available()) {
+        try { await createHandoff.verify(scope); if (!current()) return; handoffEligible = true; }
+        catch (_) { if (!current()) return; handoffEligible = false; }
       }
       checked = true; persist(); status(saved.pending ? "Saved state read. The original unfinished save still needs an explicit retry." : "Saved state checked. Imports, preview decisions and admissions each require an explicit action.");
     } catch (e) { if (current()) { unloadMedia(); error(e.message, true); status("Saved state could not be checked. Inputs and unfinished saves are retained."); } }
