@@ -43,14 +43,20 @@ def check_normalization_review(command, api, cdp, js, home):
         def page(width, *, ready=False):
             cdp("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=1, mobile=True)
             command(api + "/url", {"url": owner + "/reviews"})
-            # A visible child flag is not readiness: focus can temporarily
-            # hide its entire authenticated parent while checking scope.
+            # Reused headless Chrome can navigate visibly while unfocused.
+            # Its first native click takes window focus, which deliberately
+            # hides and reflows private controls until scope is rechecked.
+            # Foreground via the persistent, non-action heading first; keep
+            # both consent and Start as separate native protected clicks.
+            _click(command, api, "#review-title")
             _wait(lambda: js("const w=document.querySelector('#normalization-workbench');"
-                             "return !!w && !w.closest('[hidden]') && w.getClientRects().length > 0"),
+                             "return document.hasFocus() && !!w && !w.closest('[hidden]')"
+                             " && w.getClientRects().length > 0"),
                   "normalization workbench and verified scope visible")
             if ready:
                 _wait(lambda: js("const c=document.querySelector('#normalization-confirm');"
-                                 "return !c.disabled && !c.closest('[hidden]') && c.getClientRects().length > 0"
+                                 "return document.hasFocus() && !c.disabled && !c.closest('[hidden]')"
+                                 " && c.getClientRects().length > 0"
                                  " && document.querySelector('#normalization-status').textContent.includes('Original verified.')"),
                       "interactive authenticated original and explicit normalization confirmation")
             assert js("return innerWidth === " + str(width) + " && document.documentElement.scrollWidth <= innerWidth")
@@ -59,56 +65,14 @@ def check_normalization_review(command, api, cdp, js, home):
         assert not mutations and not worker.tick()
         assert js("return document.querySelector('#normalization-start').disabled")
         assert js("return document.querySelector('#normalization-result').hidden")
-        # Diagnostic only: the browser still uses native WebDriver activation.
-        js("""
-            const c = document.querySelector('#normalization-confirm');
-            const w = document.querySelector('#review-scoped-content');
-            const b = document.querySelector('#normalization-start');
-            const basic = x => x ? [x.tagName, x.id || '', x.type || ''] : [];
-            const events = window.__normalizationClickTrace = [];
-            const log = (kind, details = {}) => {
-                const r = c.getBoundingClientRect(), x=(r.left+r.right)/2,y=(r.top+r.bottom)/2;
-                events.push({kind, details, time: performance.now().toFixed(2),
-                    checked:c.checked, disabled:c.disabled, startDisabled:b.disabled, hidden:w.hidden,
-                    active:basic(document.activeElement), hit: basic(document.elementFromPoint(x,y)),
-                    center:[x,y], scrollY, width:innerWidth, height:innerHeight,
-                    visible:document.visibilityState, focused:document.hasFocus()});
-                if (events.length > 100) events.shift();
-            };
-            const old = window.fetch;
-            window.fetch = async (...args) => {
-                if (args[0] !== '/api/v3/capabilities') return old(...args);
-                log('scope-request');
-                try {
-                    const reply = await old(...args);
-                    log('scope-status', {status:reply.status});
-                    return reply;
-                } catch (e) { log('scope-transport-stopped', {name:e.name}); throw e; }
-            };
-            for (const name of ['pointerdown','pointerup','mousedown','mouseup','touchstart','touchend','focus','blur',
-                                 'visibilitychange','click','input','change','scroll','resize']) {
-                window.addEventListener(name, e => {
-                    const rect = visualViewport;
-                    const coords = e.changedTouches?.[0] || e;
-                    log(name, {target:basic(e.target), x:coords.clientX, y:coords.clientY,
-                        prevented:e.defaultPrevented, trusted:e.isTrusted,
-                        viewport:rect && [rect.offsetLeft,rect.offsetTop,rect.scale]});
-                }, {capture:true});
-            }
-            new MutationObserver(m => log('scope-or-control-attribute', {attrs:m.map(x=>x.attributeName)}))
-                .observe(w, {subtree:true, attributes:true, attributeFilter:['hidden','disabled']});
-            window.__normalizationSnapshot=log;
-            log('before native WebDriver click');
-        """)
-        try:
-            _click(command, api, "#normalization-confirm")
-            assert js("window.__normalizationSnapshot('after native WebDriver click');"
-                      "return document.querySelector('#normalization-confirm').checked"
-                      " && !document.querySelector('#normalization-start').disabled")
-        except Exception:
-            # No names, notes, authorization or media URLs enter the trace.
-            print("NORMALIZATION_CLICK_TRACE", js("return window.__normalizationClickTrace"), flush=True)
-            raise
+        js("document.querySelector('#normalization-confirm').scrollIntoView({block:'center',behavior:'instant'});")
+        _wait(lambda: js("const c=document.querySelector('#normalization-confirm');const r=c.getBoundingClientRect();"
+                         "return document.hasFocus() && !c.disabled && !c.closest('[hidden]')"
+                         " && document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)===c"),
+              "native checkbox is the topmost target in the focused window")
+        _click(command, api, "#normalization-confirm")
+        assert js("return document.querySelector('#normalization-confirm').checked"
+                  " && !document.querySelector('#normalization-start').disabled")
         assert js("window.dispatchEvent(new Event('focus'));return document.querySelector('#review-scoped-content').hidden"
                   " && document.querySelector('#normalization-confirm').disabled"
                   " && document.querySelector('#normalization-start').disabled")
