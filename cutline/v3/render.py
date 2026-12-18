@@ -17,6 +17,7 @@ from .caption_alignment import caption_delivery, compile_pinned_caption_timeline
 from .caption_audio_evidence import verify_rendered_speech
 from .speech import CAPTION_COMPILER_VERSION, SPEECH_COMPILERS
 from .speech_media import synthesize_pinned_fixture
+from .ordinary_export_evidence import verify_mixed_signal, verify_placed_visuals
 from .media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, canonical, disk_preflight, preflight_tools, probe_audio, probe_video, publish_new, sha256_file
 from .timeline import CompiledTimeline, compile_timeline, read_timeline, validate_timeline, webvtt
 
@@ -83,7 +84,8 @@ def _sources(timeline, assets, asset_store, *, runner, limits):
     return paths
 
 
-def validate_export(path, timeline, *, runner=None, limits=DEFAULT_LIMITS, verify_decoded_audio=None):
+def validate_export(path, timeline, *, runner=None, limits=DEFAULT_LIMITS, verify_decoded_audio=None,
+                    verify_decoded_video=None, verify_expected_mix=None):
     """Technical evidence only; sampled motion is not a creative-quality verdict."""
     validate_timeline(timeline)
     runner = runner or ToolRunner(limits=limits)
@@ -102,6 +104,7 @@ def validate_export(path, timeline, *, runner=None, limits=DEFAULT_LIMITS, verif
     unique = len({samples[index:index + 256] for index in range(0, len(samples), 256)})
     if unique < 2:
         raise MediaError("FROZEN_EXPORT", "The full export has no observed frame variation; full-motion evidence is required.")
+    visual = None if verify_decoded_video is None else verify_decoded_video(path)
     with tempfile.TemporaryDirectory(prefix="v3-verify-", dir=path.parent) as temporary:
         decoded = Path(temporary) / "decoded.wav"
         decode_bytes = (timeline["duration_frames"] * 1600 + 1024) * 4 + 16_384
@@ -120,6 +123,7 @@ def validate_export(path, timeline, *, runner=None, limits=DEFAULT_LIMITS, verif
         if audio["clipped_samples"]:
             raise MediaError("EXPORT_CLIPPING", "Decoded export audio contains clipped samples.")
         timing = None if verify_decoded_audio is None else verify_decoded_audio(decoded, audio)
+        mix_signal = None if verify_expected_mix is None else verify_expected_mix(decoded)
     report = {"schema_version": "cutline.media-verification.v1", "technical_status": "pass",
         "creative_status": "not_reviewed", "video": measured, "audio": audio,
         "timeline_digest": hashlib.sha256(canonical(timeline).encode()).hexdigest(),
@@ -133,6 +137,10 @@ def validate_export(path, timeline, *, runner=None, limits=DEFAULT_LIMITS, verif
         "native_audio_policy": "mute_all"}
     if timing is not None:
         report["pinned_audio_timing"] = timing
+    if visual is not None:
+        report["source_relative_visual"] = visual
+    if mix_signal is not None:
+        report["ordinary_mix_signal"] = mix_signal
     return report
 
 
@@ -261,18 +269,43 @@ def offline_handlers(*, limits=DEFAULT_LIMITS):
 
     def verify(context, destination):
         data, evidence = load(context)
-        _sources(data, context.inputs, context.assets, runner=runner(context), limits=limits)
+        tools = runner(context)
+        paths = _sources(data, context.inputs, context.assets, runner=tools, limits=limits)
         caption_asset = context.inputs["_captions"]
         caption_path = context.assets.path(caption_asset, verify=True)
         sidecar = (pinned_webvtt(data) if evidence is not None else webvtt(data)).encode("utf-8")
         if caption_path.read_bytes() != sidecar:
             raise MediaError("CAPTION_REVISION", "The caption artifact does not match the pinned timeline.")
-        tools = runner(context)
-        options = {"runner": tools, "limits": limits}
+        def placed_visuals(path):
+            result = verify_placed_visuals(path, data, paths, runner=tools)
+            for logical in {entry["asset_id"] for entry in data["video"]}:
+                context.assets.path(context.inputs[logical], verify=True)
+            return result
+
+        def expected_mix(decoded):
+            # Produce reference PCM independently of the retained Render,
+            # using the exact saved sources and timeline after accounting for
+            # the already-open decoded export WAV in the shared budget.
+            remaining = limits.max_temporary_bytes - decoded.stat().st_size
+            scoped = replace(limits, max_temporary_bytes=max(0, remaining))
+            expected = decoded.parent / "expected-mix.wav"
+            mix_audio(data, context.inputs, context.assets, expected, runner=tools, limits=scoped)
+            result = verify_mixed_signal(expected, decoded, data, cancelled=tools.cancelled)
+            for entry in data["audio"]:
+                if entry["kind"] == "narration":
+                    context.assets.path(context.inputs[entry["asset_id"]], verify=True)
+            return result
+
+        options = {"runner": tools, "limits": limits, "verify_decoded_video": placed_visuals}
         if evidence is not None:
             options["verify_decoded_audio"] = lambda path, meta: verify_rendered_speech(
                 path, meta, data, context.inputs, context.assets, limits=limits, cancelled=tools.cancelled)
-        report = validate_export(context.assets.path(context.inputs["_render"], verify=True), data, **options)
+        elif data["audio_policy"] == "external_narration":
+            options["verify_expected_mix"] = expected_mix
+        rendered = context.inputs["_render"]
+        report = validate_export(context.assets.path(rendered, verify=True), data, **options)
+        if report["artifact_sha256"] != rendered.sha256:
+            raise MediaError("EXPORT_REVISION_CHANGED", "The saved video changed during verification.")
         if evidence is not None:
             delivery = caption_delivery(data, evidence, sidecar)
             if (caption_asset.sha256 != delivery["caption_sha256"]

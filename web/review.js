@@ -1092,7 +1092,12 @@
   const verifyHoldCopy = {
     EXPORT_VIDEO_PROFILE: "The saved video does not match the expected portrait size, frame rate or duration. Check those settings before trying again.",
     EXPORT_AUDIO_PROFILE: "The saved video is missing its required 48 kHz stereo AAC audio track or the track format is wrong. Check the soundtrack before trying again.",
-    CAPTION_REVISION: "The saved captions do not match this video’s timeline. Check the caption timings before trying again."
+    CAPTION_REVISION: "The saved captions do not match this video’s timeline. Check the caption timings before trying again.",
+    EXPORT_VISUAL_CONTRADICTION: "The saved export shows an unexpected black or frozen interval. Compare it with the saved original shot before trying again.",
+    EXPORT_NARRATION_LOSS: "Expected narration is missing from part of the saved export. Compare it with the original voice take before trying again.",
+    EXPORT_VISUAL_COVERAGE: "The visual check could not cover the whole saved export. Check the saved video and try again.",
+    EXPORT_MIX_COVERAGE: "The audio check could not cover the saved soundtrack. Check the saved video and voice take before trying again.",
+    EXPORT_REVISION_CHANGED: "The saved video changed during verification. Reopen the current export before trying again."
   };
   const audioCoverageCopy = {
     declared_silence_checked: "Decoded soundtrack checked against declared silence.",
