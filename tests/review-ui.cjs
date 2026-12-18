@@ -115,6 +115,7 @@ function page(shared = new Map(), options = {}) {
           value.execution_digest = "0".repeat(64); value.execution_revision_id = "execution_" + value.execution_digest;
         }
         if (state.unknownVerifyHold && path.endsWith("/export-technical-status")) value.verify_hold = "unsanitized-private-path";
+        if (state.renderResourceResponse && path === api) state.renderResourceResponse(value);
         if (state.invalidCosts && path.endsWith("/cost-projection")) value.revision_id = "different-revision";
         if (scenario === "future_envelope") value.api_version = "cutline.api.future";
         else if (scenario === "absent_envelope") delete value.api_version;
@@ -315,6 +316,45 @@ async function run() {
     p.n("review-refresh").click(); await loaded(p);
     assert.equal(button.disabled, false);
     assert.equal(postCount(p), 0); process.stderr.write("PASS read-only costs\n"); return;
+  }
+  if (scenario === "render_resource_hold") {
+    const hold = p.n("review-run-hold");
+    assert.equal(hold.hidden, false);
+    assert.match(hold.textContent, /Make sure the render volume is available and has enough free space before resuming/);
+    assert.doesNotMatch(hold.textContent, /MEDIA_DISK_SPACE|asset_|\/tmp/);
+    assert.equal(p.n("review-start").disabled, true);
+    assert.equal(p.n("review-video").src, "");
+    const transform = async fn => {
+      p.renderResourceResponse = fn;
+      p.n("review-refresh").click(); await loaded(p);
+    };
+    // Isolate formatting/qualification from the real WSGI disk fixture.
+    // Native #307 and #310 exercise the real timeout and capability paths.
+    for (const [code, copy] of [["MEDIA_TIMEOUT", /reached its time limit/],
+                                  ["TOOL_CAPABILITY", /FFmpeg lacks a feature this render requires\. Use the supported FFmpeg build/]]) {
+      await transform(value => {
+        value.public_error = value.public_error.replace("MEDIA_DISK_SPACE", code);
+        value.nodes.find(node => node.kind === "render").reason = value.public_error;
+      });
+      assert.match(hold.textContent, copy);
+    }
+    for (const change of [
+      (value, node) => { node.kind = "verify"; },
+      (value, node) => { node.reason = "Old unrelated failure."; },
+      (value, node) => { node.asset_revision_id = "asset_" + "0".repeat(32); },
+      (value, node) => { value.cancel_requested = true; },
+      (value, node) => { value.public_error += " Additional text."; node.reason = value.public_error; },
+      (value, node) => { value.public_error = value.public_error.replace("MEDIA_DISK_SPACE", "OTHER_CODE"); node.reason = value.public_error; }
+    ]) {
+      await transform(value => change(value, value.nodes.find(node => node.kind === "render")));
+      assert.match(hold.textContent, /^Video on hold:/);
+      assert.doesNotMatch(hold.textContent, /Make sure the render volume is available and has enough free space/);
+    }
+    await transform(null);
+    assert.match(hold.textContent, /Make sure the render volume is available and has enough free space/);
+    assert.equal(postCount(p), 0);
+    process.stderr.write("PASS actual owner Render disk hold and fixed resource guidance.\n");
+    return;
   }
   if (scenario === "speech_timing_hold") {
     const hold = p.n("review-run-hold");
