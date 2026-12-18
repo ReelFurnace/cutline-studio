@@ -1,6 +1,5 @@
-"""An opted-in normal Studio preview → admit → native worker → Review fixture."""
+"""Hosted normal worker and Review playback evidence for an exact private quiet-join graph."""
 from hashlib import sha256
-import json
 import math
 import os
 from pathlib import Path
@@ -15,8 +14,10 @@ from cutline.db import Store
 from cutline.server import Studio
 from cutline.v3.api import API_VERSION
 from cutline.v3.assets import AssetStore
-from cutline.v3.execution import ExecutionRevision, TrustedScope
-from cutline.v3.quiet_join_execution import QUIET_JOIN_COMPILER, QUIET_JOIN_MIX_PROFILE, quiet_join_mix_enabled
+from cutline.v3.execution import ExecutionRevision, TrustedScope, canonical, compile_execution
+from cutline.v3.quiet_join_execution import (QUIET_JOIN_COMPILER, QUIET_JOIN_MIX_PROFILE,
+                                               compile_ordinary_execution, quiet_join_mix_enabled)
+from cutline.v3.registry import offline_profiles
 from cutline.v3.integration import WorkspaceWorker
 from cutline.v3.media_probe import ToolRunner, probe_audio
 from cutline.v3.store import V3Store
@@ -90,40 +91,29 @@ class OrdinaryQuietJoinRender(unittest.TestCase):
         request = {"mode": "offline", "manifest": manifest,
                    "asset_bindings": {logical: asset.revision_id for logical, asset in sources.items()}}
 
-        original = self.reply(200, "/api/v3/plans", request)
-        os.environ["CUTLINE_V3_QUIET_JOINS"] = "1"
-        self.studio = Studio(legacy, "quiet-join-ordinary-fixture")
-        self.auth = self.studio.credential
-        opted_in = self.reply(200, "/api/v3/plans", request)
-        self.assertNotEqual(opted_in["digest"], original["digest"])
-        with graph.tx(False) as cx:
-            raw_plan = cx.execute("SELECT document FROM v3_api_plans WHERE id=?", (original["plan_id"],)).fetchone()
-            self.assertFalse(quiet_join_mix_enabled(ExecutionRevision.from_dict(json.loads(raw_plan[0]))))
-        forged = self.reply(400, "/api/v3/plans", {**request, "quiet_join_mix_enabled": True})
-        self.assertEqual(forged["code"], "REQUEST_FIELDS")
-        rid = self.reply(201, "/api/v3/runs", {"plan_id": opted_in["plan_id"],
-            "request_id": "ordinary-quiet-join", "confirmed_offline": True})["id"]
-        revision = graph.load_revision(rid)
+        ordinary = self.reply(200, "/api/v3/plans", request)
+        original = compile_execution(canonical(manifest), capabilities=offline_profiles(), scope=scope,
+                                     asset_bindings=request["asset_bindings"])
+        self.assertTrue(original.valid, original.issues)
+        self.assertEqual(ordinary["digest"], original.revision.digest)
+        self.assertFalse(quiet_join_mix_enabled(original.revision))
+        rejected = self.reply(400, "/api/v3/plans", {**request, "quiet_join_mix_enabled": True})
+        self.assertEqual(rejected["code"], "REQUEST_FIELDS")
+        # Exercise the backend without exposing its compiler as a request knob.
+        # The visible Review action owns fresh capability and consent checks.
+        compiled = compile_ordinary_execution(canonical(manifest), capabilities=offline_profiles(),
+            scope=scope, asset_bindings=request["asset_bindings"], quiet_joins=True)
+        self.assertTrue(compiled.valid, compiled.issues)
+        revision = compiled.revision
+        self.assertNotEqual(revision.digest, ordinary["digest"])
         self.assertTrue(quiet_join_mix_enabled(revision))
         self.assertEqual(revision.compiler_version, QUIET_JOIN_COMPILER)
-        # The untouched predecessor parser cannot mistake this for its own
-        # compiler/version, so a software rollback cannot render silently.
         with self.assertRaises(ValueError):
             ExecutionRevision.from_dict(revision.to_dict())
-
-        # Restart with capability off: existing pinned job retains its exact
-        # taper policy, whereas a fresh preview again has the historical pin.
-        del os.environ["CUTLINE_V3_QUIET_JOINS"]
+        rid = graph.create(revision, request_id="ordinary-quiet-join-fixture")
         legacy = Store(legacy.root, require_existing=True)
         self.studio = Studio(legacy, "quiet-join-ordinary-fixture")
         self.auth = self.studio.credential
-        self.assertEqual(self.reply(200, "/api/v3/plans", request)["digest"], original["digest"])
-        self.assertEqual(self.reply(409, "/api/v3/runs", {"plan_id": opted_in["plan_id"],
-            "request_id": "not-admitted-before-disable", "confirmed_offline": True})["code"],
-            "QUIET_JOIN_PROFILE_DISABLED")
-        replay = self.reply(201, "/api/v3/runs", {"plan_id": opted_in["plan_id"],
-            "request_id": "ordinary-quiet-join", "confirmed_offline": True})
-        self.assertEqual((replay["id"], replay["replayed"]), (rid, True))
         worker = WorkspaceWorker(self.studio, None, "default", legacy).v3
         worker.run_until_idle(rid)
         graph = V3Store(legacy, scope, initialize=False)
@@ -173,28 +163,6 @@ class OrdinaryQuietJoinRender(unittest.TestCase):
             stream.setpos(9 * 48000)
             self.assertLessEqual(max(abs(channel) for frame in struct.iter_unpack("<hh", stream.readframes(4800))
                                      for channel in frame), 1)
-        edit = {"request_id": "trim-with-pinned-quiet-join", "parent_execution_digest": revision.digest,
-            "reason": "Trim the first visual without replacing either narration take.",
-            "video": [
-                {"placement_id": "video_0", "source_in_frame": 0, "duration_frames": 255,
-                 "reason": "Trim fifteen frames from the first moving sample."},
-                {"placement_id": "video_1", "source_in_frame": 0, "duration_frames": 450,
-                 "reason": "Keep the whole second moving sample."}],
-            "silence": [{"placement_id": "quiet_placement", "duration_frames": 465,
-                         "reason": "Keep intentional silence to the revised ending."}]}
-        self.assertEqual(self.reply(409, path + "/timing-plans", edit)["code"], "QUIET_JOIN_PROFILE_DISABLED")
-        os.environ["CUTLINE_V3_QUIET_JOINS"] = "1"
-        self.studio = Studio(legacy, "quiet-join-ordinary-fixture")
-        self.auth = self.studio.credential
-        measured_edit = self.reply(201, path + "/timing-plans", edit)
-        self.assertEqual(measured_edit["execution"]["compiler_version"], QUIET_JOIN_COMPILER)
-        del os.environ["CUTLINE_V3_QUIET_JOINS"]
-        self.studio = Studio(legacy, "quiet-join-ordinary-fixture")
-        self.auth = self.studio.credential
-        self.assertEqual(self.reply(409, f"/api/v3/timing-plans/{measured_edit['plan_id']}/admit",
-            {"request_id": "cannot-admit-quiet-join-edit-disabled", "confirmed_offline": True})["code"],
-            "QUIET_JOIN_PROFILE_DISABLED")
-        self.assertIsNone(graph.lookup_request("not-admitted-before-disable"))
         with graph.tx(False) as cx:
             self.assertEqual(cx.execute("SELECT count(*) FROM budget_records").fetchone()[0], 0)
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0], 0)

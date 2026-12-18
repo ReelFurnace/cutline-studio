@@ -1,21 +1,13 @@
 # Normal offline Render: pinned quiet narration joins
 
-In a private owner Studio with offline Review enabled, the optional startup
-setting `CUTLINE_V3_QUIET_JOINS=1` pins the new mix profile on **new** ordinary
-preview graphs containing at least two narration segments. Admission, actual
-Render/Verify, and Review delivery reuse existing paths. No request can select
-the profile, and neither hosted public users nor live mode can newly admit
-it. Once a graph is admitted its policy survives worker/server restart and
-does not depend on the later environment setting. Historical unpinned
-previews, runs, artifacts, and fixed private normalization stay unchanged.
-Both the historical graph/PCM files and their Director byte pins stay intact.
-The new renderer uses a distinct compiler version; an older worker holds that
-graph as unsupported rather than silently rendering with the untapered recipe.
-A saved but not-yet-admitted preview or timing proposal cannot start after
-the opt-in is disabled. Replays and already-admitted work keep the original pin.
-
-This activates the authenticated ordinary V3 preview/worker backend only.
-It does not change the legacy Create form or Director import frontend.
+This is the dedicated Render recipe for a versioned ordinary offline owner
+graph with retained narration. Generic Create, ordinary plan preview/admit,
+Director import and timing endpoints retain their previous behavior. A matching
+private Review admission may pin the recipe; it is not a public request
+parameter. Already admitted graphs carry their exact mix pin across process
+restart. Older workers do not recognize the new compiler version and hold it
+instead of producing the wrong soundtrack. Earlier API, Director, timeline,
+render and PCM bytes remain exact for lifecycle and rollback witnesses.
 
 Actual Render uses its measured source PCM, not a new voice/model request.
 The measured 10 ms guard on each side must be from different retained
@@ -28,9 +20,9 @@ before/after edge steps, and original/result PCM digests. No delay, tempo
 change, overlap, new purchase, or change to the authored silence, caption
 sidecar, or underlying source bytes occurs.
 
-Hosted fixture exercise: submit the genuine authenticated ordinary
-preview/admission, bind two measured tones (24 kHz mono and 48 kHz stereo),
-restart with the opt-in absent, run the ordinary worker on two moving clips
+Hosted fixture exercise: verify the unchanged authenticated ordinary preview, then use trusted
+fixture admission to bind two measured tones (24 kHz mono and 48 kHz stereo),
+restart without using a mutable render switch, run the ordinary worker on two moving clips
 with native audio, and download and independently decode its actual MP4 and
 matching VTT. The expected evidence is two active narration regions, zero
 decoded audio inside explicit silence, no clipping, unchanged exact source

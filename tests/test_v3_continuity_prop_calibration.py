@@ -149,3 +149,26 @@ class HostedSyntheticPropTests(unittest.TestCase):
         row = tampered["findings"][1]
         self.assertEqual((tampered["status"], row["reason"], row["decoded_rgb_sha256"], row["evidence"]),
                          ("inconclusive", "fixture_custody_changed", None, []))
+
+    def test_repair_advice_distinguishes_custody_conflict_from_occlusion(self):
+        from cutline.v3.continuity_repair_advice import SyntheticContinuityRepairReview
+
+        starts_left = self._shot(0, self._media(0, "left"))
+        wrong_hand = self._shot(1, self._media(1, "right"))
+        review = SyntheticContinuityRepairReview(self.assets)
+
+        def select(shots):
+            return review.select_prop("key", shots, expected_binding_sha256=prop_binding_digest("key", shots))
+
+        conflict = review.read(select((starts_left, wrong_hand)))
+        self.assertEqual(conflict["affected_shots"], ["shot_1"])
+        self.assertEqual(conflict["unaffected_shots"], ["shot_0"])
+        self.assertEqual(conflict["reasons"][0]["reason"], "undeclared_cross_cut_handoff")
+        self.assertEqual(conflict["reasons"][0]["frames"], [[24, 48]])
+
+        # Existing fixture contract treats a missing shot as unresolved, not
+        # a custody violation. The unknown shot does not enter the repair set.
+        hidden = review.read(select((starts_left, self._shot(1, None))))
+        self.assertEqual(hidden["status"], "inconclusive")
+        self.assertEqual(hidden["affected_shots"], [])
+        self.assertEqual(hidden["review_shots"], ["shot_1"])
