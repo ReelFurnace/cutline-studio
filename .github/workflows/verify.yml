@@ -196,9 +196,11 @@ jobs:
       - name: Preserve all existing syntax checks
         run: python -m compileall -q cutline && node --check web/studio.js && node --check web/settings.js && node --check web/publishing.js && node --check web/home.js && node --check web/review.js && node --check web/director.js
       - name: Require actual media tools and discover every canonical occurrence
+        env:
+          PARTITION_PROFILE: ${{ (needs.ci_route.outputs.mode == 'parallel' && github.event_name != 'workflow_dispatch') && 'development_media_v1' || 'count' }}
         run: |
           python -m cutline.v3.preflight
-          python tools/v3_ci_inventory.py plan --root . --expected-commit "$GITHUB_SHA" --shards 4 --output "$RUNNER_TEMP/inventory.json"
+          python tools/v3_ci_inventory.py plan --root . --expected-commit "$GITHUB_SHA" --shards 4 --partition-profile "$PARTITION_PROFILE" --output "$RUNNER_TEMP/inventory.json"
       - uses: actions/upload-artifact@v4
         with:
           name: ci-inventory-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
@@ -249,7 +251,8 @@ jobs:
         timeout-minutes: ${{ (needs.ci_route.outputs.mode == 'parallel' && github.event_name != 'workflow_dispatch') && 20 || 360 }}
         env:
           SHARD: ${{ matrix.shard }}
-        run: python tools/v3_ci_inventory.py run --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --shard "$SHARD" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/result-$SHARD.json" --timing-output "$RUNNER_TEMP/timing-$SHARD.json"
+          PARTITION_PROFILE: ${{ (needs.ci_route.outputs.mode == 'parallel' && github.event_name != 'workflow_dispatch') && 'development_media_v1' || 'count' }}
+        run: python tools/v3_ci_inventory.py run --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --shard "$SHARD" --partition-profile "$PARTITION_PROFILE" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/result-$SHARD.json" --timing-output "$RUNNER_TEMP/timing-$SHARD.json"
       - name: Retain authoritative success or failure result
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -458,7 +461,9 @@ jobs:
           PY
       - name: Verify every ordered occurrence and source/run/attempt binding
         if: needs.ci_route.outputs.mode == 'parallel'
-        run: python tools/v3_ci_inventory.py verify --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --results "$RUNNER_TEMP"/ci-results/*/result-*.json
+        env:
+          PARTITION_PROFILE: ${{ (needs.ci_route.outputs.mode == 'parallel' && github.event_name != 'workflow_dispatch') && 'development_media_v1' || 'count' }}
+        run: python tools/v3_ci_inventory.py verify --root . --expected-commit "$GITHUB_SHA" --partition-profile "$PARTITION_PROFILE" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --results "$RUNNER_TEMP"/ci-results/*/result-*.json
       - name: Verify and retain the exact staging execution union
         if: needs.ci_route.outputs.mode == 'staging_parallel'
         run: python tools/v3_ci_inventory.py verify --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --results "$RUNNER_TEMP"/ci-results/*/result-*.json --output "$RUNNER_TEMP/staging-union.json"

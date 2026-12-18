@@ -110,7 +110,20 @@ def discover(root):
     return cases
 
 
-def partition(cases, shards):
+DEVELOPMENT_PARTITION = "development_media_v1"
+# The cut before each defining module is allowed only at the start of an
+# entire fixture block. Calibrated on two earlier green four-shard runs;
+# another green run and the cap failure were held out. No timing enters CI.
+DEVELOPMENT_CUT_MODULES = (
+    "test_v3_hard_cut_native_mux",
+    "test_v3_private_narrated_handoff",
+    "test_v3_runtime",
+)
+
+
+def _partition(cases, shards, profile):
+    _require(profile in ("count", DEVELOPMENT_PARTITION), "Unknown inventory partition profile")
+    _require(profile == "count" or type(shards) is int and shards == 4, "Development partition requires four shards")
     # Any repeated module locks its entire first-to-last interval. Extending the
     # interval while scanning coalesces overlaps transitively (A,B,A,C,B).
     last = {type(case).__module__: i for i, case in enumerate(cases)}
@@ -126,6 +139,20 @@ def partition(cases, shards):
         start = end + 1
     _require(type(shards) is int and 1 <= shards <= len(blocks),
              "Requested safe nonempty shard count is impossible")
+    def group(index, start, end):
+        chosen = cases[start:end]
+        return {"index": index,
+                "modules": sorted({type(case).__module__ for case in chosen}),
+                "test_ids": [case.id() for case in chosen]}
+
+    if profile == DEVELOPMENT_PARTITION:
+        # Each defining module can begin at most one coalesced fixture block.
+        starts = {type(cases[start]).__module__: start for start, _ in blocks}
+        cuts = [0, *(starts.get(module, -1) for module in DEVELOPMENT_CUT_MODULES), len(cases)]
+        if all(left < right for left, right in zip(cuts, cuts[1:])):
+            return ([group(index, left, right) for index, (left, right) in enumerate(zip(cuts, cuts[1:]))],
+                    DEVELOPMENT_PARTITION)
+
     groups = []
     for index in range(shards):
         remaining_shards = shards - index
@@ -135,28 +162,33 @@ def partition(cases, shards):
         take = min(range(1, len(blocks) - remaining_shards + 2),
                    key=lambda n: (abs((blocks[n-1][1] - blocks[0][0]) * remaining_shards
                                       - remaining_count), n))
-        chosen = cases[blocks[0][0]:blocks[take-1][1]]
-        groups.append({"index": index,
-                       "modules": sorted({type(case).__module__ for case in chosen}),
-                       "test_ids": [case.id() for case in chosen]})
+        groups.append(group(index, blocks[0][0], blocks[take-1][1]))
         blocks = blocks[take:]
-    return groups
+    return groups, "count"
 
 
-def make_plan(root, expected_commit, shards):
+def partition(cases, shards):
+    """Legacy count-based partition, including staging/default use."""
+    return _partition(cases, shards, "count")[0]
+
+
+def make_plan(root, expected_commit, shards, partition_profile="count"):
     source = source_identity(root, expected_commit)
     cases = discover(root)
+    groups, applied = _partition(cases, shards, partition_profile)
     body = {"schema": 1, "source": source,
             "discovery": {"start": "tests", "pattern": "test*.py", "top_level": "tests"},
-            "shards": partition(cases, shards), "test_ids": [case.id() for case in cases]}
+            "shards": groups, "test_ids": [case.id() for case in cases]}
+    if partition_profile != "count":
+        body["partition_profile"] = {"requested": partition_profile, "applied": applied}
     # Import hooks must not silently change the checkout after its fingerprint.
     _require(source_identity(root, expected_commit) == source, "Source changed during discovery")
     return {**body, "inventory_digest": _digest(body)}, cases
 
 
-def validate_plan(root, expected_commit, plan):
+def validate_plan(root, expected_commit, plan, partition_profile="count"):
     _require(type(plan) is dict and type(plan.get("shards")) is list, "Malformed inventory")
-    fresh, cases = make_plan(root, expected_commit, len(plan["shards"]))
+    fresh, cases = make_plan(root, expected_commit, len(plan["shards"]), partition_profile)
     _require(_digest(plan) == _digest(fresh), "Stale, incomplete or modified inventory")
     return cases
 
@@ -266,10 +298,10 @@ def _binding(plan, run_id, attempt):
             "run_id": run_id, "attempt": attempt}
 
 
-def run_shard(root, expected_commit, plan, index, run_id, attempt, timing_output=None):
+def run_shard(root, expected_commit, plan, index, run_id, attempt, timing_output=None, partition_profile="count"):
     if timing_output is not None:
         _require(not Path(timing_output).resolve().is_relative_to(Path(root).resolve()), "Timing output must be outside checkout")
-    cases = validate_plan(root, expected_commit, plan)
+    cases = validate_plan(root, expected_commit, plan, partition_profile)
     binding = _binding(plan, run_id, attempt)
     _require(type(index) is int and 0 <= index < len(plan["shards"]), "Unknown shard")
     shard = plan["shards"][index]
@@ -303,8 +335,8 @@ def run_shard(root, expected_commit, plan, index, run_id, attempt, timing_output
             "passed_ids": result.passed_ids, "problems": problems}
 
 
-def verify_results(root, expected_commit, plan, results, run_id, attempt):
-    validate_plan(root, expected_commit, plan)
+def verify_results(root, expected_commit, plan, results, run_id, attempt, partition_profile="count"):
+    validate_plan(root, expected_commit, plan, partition_profile)
     binding = _binding(plan, run_id, attempt)
     _require(len(results) == len(plan["shards"]), "Missing or duplicate shard result")
     seen, union, ordered = set(), Counter(), {}
@@ -344,6 +376,7 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--expected-commit", required=True)
     parser.add_argument("--shards", type=int)
+    parser.add_argument("--partition-profile", choices=("count", DEVELOPMENT_PARTITION), default="count")
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--shard", type=int)
     parser.add_argument("--run-id")
@@ -361,17 +394,20 @@ def main(argv=None):
             _require(all(args.timing_output.resolve() != path.resolve() for path in (args.plan, args.output) if path is not None), "Timing output must not alias plan or result")
         if args.command == "plan":
             _require(args.output is not None, "Plan needs --output")
-            value, _ = make_plan(args.root, args.expected_commit, args.shards)
+            value, _ = make_plan(args.root, args.expected_commit, args.shards, args.partition_profile)
+            if args.partition_profile != "count":
+                print("CI partition profile: " + json.dumps(value["partition_profile"], sort_keys=True), file=sys.stderr)
         else:
             _require(args.plan is not None, "Missing --plan")
             plan = _read(args.plan)
             if args.command == "run":
                 _require(args.output is not None, "Run needs --output")
-                value = run_shard(args.root, args.expected_commit, plan, args.shard, args.run_id, args.attempt, args.timing_output)
+                value = run_shard(args.root, args.expected_commit, plan, args.shard, args.run_id, args.attempt,
+                                  args.timing_output, args.partition_profile)
             else:
                 _require(bool(args.results), "Missing --results")
                 value = verify_results(args.root, args.expected_commit, plan,
-                                       [_read(path) for path in args.results], args.run_id, args.attempt)
+                                       [_read(path) for path in args.results], args.run_id, args.attempt, args.partition_profile)
         if args.output:
             args.output.write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
         else:
