@@ -1,6 +1,7 @@
 """Real mobile Chrome acceptance for the normal offline narration controls."""
 from contextlib import ExitStack
 from hashlib import sha256
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 import threading
@@ -11,7 +12,7 @@ from cutline.db import Store
 from cutline.server import Quiet, Studio
 from cutline.v3.integration import WorkspaceWorker
 from cutline.v3.offline_normalization_review import URL
-from test_v3_offline_normalization_review import configured_parent, owner_request
+from test_v3_offline_normalization_review import configured_parent
 from review_export_browser import _click, _wait
 
 
@@ -38,7 +39,8 @@ def check_normalization_review(command, api, cdp, js, home):
         thread.start()
         stack.callback(server.shutdown)
         owner = "http://127.0.0.1:" + str(server.server_port)
-        cdp("Network.setExtraHTTPHeaders", headers={"Authorization": studio.credential})
+        owner_headers = {"Authorization": studio.credential}
+        cdp("Network.setExtraHTTPHeaders", headers=owner_headers)
 
         def page(width, *, ready=False):
             cdp("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=1, mobile=True)
@@ -86,16 +88,51 @@ def check_normalization_review(command, api, cdp, js, home):
               "authenticated on-page normalization confirmation")
         assert mutations == [URL]
 
+        work_ticks = 0
         with patch("cutline.v3.speech_media._fixture_take",
                    side_effect=AssertionError("No new voice for the comparison")) as speech:
             for _ in range(5):
                 if not worker.tick():
                     break
+                work_ticks += 1
             else:
-                raise AssertionError("Owner normalization did not return idle")
+                raise AssertionError("Owner normalization did not return idle within five work ticks")
             speech.assert_not_called()
-        payload = json.loads(owner_request(studio, URL)[2])
-        assert payload["status"] == "verified" and payload["source_run_id"] == parent
+        # Chrome may already be polling. Join the same single-threaded loopback
+        # server, instead of invoking Studio on a second thread and competing
+        # with Chrome for the process-wide nonblocking normalization read slot.
+        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=15)
+        try:
+            connection.request("GET", URL, headers={**owner_headers, "X-Cutline-Workspace": "default",
+                                                    "X-Cutline-Review-Scope": "owner/default"})
+            response = connection.getresponse()
+            http_status = response.status
+            scope_ok = (response.getheader("X-Cutline-Workspace") == "default"
+                        and response.getheader("X-Cutline-Review-Scope") == "owner/default")
+            raw = response.read(16_385)
+        except (HTTPException, OSError):
+            raise AssertionError(f"Normalization final GET: loopback transport error; work ticks={work_ticks}, idle=yes.") from None
+        finally:
+            connection.close()
+        try:
+            if len(raw) > 16_384:
+                raise ValueError()
+            payload = json.loads(raw)
+        except ValueError:
+            raise AssertionError(f"Normalization final GET: HTTP {http_status}, invalid or oversized JSON; "
+                                 f"work ticks={work_ticks}, idle=yes.") from None
+        if not isinstance(payload, dict):
+            raise AssertionError(f"Normalization final GET: HTTP {http_status}, invalid envelope; work ticks={work_ticks}, idle=yes.")
+        allowed_codes = ("OFFLINE_NORMALIZATION_BUSY", "OFFLINE_NORMALIZATION_UNAVAILABLE",
+                         "V3_DISABLED", "WORKSPACE_CHANGED")
+        allowed_states = ("ready", "queued", "running", "held", "verified")
+        code = payload.get("code")
+        state = payload.get("status")
+        if http_status != 200 or not scope_ok or state != "verified" or payload.get("source_run_id") != parent:
+            raise AssertionError(f"Normalization final GET: HTTP {http_status}, "
+                                 f"code={code if code in allowed_codes else 'unrecognized'}, "
+                                 f"state={state if state in allowed_states else 'unrecognized'}, "
+                                 f"scope verified={scope_ok}, work ticks={work_ticks}, idle=yes.")
         assert payload["original"]["vtt"]["sha256"] == payload["normalized"]["vtt"]["sha256"]
         assert payload["original"]["mp4"]["sha256"] != payload["normalized"]["mp4"]["sha256"]
         for width in (320, 390):

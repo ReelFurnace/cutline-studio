@@ -118,7 +118,7 @@ def api_for(studio, member, workspace_id, store):
                         raise AuthorityUnavailable("The rejected request conflicts with retained work. Preserve the original request.")
                     rejection_check(cx)
                 raise ConfirmedNonAdmission(request_id, member or "owner", workspace_id) from None
-    return MotionPreviewAPI(store, TrustedScope(member or "owner", workspace_id),
+    api = MotionPreviewAPI(store, TrustedScope(member or "owner", workspace_id),
                  enabled=studio.v3_offline_enabled, admission=admission,
                  director_enabled=studio.v3_director_journal_enabled,
                  repair_selection_enabled=(getattr(studio, "v3_repair_selection_enabled", False) and member is None
@@ -138,7 +138,11 @@ def api_for(studio, member, workspace_id, store):
                  export_technical_status_enabled=(member is None
                      and getattr(studio, "v3_export_technical_status_enabled", False)
                      and studio.v3_review_ui_enabled and studio.v3_offline_enabled
-                     and not studio.accounts.public_signup and not studio.live.deployment_enabled))
+                     and not studio.accounts.public_signup and not studio.live.deployment_enabled),
+                  offline_recovery_enabled=(member is None and studio.v3_review_ui_enabled
+                      and studio.v3_offline_enabled and not studio.accounts.public_signup
+                      and not studio.live.deployment_enabled))
+    return api
 
 
 def _offline_normalization(studio, member, workspace_id):
