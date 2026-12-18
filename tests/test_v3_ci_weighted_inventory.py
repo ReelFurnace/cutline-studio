@@ -1,4 +1,5 @@
 """Timing weights are a scheduling hint, not a test or fixture authority."""
+from itertools import combinations, product
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,10 +37,20 @@ class ShardWeightTests(unittest.TestCase):
         hint = {b: 5000, d: 3000}
         weighted = ci.partition(cases, 4, module_ms=hint)
         self.assertEqual([len(s["test_ids"]) for s in regular], [5, 5, 6, 4])
-        self.assertEqual([len(s["test_ids"]) for s in weighted], [4, 1, 7, 8])
+        self.assertEqual([len(s["test_ids"]) for s in weighted], [4, 1, 5, 10])
         self.assertEqual(_flatten(weighted), expected)
         self.assertEqual(weighted, ci.partition(cases, 4, module_ms=hint))
         self.assertEqual(regular, ci.partition(cases, 4, module_ms={"test_not_discovered": 5000}))
+
+    def test_minimax_matches_all_safe_cut_options_including_ties(self):
+        for block_ms in product((100, 200, 400), repeat=5):
+            for shards in range(1, len(block_ms) + 1):
+                expected = min(
+                    (max(sum(block_ms[a:b]) for a, b in zip((0, *cuts), (*cuts, len(block_ms)))), cuts)
+                    for cuts in combinations(range(1, len(block_ms)), shards - 1)
+                )
+                with self.subTest(block_ms=block_ms, shards=shards):
+                    self.assertEqual(ci._minimax_stops(block_ms, shards), [*expected[1], len(block_ms)])
 
     def test_weighting_cannot_split_interleaved_reentrant_modules(self):
         a, b, c, d, e, f, g, h = ("test_" + name for name in "abcdefgh")
@@ -78,7 +89,7 @@ class ShardWeightTests(unittest.TestCase):
             plan, ordered = ci.make_plan(self.root, "frozen", 4)
             self.assertEqual(ordered, cases)
             self.assertEqual(_flatten(plan["shards"]), plan["test_ids"])
-            self.assertEqual([len(s["test_ids"]) for s in plan["shards"]], [4, 1, 7, 8])
+            self.assertEqual([len(s["test_ids"]) for s in plan["shards"]], [4, 1, 5, 10])
             self.assertEqual(ci.validate_plan(self.root, "frozen", plan), cases)
             self.profile.unlink()
             with self.assertRaises(ci.QualificationError):
