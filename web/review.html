@@ -144,9 +144,11 @@
 <p id="review-media-status" class="small" role="status"></p>
 <p id="review-evidence-playback-status" class="small" role="status"></p>
 <div id="review-downloads" class="buttons"></div>
-<details class="review-run-details"><summary>Story, saved steps and audio</summary>
+<details id="review-story-steps" class="review-run-details"><summary>Story, saved steps and audio</summary>
 <h3>Scenes and shots</h3><ol id="review-scenes"></ol>
-<h3>Saved steps</h3><ul id="review-steps"></ul>
+<h3 id="review-steps-title">Saved steps</h3>
+<ol id="review-steps" aria-labelledby="review-steps-title"></ol>
+<p id="review-steps-empty" class="small" hidden>No saved steps are available.</p>
 <h3>Audio placements</h3><ol id="review-audio"></ol>
 </details>
 <details id="review-quiet-joins" class="review-run-details" hidden>

@@ -1500,6 +1500,29 @@
     }
   }
 
+  const savedStepStates = Object.freeze({
+    pending: "Waiting", running: "Running", dispatching: "Sending request",
+    accepted: "Accepted; waiting for a result", uncertain: "Outcome not confirmed",
+    done: "Complete", failed: "Needs attention", cancelled: "Cancelled"
+  });
+  const savedStepKinds = Object.freeze({
+    audio: "Narration", silence: "Silence", timeline: "Timeline",
+    render: "Render", captions: "Captions", verify: "Technical check"
+  });
+  function renderSavedSteps(nodes) {
+    const rows = Array.isArray(nodes) ? nodes : [];
+    let shot = 0;
+    $("review-steps").replaceChildren(...rows.map(node => {
+      const kind = node?.kind, state = node?.state;
+      const label = kind === "video" ? "Shot step " + (++shot)
+        : typeof kind === "string" && Object.hasOwn(savedStepKinds, kind) ? savedStepKinds[kind] : "Saved step";
+      const detail = typeof state === "string" && Object.hasOwn(savedStepStates, state)
+        ? savedStepStates[state] : "Status unavailable";
+      return el("li", label + ": " + detail);
+    }));
+    $("review-steps-empty").hidden = rows.length > 0;
+  }
+
   const technicalCopy = {
     VERIFY_PASSED: ["pass", "The recorded technical checks passed for this exact saved export."],
     VERIFY_FAILED: ["hold", "The saved Verify result failed. This export is on hold."],
@@ -1687,8 +1710,7 @@
         ? (speechHoldCopy(run) || renderResourceHoldCopy(run) || `Video on hold: ${run.public_error || "No run-level reason was recorded. Check the saved steps below."}`) : "";
       $("review-scenes").replaceChildren(...(run.storyboard || []).map(item =>
         el("li", `${item.scene_id} · ${item.id}: ${item.purpose}`)));
-      $("review-steps").replaceChildren(...(run.nodes || []).map(item =>
-        el("li", `${item.node_id} (${item.kind}): ${item.state}${item.reason ? " · " + item.reason : ""}`)));
+      renderSavedSteps(run.nodes);
       $("review-audio").replaceChildren(...(run.timeline?.audio || []).map(item =>
         el("li", `${item.audio_id} · ${item.id}: starts at frame ${item.start_frame}, lasts ${item.duration_frames} frames`)));
       if (view) {
