@@ -34,7 +34,7 @@
     REVIEW_STALE: "The saved video changed. This record no longer describes the current export."
   };
   const localRecoveryCopy = Object.freeze({
-    READY_LOCAL_RESUME: "Saved work is eligible for local resume as of this check. This page has not started it.",
+    READY_LOCAL_RESUME: "Check whether this saved work can resume locally. Checking does not start a render.",
     RUN_NOT_HELD: "There is no local resume action for the saved state. Use the existing review controls when a video is ready.",
     PRIVATE_REEXECUTION_REQUIRED: "This isolated attempt needs a separate compatible execution. Refresh will not create one.",
     LONG_SILENT_WORKER_UNAVAILABLE: "The compatible offline render worker is unavailable. Keep this saved run and check again after it is restored.",
@@ -372,6 +372,8 @@
   const savedCommandStatus = "A local request is saved here. Check its exact outcome before any retry.";
   const committedStatus = "Local recovery was recorded. The original work remains saved. This does not tell you whether rendering has finished.";
   const unknownStatus = "This request is not proven rejected. Keep the exact saved request. Do not start a replacement.";
+  const noLocalCommand = "No local resume command is available for this saved state. Check status again after the saved state changes.";
+  const localIntentHeld = failure => failure.status === 409 && failure.code === "LOCAL_RECOVERY_HELD";
   const localOnlyCopy = "This resumes the saved local render using the same inputs. No new provider request or payment.";
   function localCommandSupport() {
     return window.isSecureContext === true && typeof navigator !== "undefined"
@@ -474,7 +476,12 @@
     } catch (failure) {
       if (!commandActive(ctx, owner)) return;
       if (failure.scopeFailure === true) stopForScope();
-      else clearLocalCommand();
+      else if (localIntentHeld(failure)) {
+        // The descriptive status is not command authority. A refusal has no
+        // scoped receipt and must never reveal a reason or create a choice.
+        localCommandOwner = null;
+        localCommandUI(noLocalCommand);
+      } else clearLocalCommand();
     }
   }
   async function checkLocalCommand() {
@@ -487,8 +494,12 @@
       saved = savedLocalCommand(ctx);
       if (saved) outcome = await readLocalOutcome(saved, owner);
       if (!commandActive(ctx, owner)) return;
-      try { intent = await localIntent(ctx, owner); }
-      catch (error) { if (error.scopeFailure === true) throw error; }
+      if (ctx.canonical.state === "hold") {
+        try { intent = await localIntent(ctx, owner); }
+        catch (error) {
+          if (error.scopeFailure === true || (!saved && !localIntentHeld(error))) throw error;
+        }
+      }
     } catch (error) {
       if (commandActive(ctx, owner) && error.scopeFailure === true) stopForScope();
       failed = true;
@@ -500,8 +511,9 @@
           : outcome === "committed" && choice
             ? "The earlier local recovery was recorded. This is a new saved interruption. " + localOnlyCopy
           : outcome === "committed" ? committedStatus
-          : outcome === "unknown" ? unknownStatus
-          : intent ? localOnlyCopy : "No local render command is available for this saved state.", choice);
+          : outcome === "unknown" ? unknownStatus + (choice?.retry
+              ? " Only the exact saved local command can be retried." : " No retry is available from this check.")
+          : intent ? localOnlyCopy : noLocalCommand, choice);
       }
     }
   }
