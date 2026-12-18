@@ -87,14 +87,19 @@ function page(shared = new Map(), options = {}) {
     assert.equal(opts.credentials, "same-origin"); assert.equal(opts.cache, "no-store");
     assert.equal(opts.headers["X-Cutline-Review-Scope"], "owner/default");
     if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
-    const hold = state.delayNextRead && message.method === "GET";
-    if (hold) state.delayNextRead = false;
+    const durationProposal = path === "/api/v3/director/duration-proposal";
+    const mutateProposal = durationProposal ? state.mutateNextProposal : null;
+    if (durationProposal) state.mutateNextProposal = null;
+    const hold = state.delayNextRead && message.method === "GET" || durationProposal && state.delayNextProposal;
+    if (durationProposal) state.delayNextProposal = false;
+    if (hold && message.method === "GET") state.delayNextRead = false;
     const response = await rpc(message);
     if (hold) await new Promise(resolve => state.releases.push(resolve));
     if (state.loseNextWrite && message.method === "POST" && (!state.losePath || path === state.losePath)) { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
       headers: {get: key => response.headers[key] || null}, json: async () => {
         const value = JSON.parse(response.body);
+        if (mutateProposal) mutateProposal(value);
         if (scenario === "future_envelope") value.api_version = "cutline.api.future";
         else if (scenario === "absent_envelope") delete value.api_version;
         if (path === "/api/v3/director/jobs" || path.endsWith("/review")) {
@@ -322,6 +327,62 @@ async function main() {
     assert.equal(q.n("minimum").value, "30");
     assert.equal(q.n("minimum").disabled, true);
     assert.equal(postCount(q), 0);
+  } else if (scenario === "duration_proposal_current_and_reload") {
+    const storage = new Map(), first = page(storage);
+    await ready(first); fill(first, fixture);
+    assert.equal(first.n("duration-proposal-panel").hidden, false);
+    first.n("no-preferred-length").checked = true;
+    first.n("no-preferred-length").dispatch("change");
+    assert.equal(first.n("import-save").disabled, true);
+    const p = page(storage);
+    await ready(p);
+    assert.equal(p.n("no-preferred-length").checked, true);
+    assert.equal(p.n("import-save").disabled, true);
+    p.n("import-form").dispatch("submit");
+    assert.equal(postCount(p), 0);
+    for (const mutate of [x => { x.preview_digest = [x.preview_digest]; },
+        x => { x.scope = {...x.scope, extra: true}; }]) {
+      p.mutateNextProposal = mutate; p.n("duration-proposal-check").click();
+      await until(() => /could not be checked/.test(p.n("duration-proposal-status").textContent), "forged typed proposal refused");
+      assert.doesNotMatch(p.n("duration-proposal-status").textContent, /plan proposes/);
+    }
+    // A finishes after B despite having been aborted while hidden. Its
+    // mutated length is valid in shape/range, so only freshness can reject it.
+    p.delayNextProposal = true;
+    p.mutateNextProposal = x => { x.proposed_preferred_frames = 451; };
+    p.n("duration-proposal-check").click();
+    await until(() => p.releases.length === 1, "old proposal reaches the server");
+    p.doc.visibilityState = "hidden";
+    p.docListeners.get("visibilitychange")();
+    assert.equal(p.n("duration-proposal-status").textContent, "");
+    assert.equal(p.n("duration-proposal-check").disabled, true);
+    p.doc.visibilityState = "visible";
+    p.docListeners.get("visibilitychange")();
+    await ready(p);
+    p.n("duration-proposal-check").click();
+    await until(() => /plan proposes/.test(p.n("duration-proposal-status").textContent), "new valid proposal visible");
+    const current = p.n("duration-proposal-status").textContent;
+    p.releases.shift()(); await tick(); await tick();
+    assert.equal(p.n("duration-proposal-status").textContent, current);
+    assert.doesNotMatch(current, /451 frames/);
+    assert.equal(p.pending(), null);
+    assert.equal(postCount(p), 4);
+    assert.ok(posts(p).every(r => r.path === "/api/v3/director/duration-proposal"
+      && JSON.parse(r.body).duration_intent.preferred_frames === null));
+    p.n("no-preferred-length").checked = false;
+    p.n("no-preferred-length").dispatch("change");
+    assert.equal(p.n("import-save").disabled, false);
+    assert.equal(postCount(p), 4);
+
+    const foreign = page();
+    await ready(foreign); fill(foreign, fixture);
+    foreign.n("no-preferred-length").checked = true;
+    foreign.n("no-preferred-length").dispatch("change");
+    foreign.mutateNextProposal = x => { x.scope.workspace_id = "elsewhere"; };
+    foreign.n("duration-proposal-check").click();
+    await until(() => /account or workspace changed/.test(foreign.n("status").textContent), "foreign body under valid header refused");
+    assert.equal(foreign.n("duration-proposal-status").textContent, "");
+    assert.equal(postCount(foreign), 1);
   } else if (scenario === "preflight_default_legacy_copy") {
     const p = page(); await ready(p);
     fill(p, fixture); p.n("modes").value = JSON.stringify(["reference_to_video"]);

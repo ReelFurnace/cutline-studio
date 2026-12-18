@@ -314,6 +314,16 @@ class MotionPreviewAPI(V3API):
             if route != "offline-render-recovery-commands" or request_id is not None:
                 raise unavailable()
             return OfflineRenderRecovery(self).submit(run_id, data)
+        if path == "/api/v3/director/duration-proposal":
+            if not (self.scope.account_id == "owner" and self.director_enabled is True
+                    and self.export_technical_status_enabled is True
+                    and _director_import_preflight({"provider_dispatch_authorized": False})["profile"]):
+                raise APIError(404, "DURATION_PROPOSAL_UNAVAILABLE", "Private offline duration preview is unavailable.")
+            # The same trusted startup+scope enrollment as #338. This
+            # evaluator writes no project data. Stock WSGI may initialize
+            # SQLite before dispatch; it is not a strict cold read-only host.
+            from .director_duration_proposal import preview
+            return 200, preview(self.scope, data)
         quiet_join = _QUIET_JOIN_REVISION.fullmatch(path)
         if quiet_join:
             if not self.quiet_join_mix_enabled:
