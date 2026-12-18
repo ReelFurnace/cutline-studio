@@ -7,6 +7,7 @@ from ..admission import AuthorityUnavailable
 from ..db import Conflict
 from .api import APIError, API_VERSION, fields
 from .execution import COMPILER_VERSION, canonical, digest_json
+from .store import MAX_LOCAL_ATTEMPTS
 
 INTENT = "cutline.offline-render-recovery-intent.v1"
 COMMAND = "cutline.offline-render-recovery-command.v1"
@@ -15,6 +16,7 @@ REQUEST = re.compile(r"rr_[a-f0-9]{32}")
 SHA = re.compile(r"[a-f0-9]{64}")
 TABLE = "v3_local_render_recovery_commands"
 BINDING_EVENT = "local_render_recovery_committed"
+RETRYABLE_RENDER_FAILURES = frozenset({"MEDIA_DISK_SPACE", "MEDIA_TIMEOUT"})
 DDL = {TABLE: ("table", f"""CREATE TABLE {TABLE} (
     request_id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES v3_runs(id),
     incarnation TEXT NOT NULL CHECK(length(incarnation)=64), command_sha TEXT NOT NULL CHECK(length(command_sha)=64),
@@ -91,8 +93,10 @@ class OfflineRenderRecovery:
 
     def _incarnation(self, cx, run, revision):
         rid = run["id"]
+        error = run["public_error"]
+        code, separator, _ = error.partition(":") if type(error) is str else ("", "", "")
         if (revision.compiler_version != COMPILER_VERSION or run["state"] != "hold" or run["cancel_requested"]
-                or not (run["public_error"] or "").startswith("MEDIA_DISK_SPACE:")
+                or not separator or code not in RETRYABLE_RENDER_FAILURES
                 or self.store._resume_hold(cx, rid, run["state"], revision.compiler_version,
                                            lambda: self.store._plan_barrier(cx, rid))
                 or self.store._offline_recovery_financial_hold(cx, rid)):
@@ -112,7 +116,9 @@ class OfflineRenderRecovery:
         attempts = cx.execute("SELECT * FROM v3_attempts WHERE run_id=? AND node_id=? ORDER BY rowid",
                               (rid, failed_node["node_id"])).fetchall()
         tail = cx.execute("SELECT max(id) FROM v3_events WHERE run_id=?", (rid,)).fetchone()[0]
-        if disallowed or type(tail) is not int or tail <= 0 or not attempts:
+        # The worker records ATTEMPT_LIMIT_REACHED only on a later claim.
+        # Do not offer or queue a command that cannot start another local try.
+        if disallowed or type(tail) is not int or tail <= 0 or not 0 < len(attempts) < MAX_LOCAL_ATTEMPTS:
             raise held()
         current = attempts[-1]
         token = failed_node["claim_token"]
@@ -137,13 +143,17 @@ class OfflineRenderRecovery:
                             "AND id>? ORDER BY id LIMIT 2", (rid, failed_node["node_id"], last_claim)).fetchall()
         if len(causal) != 1 or causal[0]["kind"] != "failed" or causal[0]["detail"] != failed_node["reason"]:
             raise held()
-        return digest_json({"schema_version": INTENT, "scope": self.scope, "run_id": rid,
-                            "execution_digest": revision.digest, "last_run_event": tail,
-                            "attempt_count": count, "render_attempt_id": current["id"],
-                            "render_attempt_digest": current["request_digest"], "render_claim_event": last_claim,
-                            "render_failure_event": causal[0]["id"],
-                            "nodes": [[n["node_id"], n["state"], n["generation"], n["asset_revision_id"]]
-                                      for n in rows]})
+        basis = {"schema_version": INTENT, "scope": self.scope, "run_id": rid,
+                 "execution_digest": revision.digest, "last_run_event": tail,
+                 "attempt_count": count, "render_attempt_id": current["id"],
+                 "render_attempt_digest": current["request_digest"], "render_claim_event": last_claim,
+                 "render_failure_event": causal[0]["id"],
+                 "nodes": [[n["node_id"], n["state"], n["generation"], n["asset_revision_id"]] for n in rows]}
+        # Keep existing disk-hold command identities interoperable across
+        # upgrades and bind the new timeout incarnation to its distinct code.
+        if code == "MEDIA_TIMEOUT":
+            basis["render_failure_code"] = code
+        return digest_json(basis)
 
     def intent(self, run_id):
         with self.store.tx(False) as cx:
