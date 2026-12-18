@@ -236,8 +236,8 @@ def run():
         wd = "/session/" + browser["sessionId"]
         stack.callback(lambda: command(wd, method="DELETE"))
 
-        def cdp(name, **params):
-            return command(wd + "/goog/cdp/execute", {"cmd": name, "params": params})
+        def cdp(command_name, /, **params):
+            return command(wd + "/goog/cdp/execute", {"cmd": command_name, "params": params})
 
         def js(source, *args):
             return command(wd + "/execute/sync", {"script": source, "args": args})
