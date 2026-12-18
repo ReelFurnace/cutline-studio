@@ -1032,11 +1032,13 @@
   let narrationRequest = null, narrationSource = null, narrationPoll = null, narrationPolls = 0;
   let narrationPhase = "";
   function narrationControls() {
+    const blocked = !checked || !!scopeCheck || !!narrationRequest || halted;
+    const confirm = $("normalization-confirm");
     $("normalization-controls").hidden = narrationPhase !== "ready";
-    $("normalization-start").disabled = narrationPhase !== "ready" || !!narrationRequest
-      || !$("normalization-confirm").checked || halted;
+    confirm.disabled = blocked || narrationPhase !== "ready";
+    $("normalization-start").disabled = confirm.disabled || !confirm.checked;
     $("normalization-refresh").hidden = !["queued", "running", "unknown"].includes(narrationPhase);
-    $("normalization-refresh").disabled = !!narrationRequest;
+    $("normalization-refresh").disabled = blocked;
   }
   function narrationMedia(id, files) {
     const panel = $(id), player = $(id + "-video"), links = $(id + "-links");
@@ -1123,6 +1125,7 @@
   }
   $("normalization-confirm").addEventListener("change", narrationControls);
   $("normalization-refresh").addEventListener("click", () => {
+    if ($("normalization-refresh").disabled) return;
     clearTimeout(narrationPoll); narrationPoll = null; narrationPolls = 0; void syncNormalization();
   });
   $("normalization-start").addEventListener("click", () => {
@@ -1554,7 +1557,7 @@
     // The old session GET can still finish before this scope read. Fence it
     // synchronously, including the case where abort is not honored by fetch.
     suspendEvidencePlayback(); closeConfirmation();
-    showScopedReview(); updateControls();
+    showScopedReview(); updateControls(); narrationControls();
     try {
       await request("/api/v3/capabilities", undefined, active.signal, true);
     } catch (failure) {
@@ -1573,7 +1576,7 @@
       error("The active account and workspace could not be checked. Refresh saved state before continuing.");
     } finally {
       if (scopeCheck === active) {
-        scopeCheck = null; showScopedReview(); updateControls();
+        scopeCheck = null; showScopedReview(); updateControls(); narrationControls();
         if (checked && !busy && saved.pending) status("Saved state checked. The unfinished save still needs an explicit retry.");
       }
     }

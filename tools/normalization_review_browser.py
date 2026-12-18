@@ -40,18 +40,36 @@ def check_normalization_review(command, api, cdp, js, home):
         owner = "http://127.0.0.1:" + str(server.server_port)
         cdp("Network.setExtraHTTPHeaders", headers={"Authorization": studio.credential})
 
-        def page(width):
+        def page(width, *, ready=False):
             cdp("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=1, mobile=True)
             command(api + "/url", {"url": owner + "/reviews"})
-            _wait(lambda: js("return !document.querySelector('#normalization-workbench').hidden"), "normalization workbench")
+            # A visible child flag is not readiness: focus can temporarily
+            # hide its entire authenticated parent while checking scope.
+            _wait(lambda: js("const w=document.querySelector('#normalization-workbench');"
+                             "return !!w && !w.closest('[hidden]') && w.getClientRects().length > 0"),
+                  "normalization workbench and verified scope visible")
+            if ready:
+                _wait(lambda: js("const c=document.querySelector('#normalization-confirm');"
+                                 "return !c.disabled && !c.closest('[hidden]') && c.getClientRects().length > 0"
+                                 " && document.querySelector('#normalization-status').textContent.includes('Original verified.')"),
+                      "interactive authenticated original and explicit normalization confirmation")
             assert js("return innerWidth === " + str(width) + " && document.documentElement.scrollWidth <= innerWidth")
 
-        page(320)
+        page(320, ready=True)
         assert not mutations and not worker.tick()
         assert js("return document.querySelector('#normalization-start').disabled")
         assert js("return document.querySelector('#normalization-result').hidden")
         _click(command, api, "#normalization-confirm")
-        assert js("return !document.querySelector('#normalization-start').disabled")
+        assert js("return document.querySelector('#normalization-confirm').checked"
+                  " && !document.querySelector('#normalization-start').disabled")
+        assert js("window.dispatchEvent(new Event('focus'));return document.querySelector('#review-scoped-content').hidden"
+                  " && document.querySelector('#normalization-confirm').disabled"
+                  " && document.querySelector('#normalization-start').disabled")
+        _wait(lambda: js("const b=document.querySelector('#normalization-start');"
+                         "return !b.closest('[hidden]') && !b.disabled"
+                         " && document.querySelector('#normalization-confirm').checked"),
+              "exact same-scope proof retains consent before any explicit Start")
+        assert not mutations
         _click(command, api, "#normalization-start")
         _wait(lambda: js("return document.querySelector('#normalization-status').textContent.includes('Queued')"),
               "authenticated on-page normalization confirmation")
