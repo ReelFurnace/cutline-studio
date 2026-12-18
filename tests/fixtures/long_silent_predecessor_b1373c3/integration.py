@@ -1,0 +1,125 @@
+"""Bridge V3 to the existing authenticated studio and one shared worker.
+
+Installing a capacity reader is unconditional: disabling new local generation
+must never erase the capacity of retained or uncertain V3 work.
+"""
+from contextlib import contextmanager
+import os
+import uuid
+
+from ..admission import AuthorityUnavailable, ConfirmedNonAdmission
+from ..db import Conflict
+from ..engine import Engine
+from .motion_preview import MotionPreviewAPI
+from .execution import TrustedScope
+from .render import offline_handlers
+from .store import V3Store
+from .worker import Worker
+
+
+def reservation_id(request_id):
+    """Map a bounded API id to the legacy authority's UUID namespace."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "cutline:v3:request:" + request_id))
+
+
+def capacity_snapshot(store):
+    with store.tx(False, timeout=0.1) as cx:
+        tables = {row[0] for row in cx.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('v3_workspace','v3_runs','v3_nodes')")}
+        if not tables:
+            return {}
+        if tables != {"v3_workspace", "v3_runs", "v3_nodes"}:
+            raise AuthorityUnavailable("Saved V3 capacity data is incomplete. Restore it before admitting work.")
+        identity = cx.execute("SELECT workspace_id,schema_version FROM v3_workspace WHERE singleton=1").fetchone()
+        if identity is None or identity["schema_version"] != 1 or identity["workspace_id"] != store.workspace_id:
+            raise AuthorityUnavailable("The saved V3 capacity contract is unsupported.")
+        rows = cx.execute("SELECT r.id,r.state,r.request_id,"
+            "EXISTS(SELECT 1 FROM v3_nodes n WHERE n.run_id=r.id "
+            "AND n.state IN ('dispatching','accepted','uncertain')) AS unresolved FROM v3_runs r").fetchall()
+    return {row["id"]: {"active": row["state"] in ("queued", "running") or bool(row["unresolved"]),
+                        "request_id": reservation_id(row["request_id"])} for row in rows}
+
+
+def install(studio):
+    studio.v3_offline_enabled = os.getenv("CUTLINE_V3_OFFLINE") == "1"
+    # The spending GET uses this fixed startup flag; a request cannot override it.
+    studio.store.suggestion_spending_read_enabled = studio.v3_offline_enabled
+    studio.v3_review_ui_enabled = studio.v3_offline_enabled and os.getenv("CUTLINE_V3_REVIEW_UI") == "1"
+    studio.v3_director_journal_enabled = studio.v3_offline_enabled and os.getenv("CUTLINE_V3_DIRECTOR_JOURNAL") == "1"
+    studio.v3_repair_selection_enabled = (studio.v3_offline_enabled
+        and os.getenv("CUTLINE_V3_REPAIR_SELECTION") == "1" and not studio.accounts.public_signup
+        and not studio.live.deployment_enabled)
+    studio.tenants.admission.register_kind("v3", 1, capacity_snapshot)
+
+
+def api_for(studio, member, workspace_id, store):
+    @contextmanager
+    def admission(request_id, revision_digest, *, new_run, run_id=None, rejection_check=None):
+        # Revision ownership and replay equality are checked by V3API/V3Store;
+        # queue capacity is independently fenced by the shared authority.
+        authority = studio.tenants.admission
+        # The optional check is supplied only by a trusted lineage service.
+        # Keep the same writer fence across reconciliation and absence checks;
+        # an HTTP conflict alone never proves that another request is safe.
+        with authority.guard():
+            try:
+                with authority.slot(member, workspace_id, reservation_id(request_id),
+                        kind="v3", version=1, hosted=studio.accounts.public_signup,
+                        new_run=new_run, run_id=run_id) as ticket:
+                    yield ticket
+            except AuthorityUnavailable:
+                raise
+            except Conflict:
+                if rejection_check is None or not new_run or run_id is not None:
+                    raise
+                authority.sync_workspace(member, workspace_id, store)
+                with authority.root.tx(False) as cx:
+                    row = cx.execute("SELECT version,state,run_id,new_run FROM admission_slots "
+                        "WHERE account=? AND workspace=? AND kind='v3' AND reservation_id=?",
+                        (member or "owner", workspace_id, reservation_id(request_id))).fetchone()
+                if row is None or tuple(row) != (1, "rejected", None, 1):
+                    raise
+                with store.tx(False) as cx:
+                    if cx.execute("SELECT 1 FROM v3_runs WHERE request_id=?", (request_id,)).fetchone():
+                        raise AuthorityUnavailable("The rejected request conflicts with retained work. Preserve the original request.")
+                    rejection_check(cx)
+                raise ConfirmedNonAdmission(request_id, member or "owner", workspace_id) from None
+    return MotionPreviewAPI(store, TrustedScope(member or "owner", workspace_id),
+                 enabled=studio.v3_offline_enabled, admission=admission,
+                 director_enabled=studio.v3_director_journal_enabled,
+                 repair_selection_enabled=(getattr(studio, "v3_repair_selection_enabled", False) and member is None
+                     and not studio.accounts.public_signup and not studio.live.deployment_enabled))
+
+
+class WorkspaceWorker:
+    """One supervisor tick performs at most one engine's work, fairly."""
+    def __init__(self, studio, member, workspace_id, store, *, receipt_fixture=None):
+        self.legacy = Engine(store, allow_live=studio.live.deployment_enabled)
+        if receipt_fixture is not None:
+            from .receipt_fixture import _ReceiptWorker
+            scope = TrustedScope(member or "owner", workspace_id)
+            if (type(receipt_fixture) is not _ReceiptWorker or not studio.v3_offline_enabled
+                    or studio.live.deployment_enabled or receipt_fixture.store.legacy is not store
+                    or receipt_fixture.store.scope != scope):
+                raise Conflict("The receipt fixture needs its original offline workspace.")
+            self.v3 = receipt_fixture
+        else:
+            self.v3 = (Worker(V3Store(store, TrustedScope(member or "owner", workspace_id)),
+                              handlers=offline_handlers()) if studio.v3_offline_enabled else None)
+        self.prefer_v3 = True
+
+    def set_dispatch_guard(self, guard):
+        self.legacy.dispatch_guard = guard
+        if self.v3 is not None:
+            self.v3.dispatch_guard = lambda run_id: guard(run_id, kind="v3", version=1)
+
+    def tick(self):
+        if self.v3 is None:
+            return self.legacy.tick()
+        first, second = (self.v3, self.legacy) if self.prefer_v3 else (self.legacy, self.v3)
+        self.prefer_v3 = not self.prefer_v3
+        return first.tick() or second.tick()
+
+
+def worker_factory(studio):
+    return lambda member, workspace_id, store: WorkspaceWorker(studio, member, workspace_id, store)

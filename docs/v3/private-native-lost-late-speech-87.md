@@ -1,0 +1,7 @@
+# Missing late narration in the private native export (#87)
+
+The hosted-only regression reuses the private narrated claim fixture and its two independently authored moving sources. The Worker produces its actual retained offline Flite take and exact timeline/caption artifacts. The test injects a final-AAC-mux fault only: gain becomes zero just before a measured late active narration window. It neither modifies the saved source and sealed original mix nor changes the selected video/filter/stream clocks. There is a separate earlier energetic window, retained on both decoded output channels, while the originally active late window loses enough energy on both. Measurements are fixed 20-ms windows, not guessed phrase or word timestamps.
+
+The actual AAC decodes with continuous zero-origin 48 kHz stereo, preserving the planned program extent with at most the existing 1024-sample decoder tail. The PCM remains nonempty and unsaturated. The unchanged native waveform comparator must report active-window loss (not digital clipping), and the actual claim must hold before Verify or a reopenable success. The original source, take, timeline and captions remain authenticated; no socket, reserve or budget write is expected.
+
+This supplements the scratch audio-only erased-speech proof in #265 and the independent saturated-AAC test in #279. It is a bounded technical fixture for the already supported private native profile, not ordinary/default or lexical intelligibility coverage, a human review, production approval, or a provider/deployment change.

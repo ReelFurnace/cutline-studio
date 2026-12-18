@@ -11,6 +11,8 @@ from pathlib import Path
 import sys
 from unittest.mock import patch
 
+from historical_director_policy import retained_source
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PREDECESSOR = ROOT / "tests/fixtures/director_predecessor_cf460ca"
@@ -23,8 +25,12 @@ def predecessor_modules(case):
     for name, entry in record["copied"].items():
         case.assertEqual(hashlib.sha256((PREDECESSOR / name).read_bytes()).hexdigest(), entry["sha256"])
     retained_engine = ROOT / "tests/fixtures/native_predecessor_b7dcab67/cutline/engine.py"
+    retained_render = retained_source(ROOT, "cutline/v3/render.py", record["unchanged"]["cutline/v3/render.py"])
+    retained_worker = retained_source(ROOT, "cutline/v3/worker.py", record["unchanged"]["cutline/v3/worker.py"])
+    retained_review = retained_source(ROOT, "cutline/v3/review_service.py", record["unchanged"]["cutline/v3/review_service.py"])
     for name, expected in record["unchanged"].items():
-        case.assertEqual(hashlib.sha256((retained_engine if name == "cutline/engine.py" else ROOT / name).read_bytes()).hexdigest(), expected,
+        source = retained_engine if name == "cutline/engine.py" else retained_source(ROOT, name, expected)
+        case.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), expected,
                          "Preserve the actual predecessor dependency before extending compatibility: " + name)
 
     with ExitStack() as stack:
@@ -49,9 +55,9 @@ def predecessor_modules(case):
         load("cutline.v3._predecessor_timeline", PREDECESSOR / "timeline.py", "cutline.v3.timeline")
         # These hash-checked modules bind timeline functions or V3Store at
         # import time. Reload them before constructing the historical bridge.
-        load("cutline.v3._predecessor_render", ROOT / "cutline/v3/render.py", "cutline.v3.render")
-        load("cutline.v3._predecessor_review", ROOT / "cutline/v3/review_service.py", "cutline.v3.review_service")
-        load("cutline.v3._predecessor_worker", ROOT / "cutline/v3/worker.py", "cutline.v3.worker")
+        old_render = load("cutline.v3._predecessor_render", retained_render, "cutline.v3.render")
+        old_review = load("cutline.v3._predecessor_review", retained_review, "cutline.v3.review_service")
+        old_worker = load("cutline.v3._predecessor_worker", retained_worker, "cutline.v3.worker")
         api = load("cutline.v3._predecessor_api", PREDECESSOR / "api.py", "cutline.v3.api")
         integration = load("cutline.v3._predecessor_integration", PREDECESSOR / "integration.py")
         case.assertIs(api.BudgetLedger, old_costing.BudgetLedger)
@@ -61,6 +67,12 @@ def predecessor_modules(case):
         case.assertIs(old_history.TrustedScope, old_execution.TrustedScope)
         case.assertIs(old_store.asset_history, old_history)
         case.assertIs(api.V3Store, old_store.V3Store)
+        case.assertIs(api.ReviewService, old_review.ReviewService)
+        case.assertEqual(Path(old_review.__file__), retained_review)
         case.assertIs(integration.V3Store, old_store.V3Store)
+        case.assertIs(integration.offline_handlers, old_render.offline_handlers)
+        case.assertIs(integration.Worker, old_worker.Worker)
+        case.assertEqual(Path(old_render.__file__), retained_render)
+        case.assertEqual(Path(old_worker.__file__), retained_worker)
         case.assertEqual(Path(sys.modules[old_store.V3Store.__module__].__file__), PREDECESSOR / "store.py")
         yield api, integration

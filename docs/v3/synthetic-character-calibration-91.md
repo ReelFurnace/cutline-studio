@@ -1,0 +1,9 @@
+# Offline #91 calibration: coded character identity and wardrobe
+
+This fixture-only assessor examines a bounded, owned synthetic character at the existing 32×32, 30 fps native decode profile. Two affirmative face patches identify one of two drawn characters, and two separate patches specify the garment. Every decoded frame is read. Background and other pixels move while the character codes hold. This is not face recognition, a general appearance model, or a real wardrobe detector.
+
+An independently authored fixture plan pins entity and requirement IDs, exact shot start frames, the intended character and wardrobe, declared cut changes, and source revision and digest. The report gives exact global half-open frame intervals and cut boundaries, with no creative or repair authority. Wardrobe observations require matching character evidence in the same frame. A known alternate identity is a visible contradiction; a blocked witness is not. Missing footage, invalid timing, damaged bytes, stale bindings, or a missing preceding anchor cannot create new passes.
+
+Hosted tests author and ingest real lossless RGB H.264 clips. They compare recurring identity through a declared coat change and return with the same video bytes under a no-change control. They also cover visible identity drift, one obscured face witness while the garment remains visible, an absent anchor, wrong frame count, wrong scope, and source revision and byte changes. A green automatic suite is not independent human scoring. Tests discard scratch footage; any private reviewer export must preserve exact sources and keep the case mapping separate.
+
+Existing profiles and ordinary app, paid provider, repair, render release and deployment paths do not use this assessor. Natural identity, clothing and general action realism remain outside its claim.

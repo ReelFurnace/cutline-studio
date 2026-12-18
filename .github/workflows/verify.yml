@@ -74,9 +74,9 @@ jobs:
       run: ${{ github.run_id }}
       attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-24.04
-    # Retain #153's 30m bound for monolithic fallback: its inspector Docker build
-    # previously outlasted 20m. Development shards stay 20m; final offline stays 2m.
-    timeout-minutes: 30
+    # S2 staging run 50243894469 hit 30m mid-suite, before recovery and image checks.
+    # Give only staging PRs/pushes more time; other monolithic paths keep the 30m bound.
+    timeout-minutes: ${{ (github.base_ref == 'staging' || github.ref == 'refs/heads/staging') && 50 || 30 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -272,6 +272,26 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
+      - name: Retain an exact-source local Flite caption fixture for listening
+        run: python tools/v3_pinned_caption_evidence.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/pinned-caption-evidence"
+      - name: Upload local Flite MP4, caption and native evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-pinned-caption-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/pinned-caption-evidence/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - name: Retain exact-source local Flite phrase and caption evidence
+        run: python tools/v3_caption_phrase_packet.py --expected-commit "$GITHUB_SHA" --output "$RUNNER_TEMP/caption-phrase-packet"
+      - name: Upload the separate local Flite phrase listening packet
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-caption-phrase-packet-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/caption-phrase-packet/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
 
   dev_image:
     if: needs.ci_route.outputs.mode == 'parallel'
@@ -288,16 +308,41 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - run: docker compose config --quiet && docker build --tag cutline-v3-ci:local .
+      - name: Build and verify the development image with anonymous registry access
+        shell: bash
         env:
           CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
-      - name: Verify media in the built image without network access
-        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.v3.preflight
-        env:
-          CUTLINE_OWNER_PASSWORD: temporary-ci-placeholder-not-a-secret
-
-      - name: Verify the built inspector through real WSGI in the isolated Python image
-        run: docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.frontend_preflight --require-no-node
+        run: |
+          set -euo pipefail
+          umask 077
+          docker_config_dir="$(mktemp -d "$RUNNER_TEMP/cutline-docker.XXXXXXXXXX")"
+          trap 'rm -rf -- "$docker_config_dir"' EXIT
+          mkdir "$docker_config_dir/buildx"
+          # A blank Hub entry suppresses automatic credential-helper discovery
+          # without supplying credentials. Keep the checkout and host config intact.
+          printf '%s\n' '{"auths":{"https://index.docker.io/v1/":{}}}' > "$docker_config_dir/config.json"
+          python3 -I - "$docker_config_dir/config.json" <<'PYTHON'
+          import json
+          import sys
+          from pathlib import Path
+          if json.loads(Path(sys.argv[1]).read_text()) != {"auths": {"https://index.docker.io/v1/": {}}}:
+              raise SystemExit("Unexpected CI registry configuration; refusing to build")
+          PYTHON
+          ci_docker() {
+            env -u DOCKER_AUTH_CONFIG -u DOCKER_CONTEXT -u DOCKER_HOST -u BUILDX_BUILDER \
+              -u DOCKER_TLS -u DOCKER_TLS_VERIFY -u DOCKER_CERT_PATH \
+              DOCKER_CONFIG="$docker_config_dir" BUILDX_CONFIG="$docker_config_dir/buildx" \
+              DOCKER_BUILDKIT=1 docker "$@"
+          }
+          printf '%s\n' '::group::Build the development image'
+          ci_docker compose config --quiet
+          ci_docker build --tag cutline-v3-ci:local .
+          printf '%s\n' '::endgroup::' '::group::Verify media in the built image without network access'
+          ci_docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.v3.preflight
+          printf '%s\n' '::endgroup::' '::group::Verify the built inspector through real WSGI in the isolated Python image'
+          unset CUTLINE_OWNER_PASSWORD
+          ci_docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,uid=10001,gid=10001,mode=0700 cutline-v3-ci:local python -m cutline.frontend_preflight --require-no-node
+          printf '%s\n' '::endgroup::'
 
   dev_inventory_verify:
     if: ${{ !cancelled() && needs.ci_route.outputs.mode == 'parallel' }}

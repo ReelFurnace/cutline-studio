@@ -3,3 +3,22 @@
 @media(prefers-reduced-motion:reduce){.review-page *{scroll-behavior:auto!important}}
 
 .review-run-details{overflow-wrap:anywhere}
+
+#repair-workbench { margin-block: 1rem; }
+#repair-workbench textarea, #repair-workbench select { width: 100%; min-width: 0; }
+#repair-workbench label { display: block; margin-block: .65rem .25rem; }
+#repair-binding-id, #repair-impact { overflow-wrap: anywhere; }
+#repair-queue-controls, #repair-selection-controls { margin-block-start: .75rem; }
+
+#long-silent-workbench { margin-block: 1rem; }
+#long-silent-workbench fieldset { min-width: 0; display: grid; gap: .4rem; grid-template-columns: minmax(5rem, 1fr) minmax(0, 1fr); }
+#long-silent-workbench input[type="number"] { min-width: 0; max-width: 100%; }
+
+#normalization-workbench video {
+  display: block;
+  width: 100%;
+  max-width: 18rem;
+  max-height: 32rem;
+  margin-block: .5rem;
+  background: #131420;
+}

@@ -15,6 +15,7 @@ from typing import Mapping
 
 from ..db import Conflict
 from .assets import AssetRevision, AssetStore
+from .caption_hold import PinnedSpeechWindowMismatch
 from .execution import ExecutionRevision, NodeSpec, canonical, digest_json
 from .store import Claim, V3Store
 
@@ -92,6 +93,15 @@ class Worker:
                                           "duration_frames": audio["planned_duration_frames"], "intentional": True}), encoding="utf-8")
         return {"schema_version": "cutline.silence.v1"}
 
+    def _recover(self):
+        self.store.recover_interrupted()
+
+    def _handler_asset(self, context, result):
+        return None  # Ordinary handlers must emit a measured file, not an asset.
+
+    def _complete(self, context, asset_revision_id):
+        self.store.complete(context.claim, asset_revision_id)
+
     def tick(self, run_id: str | None = None) -> bool:
         """Perform at most one node. Another worker cannot reclaim active work."""
         lock_path = self.store.root / "v3-worker.lock"
@@ -101,7 +111,7 @@ class Worker:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return False
-            self.store.recover_interrupted()
+            self._recover()
             claim = self.store.claim_next(run_id, accepted_kinds=self.poll_handlers.keys())
             if claim is None:
                 return False
@@ -120,7 +130,7 @@ class Worker:
                     if asset.kind != node.artifact_kind:
                         raise Conflict("The reusable asset does not match this node's output type.")
                     self.assets.path(asset, verify=True)
-                    self.store.complete(claim, asset.revision_id)
+                    self._complete(context, asset.revision_id)
                     return True
                 if claim.state == "accepted":
                     handler = self.poll_handlers[node.kind]
@@ -134,12 +144,16 @@ class Worker:
                 with tempfile.TemporaryDirectory(prefix="node-", dir=self.work_directory) as temporary:
                     destination = Path(temporary) / ("output" + node.extension)
                     metadata = handler(context, destination)
+                    saved = self._handler_asset(context, metadata)
+                    if saved is not None:
+                        self._complete(context, saved.revision_id)
+                        return True
                     if not isinstance(metadata, Mapping):
                         raise ValueError("The handler did not return measured output metadata.")
                     asset = self.assets.ingest(destination, asset_id=node.asset_id, kind=node.artifact_kind,
                         metadata=dict(metadata), provenance="synthetic_offline", producer_node_id=node.node_id,
                         producer_attempt_id=claim.attempt_id)
-                    self.store.complete(claim, asset.revision_id)
+                    self._complete(context, asset.revision_id)
                 return True
             except OperationAccepted as accepted:
                 try:
@@ -160,7 +174,10 @@ class Worker:
                 raise
             except Exception as error:
                 try:
-                    self.store.fail(claim, code=getattr(error, "code", "LOCAL_PROCESSING_FAILED"))
+                    if type(error) is PinnedSpeechWindowMismatch:
+                        self.store.fail(claim, code=error.code, speech_window=error.window)
+                    else:
+                        self.store.fail(claim, code=getattr(error, "code", "LOCAL_PROCESSING_FAILED"))
                 except Conflict:
                     # A fenced late worker must not change a newer claim even
                     # when reporting its own processing failure.

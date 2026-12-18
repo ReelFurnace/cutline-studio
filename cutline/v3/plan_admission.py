@@ -438,6 +438,9 @@ class PlanAdmission:
 
     def begin_fixture(self, offer, claim):
         """One execution claim, one financial intent and one synthetic transport marker."""
+        return self._begin_fixture(offer, claim)
+
+    def _begin_fixture(self, offer, claim, *, record_opening=None):
         with self.graph.legacy._budget_guard(), self.graph.tx() as cx:
             offer = self._verify(cx, offer)
             items = {p.node_id: p for p in offer.purchases}
@@ -473,6 +476,8 @@ class PlanAdmission:
                 self._require_current(offer)
                 self.ledger._commit_intent(cx, row)
                 self.graph._record_fixture_dispatch(cx, claim)
+                if record_opening is not None:
+                    record_opening(cx)
                 self._require_current(offer)
             except QuoteInvalidated as error:
                 cx.execute("ROLLBACK TO plan_intent")

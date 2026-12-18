@@ -12,11 +12,16 @@ from unittest.mock import patch
 import wave
 
 from cutline.db import Conflict, Store
+from cutline.v3.api import APIError, V3API
 from cutline.v3.assets import AssetStore
 from cutline.v3.audio import mix_audio, synthesize_offline, utterances
-from cutline.v3.execution import TrustedScope, compile_execution
+from cutline.v3.execution import TrustedScope, compile_execution, digest_json
 from cutline.v3.media_probe import DEFAULT_LIMITS, MediaError, ToolRunner, probe_audio, probe_video, sha256_file
 from cutline.v3.registry import offline_profiles
+from cutline.v3.mix_evidence import inspect_scoped_offline_mix
+from cutline.v3.offline_mix_plan import compile_offline_mix_plan
+from cutline.v3.offline_native_speech import prepare_scoped_fixture_speech
+from cutline.v3.offline_pcm_assembly import assemble_offline_fixture_pcm
 from cutline.v3.render import generate_motion_fixture, offline_handlers, render_timeline, validate_export
 from cutline.v3.store import V3Store
 from cutline.v3.timeline import compile_timeline, read_timeline, validate_timeline, webvtt
@@ -123,6 +128,127 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(fixture["evidence"]["audio"]["peak_sample"], 0)
         self.assertFalse(any(node["kind"] == "audio" for node in fixture["store"].get_run(fixture["summary"]["run_id"])["nodes"]))
         self.assertTrue(all(fixture["assets"][entry["asset_id"]].metadata["native_audio_streams"] == 1 for entry in fixture["timeline"]["video"]))
+
+    def test_snapshot_mix_evidence_from_completed_offline_worker_without_rewriting_history(self):
+        for count, sound in ((2, "fully_silent"), (7, "external_narration")):
+            fixture = self.fixtures[count]
+            store = fixture["store"]
+            assets = fixture["asset_store"]
+            run_id = fixture["summary"]["run_id"]
+            prior = store.completed_assets(run_id)
+            graph = store.get_run(run_id)
+            verification = assets.get(prior["_verification"])
+            with patch("socket.socket", side_effect=AssertionError("Offline mix must not use a network")):
+                report = inspect_scoped_offline_mix(
+                    run_id, asset_store=assets, include_true_peak=True)
+            self.assertEqual(report["schema_version"], "cutline.offline-mix-evidence.v2")
+            peak = report["mix"]["true_peak"]
+            self.assertTrue(report["mix"]["true_peak_measured"])
+            self.assertEqual(peak["program_samples_per_channel"], 720 * 1600)
+            self.assertEqual(peak["meter_flush_samples_per_channel"], 4800)
+            if count == 2:
+                self.assertEqual(peak["per_channel_linear_milli_full_scale"], [0, 0])
+                self.assertEqual(peak["per_channel_milli_dbtp"], [None, None])
+                self.assertEqual(peak["full_scale_status"], "below_meter_resolution")
+            else:
+                self.assertTrue(all(0 < n < 1000 for n in peak["per_channel_linear_milli_full_scale"]))
+                self.assertTrue(all(n < 0 for n in peak["per_channel_milli_dbtp"]))
+                self.assertEqual(peak["full_scale_status"], "below_full_scale")
+            self.assertEqual(report["report_sha256"],
+                             digest_json({k: v for k, v in report.items() if k != "report_sha256"}))
+            self.assertEqual(report["audio_policy"], sound)
+            self.assertEqual(report["native_audio_policy"], "mute_all")
+            self.assertEqual(report["artifacts"]["_verification"]["sha256"], verification.sha256)
+            self.assertEqual(report["artifacts"]["_render"]["sha256"], fixture["evidence"]["artifact_sha256"])
+            with store.tx(False) as cx:
+                for pinned in report["artifacts"].values():
+                    witness = cx.execute(
+                        "SELECT t.run_id,t.request_digest,t.state FROM v3_assets a "
+                        "JOIN v3_attempts t ON t.id=a.producer_attempt_id WHERE a.revision_id=?",
+                        (pinned["revision_id"],)).fetchone()
+                    self.assertEqual(tuple(witness), (run_id, pinned["producer_request_sha256"], "completed"))
+            self.assertEqual(report["mix"]["program_samples_per_channel"], 720 * 1600)
+            if count == 2:
+                self.assertEqual(report["mix"]["loudness"]["status"], "not_assessed_digital_silence")
+                self.assertEqual(report["mix"]["sample_peaks_s16"], [0, 0])
+                self.assertEqual(report["mix"]["placements"][0]["status"], "quiet_within_full_silence_tolerance")
+            else:
+                self.assertEqual(report["mix"]["loudness"]["status"], "measured")
+                self.assertTrue(all(v > 0 for v in report["mix"]["sample_peaks_s16"]))
+                self.assertEqual([p["status"] for p in report["mix"]["placements"]],
+                    ["signal_present_not_transcribed", "quiet_within_interior_tolerance"])
+            self.assertFalse(report["provider_dispatch_authorized"])
+            self.assertEqual(report["creative_quality"], "not_assessed")
+            self.assertEqual(store.completed_assets(run_id), prior)
+            self.assertEqual(store.get_run(run_id), graph)
+            self.assertEqual(assets.get(verification.revision_id), verification)
+            with store.legacy.tx(False) as cx:
+                self.assertEqual(cx.execute("SELECT count(*) FROM budget_records").fetchone()[0], 0)
+
+    def test_completed_worker_wrapper_prepares_original_scoped_narration_without_writes(self):
+        fixture = self.fixtures[7]
+        store, assets = fixture["store"], fixture["asset_store"]
+        run_id = fixture["summary"]["run_id"]
+        saved_run = store.get_run(run_id)
+        saved_revision = store.load_revision(run_id).digest
+        asset_map = store.completed_assets(run_id)
+        retained = {logical: assets.get(asset_map[logical])
+                    for logical in ("voice", "_timeline", "_render", "_captions", "_verification")}
+        scratch = assets.private_directory("work")
+        scratch_before = set(scratch.iterdir())
+        retained_timeline = read_timeline(assets.path(retained["_timeline"], verify=True))
+        plan = compile_offline_mix_plan(retained_timeline)
+        placements = [w for w in plan["windows"] if w["kind"] == "narration"]
+        self.assertEqual([w["placement_id"] for w in placements], ["voice_placement"])
+        speech = placements[0]
+
+        with patch("socket.socket", side_effect=AssertionError("No fixture network")):
+            got = prepare_scoped_fixture_speech(run_id, "voice_placement", asset_store=assets)
+        self.assertEqual(got.timeline_sha256, retained["_timeline"].metadata["timeline_digest"])
+        self.assertEqual(got.plan_sha256, plan["plan_sha256"])
+        self.assertEqual(got.prepared.source, retained["voice"])
+        self.assertEqual(got.prepared.original_wav, assets.path(retained["voice"], verify=True).read_bytes())
+        self.assertIn(got.normalized_samples_per_channel, {speech["resampled_count_min"], speech["resampled_count_max"]})
+        self.assertTrue(1 < got.normalized_peak_s16 <= plan["gain_policy"]["sample_peak_ceiling_s16"])
+        assembled = assemble_offline_fixture_pcm(retained_timeline, {"voice_placement": got.prepared})
+        start = speech["output_samples"][0] * 4
+        end = start + got.normalized_samples_per_channel * 4
+        self.assertEqual(assembled.samples_per_channel, retained_timeline["duration_frames"] * 1600)
+        self.assertEqual(assembled.pcm_s16le[start:end], got.prepared.normalized_pcm_s16le)
+        self.assertFalse(any(assembled.pcm_s16le[:start]))
+        self.assertFalse(any(assembled.pcm_s16le[end:]))
+
+        foreign = AssetStore(V3Store(Store(self.path / "foreign"), TrustedScope("offline_other_fixture", "default")))
+        # A different genuine scoped store cannot resolve the same run, and an
+        # intentional-silence placement cannot be prepared as speech.
+        with patch("cutline.v3.offline_native_speech.ToolRunner.run", side_effect=AssertionError("Unexpected media tool")):
+            self.assert_media_error("MIX_EVIDENCE_RUN", prepare_scoped_fixture_speech, run_id, "voice_placement",
+                                    asset_store=foreign)
+            self.assert_media_error("MIX_PREP_WINDOW", prepare_scoped_fixture_speech, run_id, "quiet_placement",
+                                    asset_store=assets)
+            # Fault inject only the original input reader. Keep the actual graph
+            # and durable artifacts untouched, and require the wrapper to hold
+            # before invoking FFmpeg even if a read returns different PCM bytes.
+            from cutline.v3.offline_native_speech import _read_verified as verified_reader
+
+            def mismatched_original(asset_store, asset, **limits):
+                data = verified_reader(asset_store, asset, **limits)
+                if asset.revision_id == retained["voice"].revision_id:
+                    return data[:-1] + bytes([data[-1] ^ 1])
+                return data
+
+            with patch("cutline.v3.offline_native_speech._read_verified", side_effect=mismatched_original):
+                self.assert_media_error("MIX_PREP_SOURCE", prepare_scoped_fixture_speech, run_id, "voice_placement",
+                                        asset_store=assets)
+
+        self.assertEqual(store.get_run(run_id), saved_run)
+        self.assertEqual(store.load_revision(run_id).digest, saved_revision)
+        self.assertEqual(store.completed_assets(run_id), asset_map)
+        for logical, original in retained.items():
+            current = assets.get(asset_map[logical])
+            self.assertEqual(current, original)
+            self.assertEqual(sha256_file(assets.path(current, verify=True)), original.sha256)
+        self.assertEqual(set(scratch.iterdir()), scratch_before)
 
     def test_measured_narration_crosses_cuts_and_ends_before_explicit_silence(self):
         for count in (4, 7):
@@ -307,6 +433,118 @@ class MediaTests(unittest.TestCase):
         no_audio = self.path / "no-audio.mp4"
         runner.run("ffmpeg", ["-nostdin", "-v", "error", "-i", str(self.fixture["directory"] / "export.mp4"), "-map", "0:v:0", "-c:v", "copy", "-an", str(no_audio)], cwd=self.path)
         self.assert_media_error("EXPORT_AUDIO_PROFILE", validate_export, no_audio, self.fixture["timeline"])
+
+    def test_export_rejects_real_profile_and_truncation_derivatives(self):
+        fixture = self.fixtures[2]
+        original = fixture["directory"] / "export.mp4"
+        original_sha = sha256_file(original)
+        timeline = fixture["timeline"]
+        runner = ToolRunner()
+        # All derivatives live outside the retained workspace. Fixed paths,
+        # pinned input demuxer and local file-only protocol keep the witness
+        # independent of user filenames, input discovery and remote resources.
+        base = ["-nostdin", "-v", "error", "-n", "-threads", "2",
+                "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0",
+                "-use_absolute_path", "0", "-i", str(original), "-map", "0:v:0", "-map", "0:a:0",
+                "-c:v", "copy"]
+        short = self.path / "short-export.mp4"
+        runner.run("ffmpeg", [*base, "-c:a", "copy", "-t", "23", "-f", "mp4", str(short)], cwd=self.path)
+        self.assertLess(probe_video(short)["frame_count"], timeline["duration_frames"])
+        self.assert_media_error("EXPORT_VIDEO_PROFILE", validate_export, short, timeline)
+
+        mono = self.path / "mono-export.mp4"
+        runner.run("ffmpeg", [*base, "-c:a", "aac", "-ar", "48000", "-ac", "1", "-f", "mp4", str(mono)], cwd=self.path)
+        measured = probe_video(mono)
+        self.assertEqual(measured["frame_count"], timeline["duration_frames"])
+        self.assertEqual((measured["audio_sample_rate"], measured["audio_channels"]), (48000, 1))
+        self.assert_media_error("EXPORT_AUDIO_PROFILE", validate_export, mono, timeline)
+
+        truncated = self.path / "truncated-export.mp4"
+        with original.open("rb") as input_media:
+            with truncated.open("xb") as output_media:
+                # Preserve the MP4 signature and leading fast-start metadata,
+                # but not the original media payload or final frame coverage.
+                output_media.write(input_media.read(8_192))
+        self.assertEqual(truncated.read_bytes()[4:8], b"ftyp")
+        with self.assertRaises(MediaError):
+            validate_export(truncated, timeline)
+        self.assertEqual(sha256_file(original), original_sha)
+
+    def test_cancel_during_final_decode_hides_candidate_then_resume_reuses_it(self):
+        fixture = self.fixtures[2]
+        store = fixture["store"]
+        # Prebind observed immutable sources from the baseline run. Neither
+        # this candidate nor its deliberate interruption can mutate them.
+        bindings = {item["id"]: fixture["assets"][item["id"]].revision_id for item in fixture["manifest"]["shots"]}
+        built = compile_execution(json.dumps(fixture["manifest"]), capabilities=offline_profiles(),
+                                  scope=store.scope, asset_bindings=bindings)
+        self.assertTrue(built.valid, built.issues)
+        previous_id = fixture["summary"]["run_id"]
+        previous = store.artifact_for_run(previous_id, "_render")
+        previous_bytes = fixture["asset_store"].path(fixture["asset_store"].get(previous), verify=True)
+        previous_sha = sha256_file(previous_bytes)
+        run_id = store.create(built.revision, request_id="cancel-during-verify")
+        api = V3API(store.legacy, store.scope, enabled=True)
+        worker = Worker(store, handlers=offline_handlers())
+        for _ in range(len(built.revision.nodes)):
+            if store.artifact_for_run(run_id, "_render") and store.artifact_for_run(run_id, "_captions"):
+                break
+            self.assertTrue(worker.tick(run_id))
+        candidate = store.artifact_for_run(run_id, "_render")
+        before_cancel = store.completed_assets(run_id)
+        self.assertIsNotNone(candidate)
+        self.assertIsNotNone(store.artifact_for_run(run_id, "_captions"))
+        self.assertIsNone(store.artifact_for_run(run_id, "_verification"))
+        self.assertFalse(api.run(run_id)["exports"])
+
+        decoded = []
+        native_run = ToolRunner.run
+
+        def interrupt_after_strict_decode(runner, tool, arguments, **kwargs):
+            result = native_run(runner, tool, arguments, **kwargs)
+            # This patch is active only on the actual verify node, after the
+            # render already completed. Let the real strict full decode finish
+            # and interrupt before any sampled evidence can be published.
+            if tool == "ffmpeg" and "-xerror" in arguments and arguments[-3:] == ["-f", "null", "-"]:
+                decoded.append(True)
+                store.cancel(run_id)
+            return result
+
+        with patch.object(ToolRunner, "run", new=interrupt_after_strict_decode):
+            self.assertTrue(worker.tick(run_id))
+        self.assertEqual(decoded, [True])
+        self.assertEqual(store.get_run(run_id)["state"], "cancelled")
+        self.assertEqual(store.completed_assets(run_id), before_cancel)
+        self.assertFalse(api.run(run_id)["exports"])
+        with self.assertRaises(APIError) as caught:
+            api.artifact(run_id, candidate)
+        self.assertEqual((caught.exception.status, caught.exception.code), (404, "EXPORT_UNAVAILABLE"))
+        self.assertEqual(api.artifact(previous_id, previous).sha256, previous_sha)
+
+        reopened = V3Store(Store(store.legacy.root, require_existing=True), store.scope)
+        reopened.resume(run_id)
+        Worker(reopened, handlers=offline_handlers()).run_until_idle(run_id)
+        after = V3API(reopened.legacy, reopened.scope, enabled=True)
+        self.assertEqual(after.run(run_id)["state"], "review")
+        verification_id = reopened.artifact_for_run(run_id, "_verification")
+        self.assertIsNotNone(verification_id)
+        self.assertEqual({key: value for key, value in reopened.completed_assets(run_id).items()
+                          if key != "_verification"}, before_cancel)
+        self.assertEqual(reopened.artifact_for_run(run_id, "_render"), candidate)
+        for logical, revision in bindings.items():
+            self.assertEqual(reopened.artifact_for_run(run_id, logical), revision)
+        self.assertNotEqual(candidate, previous)
+        with self.assertRaises(APIError) as wrong_run:
+            after.artifact(run_id, previous)
+        self.assertEqual(wrong_run.exception.code, "EXPORT_UNAVAILABLE")
+        verification = json.loads(after.artifact(run_id, verification_id).path.read_text())
+        self.assertEqual(verification["artifact_sha256"], after.artifact(run_id, candidate).sha256)
+        self.assertEqual((verification["technical_status"], verification["creative_status"]), ("pass", "not_reviewed"))
+        self.assertEqual(after.artifact(previous_id, previous).sha256, sha256_file(previous_bytes))
+        self.assertEqual(sha256_file(previous_bytes), previous_sha)
+        self.assertFalse(after.run(run_id)["provider_dispatch_authorized"])
+        with reopened.legacy.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT COUNT(*) FROM budget_records").fetchone()[0], 0)
 
     def test_changed_revision_and_existing_export_are_not_overwritten(self):
         timeline = copy.deepcopy(self.fixture["timeline"])

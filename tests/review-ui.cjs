@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), vm = require("node:vm"), readline = require("node:readline");
 const {webcrypto} = require("node:crypto");
-const [scenario, rid] = process.argv.slice(2), api = `/api/v3/runs/${rid}`;
+const [scenario, rid, selectedSession] = process.argv.slice(2), api = `/api/v3/runs/${rid}`;
 let counter = 0;
 const waiting = new Map(), allRequests = [];
 const input = readline.createInterface({input: process.stdin});
@@ -75,7 +75,7 @@ function dom() {
   return {doc, metadata, registry, windowListeners, docListeners, window: {addEventListener(type, fn) { windowListeners.set(type, fn); }}};
 }
 function page(shared = new Map(), options = {}) {
-  const state = dom(); state.storage = shared; state.requests = [];
+  const state = dom(); state.storage = shared; state.requests = []; state.rehearsalCapabilityReads = 0;
   state.failNextRead = false; state.loseNextWrite = false; state.delayNextRead = false; state.releases = [];
   const storage = {getItem: key => shared.get(key) || null, setItem(key, value) { if (state.storageBroken) throw new Error("Storage full"); shared.set(key, value); }};
   state.storageBroken = !!options.storageBroken;
@@ -86,16 +86,36 @@ function page(shared = new Map(), options = {}) {
     state.requests.push(message); allRequests.push(message);
     assert.equal(opts.credentials, "same-origin"); assert.equal(opts.cache, "no-store");
     assert.equal(opts.headers["X-Cutline-Review-Scope"], "owner/default");
+    if (state.unavailableMotion && path === "/api/v3/capabilities") throw new Error("No capability response");
     if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
     const hold = state.delayNextRead && message.method === "GET" && (path === api || path.endsWith("/cost-projection"));
     if (hold) state.delayNextRead = false;
+    const holdRehearsal = state.delayNextRehearsal && message.method === "POST" && path.endsWith("/repair-quote-rehearsal/prepare");
+    if (holdRehearsal) state.delayNextRehearsal = false;
     const response = await rpc(message);
+    if (holdRehearsal) {
+      assert.equal(response.status, 201, "delayed response came from actual WSGI commit");
+      state.rehearsalSignal = opts.signal;
+      await new Promise(resolve => state.releases.push(resolve));
+    }
     if (hold) await new Promise(resolve => state.releases.push(resolve));
     if (state.loseNextWrite && message.method === "POST") { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
       headers: {get: key => response.headers[key] || null}, json: async () => {
         const value = JSON.parse(response.body);
+        if (path === "/api/v3/repair-workbench" && response.status === 200 && value.quote_rehearsal === true) {
+          state.rehearsalCapabilityReads++;
+        }
         if (state.invalidHolds && value.fixture_holds) value.fixture_holds.groups[0].each_cents++;
+        if (state.staleMotion && path === "/api/v3/capabilities" && value.motion_contract) {
+          value.motion_contract.revision = "stale-motion-fixture";
+          value.motion_contract.modes.text_to_video.size = [360, 640];
+        }
+        if (state.wrongTechnicalRevision && path.endsWith("/export-technical-status")) {
+          value.execution_digest = "0".repeat(64); value.execution_revision_id = "execution_" + value.execution_digest;
+        }
+        if (state.unknownVerifyHold && path.endsWith("/export-technical-status")) value.verify_hold = "unsanitized-private-path";
+        if (state.renderResourceResponse && path === api) state.renderResourceResponse(value);
         if (state.invalidCosts && path.endsWith("/cost-projection")) value.revision_id = "different-revision";
         if (scenario === "future_envelope") value.api_version = "cutline.api.future";
         else if (scenario === "absent_envelope") delete value.api_version;
@@ -145,7 +165,90 @@ async function run() {
     assert.equal(p.n("review-start").disabled, true); assert.equal(postCount(p), 0);
     process.stderr.write("PASS version refusal\n"); return;
   }
-  const p = page(); await loaded(p);
+  const p = page(new Map(), {session: selectedSession}); await loaded(p);
+  if (scenario === "technical_export") {
+    const button = p.n("review-technical-read"), status = p.n("review-technical-status"), proof = p.n("review-technical-evidence");
+    assert.equal(p.n("review-technical").hidden, false);
+    assert.equal(p.requests.some(r => r.path.endsWith("/export-technical-status")), false);
+    button.click();
+    await until(() => /passed for this exact saved export/.test(status.textContent), "retained technical pass");
+    assert.match(proof.textContent, /Assessed executionexecution_[a-f0-9]{64}/);
+    assert.match(proof.textContent, /Verify revisionasset_[a-f0-9]{32}/);
+    assert.match(proof.textContent, /Visual sampling\d+ samples across the video, not a continuous check/);
+    assert.match(proof.textContent, /Audio coverageSound detected.*final words were not checked/);
+    assert.match(proof.textContent, /Not establishedContinuous black or frozen footage checks/);
+    assert.equal(postCount(p), 0);
+    p.wrongTechnicalRevision = true;
+    button.click();
+    await until(() => /No pass is shown/.test(status.textContent), "stale technical proof refused");
+    assert.equal(proof.textContent, "");
+    p.wrongTechnicalRevision = false;
+    button.click();
+    await until(() => /passed for this exact saved export/.test(status.textContent), "current proof restored");
+    await rpc({control: "switch_workspace"});
+    p.windowListeners.get("focus")();
+    await until(() => /Review paused/.test(p.n("review-status").textContent), "technical evidence cleared on scope change");
+    assert.equal(proof.textContent, "");
+    assert.equal(p.n("review-technical").hidden, true);
+    assert.equal(postCount(p), 0);
+    process.stderr.write("PASS technical export: real WSGI/Verify, refused obsolete proof and scope change.\n");
+    return;
+  }
+  if (scenario === "repair_rehearsal_scope") {
+    const section = p.n("repair-rehearsal"), check = p.n("repair-quote-check"), prep = p.n("repair-rehearsal-prepare"),
+      ack = p.n("repair-rehearsal-ack"), note = p.n("repair-rehearsal-status");
+    const workbenchChecks = () => p.rehearsalCapabilityReads;
+    await until(() => !check.disabled && workbenchChecks() >= 2, "base and fresh scoped workbench capabilities");
+    await tick(); check.click();
+    await until(() => !section.hidden && !prep.disabled, "rehearsal is available for the exact selected basis");
+    p.delayNextRehearsal = true;
+    const before = postCount(p);
+    prep.click();
+    await until(() => p.releases.length && p.rehearsalSignal, "delayed actual saved receipt");
+    p.unavailableMotion = true;
+    p.windowListeners.get("focus")();
+    await until(() => /Saved state could not be checked/.test(p.n("review-status").textContent), "transient capability failure");
+    assert.equal(p.rehearsalSignal.aborted, true, "only the rehearsal fetch was cancelled");
+    assert.equal(section.hidden, true);
+    p.releases.shift()(); await tick(); await tick();
+    assert.equal(postCount(p), before + 1);
+    assert.equal(section.hidden, true); assert.equal(note.textContent, "");
+    // Force entry callbacks as well as checking the disabled controls.
+    prep.dispatch("click"); ack.dispatch("click"); await tick();
+    assert.equal(postCount(p), before + 1);
+    p.unavailableMotion = false;
+    p.windowListeners.get("focus")(); await tick(); await tick();
+    prep.dispatch("click"); ack.dispatch("click"); await tick();
+    assert.equal(postCount(p), before + 1, "a later successful generic capability response is not a scoped refresh");
+    const previousChecks = workbenchChecks();
+    p.n("review-refresh").click(); await loaded(p);
+    await until(() => workbenchChecks() > previousChecks && !check.disabled, "fresh Review and scoped quote capability");
+    await tick(); check.click();
+    await until(() => !prep.disabled && !section.hidden, "selected basis revalidated");
+    prep.click();
+    await until(() => /Exact test receipt prepared/.test(note.textContent), "new receipt after refresh");
+    assert.equal(postCount(p), before + 2);
+    assert.equal(ack.disabled, true, "no automatic acknowledgment");
+    p.windowListeners.get("pagehide")();
+    assert.equal(section.hidden, true);
+    process.stderr.write("PASS rehearsal scope: actual WSGI with delayed client acknowledgment.\n");
+    return;
+  }
+  if (["technical_verify_hold", "technical_caption_hold"].includes(scenario)) {
+    const button = p.n("review-technical-read"), note = p.n("review-technical-status"), proof = p.n("review-technical-evidence");
+    button.click();
+    const message = scenario === "technical_caption_hold" ? /saved captions do not match this video/ : /48 kHz stereo AAC audio track/;
+    await until(() => message.test(note.textContent), "actual Verify rejection reason");
+    assert.match(proof.textContent, /Assessed executionexecution_[a-f0-9]{64}/);
+    assert.doesNotMatch(proof.textContent, /Verify revision|Saved video revision/);
+    p.unknownVerifyHold = true;
+    button.click();
+    await until(() => /run is on hold/.test(note.textContent), "unrecognised Verify reason is not displayed");
+    assert.doesNotMatch(note.textContent, /unsanitized-private-path/);
+    assert.equal(postCount(p), 0);
+    process.stderr.write("PASS actual Verify hold remains read-only and revision-scoped.\n");
+    return;
+  }
   if (["costs", "fixture_holds", "unavailable_holds"].includes(scenario)) {
     const button = p.n("review-cost-read"), note = p.n("review-cost-status"), amounts = p.n("review-costs");
     assert.equal(button.disabled, false); assert.equal(amounts.textContent, "");
@@ -156,6 +259,15 @@ async function run() {
     if (scenario === "costs") {
       assert.doesNotMatch(note.textContent, /Hold details unavailable/);
       assert.doesNotMatch(amounts.textContent, /Offline example/);
+      assert.match(amounts.textContent, /Motion profile.*Text-only, 720 × 1280, 3–15 seconds/);
+      assert.match(amounts.textContent, /Paid generation.*Account access and a complete spending quote are not verified/);
+      for (const flag of ["unavailableMotion", "staleMotion"]) {
+        p[flag] = true; button.click();
+        await until(() => /Offline record/.test(note.textContent), "read numeric costs without matching motion metadata");
+        assert.match(amounts.textContent, /Settled.*\$0.00/);
+        assert.doesNotMatch(amounts.textContent, /Motion profile|Paid generation|360 × 640/);
+        p[flag] = false;
+      }
     }
     if (scenario === "fixture_holds") {
       assert.match(amounts.textContent, /Still reserved.*\$4\.54/);
@@ -205,6 +317,62 @@ async function run() {
     assert.equal(button.disabled, false);
     assert.equal(postCount(p), 0); process.stderr.write("PASS read-only costs\n"); return;
   }
+  if (scenario === "render_resource_hold") {
+    const hold = p.n("review-run-hold");
+    assert.equal(hold.hidden, false);
+    assert.match(hold.textContent, /Make sure the render volume is available and has enough free space before resuming/);
+    assert.doesNotMatch(hold.textContent, /MEDIA_DISK_SPACE|asset_|\/tmp/);
+    assert.equal(p.n("review-start").disabled, true);
+    assert.equal(p.n("review-video").src, "");
+    const transform = async fn => {
+      p.renderResourceResponse = fn;
+      p.n("review-refresh").click(); await loaded(p);
+    };
+    // Isolate formatting/qualification from the real WSGI disk fixture.
+    // Native #307 and #310 exercise the real timeout and capability paths.
+    for (const [code, copy] of [["MEDIA_TIMEOUT", /reached its time limit/],
+                                  ["TOOL_CAPABILITY", /FFmpeg lacks a feature this render requires\. Use the supported FFmpeg build/]]) {
+      await transform(value => {
+        value.public_error = value.public_error.replace("MEDIA_DISK_SPACE", code);
+        value.nodes.find(node => node.kind === "render").reason = value.public_error;
+      });
+      assert.match(hold.textContent, copy);
+    }
+    for (const change of [
+      (value, node) => { node.kind = "verify"; },
+      (value, node) => { node.reason = "Old unrelated failure."; },
+      (value, node) => { node.asset_revision_id = "asset_" + "0".repeat(32); },
+      (value, node) => { value.cancel_requested = true; },
+      (value, node) => { value.public_error += " Additional text."; node.reason = value.public_error; },
+      (value, node) => { value.public_error = value.public_error.replace("MEDIA_DISK_SPACE", "OTHER_CODE"); node.reason = value.public_error; }
+    ]) {
+      await transform(value => change(value, value.nodes.find(node => node.kind === "render")));
+      assert.match(hold.textContent, /^Video on hold:/);
+      assert.doesNotMatch(hold.textContent, /Make sure the render volume is available and has enough free space/);
+    }
+    await transform(null);
+    assert.match(hold.textContent, /Make sure the render volume is available and has enough free space/);
+    assert.equal(postCount(p), 0);
+    process.stderr.write("PASS actual owner Render disk hold and fixed resource guidance.\n");
+    return;
+  }
+  if (scenario === "speech_timing_hold") {
+    const hold = p.n("review-run-hold");
+    assert.equal(hold.hidden, false); assert.equal(hold.getAttribute("role"), "status");
+    assert.match(hold.textContent, /Narration timing hold: 8\.333 ms too short/);
+    assert.match(hold.textContent, /Planned 74 frames; the original take needs 75 frames at 30 fps/);
+    assert.match(hold.textContent, /original audio was kept/);
+    assert.doesNotMatch(hold.textContent, /asset_|SPEECH_WINDOW_SHORT|\/tmp/);
+    assert.equal(p.n("review-start").disabled, true); assert.equal(postCount(p), 0);
+    assert.equal(p.n("review-video").src, "");
+    p.failNextRead = true;
+    p.n("review-refresh").click();
+    await until(() => /could not be checked/.test(p.n("review-status").textContent) && settled(p), "failed refresh");
+    assert.equal(hold.hidden, true); assert.equal(hold.textContent, "");
+    p.n("review-refresh").click(); await loaded(p);
+    assert.match(hold.textContent, /Narration timing hold/);
+    assert.equal(postCount(p), 0); process.stderr.write("PASS real pinned hold details\n"); return;
+  }
   if (scenario === "held_details") {
     assert.match(p.n("review-run-hold").textContent, /Saved audio needs attention/);
     assert.match(p.n("review-steps").textContent, /failed · Missing local inputs/);
@@ -219,6 +387,14 @@ async function run() {
   p.n("review-video").dispatch("play"); p.n("review-video").dispatch("timeupdate"); p.n("review-video").dispatch("ended");
   assert.equal(postCount(p), 0, "playback cannot fabricate an attestation");
   await started(p);
+  if (scenario === "pinned_caption_copy") {
+    const text = p.n("review-state").textContent;
+    assert.match(text, /Caption timingMeasured utterance windows/);
+    assert.match(text, /Spoken wordsNot automatically verified/);
+    assert.match(text, /Creative reviewNot submitted/);
+    assert.equal(postCount(p), 1, "only the explicit session creation wrote a record");
+    process.stderr.write("PASS pinned window evidence is not a lexical approval\n"); return;
+  }
   if (scenario === "complete") {
     assert.equal(p.n("review-evidence-attest").checked, false);
     p.n("review-evidence-form").dispatch("submit"); assert.equal(postCount(p), 1);

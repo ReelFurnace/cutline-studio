@@ -1,7 +1,8 @@
 """Real browser + authenticated, read-only loopback Studio with synthetic saved runs.
 
-Setup writes synthetic records before inspection. No worker, provider, live
-account, caption render, or media playback is part of this reader check.
+The baseline uses saved synthetic state. The ordinary export check also runs the
+real offline worker and downloads its verified media. Neither uses a provider
+or evaluates creative quality.
 """
 import base64
 from contextlib import ExitStack
@@ -23,9 +24,19 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from cutline.db import Store
 from cutline.server import Studio, Quiet
+from cutline.v3.caption_hold import SpeechWindowEvidence
+from cutline.v3.execution import TrustedScope, canonical
+from cutline.v3.registry import offline_profiles
+from cutline.v3.speech_execution import compile_pinned_speech
+from cutline.v3.store import V3Store
+from test_v3_pinned_caption_alignment import CASE as PINNED_AUDIO, scene
 from test_v3_routes import V3Routes
 from settings_key_feedback_browser import check_key_feedback, check_lifecycle
 from workspace_names_browser import check_workspace_names, prepare_local_cert
+from repair_workbench_browser import check_repair_workbench
+from review_export_browser import check_owner_export
+from quiet_join_review_browser import check_quiet_join_review
+from normalization_review_browser import check_normalization_review
 
 
 def seed(f):
@@ -37,11 +48,28 @@ def seed(f):
         cx.execute("UPDATE v3_runs SET state='hold',public_error='Saved input missing' WHERE id=?", (held,))
         cx.execute("UPDATE v3_nodes SET state='failed',reason='Local audio unavailable' "
                    "WHERE run_id=? AND node_id='silence:quiet'", (held,))
+    # This is a presentation fixture, not source-evidence creation by the
+    # graph worker. The real worker/WSGI hold contract is tested separately.
+    audio = (PINNED_AUDIO[0], (*PINNED_AUDIO[1][:3], 74), (*PINNED_AUDIO[2][:3], 76))
+    scope = TrustedScope("owner", "default")
+    compiled = compile_pinned_speech(canonical(scene(audio, four=False)), capabilities=offline_profiles(),
+                                     scope=scope, caption_evidence=True)
+    assert compiled.valid, compiled.issues
+    graph = V3Store(f.root, scope)
+    speech_held = graph.create(compiled.revision, request_id="browser-speech-hold")
+    window = SpeechWindowEvidence("voice_placement", "voice", "asset_" + "0"*32, "1"*64, "2"*64, 74, 39600, 16000)
+    code = window.code()
+    assert code == "SPEECH_WINDOW_SHORT"
+    with graph.tx() as cx:
+        cx.execute("UPDATE v3_runs SET state='hold',public_error=? WHERE id=?",
+                   (window.public_message(code), speech_held))
+        cx.execute("UPDATE v3_nodes SET state='failed',reason=? WHERE node_id='compile:timeline' AND run_id=?",
+                   (f"{code}: A local node stopped. Saved inputs were kept; review the issue before resuming.", speech_held))
     future = f.archive_fixture(plan, lambda d: d.update(schema_version="fixture.execution.future"))
     legacy = f.root.create("Legacy saved browser fixture", "Kore", "fixture", 0)
     with f.root.tx() as cx:
         cx.execute("UPDATE runs SET state='hold',public_error='Original saved hold' WHERE id=?", (legacy,))
-    return held, future, legacy
+    return held, speech_held, future, legacy
 
 
 def run():
@@ -116,7 +144,7 @@ def run():
         widths = (320,390)
         for width in widths:
             page("/reviews", width, "document.querySelector('#review-runs')?.innerText.includes('No saved videos')")
-        held, future, legacy = seed(f)
+        held, speech_held, future, legacy = seed(f)
         for width in widths:
             page("/reviews/"+held,width,"document.querySelector('#review-run-hold')?.innerText.includes('Saved input missing')")
             js("document.querySelector('.review-run-details summary').click()")
@@ -125,15 +153,33 @@ def run():
             assert js("return document.querySelector('#review-audio').innerText.includes('quiet · quiet_placement')")
             assert js("return document.querySelector('#review-start').disabled && !document.querySelector('#review-video').currentSrc")
             assert js("return document.documentElement.scrollWidth <= innerWidth")
+            page("/reviews/"+speech_held,width,
+                 "document.querySelector('#review-run-hold')?.innerText.includes('8.333 ms too short')")
+            assert js("return document.querySelector('#review-run-hold').getAttribute('role') === 'status'")
+            assert js("return document.querySelector('#review-run-hold').innerText.includes('needs 75 frames at 30 fps')")
+            assert js("return document.querySelector('#review-start').disabled && !document.querySelector('#review-video').currentSrc")
             page("/reviews/"+future,width,"document.querySelector('#review-error')?.innerText.includes('compatible version')")
             assert js("return document.querySelector('#review-start').disabled")
             page("/runs/"+legacy,width,"document.querySelector('#run-detail')?.innerText.includes('Original saved hold')")
         assert not writes, writes
-        print("PASS: 8 real Chrome visits at 320/390 CSS pixels; empty, partially populated/held, "
+        print("PASS: 10 real Chrome visits at 320/390 CSS pixels; empty, partially populated/held, typed speech hold, "
               "unsupported revision, and legacy. No HTTP mutations or external interfaces.")
+        # The archived/read-only baseline deliberately seeds incomplete saved
+        # records. Do not mix it with real shared-queue admission.
+        command(api+"/url", {"url": "about:blank"})
+        f = V3Routes()
+        f.root = Store(home / "ordinary-export-data")
+        f.studio = Studio(f.root, "browser-fixture")
+        f.auth = f.studio.credential
+        assert f.studio.worker is None and f.studio.supervisor is None
+        check_owner_export(f, command, api, cdp, js, home, page)
+        assert not writes, writes
         check_workspace_names(command, api, cdp, js, home)
         check_key_feedback(command,api,cdp,js)
         check_lifecycle(command,api,cdp,js)
+        check_repair_workbench(command, api, cdp, js, home)
+        check_normalization_review(command, api, cdp, js, home)
+        check_quiet_join_review(command, api, cdp, js, home)
 
 
 if __name__ == "__main__":

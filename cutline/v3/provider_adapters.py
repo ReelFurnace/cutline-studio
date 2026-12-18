@@ -22,18 +22,18 @@ import time
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from ..admission import AuthorityUnavailable
 from ..db import Conflict
 from .assets import AssetStore
 from .costing import BudgetLedger
 from .execution import TrustedScope, canonical, digest_json
 from .media_probe import probe_video
+from .motion_capabilities import (
+    ADAPTER_REVISION, API_REVISION, INTERACTIONS, REVISION as MOTION_REVISION,
+    MODEL, ORIGIN, UNPRICED, VIDEO_OUTPUT_MICROUSD_PER_SECOND,
+    WIRE_CAPABILITY_REVISION as CAPABILITY_REVISION, offline_rejection, prompt_rejection, snapshot as motion_snapshot,
+)
 
-API_REVISION = "2026-05-20"
-ADAPTER_REVISION = "cutline.omni-rest.2026-12-09.1"
-CAPABILITY_REVISION = "google-public-docs-2026-12-09"
-MODEL = "gemini-omni-1.2-flash"
-ORIGIN = "https://generativelanguage.googleapis.com"
-INTERACTIONS = ORIGIN + "/v1beta/interactions"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}\Z")
 _RECEIPT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,199}\Z")
 _FILE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\Z")
@@ -93,23 +93,28 @@ class PreparedRequest:
     identity: ProviderIdentity
     body_json: str = field(repr=False)
     digest: str
+    motion_contract_revision: str | None = None
 
     @property
     def body(self):
         return json.loads(self.body_json)
 
     def content(self):
-        return {"schema_version": "cutline.omni-request.v1", "identity": asdict(self.identity),
+        return {"schema_version": "cutline.omni-request.v1" if self.motion_contract_revision is None
+                else "cutline.omni-request.v2", "identity": asdict(self.identity),
                 "method": "POST", "endpoint": INTERACTIONS,
                 "headers": {"Api-Revision": API_REVISION, "Content-Type": "application/json"},
-                "body": self.body}
+                "body": self.body, **({"motion_contract_revision": self.motion_contract_revision}
+                                      if self.motion_contract_revision is not None else {})}
 
     def to_dict(self):
         """Private persistence contract; contains the user's prompt, never keys."""
         return {**self.content(), "digest": self.digest}
 
     def public(self):
-        return {"schema_version": "cutline.omni-request.v1", "request_digest": self.digest,
+        return {"schema_version": self.content()["schema_version"], "request_digest": self.digest,
+                **({"motion_contract_revision": self.motion_contract_revision}
+                   if self.motion_contract_revision is not None else {}),
                 "model": self.identity.model, "api_revision": self.identity.api_revision,
                 "capability_revision": self.identity.capability_revision,
                 "adapter_revision": self.identity.adapter_revision,
@@ -117,6 +122,8 @@ class PreparedRequest:
                 "dispatch_authorized": False, "production_qualified": False}
 
     def verify(self):
+        if self.motion_contract_revision not in (None, MOTION_REVISION):
+            raise AdapterError("UNSUPPORTED_PIN", "Restore compatible capability evidence for this saved request.")
         body = self.body
         if (body.keys() != {"model", "input", "response_format", "background", "store"}
                 or body["model"] != MODEL or body["background"] is not True or body["store"] is not True):
@@ -135,14 +142,27 @@ class PreparedRequest:
     @classmethod
     def from_dict(cls, data):
         try:
-            if not isinstance(data, dict) or data.keys() != {"schema_version", "identity", "method", "endpoint", "headers", "body", "digest"}:
+            if not isinstance(data, dict):
                 raise ValueError()
-            if (data["schema_version"] != "cutline.omni-request.v1" or data["method"] != "POST"
+            version = data.get("schema_version")
+            fields = {"schema_version", "identity", "method", "endpoint", "headers", "body", "digest"}
+            if version == "cutline.omni-request.v2":
+                fields.add("motion_contract_revision")
+            if version not in ("cutline.omni-request.v1", "cutline.omni-request.v2") or data.keys() != fields:
+                raise ValueError()
+            if version == "cutline.omni-request.v2" and data["motion_contract_revision"] != MOTION_REVISION:
+                raise AdapterError("UNSUPPORTED_PIN", "Restore compatible capability evidence for this saved request.")
+            if (data["method"] != "POST"
                     or data["endpoint"] != INTERACTIONS or data["headers"] != {"Api-Revision": API_REVISION, "Content-Type": "application/json"}):
                 raise ValueError()
             pins = dict(data["identity"])
             pins["scope"] = TrustedScope(**pins["scope"])
-            return cls(ProviderIdentity(**pins), canonical(data["body"]), data["digest"]).verify()
+            return cls(ProviderIdentity(**pins), canonical(data["body"]), data["digest"],
+                       data.get("motion_contract_revision")).verify()
+        except AdapterError as error:
+            if error.code == "UNSUPPORTED_PIN":
+                raise
+            raise AdapterError("REQUEST_RECORD_INVALID") from None
         except (TypeError, ValueError, KeyError, AttributeError):
             raise AdapterError("REQUEST_RECORD_INVALID") from None
 
@@ -163,17 +183,20 @@ def prepare_omni_request(spec, *, identity: ProviderIdentity) -> PreparedRequest
     if not isinstance(spec, dict) or spec.keys() != {"mode", "prompt", "duration_seconds", "width", "height"}:
         raise AdapterError("REQUEST_FIELDS", "Use only the supported generation parameters.")
     if spec["mode"] != "text_to_video":
-        raise AdapterError("MODE_UNIMPLEMENTED", "Conditioning, frame control, extension and editing need their own tested adapters.")
-    _prompt(spec["prompt"])
-    if type(spec["duration_seconds"]) is not int or not 3 <= spec["duration_seconds"] <= 15:
-        raise AdapterError("UNSUPPORTED_DURATION", "New generation requires whole seconds from 3 through 15.")
-    if type(spec["width"]) is not int or type(spec["height"]) is not int or (spec["width"], spec["height"]) != (720, 1280):
-        raise AdapterError("UNSUPPORTED_SIZE", "This adapter contract is limited to portrait 720p.")
+        error = offline_rejection(mode=spec["mode"], duration_seconds=None, width=None, height=None)
+        raise AdapterError(error.code, error.message)
+    error = prompt_rejection(spec["prompt"])
+    if error is not None:
+        raise AdapterError(error.code, error.message)
+    error = offline_rejection(mode=spec["mode"], duration_seconds=spec["duration_seconds"],
+                              width=spec["width"], height=spec["height"])
+    if error is not None:
+        raise AdapterError(error.code, error.message)
     body = {"model": identity.model, "input": spec["prompt"], "background": True, "store": True,
             "response_format": {"type": "video", "duration": f"{spec['duration_seconds']}s",
                                 "aspect_ratio": "9:16", "resolution": "720p", "delivery": "uri"}}
-    candidate = PreparedRequest(identity, canonical(body), "")
-    return PreparedRequest(identity, candidate.body_json, digest_json(candidate.content())).verify()
+    candidate = PreparedRequest(identity, canonical(body), "", MOTION_REVISION)
+    return PreparedRequest(identity, candidate.body_json, digest_json(candidate.content()), MOTION_REVISION).verify()
 
 
 def capability_report():
@@ -186,16 +209,16 @@ def capability_report():
                          for mode in ("reference_to_video", "first_last_frame", "edit", "extend")}},
             "account_access": "inconclusive", "api_revision_account_check": "inconclusive",
             "live_quality": "inconclusive", "complete_pricing": "inconclusive",
-            "dispatch_authorized": False, "production_qualified": False}
+            "dispatch_authorized": False, "production_qualified": False,
+            "motion_contract": motion_snapshot()}
 
 
 def pricing_inputs(request):
     request.verify()
     seconds = int(request.body["response_format"]["duration"][:-1])
     return {"request_digest": request.digest, "requested_seconds": seconds, "final_trim_is_billing_basis": False,
-            "known_video_output_microusd": seconds * 69504, "maximum_microusd": None, "complete": False,
-            "missing": ["input_token_bound", "output_text_bound", "invoice_rounding", "interaction_read_charges",
-                        "async_failure_billing", "cancellation_billing"], "authorizes_dispatch": False}
+            "known_video_output_microusd": seconds * VIDEO_OUTPUT_MICROUSD_PER_SECOND, "maximum_microusd": None, "complete": False,
+            "missing": list(UNPRICED), "authorizes_dispatch": False}
 
 
 @dataclass(frozen=True)
@@ -579,14 +602,18 @@ class ProviderJournal:
     def prepare(self, request):
         self._budget(request)
         with self.store.tx() as cx:
-            existing = cx.execute("SELECT request_digest FROM v3_provider_attempts WHERE attempt_id=?", (request.identity.attempt_id,)).fetchone()
-            if existing and existing[0] != request.digest:
-                raise Conflict("The provider attempt already identifies another request.")
-            if not existing:
-                cx.execute("INSERT INTO v3_provider_attempts(attempt_id,request_digest,request_json,phase) VALUES (?,?,?,'prepared')",
-                           (request.identity.attempt_id, request.digest, canonical(request.to_dict())))
-                self._event(cx, request.identity.attempt_id, "prepared", {"request_digest": request.digest, "transport": "offline_fixture"})
+            self._prepare(cx, request)
         return self.public(request.identity.attempt_id)
+
+    def _prepare(self, cx, request):
+        aid = request.identity.attempt_id
+        existing = cx.execute("SELECT request_digest FROM v3_provider_attempts WHERE attempt_id=?", (aid,)).fetchone()
+        if existing and existing[0] != request.digest:
+            raise Conflict("The provider attempt already identifies another request.")
+        if not existing:
+            cx.execute("INSERT INTO v3_provider_attempts(attempt_id,request_digest,request_json,phase) VALUES (?,?,?,'prepared')",
+                       (aid, request.digest, canonical(request.to_dict())))
+            self._event(cx, aid, "prepared", {"request_digest": request.digest, "transport": "offline_fixture"})
 
     def _row(self, attempt_id):
         _identity(attempt_id)
@@ -620,23 +647,31 @@ class ProviderJournal:
 
     def dispatching(self, attempt_id, now, policy):
         with self.store.tx() as cx:
-            changed = cx.execute("UPDATE v3_provider_attempts SET phase='dispatching',dispatch_count=1,deadline_at=?,"
-                                 "error_code=NULL,updated=unixepoch() WHERE attempt_id=? AND dispatch_count=0 AND cancel_requested=0",
-                                 (now + policy.deadline_seconds, attempt_id)).rowcount
-            if changed != 1:
-                raise Conflict("This attempt cannot acquire a second submission.")
-            self._event(cx, attempt_id, "dispatching", {"transport": "offline_fixture", "request_creates": 1})
+            self._dispatching(cx, attempt_id, now, policy)
+
+    def _dispatching(self, cx, attempt_id, now, policy):
+        changed = cx.execute("UPDATE v3_provider_attempts SET phase='dispatching',dispatch_count=1,deadline_at=?,"
+                             "error_code=NULL,updated=unixepoch() WHERE attempt_id=? AND dispatch_count=0 AND cancel_requested=0",
+                             (now + policy.deadline_seconds, attempt_id)).rowcount
+        if changed != 1:
+            raise Conflict("This attempt cannot acquire a second submission.")
+        self._event(cx, attempt_id, "dispatching", {"transport": "offline_fixture", "request_creates": 1})
+
+    def _record_receipt(self, cx, attempt_id, receipt, response_digest, *, first):
+        self._event(cx, attempt_id, "receipt", {"response_digest": response_digest,
+                    "receipt_digest": hashlib.sha256(receipt.encode()).hexdigest()})
 
     def acknowledge(self, attempt_id, receipt, response_digest):
         if not isinstance(receipt, str) or not _RECEIPT.fullmatch(receipt):
             raise AdapterError("MISSING_RECEIPT")
-        row = self._row(attempt_id)
-        if row["receipt"] is not None and row["receipt"] != receipt:
-            raise AdapterError("RECEIPT_MISMATCH")
+        self._row(attempt_id)  # verify the workspace before entering the writer
         with self.store.tx() as cx:
+            previous = cx.execute("SELECT receipt FROM v3_provider_attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+            if previous is None or (previous[0] is not None and previous[0] != receipt):
+                raise AdapterError("RECEIPT_MISMATCH")
             cx.execute("UPDATE v3_provider_attempts SET receipt=coalesce(receipt,?),phase=CASE WHEN phase='dispatching' THEN 'accepted' ELSE phase END,"
                        "updated=unixepoch() WHERE attempt_id=?", (receipt, attempt_id))
-            self._event(cx, attempt_id, "receipt", {"response_digest": response_digest, "receipt_digest": hashlib.sha256(receipt.encode()).hexdigest()})
+            self._record_receipt(cx, attempt_id, receipt, response_digest, first=previous[0] is None)
         budget = self._budget(self.request(attempt_id))
         if budget["state"] in ("dispatching", "uncertain"):
             self.ledger.record_outcome(attempt_id, state="accepted", receipt_ref=receipt)
@@ -689,6 +724,9 @@ class ProviderJournal:
             self._event(cx, attempt_id, "observed", json.loads(result.evidence_json))
         return True
 
+    def _permit_read(self, cx, attempt_id, operation):
+        pass  # The standalone fixture has no graph stop gate.
+
     def read_intent(self, attempt_id, operation, now, policy):
         columns = {"poll": ("poll_count", "next_poll_at", policy.max_polls),
                    "file": ("file_poll_count", "next_file_at", policy.max_file_polls),
@@ -703,6 +741,7 @@ class ProviderJournal:
             raise AdapterError("POLL_BACKOFF", "The original operation is waiting for its bounded next poll.")
         delay = min(policy.maximum_delay_seconds, policy.initial_delay_seconds * (2 ** min(row[count], 6)))
         with self.store.tx() as cx:
+            self._permit_read(cx, attempt_id, operation)
             cx.execute(f"UPDATE v3_provider_attempts SET {count}={count}+1,{next_at}=?,updated=unixepoch() WHERE attempt_id=?",
                        (now + delay, attempt_id))
             self._event(cx, attempt_id, "read_intent", {"operation": operation, "number": row[count]+1})
@@ -711,6 +750,9 @@ class ProviderJournal:
         column = {"poll": "next_poll_at", "file": "next_file_at", "download": "next_download_at"}[operation]
         with self.store.tx() as cx:
             cx.execute(f"UPDATE v3_provider_attempts SET {column}=max({column},?) WHERE attempt_id=?", (next_at, attempt_id))
+
+    def _matches_producer(self, asset, attempt_id):
+        return asset.producer_node_id == "provider:" + attempt_id
 
     def complete_asset(self, attempt_id, asset_revision_id):
         row = self._row(attempt_id)
@@ -722,18 +764,28 @@ class ProviderJournal:
         AssetStore(self.store).path(asset, verify=True)
         request = self.request(attempt_id)
         if (asset.kind != "video" or asset.provenance != "synthetic_offline"
-                or asset.producer_node_id != "provider:" + attempt_id
+                or not self._matches_producer(asset, attempt_id)
                 or asset.metadata.get("provider_request_digest") != row["request_digest"]
                 or asset.metadata.get("provider_attempt_id") != attempt_id
                 or asset.metadata.get("provider_model") != request.identity.model
                 or asset.metadata.get("adapter_revision") != ADAPTER_REVISION
                 or (row["media_sha256"] is not None and asset.sha256 != row["media_sha256"])):
             raise AdapterError("ARTIFACT_REQUEST_MISMATCH")
-        if row["asset_revision_id"] is not None and row["asset_revision_id"] != asset_revision_id:
-            raise AdapterError("IMMUTABLE_RESULT_CONFLICT")
+        if row["asset_revision_id"] is not None:
+            if row["asset_revision_id"] != asset_revision_id:
+                raise AdapterError("IMMUTABLE_RESULT_CONFLICT")
+            return
         with self.store.tx() as cx:
-            cx.execute("UPDATE v3_provider_attempts SET phase='downloaded',asset_revision_id=?,media_sha256=coalesce(media_sha256,?),error_code=NULL,updated=unixepoch() WHERE attempt_id=?",
-                       (asset_revision_id, asset.sha256, attempt_id))
+            changed = cx.execute("UPDATE v3_provider_attempts SET phase='downloaded',asset_revision_id=?,"
+                                 "media_sha256=coalesce(media_sha256,?),error_code=NULL,updated=unixepoch() "
+                                 "WHERE attempt_id=? AND asset_revision_id IS NULL",
+                                 (asset_revision_id, asset.sha256, attempt_id)).rowcount
+            if not changed:
+                saved = cx.execute("SELECT asset_revision_id FROM v3_provider_attempts WHERE attempt_id=?",
+                                   (attempt_id,)).fetchone()
+                if saved is None or saved[0] != asset_revision_id:
+                    raise AdapterError("IMMUTABLE_RESULT_CONFLICT")
+                return
             self._event(cx, attempt_id, "asset_saved", {"asset_revision_id": asset_revision_id, "sha256": asset.sha256,
                                                        "size_bytes": asset.size_bytes, "creative_quality": "inconclusive"})
 
@@ -758,7 +810,7 @@ class OmniAdapter:
     def prepare(self, request):
         return self.journal.prepare(request)
 
-    def _pins(self, request):
+    def _check_pin(self, request):
         request.verify()
         if self.credential_version is None:
             raise AdapterError("ORIGINAL_CREDENTIAL_UNAVAILABLE")
@@ -766,7 +818,13 @@ class OmniAdapter:
             raise AdapterError("CREDENTIAL_PIN_MISMATCH")
         if self.provider_account_id != request.identity.provider_account_id:
             raise AdapterError("PROVIDER_ACCOUNT_MISMATCH")
+
+    def _pins(self, request):
+        self._check_pin(request)
         self.journal._budget(request)
+
+    def _before_io(self, request, operation):
+        pass  # The standalone fixture has no shared worker authority.
 
     def _call(self, request, method, url, *, body=None, media=False):
         self._pins(request)
@@ -777,6 +835,8 @@ class OmniAdapter:
             request.identity.provider_account_id, self.policy.timeout_seconds, limit, False)
         try:
             response = self.transport.request(call)
+        except AuthorityUnavailable:
+            raise
         except Exception:
             raise AdapterError("TRANSPORT_OUTCOME_UNKNOWN") from None
         if (not isinstance(response, TransportResponse) or type(response.status) is not int
@@ -871,14 +931,23 @@ class OmniAdapter:
                     self.journal.problem(attempt_id, "DISPATCH_UNCERTAIN", uncertain=True)
                     return self.journal.public(attempt_id)
                 self.journal.dispatching(attempt_id, self.clock(), self.policy)
-                response = self._call(request, "POST", INTERACTIONS, body=request.body)
-                if self._http(attempt_id, response, operation="submit", create=True):
-                    self._consume(attempt_id, request, response)
-                self.journal.schedule(attempt_id, "poll", self.clock() + self.policy.initial_delay_seconds)
+                self._send_opened(request)
+            except AuthorityUnavailable:
+                raise
             except (AdapterError, Conflict) as error:
                 self.journal.problem(attempt_id, getattr(error, "code", "RESERVATION_UNAVAILABLE"),
                                      uncertain=self.journal._row(attempt_id)["dispatch_count"] > 0)
             return self.journal.public(attempt_id)
+
+    def _send_opened(self, request):
+        # Private continuation: only the caller that JUST committed a new
+        # intent may enter. Saved intent/receipt rows never grant this call.
+        attempt_id = request.identity.attempt_id
+        self._before_io(request, "submit")
+        response = self._call(request, "POST", INTERACTIONS, body=request.body)
+        if self._http(attempt_id, response, operation="submit", create=True):
+            self._consume(attempt_id, request, response)
+        self.journal.schedule(attempt_id, "poll", self.clock() + self.policy.initial_delay_seconds)
 
     def _poll(self, attempt_id, request):
         row = self.journal._row(attempt_id)
@@ -890,6 +959,7 @@ class OmniAdapter:
         if row["provider_status"] in ("failed", "cancelled", "incomplete"):
             return
         self._pins(request)
+        self._before_io(request, "poll")
         self.journal.read_intent(attempt_id, "poll", self.clock(), self.policy)
         response = self._call(request, "GET", INTERACTIONS + "/" + row["receipt"])
         if self._http(attempt_id, response, operation="poll"):
@@ -900,10 +970,16 @@ class OmniAdapter:
             request = self.journal.request(attempt_id)
             try:
                 self._poll(attempt_id, request)
+            except AuthorityUnavailable:
+                raise
             except (AdapterError, Conflict) as error:
-                if getattr(error, "code", None) != "POLL_BACKOFF":
+                if getattr(error, "code", None) not in ("POLL_BACKOFF", "LOCAL_CANCELLED"):
                     self.journal.problem(attempt_id, getattr(error, "code", "ARTIFACT_UNAVAILABLE"))
             return self.journal.public(attempt_id)
+
+    def _asset_binding(self, attempt_id):
+        return ("provider_" + hashlib.sha256(attempt_id.encode()).hexdigest()[:24],
+                "provider:" + attempt_id, None)
 
     def _saved_result(self, attempt_id, request):
         row = self.journal._row(attempt_id)
@@ -911,9 +987,11 @@ class OmniAdapter:
             return self.assets.get(row["asset_revision_id"])
         # Recover a fully ingested result when a crash interrupted the following
         # journal commit. No second GET or create is required.
+        _, producer, graph_attempt = self._asset_binding(attempt_id)
         with self.journal.store.tx(False) as cx:
-            found = cx.execute("SELECT revision_id,metadata_json FROM v3_assets WHERE producer_node_id=? AND kind='video' ORDER BY rowid",
-                               ("provider:" + attempt_id,)).fetchall()
+            found = cx.execute("SELECT revision_id,metadata_json FROM v3_assets WHERE producer_node_id=? "
+                               "AND producer_attempt_id IS ? AND kind='video' ORDER BY rowid",
+                               (producer, graph_attempt)).fetchall()
         for item in found:
             metadata = json.loads(item["metadata_json"])
             if metadata.get("provider_request_digest") == request.digest:
@@ -947,8 +1025,9 @@ class OmniAdapter:
             metadata.update(provider_request_digest=request.digest, provider_attempt_id=attempt_id,
                             provider_model=request.identity.model, adapter_revision=ADAPTER_REVISION,
                             fixture_provenance="synthetic_offline", creative_quality="inconclusive")
-            asset = self.assets.ingest(path, asset_id="provider_" + hashlib.sha256(attempt_id.encode()).hexdigest()[:24],
-                kind="video", metadata=metadata, provenance="synthetic_offline", producer_node_id="provider:" + attempt_id)
+            asset_id, producer, graph_attempt = self._asset_binding(attempt_id)
+            asset = self.assets.ingest(path, asset_id=asset_id, kind="video", metadata=metadata,
+                provenance="synthetic_offline", producer_node_id=producer, producer_attempt_id=graph_attempt)
         self.journal.complete_asset(attempt_id, asset.revision_id)
 
     def download(self, attempt_id):
@@ -981,6 +1060,7 @@ class OmniAdapter:
                     # to verify or preserve already-owned immutable bytes.
                     self._pins(request)
                     locator = file_uri(locator)
+                    self._before_io(request, "file")
                     self.journal.read_intent(attempt_id, "file", self.clock(), self.policy)
                     response = self._call(request, "GET", locator)
                     if not self._http(attempt_id, response, operation="file"):
@@ -992,16 +1072,26 @@ class OmniAdapter:
                         if info["state"] == "FAILED":
                             self.journal.problem(attempt_id, "FILE_PROCESSING_FAILED")
                         return self.journal.public(attempt_id)
+                    self._before_io(request, "download")
                     self.journal.read_intent(attempt_id, "download", self.clock(), self.policy)
                     response = self._call(request, "GET", locator + ":download?alt=media", media=True)
                     if self._http(attempt_id, response, operation="download"):
                         self._save_media(attempt_id, request, response.body, expected_size=info["size_bytes"], expected_hash=info["sha256"])
                 else:
                     raise AdapterError("MEDIA_RESULT_MISSING")
+            except AuthorityUnavailable:
+                raise
             except (ValueError, Conflict) as error:
-                if getattr(error, "code", None) != "POLL_BACKOFF":
+                if getattr(error, "code", None) not in ("POLL_BACKOFF", "LOCAL_CANCELLED"):
                     self.journal.problem(attempt_id, getattr(error, "code", "MEDIA_VALIDATION_FAILED"))
             return self.journal.public(attempt_id)
+
+    def _send_cancel(self, request, receipt):
+        attempt_id = request.identity.attempt_id
+        self._before_io(request, "cancel")
+        response = self._call(request, "POST", INTERACTIONS + "/" + receipt + "/cancel", body={})
+        if self._http(attempt_id, response, operation="cancel"):
+            self._consume(attempt_id, request, response)
 
     def cancel(self, attempt_id):
         with self.journal.guard():
@@ -1017,9 +1107,9 @@ class OmniAdapter:
                 self._pins(request)
                 with self.journal.store.tx() as cx:
                     cx.execute("UPDATE v3_provider_attempts SET cancel_count=1 WHERE attempt_id=?", (attempt_id,))
-                response = self._call(request, "POST", INTERACTIONS + "/" + row["receipt"] + "/cancel", body={})
-                if self._http(attempt_id, response, operation="cancel"):
-                    self._consume(attempt_id, request, response)
+                self._send_cancel(request, row["receipt"])
+            except AuthorityUnavailable:
+                raise
             except (AdapterError, Conflict) as error:
                 self.journal.problem(attempt_id, getattr(error, "code", "CANCELLATION_UNCERTAIN"))
             return self.journal.public(attempt_id)

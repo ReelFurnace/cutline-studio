@@ -16,7 +16,11 @@ import uuid
 
 from ..db import Conflict
 from .assets import AssetRevision, AssetStore
-from .execution import ExecutionRevision, canonical, digest_json
+from .caption_alignment import caption_delivery, pinned_webvtt, verify_pinned_caption_report
+from .caption_audio_evidence import verify_saved_audio_timing
+from .execution import canonical, digest_json
+from .speech import CAPTION_COMPILER_VERSION
+from .speech_execution import read_supported_revision
 from . import quality_report
 from .quality_report import (DIMENSIONS, MAX_REPORT_BYTES, RUBRIC, SCHEMA, Evidence,
                              ReviewContext, assess)
@@ -125,6 +129,10 @@ def _load(raw, *, limit=MAX_DOCUMENT_BYTES):
     return value
 
 
+def _principal_id(scope):
+    return "reviewer_" + hashlib.sha256(("cutline.reviewer.v1\0" + scope.account_id).encode()).hexdigest()
+
+
 class ReviewService:
     """The principal is the server-authenticated account in V3Store.scope.
 
@@ -133,16 +141,15 @@ class ReviewService:
     authenticated server code; no request can select a principal or human kind.
     """
 
-    def __init__(self, store: V3Store, *, clock=time.time):
+    def __init__(self, store: V3Store, *, clock=time.time, initialize=True):
         if type(store) is not V3Store:
             raise TypeError("A trusted authenticated V3Store is required.")
         self.store, self.scope, self.clock = store, store.scope, clock
         self.assets = AssetStore(store)
-        self.principal_id = "reviewer_" + hashlib.sha256(
-            ("cutline.reviewer.v1\0" + self.scope.account_id).encode()).hexdigest()
+        self.principal_id = _principal_id(self.scope)
         self.scope_json = canonical(self.scope.to_dict())
-        with self.store.tx() as cx:
-            self._schema(cx, initialize=True)
+        with self.store.tx(initialize) as cx:
+            self._schema(cx, initialize=initialize)
 
     def _schema(self, cx, *, initialize=False):
         found = {row["name"]: (row["type"], _sql(row["sql"] or "")) for row in cx.execute(
@@ -174,7 +181,7 @@ class ReviewService:
         if not isinstance(run_id, str) or not _RUN.fullmatch(run_id):
             raise ReviewError(404, "REVIEW_UNAVAILABLE", "The review is unavailable in this workspace.")
         run = cx.execute("SELECT * FROM v3_runs WHERE id=?", (run_id,)).fetchone()
-        if run is None:
+        if run is None or V3Store._is_private_native_run(cx, run_id):
             raise ReviewError(404, "REVIEW_UNAVAILABLE", "The review is unavailable in this workspace.")
         return run
 
@@ -185,7 +192,7 @@ class ReviewService:
             raise ReviewError(409, "REVIEW_RUN_HOLD", "Only an uncancelled completed export can receive a current review.")
         try:
             saved = cx.execute("SELECT document FROM v3_execution_revisions WHERE id=?", (run["revision_id"],)).fetchone()
-            revision = ExecutionRevision.from_dict(_load(saved[0], limit=MAX_EXECUTION_BYTES))
+            revision = read_supported_revision(_load(saved[0], limit=MAX_EXECUTION_BYTES))
             if revision.scope != self.scope or revision.digest != run["request_digest"]:
                 raise ValueError()
             rows = {row["node_id"]: row for row in cx.execute("SELECT * FROM v3_nodes WHERE run_id=?", (run_id,))}
@@ -228,7 +235,13 @@ class ReviewService:
                     raise ValueError()
                 return _load(raw)
             timeline, verification = document("_timeline"), document("_verification")
-            validate_timeline(timeline)
+            from .long_silent_execution import LONG_SILENT_COMPILER
+            is_long_silent = revision.compiler_version == LONG_SILENT_COMPILER
+            if is_long_silent:
+                from .long_silent_run import validate_long_silent_timeline
+                validate_long_silent_timeline(timeline, revision)
+            else:
+                validate_timeline(timeline)
             render = logical["_render"]
             measured = render.metadata
             frames = timeline["duration_frames"]
@@ -246,8 +259,34 @@ class ReviewService:
                     or any(measured.get(field) != video[field] for field in
                            ("width", "height", "fps_num", "fps_den", "frame_count", "duration_num", "duration_den"))):
                 raise ValueError()
-            if (logical["_captions"].size_bytes > MAX_DOCUMENT_BYTES
-                    or paths["_captions"].read_bytes() != webvtt(timeline).encode("utf-8")):
+            caption_asset = logical["_captions"]
+            caption_metadata = caption_asset.metadata
+            timeline_metadata = logical["_timeline"].metadata
+            delivery = None
+            if is_long_silent:
+                from .long_silent_run import SIDECAR, validate_long_silent_export_record
+                validate_long_silent_export_record(timeline, verification, render)
+                if "pinned_caption_evidence" in timeline_metadata or "caption_delivery" in caption_metadata:
+                    raise ValueError("This explicitly silent execution has no caption authority.")
+                sidecar = SIDECAR
+            elif "pinned_caption_evidence" not in timeline_metadata:
+                if (revision.compiler_version == CAPTION_COMPILER_VERSION
+                        or {"caption_delivery", "pinned_caption_evidence_sha256"} & verification.keys()
+                        or "caption_delivery" in caption_metadata):
+                    raise ValueError()
+                sidecar = webvtt(timeline).encode("utf-8")
+            else:
+                evidence = verify_pinned_caption_report(timeline, timeline_metadata["pinned_caption_evidence"], revision)
+                verify_saved_audio_timing(verification, timeline)
+                sidecar = pinned_webvtt(timeline).encode("utf-8")
+                expected = caption_delivery(timeline, evidence, sidecar)
+                delivery = {**expected, "caption_revision_id": caption_asset.revision_id}
+                if (caption_asset.sha256 != expected["caption_sha256"]
+                        or canonical(caption_metadata.get("caption_delivery")) != canonical(expected)
+                        or canonical(verification.get("caption_delivery")) != canonical(delivery)
+                        or verification.get("pinned_caption_evidence_sha256") != evidence["report_sha256"]):
+                    raise ValueError()
+            if caption_asset.size_bytes > MAX_DOCUMENT_BYTES or paths["_captions"].read_bytes() != sidecar:
                 raise ValueError()
             for name, source in timeline["source_revisions"].items():
                 if logical[name].revision_id != source or logical[name].sha256 != timeline["source_hashes"][name]:
@@ -261,7 +300,7 @@ class ReviewService:
             holds = ["SOURCE_CONTEXT_UNAVAILABLE", "PRODUCTION_PROMOTION_UNAVAILABLE"]
             if any(asset.provenance == "synthetic_offline" for asset in logical.values()):
                 holds.append("SYNTHETIC_MEDIA_ONLY")
-            return {"schema_version": SERVICE_SCHEMA, "scope": self.scope.to_dict(), "run_id": run_id,
+            binding = {"schema_version": SERVICE_SCHEMA, "scope": self.scope.to_dict(), "run_id": run_id,
                 "execution_revision_id": revision.revision_id, "execution_digest": revision.digest,
                 "manifest_sha256": digest_json(revision.manifest), "rubric": RUBRIC,
                 "assessor_version": ASSESSOR_VERSION, "technical_status": verification["technical_status"],
@@ -271,6 +310,14 @@ class ReviewService:
                 "artifacts": {name: {"revision_id": logical[name].revision_id, "sha256": logical[name].sha256,
                     "size_bytes": logical[name].size_bytes, "provenance": logical[name].provenance} for name in _OUTPUTS},
                 "source_revisions": timeline["source_revisions"], "source_hashes": timeline["source_hashes"]}
+            if is_long_silent:
+                from .long_silent_review import build_proof, validate_saved_proof
+                binding["long_silent_proof"] = build_proof(binding, verification["long_silent_native"])
+                validate_saved_proof(binding, revision, render, logical["_verification"])
+            if delivery is not None:
+                binding["caption_delivery"] = delivery
+                binding["caption_evidence_available"] = delivery["complete"]
+            return binding
         except (Conflict, ValueError, TypeError, KeyError, IndexError, AttributeError, OSError, RecursionError):
             raise ReviewError(409, "REVIEW_ARTIFACT_HOLD", "The completed export or its immutable technical evidence is missing, changed or inconsistent.") from None
 
@@ -284,7 +331,7 @@ class ReviewService:
             raise ReviewError(404, "REVIEW_UNAVAILABLE", "The review is unavailable in this workspace.")
         return row
 
-    def _saved_binding(self, session):
+    def _saved_binding(self, cx, session):
         try:
             value = _load(session["binding_json"])
             if (digest_json(value) != session["binding_sha256"] or value["scope"] != self.scope.to_dict()
@@ -295,13 +342,30 @@ class ReviewService:
                     or type(value["holds"]) is not list
                     or not {"SOURCE_CONTEXT_UNAVAILABLE", "PRODUCTION_PROMOTION_UNAVAILABLE"} <= set(value["holds"])):
                 raise ValueError()
+            if "long_silent_proof" in value:
+                from .long_silent_review import validate_saved_proof
+                saved = cx.execute("SELECT document FROM v3_execution_revisions WHERE id=? AND digest=?",
+                                   (value["execution_revision_id"], value["execution_digest"])).fetchone()
+                revision = read_supported_revision(_load(saved[0], limit=MAX_EXECUTION_BYTES))
+                def retained_artifact(name):
+                    columns = ",".join("a." + field for field in _ASSET_COLUMNS.split(","))
+                    original = cx.execute(f"SELECT {columns} FROM v3_assets a JOIN v3_attempts t"
+                        " ON t.id=a.producer_attempt_id WHERE a.revision_id=? AND t.run_id=? AND t.revision_id=?"
+                        " AND a.asset_id=? AND t.node_id=? AND a.producer_node_id=t.node_id"
+                        " AND t.asset_revision_id=a.revision_id AND t.state='completed'",
+                        (value["artifacts"][name]["revision_id"], value["run_id"], revision.revision_id, name,
+                         next(n.node_id for n in revision.nodes if n.asset_id == name))).fetchone()
+                    if original is None:
+                        raise ValueError()
+                    return AssetRevision(**dict(original))
+                validate_saved_proof(value, revision, retained_artifact("_render"), retained_artifact("_verification"))
             self._context(value, ())
             return value
-        except (ValueError, KeyError, TypeError, RecursionError):
+        except (ValueError, KeyError, TypeError, RecursionError, IndexError, StopIteration):
             raise ReviewError(409, "REVIEW_HISTORY_HOLD", "The immutable review history is unsupported or inconsistent.") from None
 
     def _current(self, cx, session, *, writable):
-        binding = self._saved_binding(session)
+        binding = self._saved_binding(cx, session)
         if binding != self._binding(cx, session["run_id"]):
             raise ReviewError(409, "REVIEW_STALE", "This session belongs to an older export, execution revision or rubric. Start a new session.")
         if writable and not session["created"] <= self._now() < session["expires"]:
@@ -326,7 +390,11 @@ class ReviewService:
             raise ReviewError(409, "REVIEW_HISTORY_HOLD", "The immutable review evidence is unsupported or inconsistent.") from None
 
     def _context(self, binding, evidence):
-        return ReviewContext(artifact_sha256=binding["artifacts"]["_render"]["sha256"],
+        context_type = ReviewContext
+        if "long_silent_proof" in binding:
+            from .long_silent_review import LongSilentReviewContext
+            context_type = LongSilentReviewContext
+        return context_type(artifact_sha256=binding["artifacts"]["_render"]["sha256"],
             manifest_sha256=binding["manifest_sha256"], reviewer_kind="human", reviewer_id=self.principal_id,
             assessor_version=binding["assessor_version"], technical_status=binding["technical_status"], **binding["context"],
             evidence=tuple(Evidence(id=e["id"], artifact_sha256=e["artifact_sha256"], kind=e["kind"],
@@ -337,7 +405,11 @@ class ReviewService:
         report = None if request["dimensions"] is None else canonical({"schema": SCHEMA, "rubric": binding["rubric"],
             "artifact_sha256": context.artifact_sha256, "manifest_sha256": context.manifest_sha256,
             "dimensions": request["dimensions"]})
-        decision = asdict(assess(report, context))
+        if "long_silent_proof" in binding:
+            from .long_silent_review import assess_long_silent
+            decision = asdict(assess_long_silent(report, context))
+        else:
+            decision = asdict(assess(report, context))
         if {"SOURCE_CONTEXT_UNAVAILABLE", "SYNTHETIC_MEDIA_ONLY"} & set(binding["holds"]):
             decision["quality_accepted"] = False
         decision.update(human_review_basis="authenticated_self_attestation", attestation=RATING_ATTESTATION,
@@ -353,7 +425,7 @@ class ReviewService:
             request = _load(row["report_json"], limit=MAX_REPORT_BYTES)
             _fields(request, ("request_id", "dimensions", "attestation"))
             _request(request["request_id"])
-            binding = self._saved_binding(session)
+            binding = self._saved_binding(cx, session)
             expected = self._evaluate(request, binding, self._evidence(cx, session, binding))
             if (digest_json(value) != row["decision_sha256"] or digest_json(request) != row["request_digest"]
                     or request["request_id"] != row["request_id"] or request["attestation"] != RATING_ATTESTATION
@@ -365,7 +437,7 @@ class ReviewService:
             raise ReviewError(409, "REVIEW_HISTORY_HOLD", "The immutable review decision is unsupported or inconsistent.") from None
 
     def _view(self, cx, session, *, replayed=False):
-        binding = self._saved_binding(session)
+        binding = self._saved_binding(cx, session)
         evidence = self._evidence(cx, session, binding)
         decision = self._decision(cx, session)
         current, reason = True, None
@@ -480,7 +552,7 @@ class ReviewService:
             records = []
             for row in cx.execute("SELECT * FROM v3_review_sessions WHERE run_id=? AND principal_id=? ORDER BY created,rowid",
                                   (run_id, self.principal_id)):
-                binding = self._saved_binding(row)
+                binding = self._saved_binding(cx, row)
                 review = self._decision(cx, row)
                 records.append({"session_id": row["id"], "created_at": row["created"], "expires_at": row["expires"],
                     "execution_digest": binding["execution_digest"], "artifact_sha256": binding["artifacts"]["_render"]["sha256"],
