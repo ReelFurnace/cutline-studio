@@ -598,7 +598,8 @@
     $("repair-prepare").disabled = repair.busy || !repair.selection || !session?.review || !session.current_binding;
     $("repair-select").disabled = repair.busy || !repair.selection || !repair.proposal;
     $("repair-clear").disabled = repair.busy || !repair.selection || !["selected", "held"].includes(repair.selection.status);
-    $("repair-quote-check").disabled = repair.busy || repair.selection?.status !== "selected";
+    $("repair-quote-check").disabled = !checked || halted || !!scopeCheck || repair.busy || !repair.controller
+      || !!repairRehearsalCapability || repair.selection?.status !== "selected";
     const eligible = rehearsalScopeCurrent(repairRehearsalGate)
       && repair.selection?.status === "selected" && !!repairQuoteBasis;
     const canStart = eligible && !repair.busy && !repairRehearsalRequest;
@@ -622,17 +623,18 @@
     $("repair-rehearsal-status").textContent = "";
   }
   function rehearsalScopeCurrent(pin) {
-    return !!pin && checked && !busy && !halted && account === "owner" && pin.run === run && run?.id === runID
+    return !!pin && checked && !busy && !halted && !scopeCheck && account === "owner" && pin.run === run && run?.id === runID
       && run.scope?.account_id === account && run.scope?.workspace_id === workspace
       && pin.epoch === scopeEpoch && pin.generation === generation && pin.controller === repair.controller
       && pin.session === session;
   }
 
   async function verifyRepairRehearsalScope(active) {
-    if (!repairRehearsalEnabled || !runID || !checked || busy || halted || repair.controller !== active) return;
+    if (!repairRehearsalEnabled || !runID || !checked || busy || halted || scopeCheck || repair.controller !== active) return;
     clearRepairRehearsal(true);
     const owner = new AbortController();
     repairRehearsalCapability = owner;
+    repairButtons();
     const pin = {run, epoch: scopeEpoch, generation, controller: active, session};
     try {
       const value = await request("/api/v3/repair-workbench", undefined, owner.signal, true);
@@ -821,36 +823,39 @@
   }
   $("repair-select").addEventListener("click", () => changeRepair("select"));
   $("repair-clear").addEventListener("click", () => changeRepair("clear"));
-  $("repair-quote-check").addEventListener("click", () => void repairAction(async accepts => {
-    if (repair.selection?.status !== "selected") return;
-    const target = $("repair-quote-status"), expected = repair.selection.version;
-    const gate = repairRehearsalGate, selection = repair.selection;
-    clearRepairRehearsal();
-    target.textContent = "Checking the exact selected repair…";
-    try {
-      const value = await repairRequest(api + "/repair-quote-basis", undefined, repair.controller?.signal);
-      if (!accepts()) return;
-      if (value.schema_version !== "cutline.repair-quote-basis.v1" || value.run_id !== runID
-          || value.selection_version?.generation !== expected.generation
-          || value.selection_version?.event_sha256 !== expected.event_sha256
-          || !/^[a-f0-9]{64}$/.test(value.basis_sha256 || "")
-          || value.maximum_provider_cost_cents !== null || value.is_paid_quote !== false
-          || value.provider_dispatch_authorized !== false || value.quote_status !== "held"
-          || !Array.isArray(value.replacement_candidates) || !Array.isArray(value.unchanged_shots)) {
-        repair.selection = null; repair.proposal = null;
-        throw new Error("The selected repair changed or no longer verifies. Refresh saved state.");
+  $("repair-quote-check").addEventListener("click", () => {
+    if ($("repair-quote-check").disabled) return;
+    void repairAction(async accepts => {
+      if (repair.selection?.status !== "selected" || !repair.controller || repairRehearsalCapability) return;
+      const target = $("repair-quote-status"), expected = repair.selection.version;
+      const gate = repairRehearsalGate, selection = repair.selection;
+      clearRepairRehearsal();
+      target.textContent = "Checking the exact selected repair…";
+      try {
+        const value = await repairRequest(api + "/repair-quote-basis", undefined, repair.controller?.signal);
+        if (!accepts()) return;
+        if (value.schema_version !== "cutline.repair-quote-basis.v1" || value.run_id !== runID
+            || value.selection_version?.generation !== expected.generation
+            || value.selection_version?.event_sha256 !== expected.event_sha256
+            || !/^[a-f0-9]{64}$/.test(value.basis_sha256 || "")
+            || value.maximum_provider_cost_cents !== null || value.is_paid_quote !== false
+            || value.provider_dispatch_authorized !== false || value.quote_status !== "held"
+            || !Array.isArray(value.replacement_candidates) || !Array.isArray(value.unchanged_shots)) {
+          repair.selection = null; repair.proposal = null;
+          throw new Error("The selected repair changed or no longer verifies. Refresh saved state.");
+        }
+        target.textContent = "No verified maximum cost. " + value.replacement_candidates.length
+          + " replacement candidates; " + value.unchanged_shots.length
+          + " unchanged shots kept. Paid replacements cannot start from this workspace.";
+        if (gate === repairRehearsalGate && rehearsalScopeCurrent(gate) && repair.selection === selection
+            && value.scope?.account_id === account && value.scope?.workspace_id === workspace
+            && value.selection?.repair_set_digest === selection.selection?.repair_set_digest) repairQuoteBasis = value;
+      } catch (failure) {
+        if (accepts()) target.textContent = "";
+        throw failure;
       }
-      target.textContent = "No verified maximum cost. " + value.replacement_candidates.length
-        + " replacement candidates; " + value.unchanged_shots.length
-        + " unchanged shots kept. Paid replacements cannot start from this workspace.";
-      if (gate === repairRehearsalGate && rehearsalScopeCurrent(gate) && repair.selection === selection
-          && value.scope?.account_id === account && value.scope?.workspace_id === workspace
-          && value.selection?.repair_set_digest === selection.selection?.repair_set_digest) repairQuoteBasis = value;
-    } catch (failure) {
-      if (accepts()) target.textContent = "";
-      throw failure;
-    }
-  }));
+    });
+  });
 
   function viewRepairRehearsal(value, basis, displayed = null) {
     const receipt = value.receipt, version = repair.selection?.version, ack = value.acknowledgement;
@@ -1557,7 +1562,7 @@
     // The old session GET can still finish before this scope read. Fence it
     // synchronously, including the case where abort is not honored by fetch.
     suspendEvidencePlayback(); closeConfirmation();
-    showScopedReview(); updateControls(); narrationControls();
+    showScopedReview(); updateControls(); narrationControls(); repairButtons();
     try {
       await request("/api/v3/capabilities", undefined, active.signal, true);
     } catch (failure) {
@@ -1567,6 +1572,7 @@
       // capability read cannot restore costs. Only a fresh scoped load can.
       scopeEpoch++; costScopeChecked = false; checked = false;
       repair.controller?.abort(); repair.controller = null; repairCapability = null;
+      repair.selection = null; repair.proposal = null;
       $("repair-workbench").hidden = true;
       longCapability = null; $("long-silent-workbench").hidden = true;
       clearRepairRehearsal(true); repairButtons();
@@ -1576,7 +1582,9 @@
       error("The active account and workspace could not be checked. Refresh saved state before continuing.");
     } finally {
       if (scopeCheck === active) {
-        scopeCheck = null; showScopedReview(); updateControls(); narrationControls();
+        scopeCheck = null; showScopedReview(); updateControls(); narrationControls(); repairButtons();
+        if (checked && !busy && repair.controller && repair.selection?.status === "selected"
+            && !repairRehearsalCapability && !repairRehearsalGate) void verifyRepairRehearsalScope(repair.controller);
         if (checked && !busy && saved.pending) status("Saved state checked. The unfinished save still needs an explicit retry.");
       }
     }

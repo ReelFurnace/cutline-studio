@@ -99,6 +99,9 @@ function page(shared = new Map(), options = {}) {
     if (holdSave) state.delayNextReviewSave = false;
     const holdRehearsal = state.delayNextRehearsal && message.method === "POST" && path.endsWith("/repair-quote-rehearsal/prepare");
     if (holdRehearsal) state.delayNextRehearsal = false;
+    const holdRehearsalProof = path === "/api/v3/repair-workbench"
+      && state.delayRehearsalProbeAfter === state.rehearsalCapabilityReads;
+    if (holdRehearsalProof) state.delayRehearsalProbeAfter = undefined;
     const response = await rpc(message);
     if (holdRehearsal) {
       assert.equal(response.status, 201, "delayed response came from actual WSGI commit");
@@ -106,7 +109,8 @@ function page(shared = new Map(), options = {}) {
       await new Promise(resolve => state.releases.push(resolve));
     }
     if (holdSave) assert.ok(response.status === 200 || response.status === 201, "delayed save actually committed");
-    if (hold || holdSeek || holdScope || holdSave) await new Promise(resolve => state.releases.push(resolve));
+    if (holdRehearsalProof) assert.equal(response.status, 200, "delayed workbench proof is a genuine scoped read");
+    if (hold || holdSeek || holdScope || holdSave || holdRehearsalProof) await new Promise(resolve => state.releases.push(resolve));
     if (ambiguousScope) throw new Error("Fixture scope proof unavailable after transport delay");
     if (state.loseNextWrite && message.method === "POST") { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
@@ -215,6 +219,11 @@ async function run() {
   await loaded(p);
   if (scenario === "evidence_jumps") {
     const video = p.n("review-video"), result = p.n("review-result-dimensions"), status = p.n("review-evidence-playback-status");
+    assert.match(video.src, /workspace_scope=default&review_scope=owner%2Fdefault$/);
+    assert.equal(video.children[0].tagName, "TRACK");
+    assert.equal(video.children[0].kind, "captions");
+    video.dispatch("play"); video.dispatch("timeupdate"); video.dispatch("ended");
+    assert.equal(postCount(p), 0, "playback cannot fabricate an attestation");
     const [failure, uncertain, noEvidence] = result.children;
     const jump = failure.querySelectorAll("button").at(0);
     const later = uncertain.querySelectorAll("button").at(0);
@@ -280,6 +289,8 @@ async function run() {
     assert.equal(video.currentTime, 224 / 30, "late check did not seek to next interval");
     assert.equal(later.disabled, true);
     assert.equal(postCount(p), 0);
+    process.stderr.write("PASS completed evidence jumps, including real scope loss and old 200 fencing.\n");
+    return;
   } else if (scenario === "technical_export") {
     const button = p.n("review-technical-read"), status = p.n("review-technical-status"), proof = p.n("review-technical-evidence");
     assert.equal(p.n("review-technical").hidden, false);
@@ -335,9 +346,21 @@ async function run() {
     prep.dispatch("click"); ack.dispatch("click"); await tick();
     assert.equal(postCount(p), before + 1, "a later successful generic capability response is not a scoped refresh");
     const previousChecks = workbenchChecks();
+    // Refresh now rereads discovery capability and then proves the exact
+    // current workbench. Do not use the first read to enable the old basis.
+    p.delayRehearsalProbeAfter = previousChecks + 1;
     p.n("review-refresh").click(); await loaded(p);
-    await until(() => workbenchChecks() > previousChecks && !check.disabled, "fresh Review and scoped quote capability");
-    await tick(); check.click();
+    await until(() => p.releases.length === 1, "fresh dedicated workbench proof deliberately pending");
+    const beforeQuote = p.requests.filter(r => r.path.endsWith("/repair-quote-basis")).length;
+    assert.equal(workbenchChecks(), previousChecks + 1, "only fresh discovery has completed");
+    assert.equal(check.disabled, true); assert.equal(prep.disabled, true);
+    check.dispatch("click"); prep.dispatch("click"); await tick();
+    assert.equal(p.requests.filter(r => r.path.endsWith("/repair-quote-basis")).length, beforeQuote);
+    assert.equal(postCount(p), before + 1);
+    p.releases.shift()();
+    await until(() => workbenchChecks() >= previousChecks + 2 && !check.disabled,
+      "fresh scoped selected-workbench proof");
+    check.click();
     await until(() => !prep.disabled && !section.hidden, "selected basis revalidated");
     prep.click();
     await until(() => /Exact test receipt prepared/.test(note.textContent), "new receipt after refresh");
