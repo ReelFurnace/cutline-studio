@@ -210,7 +210,8 @@ jobs:
     if: needs.ci_route.outputs.mode == 'parallel' || needs.ci_route.outputs.mode == 'staging_parallel'
     needs: [ci_route, dev_inventory]
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Automatic development only: leave room to seal and upload the complete shard.
+    timeout-minutes: ${{ (needs.ci_route.outputs.mode == 'parallel' && github.event_name != 'workflow_dispatch') && 21 || 20 }}
     outputs:
       source: ${{ github.sha }}
       run: ${{ github.run_id }}
@@ -245,6 +246,7 @@ jobs:
           path: ${{ runner.temp }}/ci-inventory
       - run: python -m cutline.v3.preflight
       - name: Execute the complete ordered fixture-safe slice
+        timeout-minutes: ${{ (needs.ci_route.outputs.mode == 'parallel' && github.event_name != 'workflow_dispatch') && 20 || 360 }}
         env:
           SHARD: ${{ matrix.shard }}
         run: python tools/v3_ci_inventory.py run --root . --expected-commit "$GITHUB_SHA" --plan "$RUNNER_TEMP/ci-inventory/inventory.json" --shard "$SHARD" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output "$RUNNER_TEMP/result-$SHARD.json" --timing-output "$RUNNER_TEMP/timing-$SHARD.json"
