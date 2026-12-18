@@ -113,9 +113,10 @@ const fill = (p, fixture) => {
   const brief = fixture.brief;
   for (const [id, value] of Object.entries({brief: brief.brief, genre: brief.genre, audience: brief.audience,
     narration: brief.narration, factual: brief.factual_mode, target: String(brief.duration_policy.target_frames / 30),
-    maximum: String(brief.duration_policy.maximum_frames / 30), minimum: brief.duration_policy.minimum_frames === null ? "" : String(brief.duration_policy.minimum_frames / 30),
+    maximum: String(brief.duration_policy.maximum_frames / 30), "minimum-mode": brief.duration_policy.minimum_frames === null ? "off" : "on",
+    minimum: brief.duration_policy.minimum_frames === null ? "" : String(brief.duration_policy.minimum_frames / 30),
     sources: JSON.stringify(brief.sources), modes: JSON.stringify(brief.required_video_modes), response: JSON.stringify(fixture.candidate)})) p.n(id).value = value;
-  p.n("brief").dispatch("input");
+  p.n("minimum-mode").dispatch("change");
 };
 const ready = p => until(() => !p.n("import-fields").disabled, "authenticated plan reads complete");
 const settled = p => until(() => !p.pending() && !p.n("import-fields").disabled && !p.n("detail").hidden, "explicit save acknowledged and selected detail read");
@@ -220,6 +221,7 @@ async function main() {
     const p = page(); await ready(p); fill(p, fixture);
     // The import must never invent bounds for a response or silently lower a floor.
     const originalResponse = p.n("response").value;
+    p.n("minimum-mode").value = "on"; p.n("minimum-mode").dispatch("change");
     for (const [floor, diagnostic] of [
       ["45", /minimum is 45 s.*preferred length is 30 s.*original brief/i],
       ["61", /offline preview.*60 seconds.*not shortened/i],
@@ -241,11 +243,71 @@ async function main() {
     assert.equal(postCount(p), 2);
     const counts = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(counts.runs, 0); assert.equal(counts.money, 0);
+  } else if (scenario === "dynamic_constraints") {
+    const corpus = JSON.parse(fs.readFileSync("tests/fixtures/v3_director/corpus.json", "utf8")).cases;
+    const storage = new Map(), p = page(storage); await ready(p);
+    const cases = [["silent_window_30", 2], ["science_prism_30", 4], ["science_water_cycle_30", 7]];
+    for (const [id, size] of cases) {
+      const sample = corpus.find(entry => entry.id === id);
+      fill(p, sample);
+      if (size === 4) {
+        p.n("minimum-mode").value = "on"; p.n("minimum-mode").dispatch("change");
+        assert.equal(p.n("minimum").disabled, false);
+        p.n("minimum").value = "61";
+        p.n("minimum-mode").value = "off"; p.n("minimum-mode").dispatch("change");
+        assert.equal(p.n("minimum").disabled, true);
+        for (const invalid of ["0", "1e3", "0.001", "10000.01"]) {
+          p.n("quote-cap").value = invalid; p.n("import-form").dispatch("submit"); await tick();
+          assert.match(p.n("error").textContent, /Planning budget.*Nothing was sent/);
+          assert.equal(p.doc.activeElement, p.n("error"));
+          assert.equal(p.n("response").value, JSON.stringify(sample.candidate));
+          assert.equal(postCount(p), 2);
+        }
+      }
+      p.n("quote-cap").value = size === 4 ? "5.07" : "";
+      p.n("import-form").dispatch("submit"); await settled(p);
+      assert.match(p.n("state").textContent, new RegExp("30\\.00 s \\(900 frames\\) · " + size + " shots"));
+      assert.match(p.n("state").textContent, /Paid generation estimateUnavailable/);
+      assert.match(p.n("audio").textContent, /Intentional silence/);
+      assert.equal(p.n("shots").children.length, size);
+      assert.equal(p.n("admit").disabled, true);
+      const body = JSON.parse(posts(p).at(-1).body);
+      assert.equal(body.brief.duration_policy.minimum_frames, null, "off does not send the remembered minimum");
+      assert.equal(body.quote_ceiling_cents, size === 4 ? 507 : null);
+      assert.match(p.n("state").textContent, size === 4 ? /\$5\.07 USD · not spending approval/ : /Planning budget ceilingNot set/);
+      const durations = sample.candidate.manifest.timeline.video.map(shot => shot.duration_frames);
+      assert.equal(durations.reduce((sum, n) => sum + n, 0), 900);
+      if (size > 2) assert.ok(new Set(durations).size > 1);
+      assert.deepEqual(p.n("shots").children.map(row => row.children[1].textContent.match(/\(([0-9]+) frames\)/)[1]), durations.map(String));
+      if (size === 4) assert.match(p.n("audio").textContent, /crosses 3 visual cuts/);
+    }
+    const counts = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(counts.contexts, 3); assert.equal(counts.jobs, 3);
+    assert.equal(counts.runs, 0); assert.equal(counts.money, 0); assert.equal(postCount(p), 6);
+  } else if (scenario === "legacy_minimum") {
+    const stored = {identity:"owner/default", version:1, form:{minimum:"30"}, timing:{}, pending:null,
+      selected:{job:"", plan:"", run:"", timing:""}};
+    const storage = new Map([["cutline.director-ui.v1:owner/default", JSON.stringify(stored)]]);
+    const p = page(storage); await ready(p);
+    assert.equal(p.n("minimum-mode").value, "on");
+    assert.equal(p.n("minimum").value, "30");
+    assert.equal(p.n("minimum").disabled, false);
+    assert.equal(postCount(p), 0);
+    p.n("minimum-mode").value = "off"; p.n("minimum-mode").dispatch("change");
+    const q = page(storage); await ready(q);
+    assert.equal(q.n("minimum-mode").value, "off");
+    assert.equal(q.n("minimum").value, "30");
+    assert.equal(q.n("minimum").disabled, true);
+    assert.equal(postCount(q), 0);
   } else if (["lost_context", "lost_job"].includes(scenario)) {
     const storage = new Map(), p = page(storage); await ready(p); fill(p, fixture);
+    const oldPolicy = {...fixture.brief.duration_policy, minimum_frames:450};
+    fixture.brief.duration_policy = {...oldPolicy}; fixture.candidate.manifest.duration_policy = {...oldPolicy};
+    fill(p, fixture); p.n("quote-cap").value = "6.03";
     p.loseNextWrite = true; p.losePath = scenario === "lost_context" ? "/api/v3/director/contexts" : "/api/v3/director/jobs";
     p.n("import-form").dispatch("submit"); await until(() => !p.n("error").hidden && !!p.pending(), "lost import acknowledgement retained");
     const pending = p.pending(), originalBody = pending.body, savedStage = pending.kind;
+    p.n("minimum-mode").value = "off"; p.n("minimum-mode").dispatch("change"); p.n("quote-cap").value = "2.00";
     p.n("brief").value = "Edited after the original request was sent."; p.n("brief").dispatch("input");
     assert.equal(p.pending().body, originalBody);
     assert.equal(p.n("import-save").disabled, true);
@@ -256,7 +318,12 @@ async function main() {
     assert.equal(q.pending().kind, savedStage); assert.equal(q.pending().body, originalBody);
     q.n("retry").click(); await settled(q);
     assert.equal(posts(q)[0].body, originalBody);
-    assert.equal(JSON.parse(posts(q).at(-1).body).brief.brief, fixture.brief.brief);
+    const originalJob = JSON.parse(posts(q).at(-1).body);
+    assert.equal(originalJob.brief.brief, fixture.brief.brief);
+    assert.deepEqual(originalJob.brief.duration_policy, oldPolicy);
+    assert.equal(originalJob.quote_ceiling_cents, 603);
+    assert.match(q.n("state").textContent, /\$6\.03 USD · not spending approval/);
+    assert.equal(q.n("minimum-mode").value, "off"); assert.equal(q.n("quote-cap").value, "2.00");
     const counts = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(counts.contexts, 1); assert.equal(counts.jobs, 1); assert.equal(counts.runs, 0);
     assert.match(q.n("brief-view").textContent, /Explain a prism/);

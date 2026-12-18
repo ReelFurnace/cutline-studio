@@ -197,6 +197,12 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
     def test_duration_import_explains_floor_without_rewriting_the_original_policy(self):
         self.dom("duration_import")
 
+    def test_equal_duration_drafts_show_real_shots_and_non_authorizing_quote_constraints(self):
+        self.dom("dynamic_constraints")
+
+    def test_old_form_minimum_is_preserved_but_explicit_opt_out_survives_reload(self):
+        self.dom("legacy_minimum")
+
     def test_lost_source_context_ack_preserves_both_original_stage_identifiers_after_reload(self):
         self.dom("lost_context")
 
