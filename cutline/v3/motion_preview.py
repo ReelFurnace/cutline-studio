@@ -33,6 +33,27 @@ _REPAIR_PREPARE = re.compile(rf"/api/v3/runs/({_RUN})/repair-proposals")
 _REPAIR_REHEARSAL = re.compile(rf"/api/v3/runs/({_RUN})/repair-quote-rehearsal(?:/(prepare|acknowledge))?")
 
 
+def _director_import_preflight(readback):
+    """Describe only the scope-checked, local Director import contract."""
+    from .registry import offline_profiles
+    profile = offline_profiles().get("fixture-video")
+    local_profile = None
+    if (profile is not None and (profile.profile_id, profile.revision, profile.provider, profile.model) ==
+            ("fixture-video", "offline-motion-1", "fixture", "moving-test-pattern")
+            and profile.sizes == ((720, 1280),)
+            and tuple(mode.mode for mode in profile.modes) == ("text_to_video",)):
+        local_profile = {"kind": "local_synthetic_portrait", "profile_id": profile.profile_id,
+                         "revision": profile.revision, "provider": profile.provider, "model": profile.model,
+                         "width": 720, "height": 1280}
+    unavailable = {"state": "unavailable", "cents": None}
+    if readback.get("provider_dispatch_authorized") is not False:
+        return None  # No offline eligibility or cost assertions for an unexpected response.
+    return {"schema_version": "cutline.director-preflight.v1",
+            "profile": local_profile, "paid_estimate": unavailable,
+            "authorized_exposure": {"state": "not_authorized", "maximum_cents": None},
+            "provider_dispatch_authorized": False}
+
+
 class MotionPreviewAPI(V3API):
     def __init__(self, *args, repair_selection_enabled=False, long_silent_enabled=False,
                  private_native_readback=None, export_technical_status_enabled=False,
@@ -238,6 +259,14 @@ class MotionPreviewAPI(V3API):
         if repair:
             return self._repair_selection(repair.group(1))
         result = super().get(path)
+        # Match the existing private Create→Director handoff eligibility.
+        # Integration supplies this trusted Review opt-in only for an owner
+        # in a private, offline, nonlive installation. Neither URL nor client
+        # metadata can opt in. Keep ineligible responses byte-identical.
+        director_preflight = (self.scope.account_id == "owner" and self.director_enabled is True
+                              and self.export_technical_status_enabled is True)
+        if path == "/api/v3/director/jobs" and director_preflight:
+            return {**result, "planning_preflight": _director_import_preflight(result)}
         director = _DIRECTOR_REVIEW.fullmatch(path)
         if director:
             # The original scoped route above owns access and review admission.
@@ -255,7 +284,10 @@ class MotionPreviewAPI(V3API):
             if (job["scope"] != result["scope"] or job["job_id"] != result["job_id"]
                     or job["input"]["source_context_revision_id"] != result["source_context_revision_id"]):
                 raise APIError(409, "DIRECTOR_REVIEW_INPUT_HELD", "The saved review no longer matches the planning input.")
-            return {**result, "planning_quote_constraint_cents": job["input"].get("quote_ceiling_cents")}
+            data = {**result, "planning_quote_constraint_cents": job["input"].get("quote_ceiling_cents")}
+            if director_preflight:
+                data["planning_preflight"] = _director_import_preflight(result)
+            return data
         if path == "/api/v3/capabilities":
             if self.long_silent_enabled:
                 from .long_silent_admission import describe
