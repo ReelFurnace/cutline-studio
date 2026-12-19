@@ -593,6 +593,15 @@ async function run() {
     assert.equal(send(a).hidden, true);
     assert.equal([...sharedCommand.values.values()][0], saved);
     assert.equal(dispatches(a).length, 0);
+    // A malformed intent is an unavailable second read, not a confirmed refusal.
+    a.intentResponse = value => { value.incarnation = null; };
+    check(a).click();
+    await until(() => /Current local recovery availability could not be checked/.test(status(a)),
+                "verified original unknown survives a malformed fresh intent");
+    assert.match(status(a), /This request is not proven rejected/);
+    assert.equal(send(a).hidden, true);
+    assert.equal([...sharedCommand.values.values()][0], saved);
+    assert.equal(dispatches(a).length, 0);
     a.intentResponse = null;
     check(a).click(); await until(() => ready(a), "matching exact intent restores only original-byte retry");
     // A changed (even well-shaped) intent returned only inside the action

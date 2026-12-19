@@ -36,6 +36,9 @@ def check_local_recovery(fixture, previous, command, api, cdp, js, home):
     held = admitted["id"]
     run_url = "/api/v3/runs/" + held
     command_path = run_url + "/offline-render-recovery-commands"
+    intent_path = run_url + "/offline-render-recovery-intent"
+    probe_id = "rr_" + "f" * 32
+    probe_outcome_path = command_path + "/" + probe_id
     storage_key = "cutline.local-render-recovery.v1:owner/default:" + held
     key_json = json.dumps(storage_key)
     handlers = offline_handlers()
@@ -65,10 +68,45 @@ def check_local_recovery(fixture, previous, command, api, cdp, js, home):
     assert not fixture.studio.v3_local_render_recovery
     requests, unexpected, committed = [], [], []
     armed = threading.Event()
+    probe_reads = []
+    probe_open = threading.Event()
+    unavailable_intent_probe = threading.Event()
 
     def serve(environ, start):
         method, path = environ["REQUEST_METHOD"], environ["PATH_INFO"]
         if method in {"GET", "HEAD"}:
+            scoped_probe = (method == "GET" and environ.get("HTTP_AUTHORIZATION") == fixture.studio.credential
+                            and environ.get("HTTP_X_CUTLINE_WORKSPACE") == "default"
+                            and environ.get("HTTP_X_CUTLINE_REVIEW_SCOPE") == "owner/default")
+            if (scoped_probe and probe_open.is_set() and path == intent_path and unavailable_intent_probe.is_set()
+                    and probe_reads == [("original", 200), ("intent", 409), ("original", 200)]):
+                unavailable_intent_probe.clear()
+                probe_reads.append(("intent", 503))
+                body = b'{"code":"FIXTURE_INTENT_READ_UNAVAILABLE"}'
+                start("503 Service Unavailable", [("Content-Type", "application/json"),
+                                                  ("Content-Length", str(len(body)))])
+                return [body]
+            if scoped_probe and probe_open.is_set() and path in {probe_outcome_path, intent_path}:
+                # Forward genuine WSGI reads; keep only the bounded status trace.
+                def observed(status, response_headers, exc_info=None):
+                    probe_reads.append(("original" if path == probe_outcome_path else "intent",
+                                        int(status.split()[0])))
+                    return start(status, response_headers, exc_info)
+                result = fixture.studio(environ, observed)
+                if path == intent_path:
+                    return result
+                try:
+                    body = b"".join(result)
+                finally:
+                    if hasattr(result, "close"):
+                        result.close()
+                receipt = json.loads(body)
+                assert receipt == {"api_version": issued["api_version"],
+                                   "schema_version": "cutline.offline-render-recovery-command.v1",
+                                   "run_id": held, "request_id": probe_id,
+                                   "scope": {"account_id": "owner", "workspace_id": "default"},
+                                   "outcome": "unknown", "provider_dispatch_authorized": False}
+                return [body]
             if path.startswith(command_path + "/"):
                 requests.append((method, path))
             return fixture.studio(environ, start)
@@ -174,6 +212,57 @@ def check_local_recovery(fixture, previous, command, api, cdp, js, home):
                   " && localStorage.getItem(" + key_json + ")===null")
 
         with patch.object(fixture.studio, "v3_local_render_recovery", True):
+            # Reuse the existing held run and native owner page. Seed a synthetic
+            # exact command just for the read-only lost-before-admission case.
+            code, _, issued = fixture.call(intent_path, headers=scope_headers)
+            assert code == 200 and issued["may_start_paid_work"] is False
+            assert issued["scope"] == {"account_id": "owner", "workspace_id": "default"}
+            assert issued["run_id"] == held and issued["execution_digest"] == exact["execution_digest"]
+            probe_saved = canonical({"api_version": issued["api_version"], "confirmed_offline": True,
+                                     "execution_digest": issued["execution_digest"],
+                                     "incarnation": issued["incarnation"], "intent": issued["intent"],
+                                     "intent_version": issued["schema_version"], "request_id": probe_id})
+            js("const key=" + key_json + ";localStorage.setItem(key," + json.dumps(probe_saved) + ");"
+               "const set=Storage.prototype.setItem, remove=Storage.prototype.removeItem;"
+               "const witness=window.localRecoveryReadWitness={writes:0,stop:()=>{"
+               "Storage.prototype.setItem=set;Storage.prototype.removeItem=remove;}};"
+               "Storage.prototype.setItem=function(k,...args){if(this===localStorage&&k===key) witness.writes++;"
+               "return Reflect.apply(set,this,[k,...args]);};"
+               "Storage.prototype.removeItem=function(k,...args){if(this===localStorage&&k===key) witness.writes++;"
+               "return Reflect.apply(remove,this,[k,...args]);};")
+            try:
+                key("#review-refresh")
+                waiting("request is saved here")
+                assert not js(visible_send) and not requests and not committed and not unexpected
+                probe_open.set()
+                # The real route refuses a one-attempt held render at this
+                # injected fixture cap. Do not change any run/attempt rows.
+                with patch("cutline.v3.offline_recovery_commands.MAX_LOCAL_ATTEMPTS", 1):
+                    key(check)
+                    waiting("No retry is available from this check.")
+                assert probe_reads == [("original", 200), ("intent", 409)]
+                assert js("return " + text + ".includes('This request is not proven rejected.')")
+                assert not js(visible_send) and read_saved() == probe_saved
+                unavailable_intent_probe.set()
+                key(check)
+                waiting("Current local recovery availability could not be checked.")
+                assert probe_reads == [("original", 200), ("intent", 409), ("original", 200), ("intent", 503)]
+                assert not unavailable_intent_probe.is_set()
+                assert js("return " + text + ".includes('This request is not proven rejected.')")
+                assert not js(visible_send) and read_saved() == probe_saved
+                assert not requests and not committed and not unexpected and not armed.is_set()
+                assert finance() == before_finance and graph.completed_assets(held) == sources
+                assert js("return window.localRecoveryReadWitness.writes===0")
+                print("PASS: ordinary Review keeps the original unknown result and exact saved bytes; "
+                      "real scoped 409 hold and scoped second-read transport failure stay distinct, no retry or writes.",
+                      flush=True)
+            finally:
+                probe_open.clear()
+                unavailable_intent_probe.clear()
+                js("window.localRecoveryReadWitness.stop();delete window.localRecoveryReadWitness;"
+                   "localStorage.removeItem(" + key_json + ");")
+            assert js("return localStorage.getItem(" + key_json + ")===null")
+
             peer = add_tab()
             navigate()
             _wait(lambda: js(visible_send), "peer has genuine local intent")

@@ -373,6 +373,7 @@
   const committedStatus = "Local recovery was recorded. The original work remains saved. This does not tell you whether rendering has finished.";
   const unknownStatus = "This request is not proven rejected. Keep the exact saved request. Do not start a replacement.";
   const noLocalCommand = "No local resume command is available for this saved state. Check status again after the saved state changes.";
+  const localIntentUnavailable = " Current local recovery availability could not be checked. No retry is offered from this result.";
   const localIntentHeld = failure => failure.status === 409 && failure.code === "LOCAL_RECOVERY_HELD";
   const localOnlyCopy = "This resumes the saved local render using the same inputs. No new provider request or payment.";
   function localCommandSupport() {
@@ -489,7 +490,7 @@
     if (!ctx?.current() || localCommandOwner) return;
     const owner = localCommandOwner = new AbortController();
     localCommandUI("Checking the saved local recovery…");
-    let saved = null, outcome = null, intent = null, failed = false;
+    let saved = null, outcome = null, intent = null, intentUnavailable = false, failed = false;
     try {
       saved = savedLocalCommand(ctx);
       if (saved) outcome = await readLocalOutcome(saved, owner);
@@ -498,6 +499,9 @@
         try { intent = await localIntent(ctx, owner); }
         catch (error) {
           if (error.scopeFailure === true || (!saved && !localIntentHeld(error))) throw error;
+          // The original outcome and today's ability to retry are different reads.
+          // A valid earlier receipt remains valid; only an exact refusal proves a hold.
+          intentUnavailable = !localIntentHeld(error);
         }
       }
     } catch (error) {
@@ -510,9 +514,10 @@
         localCommandUI(failed ? "Could not check local recovery. Any saved command was not replaced."
           : outcome === "committed" && choice
             ? "The earlier local recovery was recorded. This is a new saved interruption. " + localOnlyCopy
-          : outcome === "committed" ? committedStatus
+          : outcome === "committed" ? committedStatus + (intentUnavailable ? localIntentUnavailable : "")
           : outcome === "unknown" ? unknownStatus + (choice?.retry
-              ? " Only the exact saved local command can be retried." : " No retry is available from this check.")
+              ? " Only the exact saved local command can be retried."
+              : intentUnavailable ? localIntentUnavailable : " No retry is available from this check.")
           : intent ? localOnlyCopy : noLocalCommand, choice);
       }
     }
