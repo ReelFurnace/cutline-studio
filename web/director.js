@@ -514,8 +514,10 @@
           saved.pending.rejected = `${e.code}: ${e.message}`;
           if (!persist()) return;
           if (checked && document.visibilityState === "visible") {
-            rejectionProof = {pending: saved.pending, generation: token, body: saved.pending.body, path: saved.pending.path};
+            const editSources = saved.pending.kind === "context" && e.status === 400 && e.code === "DIRECTOR_SOURCES";
+            rejectionProof = {pending: saved.pending, generation: token, body: saved.pending.body, path: saved.pending.path, editSources};
             error((admission ? "The studio confirmed this request did not queue a run. " : "The studio rejected this step before it was saved. ")
+              + (editSources ? "Check Source records: use up to eight short excerpts, each with a unique ID, a title, and an HTTPS URL or null. " : "")
               + "Choose Keep the rejection and start a revised request to make changes.", true);
           } else {
             error("The studio reported a refusal. No revision is available from this check. Use Retry the same save for a current result.", true);
@@ -769,8 +771,16 @@
   $("retry").addEventListener("click", () => attempt(sendPending));
   $("revise").addEventListener("click", () => {
     if (busy || halted || !checked || !storageOK || !currentRejection(saved.pending)) return;
+    const editSources = rejectionProof.editSources === true;
     disarmRejection();
-    saved.rejected = saved.pending; saved.pending = null; if (persist()) { error(""); controls(); $("import-title").focus(); }
+    saved.rejected = saved.pending; saved.pending = null;
+    if (persist()) {
+      error(""); controls();
+      if (editSources) {
+        $("source-options").open = true;
+        $("sources").focus();
+      } else $("import-title").focus();
+    }
   });
   $("refresh").addEventListener("click", () => { error(""); attempt(refresh); });
   $("timing-read").addEventListener("click", () => attempt(readTiming));
