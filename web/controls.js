@@ -193,8 +193,13 @@
     button.addEventListener("click",()=>setShown(input.type==="password"));
     input.addEventListener("reelfurnace:conceal",()=>setShown(false));
   }
-  for (const select of document.querySelectorAll("main select[id]")) polishSelect(select);
-  for (const input of document.querySelectorAll('main input[type="password"][id]')) polishPassword(input);
+  // The Director must keep its length select and all submit/recovery controls native.
+  const directorIntentsOnly=document.currentScript?.hasAttribute("data-director-intent-pickers");
+  const selector=directorIntentsOnly?"main #director-narration,main #director-factual":"main select[id]";
+  for (const select of document.querySelectorAll(selector)) polishSelect(select);
+  if (!directorIntentsOnly) {
+    for (const input of document.querySelectorAll('main input[type="password"][id]')) polishPassword(input);
+  }
   document.addEventListener("reset",()=>queueMicrotask(()=>choices.forEach(choice=>choice.sync())));
   window.addEventListener("resize",()=>openChoice?.position());
   window.addEventListener("scroll",()=>openChoice?.position(),{passive:true});
