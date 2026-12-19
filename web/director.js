@@ -497,15 +497,36 @@
     if (!isQuoteCap(cents)) throw new Error("Planning budget must be $0.01–$10,000.00 USD using up to two decimal places. Nothing was sent.");
     return cents;
   }
+  class DurationProposalInputError extends Error {
+    constructor(field, message) { super(message + " Nothing was sent."); this.field = field; }
+  }
+
+  function durationProposalField(field, read, message) {
+    try { return read(); }
+    catch (_) { throw new DurationProposalInputError(field, message); }
+  }
+
+  function durationProposalList(field, message) {
+    return durationProposalField(field, () => {
+      const list = JSON.parse($(field).value);
+      if (!Array.isArray(list)) throw new Error();
+      return list;
+    }, message);
+  }
+
   function durationProposalPayload() {
-    const maximum = integer($("maximum").value, 15, 60, "Maximum length");
+    const maximum = durationProposalField("maximum", () => integer($("maximum").value, 15, 60, "Maximum length"),
+      "Enter an original maximum from 15 to 60 whole seconds.");
     const minimum = $("minimum-mode").value === "on"
-      ? integer($("minimum").value, 15, maximum, "Original minimum") * 30 : null;
-    const sources = JSON.parse($("sources").value), modes = JSON.parse($("modes").value);
-    if (!Array.isArray(sources) || !Array.isArray(modes)) throw new Error();
+      ? durationProposalField("minimum", () => integer($("minimum").value, 15, maximum, "Original minimum"),
+        "Enter a whole-second minimum of at least 15, no longer than the original maximum, or choose No minimum.") * 30 : null;
+    const sources = durationProposalList("sources", "Enter source records as a JSON list, or use [] for none.");
+    const modes = durationProposalList("modes", "Enter required generation modes as a JSON list, or use [] for none.");
+    const ceiling = durationProposalField("quote-cap", () => quoteCap($("quote-cap").value),
+      "Enter a planning budget ceiling from $0.01 to $10,000.00 USD with up to two decimal places, or leave it blank.");
     const body = JSON.stringify({api_version: version,
       duration_intent: {schema_version: "cutline.duration-intent.v1", minimum_frames: minimum, preferred_frames: null},
-      maximum_frames: maximum * 30, quote_ceiling_cents: quoteCap($("quote-cap").value), sources, response: $("response").value,
+      maximum_frames: maximum * 30, quote_ceiling_cents: ceiling, sources, response: $("response").value,
       brief: {brief: $("brief").value, genre: $("genre").value.trim() || "Unspecified",
         audience: $("audience").value.trim() || "Unspecified", narration: $("narration").value,
         factual_mode: $("factual").value, required_video_modes: modes}});
@@ -523,7 +544,17 @@
     try {
       let body;
       try { body = durationProposalPayload(); }
-      catch (_) { output.textContent = "Check the original minimum, maximum, sources and required modes before previewing."; return; }
+      catch (cause) {
+        if (cause instanceof DurationProposalInputError && current()) {
+          output.textContent = cause.message;
+          const field = $(cause.field), details = field.closest("details");
+          if (details) details.open = true;
+          field.focus();
+        } else if (current()) {
+          output.textContent = "The supplied draft could not be checked here. Nothing was sent.";
+        }
+        return;
+      }
       output.textContent = "Checking the supplied plan…";
       const value = await request(base + "/duration-proposal", body, signal.signal);
       if (!current() || durationProposalPayload() !== body) return;
