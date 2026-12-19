@@ -179,6 +179,38 @@ def run(evidence_dir=None, *, local_recovery_only=False):
             assert js("return document.querySelector('#review-start').disabled && !document.querySelector('#review-video').currentSrc")
             assert js("return document.documentElement.scrollWidth <= innerWidth")
             if width == 390:
+                # The initial hold is the existing presentation fixture. The
+                # terminal change is a real Store operation, not a JSON rewrite.
+                base_outcome = "Saved run: on hold."
+                cancelled_outcome = "Saved run: cancelled."
+                outcome = "document.querySelector('#review-saved-outcome')"
+                _wait(lambda: js("return " + outcome + ".textContent === " + json.dumps(base_outcome)),
+                      "the held fixture paints a scoped outcome")
+                js("const region=" + outcome + "; const seen=[];"
+                   "const observer=new MutationObserver(records=>{for(const _ of records) seen.push(region.textContent);});"
+                   "observer.observe(region,{childList:true,subtree:true,characterData:true});"
+                   "window.savedOutcomeWitness={region,seen,observer};")
+                scoped_store = V3Store(f.root, TrustedScope("owner", "default"))
+                before = scoped_store.get_run(held)
+                assert before["state"] == "hold" and not before["cancel_requested"] and before["attempt_count"] == 0
+                scoped_store.cancel(held)
+                after = scoped_store.get_run(held)
+                assert (after["state"], after["revision_id"], after["attempt_count"]) == (
+                    "cancelled", before["revision_id"], before["attempt_count"])
+                assert any(event["kind"] == "cancel_requested" for event in after["events"])
+                _click(command, api, "#review-refresh")
+                _wait(lambda: js("return " + outcome + ".textContent === " + json.dumps(cancelled_outcome)),
+                      "native Review reads the persisted cancellation")
+                assert js("return window.savedOutcomeWitness.seen") == [cancelled_outcome]
+                _click(command, api, "#review-refresh")
+                _wait(lambda: js("return !document.querySelector('#review-refresh').disabled && "
+                                 "document.querySelector('#review-status').textContent.includes('Saved state checked')"),
+                      "same-outcome refresh finishes")
+                assert js("return window.savedOutcomeWitness.region === " + outcome)
+                assert js("return window.savedOutcomeWitness.seen") == [cancelled_outcome]
+                assert js("return document.documentElement.scrollWidth <= innerWidth")
+                assert not writes
+
                 # Switch the browser's actual active workspace without a
                 # product write. The original tab still carries its old pins.
                 other = f.studio.workspaces.create("Other saved-reader fixture workspace")
@@ -205,7 +237,14 @@ def run(evidence_dir=None, *, local_recovery_only=False):
                                   ".catch(()=>done(null));",
                         "args": ["/api/v3/runs/"+held+"/offline-recovery", other]})
                     assert denied == [404, True, True], "Foreign saved run recovery was not concealed"
+                    assert js("return document.querySelector('#review-scoped-content').hidden && !" +
+                              outcome + ".textContent")
+                    assert js("return window.savedOutcomeWitness.seen") == [cancelled_outcome, ""]
+                    print("PASS: native Review paints one persisted cancellation, does not rewrite on refresh, "
+                          "and clears the old outcome on an actual workspace denial; no manual speech claim.",
+                          flush=True)
                 finally:
+                    js("window.savedOutcomeWitness.observer.disconnect();delete window.savedOutcomeWitness;")
                     cdp("Network.clearBrowserCookies")
             page("/reviews/"+speech_held,width,
                  "document.querySelector('#review-run-hold')?.innerText.includes('8.333 ms too short')")
