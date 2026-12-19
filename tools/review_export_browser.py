@@ -172,13 +172,17 @@ def _check_paused_caption_paint(command, api, cdp, js, width, player, at, start,
     assert bounds["vw"] == width and 0 <= bounds["x"] < bounds["x"]+bounds["w"] <= width
     assert 0 <= bounds["y"] < bounds["y"]+bounds["h"] <= bounds["vh"]
     assert bounds["w"] >= 100 and bounds["h"] >= 100
-    # Sample only the video interior. UA controls will be off for all
-    # comparisons so a captions-menu icon cannot produce the changed pixels.
-    pad_x, pad_top, pad_bottom = 4, bounds["h"] // 3, 4
+    # Sample the lower player through its full integral bottom edge. The
+    # earlier four-pixel inset cut off the observed paint; UA controls are
+    # off for all three captures, so no controls-only inset is needed.
+    pad_x, pad_top = 4, bounds["h"] // 3
     box = {"x": bounds["x"] + bounds["sx"] + pad_x,
            "y": bounds["y"] + bounds["sy"] + pad_top,
            "width": bounds["w"] - 2*pad_x,
-           "height": bounds["h"] - pad_top - pad_bottom, "scale": 1}
+           "height": bounds["h"] - pad_top, "scale": 1}
+    actual_bottom = original_rect["y"] + original_rect["h"] + original_rect["sy"]
+    captured_bottom = box["y"] + box["height"]
+    assert 0 <= actual_bottom - captured_bottom < 1
     assert js("const v=" + player + ",r=v.getBoundingClientRect();"
               "return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===v;")
 
@@ -248,6 +252,8 @@ def _check_paused_caption_paint(command, api, cdp, js, width, player, at, start,
           f"paused={at:.3f}s; retained lines={cue_text.count(chr(10)) + 1}; "
           f"video={bounds['w']}x{bounds['h']}; crop={delta['w']}x{delta['h']}; "
           f"delta bounds={delta['left']},{delta['top']},{delta['right']},{delta['bottom']}; "
+          f"lower player edge={actual_bottom:.3f}, crop edge={captured_bottom:g} CSS px; "
+          f"unchanged rows above lower edge={delta['h'] - 1 - delta['bottom']}; "
           f"shown screenshot SHA-256={sha256(shown_bytes).hexdigest()}. "
           "No legibility, accuracy or human perceptual result.", flush=True)
 
