@@ -1,6 +1,7 @@
 """Hosted-only real admitted local Render holds and command custody."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from hashlib import sha256
 import multiprocessing
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ from cutline.db import Store
 from cutline.server import Studio
 from cutline.v3.api import API_VERSION
 from cutline.v3.assets import AssetStore
+from cutline.v3.audio import synthesize_offline
 from cutline.v3.execution import TrustedScope, canonical, digest_json
 from cutline.v3.integration import WorkspaceWorker, api_for
 from cutline.v3.media_probe import ToolRunner
@@ -25,6 +27,7 @@ from cutline.v3.offline_recovery_commands import ACTION, BINDING_EVENT, INTENT, 
 from cutline.v3.render import offline_handlers
 from cutline.v3.store import MAX_LOCAL_ATTEMPTS, V3Store
 from cutline.v3.worker import Worker
+from tools.v3_render_fixture import SCRIPT, fixture_manifest
 import test_v3_routes as fixtures
 
 
@@ -307,22 +310,9 @@ class LocalRenderRecoveryTests(unittest.TestCase):
         self.assertEqual(self.finance(), before)
         self.no_network.assert_not_called()
 
-    def test_real_local_render_timeout_recovery_preserves_earlier_command_and_export(self):
-        prior = self.verified_sibling()
-        before = self.finance()
-        old = self.command()
-        status, _, old_receipt = self.call(self.commands_url, data=old)
-        self.assertEqual(status, 201, old_receipt)
-        self.assertEqual(self.resumes(), 1)
-        original_slot = self.slot()
-        self.assertEqual(original_slot["state"], "active")
-
-        work = AssetStore(self.graph).private_directory("work")
-        scratch_before = set(work.iterdir())
+    def park_first_normalizer(self, work, stopped, budget_seconds):
         ffmpeg = Path(shutil.which("ffmpeg")).resolve(strict=True)
         real_run, real_popen = ToolRunner.run, subprocess.Popen
-        stopped = []
-        budget_seconds = 2.0
 
         def is_normalizer(output):
             target = Path(output)
@@ -368,6 +358,24 @@ class LocalRenderRecoveryTests(unittest.TestCase):
                 process.stdout.close()
                 process.stderr.close()
                 raise
+
+        return bounded_run, park_native_process
+
+    def test_real_local_render_timeout_recovery_preserves_earlier_command_and_export(self):
+        prior = self.verified_sibling()
+        before = self.finance()
+        old = self.command()
+        status, _, old_receipt = self.call(self.commands_url, data=old)
+        self.assertEqual(status, 201, old_receipt)
+        self.assertEqual(self.resumes(), 1)
+        original_slot = self.slot()
+        self.assertEqual(original_slot["state"], "active")
+
+        work = AssetStore(self.graph).private_directory("work")
+        scratch_before = set(work.iterdir())
+        stopped = []
+        budget_seconds = 2.0
+        bounded_run, park_native_process = self.park_first_normalizer(work, stopped, budget_seconds)
 
         def run_an_actual_timeout(expected_attempts):
             # Change only the normalizer process budget. The live timeout owns
@@ -482,6 +490,148 @@ class LocalRenderRecoveryTests(unittest.TestCase):
         self.assertEqual(self.graph.completed_assets(self.run), self.original)
         self.assertEqual(AssetStore(self.graph).path(self.saved_asset, verify=True).read_bytes(), self.saved_bytes)
         self.assertEqual(self.verified_sibling(prior[0]), prior)
+        self.assertEqual(self.finance(), before)
+        self.no_network.assert_not_called()
+
+    def test_real_timeout_resumes_to_own_verified_render_and_captions(self):
+        # A separate fresh ordinary two-shot run; the class's initial disk
+        # hold is untouched and is not this run or its prior verified sibling.
+        speech = synthesize_offline(SCRIPT, self.root.root / "timeout-fixture-planning.wav")
+        manifest = fixture_manifest(2, speech_metadata=speech)
+        plan = self.plan(count=2, manifest=manifest)
+        self.studio.tenants.admission.refresh()
+        before = self.finance()
+
+        def admit_run(label):
+            status, _, result = self.admit(plan, request_id=str(uuid4()))
+            self.assertEqual(status, 201, (label, result))
+            return result["id"], "/api/v3/runs/" + result["id"]
+
+        def worker():
+            value = WorkspaceWorker(self.studio, None, "default", self.root)
+            authority = self.studio.tenants.admission
+            value.set_dispatch_guard(lambda rid, **contract: authority.require_slot(None, "default", rid, **contract))
+            return value
+
+        def drain(value):
+            for _ in range(16):
+                if not value.tick():
+                    return
+            self.fail("Bounded two-shot ordinary worker did not become idle.")
+
+        sibling_id, sibling_url = admit_run("prior sibling")
+        drain(worker())
+        prior = self.verified_sibling(sibling_url)
+        self.assertIn(b" --> ", prior[2]["Captions"][1])
+        self.studio.tenants.admission.refresh()
+        run_id, run_url = admit_run("fresh timeout target")
+        self.assertEqual(len({self.run, sibling_id, run_id}), 3)
+        original = self.call(run_url)[2]
+        self.assertEqual((original["id"], original["state"], original["exports"]), (run_id, "queued", []))
+        self.assertEqual(original["scope"], {"account_id": "owner", "workspace_id": "default"})
+        self.assertEqual(len(original["storyboard"]), 2)
+        self.assertEqual(original["revision_id"], "execution_" + original["execution_digest"])
+        work = AssetStore(self.graph).private_directory("work")
+        scratch_before = set(work.iterdir())
+        stopped = []
+        bounded_run, park_native_process = self.park_first_normalizer(work, stopped, 2.0)
+        value = worker()
+        with patch.object(ToolRunner, "run", new=bounded_run), patch(
+                "cutline.v3.media_probe.subprocess.Popen", side_effect=park_native_process):
+            drain(value)
+        normalizer, = stopped
+        self.assertEqual(normalizer.returncode, -signal.SIGKILL)
+        self.assertTrue(normalizer.stdout.closed and normalizer.stderr.closed)
+        self.assertEqual(set(work.iterdir()), scratch_before)
+        held = self.call(run_url)[2]
+        self.assertEqual((held["id"], held["execution_digest"], held["state"], held["exports"]),
+                         (run_id, original["execution_digest"], "hold", []))
+        self.assertTrue(held["public_error"].startswith("MEDIA_TIMEOUT:"))
+        sources = self.graph.completed_assets(run_id)
+        self.assertTrue(sources)
+        self.studio.tenants.admission.refresh()
+        status, _, intent = self.call(run_url + "/offline-render-recovery-intent")
+        self.assertEqual(status, 200, intent)
+        self.assertEqual((intent["run_id"], intent["execution_digest"], intent["scope"]),
+                         (run_id, original["execution_digest"], original["scope"]))
+        self.assertIs(intent["may_start_paid_work"], False)
+        commands = run_url + "/offline-render-recovery-commands"
+        command = {"api_version": API_VERSION, "intent_version": INTENT, "intent": ACTION,
+                   "request_id": "rr_" + uuid4().hex, "execution_digest": intent["execution_digest"],
+                   "incarnation": intent["incarnation"], "confirmed_offline": True}
+        outcome = commands + "/" + command["request_id"]
+        self.assertEqual(self.call(outcome)[2]["outcome"], "unknown")
+        status, _, receipt = self.call(commands, data=command)
+        self.assertEqual(status, 201, receipt)
+        self.assertEqual((receipt["run_id"], receipt["request_id"], receipt["execution_digest"],
+                          receipt["incarnation"], receipt["outcome"]),
+                         (run_id, command["request_id"], original["execution_digest"],
+                          intent["incarnation"], "local_transition_committed"))
+        self.assertIs(receipt["provider_dispatch_authorized"], False)
+        queued = self.call(run_url)[2]
+        self.assertEqual((queued["id"], queued["revision_id"], queued["state"], queued["exports"]),
+                         (run_id, original["revision_id"], "queued", []))
+        self.assertEqual(self.graph.completed_assets(run_id), sources)
+
+        # The artificial timeout is no longer installed. Only the real
+        # ordinary workspace worker may publish the actual Render and Verify.
+        drain(worker())
+        result = self.call(run_url)[2]
+        self.assertEqual((result["id"], result["execution_digest"], result["state"], result["scope"]),
+                         (run_id, original["execution_digest"], "review", original["scope"]))
+        self.assertIs(result["provider_dispatch_authorized"], False)
+        tech_status, _, tech = self.call(run_url + "/export-technical-status")
+        self.assertEqual((tech_status, tech["reason"]), (200, "VERIFY_PASSED"))
+        self.assertEqual(tech["run_id"], run_id)
+        self.assertEqual(tech["execution_revision_id"], original["revision_id"])
+        self.assertEqual(tech["execution_digest"], original["execution_digest"])
+        self.assertEqual((tech["scope"], tech["evidence"]["frame_count"], tech["evidence"]["fps"]),
+                         (original["scope"], 720, 30))
+        kept = self.graph.completed_assets(run_id)
+        self.assertEqual({name: kept.get(name) for name in sources}, sources)
+        exports = {row["label"]: row for row in result["exports"]}
+        self.assertEqual(set(exports), {"Clean video", "Captions", "Technical evidence"})
+        assets = AssetStore(self.graph)
+        for label, node_kind, logical in (("Clean video", "render", "_render"),
+                                           ("Captions", "captions", "_captions")):
+            asset = assets.get(self.graph.artifact_for_run(run_id, logical))
+            self.assertEqual(exports[label]["revision_id"], asset.revision_id)
+            self.assertNotEqual(asset.revision_id, prior[2][label][0])
+            self.assertEqual(exports[label]["url"], run_url + "/exports/" + asset.revision_id)
+            code, _, wire = self.call(exports[label]["url"])
+            self.assertEqual(code, 200)
+            self.assertEqual(sha256(wire).hexdigest(), asset.sha256)
+            self.assertEqual(wire, assets.path(asset, verify=True).read_bytes())
+            self.assertEqual(len(wire), asset.size_bytes)
+            if node_kind == "render":
+                self.assertEqual(wire[4:8], b"ftyp")
+                self.assertEqual(tech["evidence"]["render_revision_id"], asset.revision_id)
+            else:
+                self.assertTrue(wire.startswith(b"WEBVTT") and b" --> " in wire)
+                # VERIFY_PASSED checks the exact VTT bytes via logical assets;
+                # its compact response does not expose a caption revision ID.
+                self.assertEqual(tech["evidence"]["verification_revision_id"], exports["Technical evidence"]["revision_id"])
+            with self.root.tx(False) as cx:
+                producer = cx.execute(
+                    "SELECT a.run_id,n.kind,a.state,a.transport,a.receipt,a.revision_id "
+                    "FROM v3_assets v JOIN v3_attempts a ON a.id=v.producer_attempt_id "
+                    "JOIN v3_nodes n ON n.run_id=a.run_id AND n.node_id=a.node_id "
+                    "WHERE v.revision_id=? AND a.asset_revision_id=v.revision_id",
+                    (asset.revision_id,)).fetchone()
+                self.assertIsNotNone(producer)
+                self.assertEqual(tuple(producer), (run_id, node_kind, "completed", "local", None, original["revision_id"]))
+        with self.root.tx(False) as cx:
+            attempts = cx.execute(
+                "SELECT a.state,a.transport,a.receipt,a.asset_revision_id "
+                "FROM v3_attempts a JOIN v3_nodes n USING (run_id,node_id) "
+                "WHERE a.run_id=? AND n.kind='render' ORDER BY a.rowid", (run_id,)).fetchall()
+            self.assertEqual([tuple(row) for row in attempts], [
+                ("failed", "local", None, None), ("completed", "local", None, exports["Clean video"]["revision_id"])])
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_events WHERE run_id=? AND kind='resume'",
+                                        (run_id,)).fetchone()[0], 1)
+        self.assertEqual(self.call(outcome)[2], receipt)
+        self.assertEqual(self.call(commands, data=command)[::2], (200, receipt))
+        self.assertEqual(self.verified_sibling(sibling_url), prior)
         self.assertEqual(self.finance(), before)
         self.no_network.assert_not_called()
 
