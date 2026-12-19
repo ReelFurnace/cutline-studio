@@ -485,6 +485,11 @@ async function main() {
     p.loseNextWrite = true; p.losePath = scenario.startsWith("lost_context") ? "/api/v3/director/contexts" : "/api/v3/director/jobs";
     p.n("import-form").dispatch("submit"); await until(() => !p.n("error").hidden && !!p.pending(), "lost import acknowledgement retained");
     const pending = p.pending(), originalBody = pending.body, savedStage = pending.kind;
+    assert.equal(p.doc.activeElement, p.n("error"));
+    assert.match(p.n("error").textContent, /Could not confirm whether this save finished.*Refresh saved state.*Retry the same save/);
+    assert.doesNotMatch(p.n("error").textContent, /Software fixture|acknowledgement after server commit/);
+    assert.match(p.n("pending-note").textContent, /This save is unconfirmed.*original request and inputs/);
+    assert.equal(p.n("revise").hidden, true);
     p.n("minimum-mode").value = floorWasOff ? "on" : "off"; p.n("minimum-mode").dispatch("change");
     p.n("minimum").value = "25"; p.n("minimum").dispatch("change");
     p.n("target").value = "40"; p.n("target").dispatch("change");
@@ -533,12 +538,73 @@ async function main() {
     q.n("retry").click(); await settled(q); assert.equal(posts(q)[0].body, preview);
     assert.equal(q.n("admit").disabled, true, "confirmation is not auto-restored on a new page");
     q.n("local-confirm").checked = true; q.n("local-confirm").dispatch("change");
-    q.loseNextWrite = true; q.n("admit").click(); await until(() => !q.n("error").hidden && !!q.pending(), "lost run acknowledgement");
-    const admission = q.pending().body, plan = q.pending().plan;
+    await rpc({control: "rollback_next_admission"});
+    q.n("admit").click(); await until(() => !!q.pending()?.rejected, "exact first admission rolled back");
+    const admission = q.pending().body, plan = q.pending().plan, firstRejection = q.pending().rejected;
+    const archived = {request_id: JSON.parse(admission).request_id, kind: "admit", diagnosis: firstRejection};
+    const marker = {version: 1, kind: "admit", request_id: archived.request_id};
+    assert.equal(q.pending().rejectionAuthority, undefined);
+    assert.equal(q.n("revise").hidden, false);
+    // Use exact prior scoped bytes from the real refused step as the
+    // unmarked older-format snapshot, without changing its body or ID.
+    const [storageKey, legacyRaw] = [...storage.entries()][0];
+    const beforeRetry = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(beforeRetry.runs, 0); assert.equal(beforeRetry.admissions, 0);
+
+    // If retention fails, the known rejection was never re-sent. The live
+    // tab cannot revise; the prior durable snapshot is untouched.
+    const failedStorage = new Map(storage);
+    const broken = page(failedStorage, {job, plan}); await ready(broken);
+    broken.storageBroken = true; broken.n("retry").click();
+    await until(() => broken.n("error").textContent.includes("cannot retain"), "retry retention failure");
+    assert.equal(postCount(broken), 0);
+    assert.equal(broken.n("retry").disabled, true); assert.equal(broken.n("revise").hidden, true);
+    assert.deepEqual([...failedStorage], [...storage]);
+
+    await rpc({control: "clear_admission_failure"});
+    const beforePosts = postCount(q);
+    q.loseNextWrite = true; q.n("retry").click();
+    assert.equal(q.pending().body, admission); assert.equal(q.pending().rejected, undefined);
+    assert.deepEqual(JSON.parse([...storage.values()][0]).lastRetriedRejection, archived);
+    assert.equal(q.n("revise").hidden, true); assert.equal(q.n("retry").disabled, true);
+    await until(() => q.n("error").textContent.includes("Could not confirm whether this save finished") &&
+      !q.n("retry").disabled, "same admission committed with its acknowledgement lost");
+    assert.equal(postCount(q), beforePosts + 1); assert.equal(posts(q).at(-1).body, admission);
+    assert.equal(q.pending().body, admission); assert.equal(q.pending().rejected, undefined);
+    assert.equal(q.n("revise").hidden, true); assert.equal(q.n("admit").disabled, true);
+    assert.deepEqual(JSON.parse([...storage.values()][0]).lastRetriedRejection, archived);
+    const afterRetry = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(afterRetry.runs, 1); assert.equal(afterRetry.admissions, 1);
+
+    // On the same real server, both the older unmarked snapshot and a
+    // fully matching marker from the previous design may be stale.
+    const copied = JSON.parse(legacyRaw);
+    copied.pending.rejectionAuthority = marker;
+    for (const retainedRaw of [legacyRaw, JSON.stringify(copied)]) {
+      const older = new Map([[storageKey, retainedRaw]]);
+      const oldTab = page(older, {job, plan});
+      assert.equal(oldTab.n("revise").hidden, true);
+      await ready(oldTab);
+      assert.equal(postCount(oldTab), 0); assert.match(oldTab.n("run-state").textContent, /queued/);
+      assert.equal(oldTab.n("revise").hidden, true); assert.equal(oldTab.n("revise").disabled, true);
+      assert.equal(oldTab.pending().body, admission);
+      assert.equal(oldTab.pending().rejected, undefined); assert.equal(oldTab.pending().rejectionAuthority, undefined);
+      assert.deepEqual(JSON.parse(older.get(storageKey)).lastRetriedRejection, archived);
+    }
+    const unwritable = new Map([[storageKey, legacyRaw]]);
+    const migrationHold = page(unwritable, {job, plan, storageBroken: true});
+    await until(() => migrationHold.n("error").textContent.includes("cannot retain"), "legacy retirement could not be retained");
+    migrationHold.n("retry").click();
+    assert.equal(postCount(migrationHold), 0); assert.equal(migrationHold.n("revise").hidden, true);
+    assert.equal(migrationHold.n("retry").disabled, true); assert.equal(unwritable.get(storageKey), legacyRaw);
     q.windowListeners.get("pagehide")(); const r = page(storage, {job, plan}); await ready(r);
     assert.equal(postCount(r), 0); assert.match(r.n("run-state").textContent, /queued/);
+    assert.equal(r.n("revise").hidden, true); assert.equal(r.pending().rejected, undefined);
+    r.n("refresh").click(); await ready(r);
+    assert.equal(postCount(r), 0); assert.equal(r.n("revise").hidden, true); assert.equal(r.pending().body, admission);
     assert.equal(r.n("admit").disabled, true); r.n("retry").click(); await settled(r);
     assert.equal(posts(r)[0].body, admission);
+    assert.deepEqual(JSON.parse([...storage.values()][0]).lastRetriedRejection, archived);
     const counts = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(counts.plans, 1); assert.equal(counts.admissions, 1); assert.equal(counts.runs, 1); assert.equal(counts.money, 0);
   } else if (scenario === "disabled_pending") {
@@ -616,21 +682,43 @@ async function main() {
     await until(() => !!p.pending()?.rejected && !p.n("error").hidden, "authoritative non-admission retained");
     const original = p.pending().body;
     assert.match(p.pending().rejected, /ADMISSION_NOT_COMMITTED/);
+    assert.equal(p.doc.activeElement, p.n("error"));
+    assert.match(p.n("error").textContent, /confirmed this request did not queue a run.*start a revised request/);
+    assert.match(p.n("pending-note").textContent, /refused this request.*original rejection/);
+    const visible = p.n("error").textContent + p.n("pending-note").textContent;
+    assert.doesNotMatch(visible, /ADMISSION_NOT_COMMITTED|request_id|safe_to_start_new|owner\/default/);
+    assert.ok(!visible.includes(JSON.parse(original).request_id));
     assert.equal(p.n("revise").hidden, false);
     const before = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(before.runs, 0); assert.equal(before.admissions, 0);
+    const requestID = JSON.parse(original).request_id;
+    assert.equal(p.pending().rejectionAuthority, undefined);
+    const postsBeforeRead = postCount(p);
+    p.n("refresh").click();
+    assert.equal(p.n("revise").hidden, true);
+    await ready(p);
+    assert.equal(postCount(p), postsBeforeRead);
+    assert.equal(p.n("revise").hidden, true); assert.equal(p.pending().body, original);
+    p.n("retry").click();
+    await until(() => !p.n("revise").hidden && !p.n("revise").disabled, "fresh exact refusal after reread");
+    assert.equal(posts(p).at(-1).body, original);
     await rpc({control: "clear_admission_failure"});
     p.n("revise").click(); await ready(p);
     assert.equal(p.pending(), null); assert.equal(p.n("admit").disabled, false);
     p.n("admit").click(); await settled(p);
     const admitted = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(admitted.runs, 1); assert.equal(admitted.admissions, 1);
-    assert.notEqual(JSON.parse(posts(p).at(-1).body).request_id, JSON.parse(original).request_id);
+    assert.notEqual(JSON.parse(posts(p).at(-1).body).request_id, requestID);
     assert.equal(JSON.parse([...p.storage.values()][0]).rejected.body, original);
   } else if (scenario === "validation_revision") {
     const p = page(); await ready(p); fill(p, fixture); p.n("sources").value = '[{"bad":"shape"}]';
     p.n("import-form").dispatch("submit"); await until(() => p.pending()?.rejected, "definitive context validation retained");
-    const original = p.pending().body; assert.equal(p.n("revise").hidden, false); p.n("revise").click();
+    const original = p.pending().body;
+    assert.equal(p.doc.activeElement, p.n("error"));
+    assert.match(p.n("error").textContent, /rejected this step before it was saved.*start a revised request/);
+    assert.match(p.n("pending-note").textContent, /refused this request.*original rejection/);
+    assert.doesNotMatch(p.n("pending-note").textContent + p.n("error").textContent, /DIRECTOR_|REQUEST_|\{"|request_id/);
+    assert.equal(p.n("revise").hidden, false); p.n("revise").click();
     await ready(p); assert.equal(p.pending(), null);
     const stored = JSON.parse([...p.storage.values()][0]); assert.equal(stored.rejected.body, original);
     fill(p, fixture); p.n("import-form").dispatch("submit"); await settled(p);

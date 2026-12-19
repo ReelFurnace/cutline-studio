@@ -51,6 +51,7 @@
     $("video").pause(); $("video").removeAttribute("src"); $("video").replaceChildren(); $("video").load(); $("video").hidden = true; activeMedia = "";
   }
   function stopForScope() {
+    disarmRejection();
     halted = true; checked = false; generation++; controller?.abort(); unloadMedia();
     resetPreflight();
     for (const name of ["detail", "index", "import", "pending"]) $(name).hidden = true;
@@ -114,6 +115,27 @@
     ? saved.form["minimum-mode"] : $("minimum").value.trim() ? "on" : "off";
   $("index-link").href = pin(pageLink());
   function captureForm() { for (const name of formNames) saved.form[name] = $(name).value; persist(); }
+  // A past refusal in storage, even a copied same-scope record, cannot
+  // attest this page's latest result. This proof is never persisted.
+  let rejectionProof = null;
+  function currentRejection(p) {
+    return !!p && rejectionProof?.pending === p && rejectionProof.generation === generation
+      && rejectionProof.body === p.body && rejectionProof.path === p.path && document.visibilityState === "visible";
+  }
+  function disarmRejection() {
+    if (rejectionProof) { rejectionProof = null; error(""); }
+  }
+
+  function retireRejection(p) {
+    if (!p || (!Object.hasOwn(p, "rejected") && !Object.hasOwn(p, "rejectionAuthority"))) return false;
+    if (typeof p.rejected === "string" && p.rejected.length) {
+      saved.lastRetriedRejection = {request_id: JSON.parse(p.body).request_id, kind: p.kind, diagnosis: p.rejected};
+    }
+    delete p.rejected;
+    delete p.rejectionAuthority;
+    return true;
+  }
+
   function controls() {
     if (createNonce && $("create-handoff")) {
       $("create-handoff").hidden = halted || handoffUsed || !handoffEligible;
@@ -142,10 +164,12 @@
     $("refresh").disabled = halted || busy;
     $("retry").disabled = halted || busy || !storageOK || !saved.pending;
     $("pending").hidden = halted || !saved.pending;
-    $("revise").hidden = !saved.pending?.rejected;
-    $("revise").disabled = halted || busy || !storageOK;
-    $("pending-note").textContent = saved.pending?.rejected ? `The server refused this exact request before saving it: ${saved.pending.rejected}. Retry preserves it; starting a revision keeps a copy of the rejection in this tab.` :
-      saved.pending ? `Unconfirmed stage: ${saved.pending.kind}. Refresh only reads saved state. Retry preserves its original identifiers and input.` : "";
+    const canRevise = checked && !halted && storageOK && currentRejection(saved.pending);
+    $("revise").hidden = !canRevise;
+    $("revise").disabled = !canRevise || busy;
+    $("pending-note").textContent = canRevise
+      ? "The studio refused this request. Starting a revision keeps the original rejection in this tab."
+      : saved.pending ? "This save is unconfirmed here. Refresh only checks saved state. Retry keeps the original request and inputs." : "";
     $("local-confirm").disabled = !fresh;
     $("prepare").disabled = !fresh || !review?.can_prepare || !$("local-confirm").checked;
     $("admit").disabled = !fresh || !plan?.current_binding || !!plan?.admission || !$("local-confirm").checked;
@@ -370,6 +394,7 @@
   }
   async function refresh() {
     if (busy || halted) return;
+    disarmRejection();
     const token = ++generation; controller?.abort(); controller = new AbortController(); checked = false;
     resetPreflight(); controls();
     const current = () => token === generation && !halted;
@@ -404,11 +429,16 @@
         try { await createHandoff.verify(scope); if (!current()) return; handoffEligible = true; }
         catch (_) { if (!current()) return; handoffEligible = false; }
       }
-      checked = true; persist(); status(saved.pending ? "Saved state read. The original unfinished save still needs an explicit retry." : "Saved state checked. Imports, preview decisions and admissions each require an explicit action.");
+      checked = true;
+      // Only after verified scope, keep any older/inconsistent diagnosis as
+      // history without allowing it to reopen the original pending request.
+      const retired = retireRejection(saved.pending);
+      if (!persist() && retired) return;
+      status(saved.pending ? "Saved state read. The original unfinished save still needs an explicit retry." : "Saved state checked. Imports, preview decisions and admissions each require an explicit action.");
     } catch (e) { if (current()) { resetPreflight(); unloadMedia(); error(e.message, true); status("Saved state could not be checked. Inputs and unfinished saves are retained."); } }
     finally { if (current()) controls(); }
   }
-  function identityChanged() { generation++; controller?.abort(); checked = false; review = plan = run = timing = timingPlan = null; resetPreflight(); unloadMedia(); $("detail").hidden = true; $("run-section").hidden = true; $("timing-form").hidden = true; $("local-confirm").checked = false; }
+  function identityChanged() { disarmRejection(); generation++; controller?.abort(); checked = false; review = plan = run = timing = timingPlan = null; resetPreflight(); unloadMedia(); $("detail").hidden = true; $("run-section").hidden = true; $("timing-form").hidden = true; $("local-confirm").checked = false; }
   function selectJob(job) {
     if (!patterns.job.test(job)) throw new Error("The returned job identifier is invalid.");
     if (saved.selected.job !== job) { saved.selected = {job, plan: "", run: "", timing: ""}; }
@@ -437,13 +467,19 @@
   }
   async function sendPending() {
     if (busy || halted || !storageOK || !saved.pending) return;
+    disarmRejection();
     busy = true; const token = ++generation; controller?.abort(); controller = new AbortController(); error(""); controls();
     const current = () => token === generation && !halted;
     let completed = false;
     try {
       while (saved.pending && current()) {
         const p = saved.pending;
+        // Sending the same save starts a new attempt to learn its outcome.
+        // Keep the older diagnosis, but do not let it authorize a revision
+        // once this request could have been recorded.
+        const retiredRejection = retireRejection(p);
         if (!persist()) return;
+        if (retiredRejection) controls();
         const result = await request(p.path, p.body, controller.signal); if (!current()) return;
         if (p.kind === "context") {
           if (!patterns.context.test(result.revision_id) || result.scope?.account_id !== account || result.scope?.workspace_id !== workspace) throw new Error("The saved source context could not be checked.");
@@ -473,8 +509,20 @@
       }
     } catch (e) {
       if (current()) {
-        if (saved.pending && definitiveRejection(saved.pending, e)) { saved.pending.rejected = `${e.code}: ${e.message}`; persist(); }
-        error(e.message + (e.details ? ` ${JSON.stringify(e.details)}` : ""), true);
+        if (saved.pending && definitiveRejection(saved.pending, e)) {
+          const admission = ["admit", "edit"].includes(saved.pending.kind);
+          saved.pending.rejected = `${e.code}: ${e.message}`;
+          if (!persist()) return;
+          if (checked && document.visibilityState === "visible") {
+            rejectionProof = {pending: saved.pending, generation: token, body: saved.pending.body, path: saved.pending.path};
+            error((admission ? "The studio confirmed this request did not queue a run. " : "The studio rejected this step before it was saved. ")
+              + "Choose Keep the rejection and start a revised request to make changes.", true);
+          } else {
+            error("The studio reported a refusal. No revision is available from this check. Use Retry the same save for a current result.", true);
+          }
+        } else {
+          error("Could not confirm whether this save finished. Refresh saved state to check, or use Retry the same save to keep the original request.", true);
+        }
         status("The exact original save remains retained. A retry never uses edited fields.");
       }
     } finally { if (current()) { busy = false; controls(); } }
@@ -720,7 +768,8 @@
   $("admit").addEventListener("click", () => { if ($("admit").disabled) return; attempt(() => queue({kind: "admit", job: review.job_id, plan: plan.plan_id, path: `${base}/execution-plans/${plan.plan_id}/admit`, body: JSON.stringify({api_version: version, request_id: requestID(), confirmed_offline: true})})); });
   $("retry").addEventListener("click", () => attempt(sendPending));
   $("revise").addEventListener("click", () => {
-    if (busy || halted || !storageOK || !saved.pending?.rejected) return;
+    if (busy || halted || !checked || !storageOK || !currentRejection(saved.pending)) return;
+    disarmRejection();
     saved.rejected = saved.pending; saved.pending = null; if (persist()) { error(""); controls(); $("import-title").focus(); }
   });
   $("refresh").addEventListener("click", () => { error(""); attempt(refresh); });
@@ -732,7 +781,7 @@
   window.addEventListener("focus", () => attempt(refresh));
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") attempt(refresh);
-    else { clearDurationProposal(); controls(); }
+    else { disarmRejection(); clearDurationProposal(); controls(); }
   });
   window.addEventListener("pagehide", () => { identityChanged(); });
   controls(); refresh();
