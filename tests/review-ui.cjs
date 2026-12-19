@@ -165,6 +165,15 @@ function page(shared = new Map(), options = {}) {
         }
         if (state.unknownVerifyHold && path.endsWith("/export-technical-status")) value.verify_hold = "unsanitized-private-path";
         if (state.renderResourceResponse && path === api) state.renderResourceResponse(value);
+        if (hold && scenario === "held_details" && path === api) {
+          // This exact delayed response came from scoped WSGI. Mark JSON ingestion
+          // only when the controller actually unwraps the delayed success.
+          assert.equal(response.status, 200);
+          assert.equal(value.id, rid);
+          assert.equal(value.scope.workspace_id, "default");
+          assert.equal(value.state, "hold");
+          state.staleOutcomeJSONConsumed = true;
+        }
         if (modifyRecovery) modifyRecovery(value);
         if (path === intentPath && state.intentResponse && response.status === 200) state.intentResponse(value);
         if (options.malformedEvidence && path.endsWith("/review-sessions/" + selectedSession)) {
@@ -845,6 +854,35 @@ async function run() {
       p.renderResourceResponse = value => { value.nodes = rows; };
       p.n("review-refresh").click(); await loaded(p);
     };
+    const outcome = p.n("review-saved-outcome");
+    assert.equal(outcome.getAttribute("role"), "status");
+    assert.equal(outcome.getAttribute("aria-atomic"), "true");
+    assert.equal(outcome.textContent, "Saved run: on hold.");
+    for (const [states, expected] of [
+      [["accepted"], "Saved run: a step was accepted and is awaiting a result."],
+      [["accepted", "uncertain"], "Saved run: a step's outcome is not confirmed."],
+      [["toString"], ""]
+    ]) {
+      await transformSteps(states.map(state => ({kind: "video", state, reason: "private wire text"})));
+      assert.equal(outcome.textContent, expected);
+    }
+    for (const [state, cancel, nodes] of [
+      ["review", false, ["pending"]], ["review", true, ["done"]], ["review", 0, ["done"]],
+      ["cancelled", true, ["running"]], ["cancelled", true, ["uncertain"]], ["cancelled", false, ["cancelled"]]
+    ]) {
+      p.renderResourceResponse = value => {
+        value.state = state; value.cancel_requested = cancel;
+        value.nodes = nodes.map(status => ({kind: "video", state: status}));
+      };
+      p.n("review-refresh").click(); await loaded(p);
+      assert.equal(outcome.textContent, "", "inconsistent terminal state cannot be announced");
+    }
+    p.renderResourceResponse = value => {
+      value.state = "cancelled"; value.cancel_requested = true;
+      value.nodes = ["done", "failed", "cancelled"].map(state => ({kind: "video", state}));
+    };
+    p.n("review-refresh").click(); await loaded(p);
+    assert.equal(outcome.textContent, "Saved run: cancelled.", "historical failure may remain after cancellation");
     const fixtureRows = ["accepted", "uncertain", "pending", "running", "dispatching", "done", "cancelled"]
       .map((state, i) => ({node_id: "private-" + i, reason: "private-" + "x".repeat(600),
         kind: "video", state}));
@@ -865,7 +903,35 @@ async function run() {
     assert.equal(p.n("review-steps-empty").hidden, true);
     assert.match(p.n("review-run-hold").textContent, /Saved audio needs attention/);
     assert.equal(postCount(p), 0);
-    process.stderr.write("PASS held details and readable saved step states\n"); return;
+    // Scope-late proof is deterministic DOM qualification, not native speech.
+    // Delay an actual owner-scoped WSGI GET; do not honor abort in this adapter.
+    p.renderResourceResponse = null;
+    p.n("review-refresh").click(); await loaded(p);
+    const text = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(outcome), "textContent");
+    const outcomeWrites = [];
+    Object.defineProperty(outcome, "textContent", {
+      get() { return text.get.call(this); },
+      set(value) { outcomeWrites.push(value); text.set.call(this, value); }
+    });
+    assert.equal(outcome.textContent, "Saved run: on hold.");
+    p.delayNextRead = true;
+    p.n("review-refresh").click();
+    await until(() => p.releases.length === 1, "original WSGI result held before JSON delivery");
+    assert.equal(p.staleOutcomeJSONConsumed, undefined);
+    await rpc({control: "switch_workspace"});
+    p.windowListeners.get("focus")();
+    await until(() => /Review paused/.test(p.n("review-status").textContent), "actual workspace mismatch stops old Review");
+    assert.equal(p.n("review-scoped-content").hidden, true);
+    assert.equal(outcome.textContent, "");
+    p.releases.shift()();
+    await until(() => p.staleOutcomeJSONConsumed === true, "old held JSON was actually consumed by request");
+    await tick();
+    assert.equal(p.n("review-scoped-content").hidden, true);
+    assert.match(p.n("review-status").textContent, /Review paused/);
+    assert.equal(outcome.textContent, "");
+    assert.deepEqual(outcomeWrites, [""], "late old status cannot repaint after conceal and clear");
+    assert.equal(postCount(p), 0);
+    process.stderr.write("PASS held details, saved outcomes and a late consumed old scoped response\n"); return;
   }
   assert.equal(postCount(p), 0);
   assert.match(p.n("review-video").src, /workspace_scope=default&review_scope=owner%2Fdefault$/);

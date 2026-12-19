@@ -79,9 +79,17 @@
     updateEvidenceJumps();
     $("review-media-status").textContent = "Playback is unavailable until this review's account, workspace and saved video can be checked.";
   }
+  let savedOutcomeEpoch = 0, shownSavedOutcome = null;
+  function clearSavedOutcome() {
+    savedOutcomeEpoch++;
+    shownSavedOutcome = null;
+    if ($("review-saved-outcome").textContent) $("review-saved-outcome").textContent = "";
+  }
+
   function stopForScope() {
     scopeCheck?.abort(); scopeCheck = null;
     $("review-scoped-content").hidden = true;
+    clearSavedOutcome();
     clearRunRecovery();
     clearPrivateNative(); clearNormalization(); clearQuietJoin();
     halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia();
@@ -1514,6 +1522,41 @@
     audio: "Narration", silence: "Silence", timeline: "Timeline",
     render: "Render", captions: "Captions", verify: "Technical check"
   });
+  const savedOutcomeCopy = Object.freeze({
+    queued: "Saved run: waiting to start.", running: "Saved run: in progress.",
+    hold: "Saved run: on hold.", review: "Saved run: ready for review.",
+    cancelled: "Saved run: cancelled.",
+    accepted: "Saved run: a step was accepted and is awaiting a result.",
+    uncertain: "Saved run: a step's outcome is not confirmed."
+  });
+  function savedOutcomeFor(canonical) {
+    if (canonical?.id !== runID || !localCommandScope(canonical.scope) || !commandHash(canonical.execution_digest) ||
+        canonical.revision_id !== "execution_" + canonical.execution_digest ||
+        typeof canonical.state !== "string" || !["queued", "running", "hold", "review", "cancelled"].includes(canonical.state) ||
+        !Array.isArray(canonical.nodes) || !canonical.nodes.length ||
+        canonical.nodes.some(node => typeof node?.state !== "string" || !Object.hasOwn(savedStepStates, node.state))) return null;
+    const outstanding = canonical.nodes.some(node => node.state === "uncertain") ? "uncertain"
+      : canonical.nodes.some(node => node.state === "accepted") ? "accepted" : null;
+    if (canonical.state === "review" &&
+        (canonical.cancel_requested !== false || canonical.nodes.some(node => node.state !== "done"))) return null;
+    if (canonical.state === "cancelled" &&
+        (canonical.cancel_requested !== true || canonical.nodes.some(node =>
+          ["running", "dispatching", "accepted", "uncertain"].includes(node.state)))) return null;
+    return {digest: canonical.execution_digest, category: outstanding || canonical.state};
+  }
+  function paintSavedOutcome(next) {
+    const region = $("review-saved-outcome");
+    if (!next) {
+      if (region.textContent) region.textContent = "";
+      // Absence is not an outcome and does not manufacture a new identity.
+      shownSavedOutcome = null;
+      return;
+    }
+    if (shownSavedOutcome?.digest === next.digest && shownSavedOutcome.category === next.category) return;
+    shownSavedOutcome = next;
+    const copy = savedOutcomeCopy[next.category];
+    if (region.textContent !== copy) region.textContent = copy;
+  }
   function renderSavedSteps(nodes) {
     const rows = Array.isArray(nodes) ? nodes : [];
     let shot = 0;
@@ -1682,7 +1725,8 @@
     if (halted || busy) return;
     const epoch = scopeEpoch; costScopeChecked = false;
     clearRunRecovery();
-    const recoveryToken = recoveryRead;
+    const recoveryToken = recoveryRead, outcomeEpoch = savedOutcomeEpoch;
+    let outcomeToPublish;
     cancelEvidenceSeek();
     $("review-evidence-playback-status").textContent = "";
     captureDraft(); resetCosts(); resetTechnical(); controller?.abort(); controller = new AbortController(); const token = ++generation;
@@ -1730,11 +1774,19 @@
       void syncRunRecovery(current, token, epoch, recoveryToken);
       costScopeChecked = true; void syncRepair();
       status(saved.pending ? "Saved state checked. The unfinished save still needs an explicit retry." : "Saved state checked. Your unfinished notes are retained.");
+      outcomeToPublish = savedOutcomeFor(current);
     } catch (failure) {
       if (token !== generation || epoch !== scopeEpoch || halted || failure.name === "AbortError") return;
       if (failure.scopeFailure === true) { stopForScope(); return; }
       unloadMedia(); error(failure.message); status("Saved state could not be checked. Your notes are retained.");
-    } finally { if (token === generation) { busy = false; updateControls(); showScopedReview(); } }
+    } finally {
+      if (token === generation) {
+        busy = false; updateControls(); showScopedReview();
+        if (outcomeToPublish !== undefined && outcomeEpoch === savedOutcomeEpoch &&
+            checked && !halted && !scopeCheck && !document.hidden && epoch === scopeEpoch &&
+            !$("review-scoped-content").hidden) paintSavedOutcome(outcomeToPublish);
+      }
+    }
   }
   async function sendPending() {
     if (!saved.pending || !checked || scopeCheck || busy || halted || !storageOK) return;
@@ -1874,6 +1926,7 @@
     scopeCheck?.abort();
     const active = new AbortController();
     scopeCheck = active;
+    savedOutcomeEpoch++;
     // The old session GET can still finish before this scope read. Fence it
     // synchronously, including the case where abort is not honored by fetch.
     suspendEvidencePlayback(); closeConfirmation();
@@ -1913,9 +1966,9 @@
   window.addEventListener("focus", () => { void checkActiveScope(); });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") void checkActiveScope();
-    else suspendEvidencePlayback();
+    else { savedOutcomeEpoch++; suspendEvidencePlayback(); }
   });
-  window.addEventListener("pagehide", () => { scopeCheck?.abort(); scopeCheck = null; clearRunRecovery(); clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); clearQuietJoin(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); showScopedReview(); });
+  window.addEventListener("pagehide", () => { scopeCheck?.abort(); scopeCheck = null; clearRunRecovery(); clearRepairRehearsal(true); clearPrivateNative(); clearNormalization(); clearQuietJoin(); captureDraft(); halted = true; generation++; controller?.abort(); resetCosts(); resetTechnical(); unloadMedia(); showScopedReview(); clearSavedOutcome(); });
   window.addEventListener("pageshow", event => { if (event.persisted) { halted = false; busy = false; void refresh(); } });
   $("review-list-link").href = "/reviews";
   $("review-separate-tab").href = pin(`/reviews/${runID}`);
