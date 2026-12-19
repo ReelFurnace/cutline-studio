@@ -389,11 +389,18 @@
       && typeof navigator.locks?.request === "function" && typeof crypto.randomUUID === "function"
       && typeof crypto.subtle?.digest === "function";
   }
-  function localCommandUI(message = "", choice = null) {
+  function localCommandUI(message = "", choice = null, checkingOwner = null) {
     localCommandChoice = choice;
     $("recovery-command-status").textContent = message;
     $("recovery-command").hidden = !message;
-    $("recovery-command-check").disabled = !localCommandContext || !!localCommandOwner;
+    const check = $("recovery-command-check");
+    const current = localCommandContext?.current() === true;
+    // Only this still-current Check may keep its Tab stop. Its synchronous
+    // owner guard, not aria-disabled, prevents another activation.
+    const checking = current && checkingOwner !== null && commandActive(localCommandContext, checkingOwner);
+    check.disabled = !current || (!!localCommandOwner && !checking);
+    if (checking) check.setAttribute("aria-disabled", "true");
+    else check.removeAttribute("aria-disabled");
     $("recovery-command-send").hidden = !choice;
     $("recovery-command-send").disabled = !choice || !!localCommandOwner;
     $("recovery-command-send").textContent = choice?.retry ? "Retry the same local command" : "Resume local render";
@@ -497,7 +504,7 @@
     const ctx = localCommandContext;
     if (!ctx?.current() || localCommandOwner) return;
     const owner = localCommandOwner = new AbortController();
-    localCommandUI("Checking the saved local recovery…");
+    localCommandUI("Checking the saved local recovery…", null, owner);
     let saved = null, outcome = null, intent = null, intentUnavailable = false, failed = false;
     try {
       saved = savedLocalCommand(ctx);
