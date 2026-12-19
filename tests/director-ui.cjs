@@ -773,14 +773,22 @@ async function main() {
     assert.equal(JSON.parse(restored.storage.get(storageKey)).rejected.body, original);
   } else if (scenario === "validation_revision") {
     const p = page(); await ready(p); fill(p, fixture); p.n("sources").value = '[{"bad":"shape"}]';
+    const retained = Object.fromEntries(["brief", "sources", "modes", "response"].map(name => [name, p.n(name).value]));
     p.n("import-form").dispatch("submit"); await until(() => p.pending()?.rejected, "definitive context validation retained");
     const original = p.pending().body;
+    assert.match(p.pending().rejected, /^DIRECTOR_SOURCES:/);
     assert.equal(p.doc.activeElement, p.n("error"));
-    assert.match(p.n("error").textContent, /rejected this step before it was saved.*start a revised request/);
+    assert.equal(p.n("source-options").open, false);
+    assert.match(p.n("error").textContent, /rejected this step before it was saved.*Check Source records: use up to eight short excerpts, each with a unique ID, a title, and an HTTPS URL or null.*start a revised request/);
     assert.match(p.n("pending-note").textContent, /refused this request.*original rejection/);
     assert.doesNotMatch(p.n("pending-note").textContent + p.n("error").textContent, /DIRECTOR_|REQUEST_|\{"|request_id/);
+    assert.equal(postCount(p), 1);
     assert.equal(p.n("revise").hidden, false); p.n("revise").click();
     await ready(p); assert.equal(p.pending(), null);
+    assert.equal(p.n("source-options").open, true);
+    assert.equal(p.doc.activeElement, p.n("sources"));
+    assert.deepEqual(Object.fromEntries(Object.keys(retained).map(name => [name, p.n(name).value])), retained);
+    assert.equal(postCount(p), 1);
     const stored = JSON.parse([...p.storage.values()][0]); assert.equal(stored.rejected.body, original);
     fill(p, fixture); p.n("import-form").dispatch("submit"); await settled(p);
     assert.notEqual(JSON.parse(posts(p)[0].body).request_id, JSON.parse(posts(p)[1].body).request_id);
