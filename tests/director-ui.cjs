@@ -95,7 +95,14 @@ function page(shared = new Map(), options = {}) {
     if (hold && message.method === "GET") state.delayNextRead = false;
     const response = await rpc(message);
     if (hold) await new Promise(resolve => state.releases.push(resolve));
-    if (state.loseNextWrite && message.method === "POST" && (!state.losePath || path === state.losePath)) { state.loseNextWrite = false; throw new Error("Software fixture lost acknowledgement after server commit"); }
+    if (state.loseNextWrite && message.method === "POST" && (!state.losePath || path === state.losePath)) {
+      state.loseNextWrite = false;
+      if (state.inspectDroppedWrite) {
+        const inspect = state.inspectDroppedWrite; state.inspectDroppedWrite = null;
+        state.droppedWriteEvidence = inspect(response, message);
+      }
+      throw new Error("Software fixture withheld the write response");
+    }
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
       headers: {get: key => response.headers[key] || null}, json: async () => {
         const value = JSON.parse(response.body);
@@ -487,7 +494,7 @@ async function main() {
     const pending = p.pending(), originalBody = pending.body, savedStage = pending.kind;
     assert.equal(p.doc.activeElement, p.n("error"));
     assert.match(p.n("error").textContent, /Could not confirm whether this save finished.*Refresh saved state.*Retry the same save/);
-    assert.doesNotMatch(p.n("error").textContent, /Software fixture|acknowledgement after server commit/);
+    assert.doesNotMatch(p.n("error").textContent, /Software fixture|withheld the write response/);
     assert.match(p.n("pending-note").textContent, /This save is unconfirmed.*original request and inputs/);
     assert.equal(p.n("revise").hidden, true);
     p.n("minimum-mode").value = floorWasOff ? "on" : "off"; p.n("minimum-mode").dispatch("change");
@@ -538,74 +545,52 @@ async function main() {
     q.n("retry").click(); await settled(q); assert.equal(posts(q)[0].body, preview);
     assert.equal(q.n("admit").disabled, true, "confirmation is not auto-restored on a new page");
     q.n("local-confirm").checked = true; q.n("local-confirm").dispatch("change");
-    await rpc({control: "rollback_next_admission"});
-    q.n("admit").click(); await until(() => !!q.pending()?.rejected, "exact first admission rolled back");
-    const admission = q.pending().body, plan = q.pending().plan, firstRejection = q.pending().rejected;
-    const archived = {request_id: JSON.parse(admission).request_id, kind: "admit", diagnosis: firstRejection};
-    const marker = {version: 1, kind: "admit", request_id: archived.request_id};
-    assert.equal(q.pending().rejectionAuthority, undefined);
-    assert.equal(q.n("revise").hidden, false);
-    // Use exact prior scoped bytes from the real refused step as the
-    // unmarked older-format snapshot, without changing its body or ID.
-    const [storageKey, legacyRaw] = [...storage.entries()][0];
-    const beforeRetry = JSON.parse((await rpc({control: "counts"})).body);
-    assert.equal(beforeRetry.runs, 0); assert.equal(beforeRetry.admissions, 0);
-
-    // A successful scoped load first retires the cloned rejection. Test a
-    // failed retry against that exact retained state, not the older snapshot.
-    const failedStorage = new Map(storage);
-    const broken = page(failedStorage, {job, plan}); await ready(broken);
-    const booted = [...failedStorage];
-    assert.equal(broken.pending().body, admission);
-    assert.equal(JSON.parse(broken.pending().body).request_id, archived.request_id);
-    assert.equal(broken.pending().path, q.pending().path); assert.equal(broken.pending().kind, q.pending().kind);
-    assert.equal(broken.pending().rejected, undefined); assert.equal(broken.pending().rejectionAuthority, undefined);
-    assert.deepEqual(JSON.parse(failedStorage.get(storageKey)).lastRetriedRejection, archived);
-    assert.equal(postCount(broken), 0); assert.equal(broken.n("revise").hidden, true);
-    broken.storageBroken = true; broken.n("retry").click();
-    await until(() => broken.n("error").textContent.includes("cannot retain"), "retry retention failure");
-    assert.equal(postCount(broken), 0);
-    assert.equal(broken.n("retry").disabled, true); assert.equal(broken.n("revise").hidden, true);
-    assert.match(broken.n("error").textContent, /no further save will be sent/i);
-    assert.deepEqual([...failedStorage], booted);
-    assert.equal(storage.get(storageKey), legacyRaw);
-
-    await rpc({control: "clear_admission_failure"});
-    const beforePosts = postCount(q);
-    q.loseNextWrite = true; q.n("retry").click();
-    assert.equal(q.pending().body, admission); assert.equal(q.pending().rejected, undefined);
-    assert.deepEqual(JSON.parse([...storage.values()][0]).lastRetriedRejection, archived);
-    assert.equal(q.n("revise").hidden, true); assert.equal(q.n("retry").disabled, true);
+    const selectedPlan = JSON.parse([...storage.values()][0]).selected.plan;
+    q.losePath = "/api/v3/director/execution-plans/" + selectedPlan + "/admit";
+    q.inspectDroppedWrite = (response, message) => {
+      const receipt = JSON.parse(response.body);
+      const request = JSON.parse(message.body);
+      return message.method === "POST" && message.path === q.losePath && request.confirmed_offline === true
+        && request.api_version === "cutline.api.v3" && message.headers["X-Cutline-Workspace"] === "default"
+        && message.headers["X-Cutline-Review-Scope"] === "owner/default"
+        && response.status === 201 && response.headers["X-Cutline-Workspace"] === "default"
+        && response.headers["X-Cutline-Review-Scope"] === "owner/default" && receipt.api_version === "cutline.api.v3"
+        && receipt.plan_id === selectedPlan && receipt.replayed === false && receipt.source_reviewed === false
+        && receipt.provider_dispatch_authorized === false && receipt.production_qualified === false
+        && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(receipt.id || "")
+        ? {run: receipt.id, plan: selectedPlan, requestID: request.request_id} : null;
+    };
+    q.loseNextWrite = true; q.n("admit").click();
     await until(() => q.n("error").textContent.includes("Could not confirm whether this save finished") &&
-      !q.n("retry").disabled, "same admission committed with its acknowledgement lost");
-    assert.equal(postCount(q), beforePosts + 1); assert.equal(posts(q).at(-1).body, admission);
-    assert.equal(q.pending().body, admission); assert.equal(q.pending().rejected, undefined);
-    assert.equal(q.n("revise").hidden, true); assert.equal(q.n("admit").disabled, true);
-    assert.deepEqual(JSON.parse([...storage.values()][0]).lastRetriedRejection, archived);
-    const afterRetry = JSON.parse((await rpc({control: "counts"})).body);
-    assert.equal(afterRetry.runs, 1); assert.equal(afterRetry.admissions, 1);
+      !q.n("retry").disabled, "initial admission committed with its response withheld");
+    const admission = q.pending().body, plan = q.pending().plan;
+    const requestID = JSON.parse(admission).request_id, confirmed = q.droppedWriteEvidence;
+    assert.ok(confirmed && confirmed.plan === plan && confirmed.requestID === requestID,
+      "must observe a genuine 201 non-authorizing offline run receipt before withholding it");
+    assert.equal(q.pending().rejected, undefined); assert.equal(q.n("revise").hidden, true);
+    const admitted = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(admitted.runs, 1); assert.equal(admitted.admissions, 1); assert.equal(admitted.money, 0);
 
-    // On the same real server, both the older unmarked snapshot and a
-    // fully matching marker from the previous design may be stale.
-    const copied = JSON.parse(legacyRaw);
-    copied.pending.rejectionAuthority = marker;
-    for (const retainedRaw of [legacyRaw, JSON.stringify(copied)]) {
-      const older = new Map([[storageKey, retainedRaw]]);
+    // These two storage-only diagnostics are synthetic corrupt/old metadata on
+    // a genuinely committed pending command, not prior backend refusals.
+    const [storageKey, committedRaw] = [...storage.entries()][0];
+    const diagnosis = "Fixture-only prior diagnostic, not a real reply";
+    const archived = {request_id: requestID, kind: "admit", diagnosis};
+    for (const copiedMarker of [false, true]) {
+      const copied = JSON.parse(committedRaw);
+      copied.pending.rejected = diagnosis;
+      if (copiedMarker) copied.pending.rejectionAuthority = {version: 1, kind: "admit", request_id: requestID};
+      const older = new Map([[storageKey, JSON.stringify(copied)]]);
       const oldTab = page(older, {job, plan});
       assert.equal(oldTab.n("revise").hidden, true);
       await ready(oldTab);
       assert.equal(postCount(oldTab), 0); assert.match(oldTab.n("run-state").textContent, /queued/);
+      assert.ok(oldTab.requests.some(row => row.method === "GET" && row.path === "/api/v3/runs/" + confirmed.run));
       assert.equal(oldTab.n("revise").hidden, true); assert.equal(oldTab.n("revise").disabled, true);
       assert.equal(oldTab.pending().body, admission);
       assert.equal(oldTab.pending().rejected, undefined); assert.equal(oldTab.pending().rejectionAuthority, undefined);
       assert.deepEqual(JSON.parse(older.get(storageKey)).lastRetriedRejection, archived);
     }
-    const unwritable = new Map([[storageKey, legacyRaw]]);
-    const migrationHold = page(unwritable, {job, plan, storageBroken: true});
-    await until(() => migrationHold.n("error").textContent.includes("cannot retain"), "legacy retirement could not be retained");
-    migrationHold.n("retry").click();
-    assert.equal(postCount(migrationHold), 0); assert.equal(migrationHold.n("revise").hidden, true);
-    assert.equal(migrationHold.n("retry").disabled, true); assert.equal(unwritable.get(storageKey), legacyRaw);
     q.windowListeners.get("pagehide")(); const r = page(storage, {job, plan}); await ready(r);
     assert.equal(postCount(r), 0); assert.match(r.n("run-state").textContent, /queued/);
     assert.equal(r.n("revise").hidden, true); assert.equal(r.pending().rejected, undefined);
@@ -613,7 +598,10 @@ async function main() {
     assert.equal(postCount(r), 0); assert.equal(r.n("revise").hidden, true); assert.equal(r.pending().body, admission);
     assert.equal(r.n("admit").disabled, true); r.n("retry").click(); await settled(r);
     assert.equal(posts(r)[0].body, admission);
-    assert.deepEqual(JSON.parse([...storage.values()][0]).lastRetriedRejection, archived);
+    assert.ok(r.requests.some(row => row.method === "GET" && row.path === "/api/v3/runs/" + confirmed.run));
+    assert.ok(JSON.parse(storage.get(storageKey)).selected.run === confirmed.run,
+      "explicit replay must retain the confirmed run");
+    assert.equal(JSON.parse(storage.get(storageKey)).lastRetriedRejection, undefined);
     const counts = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(counts.plans, 1); assert.equal(counts.admissions, 1); assert.equal(counts.runs, 1); assert.equal(counts.money, 0);
   } else if (scenario === "disabled_pending") {
@@ -700,25 +688,89 @@ async function main() {
     assert.equal(p.n("revise").hidden, false);
     const before = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(before.runs, 0); assert.equal(before.admissions, 0);
-    const requestID = JSON.parse(original).request_id;
+    const requestID = JSON.parse(original).request_id, job = p.pending().job, plan = p.pending().plan;
+    const archived = {request_id: requestID, kind: "admit", diagnosis: p.pending().rejected};
+    const [storageKey, legacyRaw] = [...p.storage.entries()][0];
     assert.equal(p.pending().rejectionAuthority, undefined);
+
+    // Fail the retry's storage write after the clone's real scoped mount.
+    const failedStorage = new Map(p.storage);
+    const broken = page(failedStorage, {job, plan}); await ready(broken);
+    const booted = [...failedStorage];
+    assert.equal(broken.pending().body, original);
+    assert.equal(JSON.parse(broken.pending().body).request_id, requestID);
+    assert.equal(broken.pending().path, p.pending().path); assert.equal(broken.pending().kind, p.pending().kind);
+    assert.equal(broken.pending().rejected, undefined); assert.equal(broken.pending().rejectionAuthority, undefined);
+    assert.deepEqual(JSON.parse(failedStorage.get(storageKey)).lastRetriedRejection, archived);
+    assert.equal(postCount(broken), 0); assert.equal(broken.n("revise").hidden, true);
+    broken.storageBroken = true; broken.n("retry").click();
+    await until(() => broken.n("error").textContent.includes("cannot retain"), "retry retention failure");
+    assert.equal(postCount(broken), 0);
+    assert.equal(broken.n("retry").disabled, true); assert.equal(broken.n("revise").hidden, true);
+    assert.match(broken.n("error").textContent, /no further save will be sent/i);
+    assert.deepEqual([...failedStorage], booted);
+    assert.equal(p.storage.get(storageKey), legacyRaw);
+
+    // Fail the initial scoped load's attempted retirement of a legacy slot
+    // before a retry can be offered. This is distinct from the failed retry.
+    const unwritable = new Map([[storageKey, legacyRaw]]);
+    const migrationHold = page(unwritable, {job, plan, storageBroken: true});
+    await until(() => migrationHold.n("error").textContent.includes("cannot retain"), "legacy retirement could not be retained");
+    migrationHold.n("retry").click();
+    assert.equal(postCount(migrationHold), 0); assert.equal(migrationHold.n("revise").hidden, true);
+    assert.equal(migrationHold.n("retry").disabled, true); assert.equal(unwritable.get(storageKey), legacyRaw);
+
+    // Clearing the injected rollback never erases terminal rejection. The
+    // same ID receives a genuine refusal again; withhold that result at the UI.
     const postsBeforeRead = postCount(p);
     p.n("refresh").click();
     assert.equal(p.n("revise").hidden, true);
     await ready(p);
     assert.equal(postCount(p), postsBeforeRead);
     assert.equal(p.n("revise").hidden, true); assert.equal(p.pending().body, original);
-    p.n("retry").click();
-    await until(() => !p.n("revise").hidden && !p.n("revise").disabled, "fresh exact refusal after reread");
-    assert.equal(posts(p).at(-1).body, original);
     await rpc({control: "clear_admission_failure"});
-    p.n("revise").click(); await ready(p);
-    assert.equal(p.pending(), null); assert.equal(p.n("admit").disabled, false);
-    p.n("admit").click(); await settled(p);
+    p.losePath = p.pending().path;
+    p.inspectDroppedWrite = (response, message) => {
+      const body = JSON.parse(response.body), detail = body.details?.[0];
+      return message.method === "POST" && message.path === p.losePath && message.body === original
+        && message.headers["X-Cutline-Workspace"] === "default" && message.headers["X-Cutline-Review-Scope"] === "owner/default"
+        && response.status === 409 && body.code === "ADMISSION_NOT_COMMITTED"
+        && body.details?.length === 1 && detail?.request_id === requestID && detail.status === "rejected"
+        && detail.safe_to_start_new === true && detail.scope?.account_id === "owner"
+        && detail.scope.workspace_id === "default";
+    };
+    p.loseNextWrite = true; p.n("retry").click();
+    assert.equal(p.pending().body, original); assert.equal(p.pending().rejected, undefined);
+    assert.equal(p.n("revise").hidden, true); assert.equal(p.n("retry").disabled, true);
+    await until(() => p.n("error").textContent.includes("Could not confirm whether this save finished") &&
+      !p.n("retry").disabled, "terminal refusal response withheld");
+    assert.equal(p.droppedWriteEvidence, true, "must observe exact real scoped 409 before withholding it");
+    assert.equal(postCount(p), postsBeforeRead + 1); assert.equal(posts(p).at(-1).body, original);
+    assert.equal(p.pending().body, original); assert.equal(p.pending().rejected, undefined);
+    assert.equal(p.n("revise").hidden, true); assert.equal(p.n("admit").disabled, true);
+    assert.deepEqual(JSON.parse(p.storage.get(storageKey)).lastRetriedRejection, archived);
+    const afterSameID = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(afterSameID.runs, 0); assert.equal(afterSameID.admissions, 0); assert.equal(afterSameID.money, 0);
+
+    p.windowListeners.get("pagehide")();
+    const restored = page(p.storage, {job, plan}); await ready(restored);
+    assert.equal(postCount(restored), 0); assert.equal(restored.n("revise").hidden, true);
+    assert.equal(restored.pending().body, original); assert.equal(restored.pending().rejected, undefined);
+    restored.n("retry").click();
+    await until(() => !restored.n("revise").hidden && !restored.n("revise").disabled, "fresh exact refusal after reread");
+    assert.equal(posts(restored)[0].body, original);
+    assert.match(restored.pending().rejected, /ADMISSION_NOT_COMMITTED/);
+    const stillRejected = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(stillRejected.runs, 0); assert.equal(stillRejected.admissions, 0);
+    restored.n("revise").click(); await ready(restored);
+    assert.equal(restored.pending(), null);
+    restored.n("local-confirm").checked = true; restored.n("local-confirm").dispatch("change");
+    assert.equal(restored.n("admit").disabled, false);
+    restored.n("admit").click(); await settled(restored);
     const admitted = JSON.parse((await rpc({control: "counts"})).body);
-    assert.equal(admitted.runs, 1); assert.equal(admitted.admissions, 1);
-    assert.notEqual(JSON.parse(posts(p).at(-1).body).request_id, requestID);
-    assert.equal(JSON.parse([...p.storage.values()][0]).rejected.body, original);
+    assert.equal(admitted.runs, 1); assert.equal(admitted.admissions, 1); assert.equal(admitted.money, 0);
+    assert.notEqual(JSON.parse(posts(restored).at(-1).body).request_id, requestID);
+    assert.equal(JSON.parse(restored.storage.get(storageKey)).rejected.body, original);
   } else if (scenario === "validation_revision") {
     const p = page(); await ready(p); fill(p, fixture); p.n("sources").value = '[{"bad":"shape"}]';
     p.n("import-form").dispatch("submit"); await until(() => p.pending()?.rejected, "definitive context validation retained");
