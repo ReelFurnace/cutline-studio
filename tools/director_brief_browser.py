@@ -431,9 +431,30 @@ def check_create_handoff(command, api, cdp, js, wait, key, studio, port, writes,
     wait("document.getElementById('director-no-preferred-length').checked && "
          "document.getElementById('director-import-save').disabled")
     assert writes == two_imports
+
+    # Correct a genuine invalid input using the keyboard on the already
+    # enrolled preference-free page. No proposal HTTP request may be sent.
+    tab_to_id("director-quote-cap")
+    budget = command(api + "/element", {"using": "css selector", "value": "#director-quote-cap"})
+    budget_path = api + "/element/" + budget["element-6066-11e4-a52e-4f735466cecf"]
+    command(budget_path + "/clear", {})
+    command(budget_path + "/value", {"text": "0.00"})
     tab_to_id("director-duration-proposal-check")
     key("\ue007")
     proposal_status = "document.getElementById('director-duration-proposal-status').textContent"
+    wait(proposal_status + ".includes('Enter a planning budget ceiling') && "
+         + proposal_status + ".includes('Nothing was sent') && document.activeElement.id === 'director-quote-cap'")
+    assert writes == two_imports, writes
+    retained = js("""return Object.fromEntries(["brief","target","maximum","quote-cap","sources","modes","response"]
+      .map(name=>[name,document.getElementById("director-"+name).value]))""")
+    assert retained == {name: ("0.00" if name == "quote-cap" else journey_fields[name]) for name in retained}
+    assert js("return document.getElementById('director-import-save').disabled && "
+              "JSON.parse(sessionStorage.getItem('cutline.director-ui.v1:owner/default')).pending === null")
+    command(budget_path + "/clear", {})
+    command(budget_path + "/value", {"text": journey_fields["quote-cap"]})
+    wait(proposal_status + " === ''")
+    tab_to_id("director-duration-proposal-check")
+    key("\ue007")
     wait(proposal_status + ".includes('No preferred length set') && " + proposal_status +
          ".includes('planned timeline') && " + proposal_status + ".includes('No length was adopted')")
     assert writes == two_imports + [("POST", "/api/v3/director/duration-proposal")], writes
@@ -452,3 +473,5 @@ def check_create_handoff(command, api, cdp, js, wait, key, studio, port, writes,
          "!document.getElementById('director-import-save').disabled")
     assert writes == two_imports + [("POST", "/api/v3/director/duration-proposal")], writes
     print("PASS: keyboard no-preference proposal performed one scoped HTTP read, no Director import, and did not adopt a duration.", flush=True)
+    print("PASS: keyboard no-preference budget correction retained draft and focus, sent no invalid proposal, "
+          "then continued through the same single validated read without import or adoption.", flush=True)
