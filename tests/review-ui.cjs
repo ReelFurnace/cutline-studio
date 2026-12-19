@@ -97,6 +97,9 @@ function page(shared = new Map(), options = {}) {
     if (holdRecovery) state.delayNextRecovery = false;
     const modifyRecovery = path === recoveryPath ? state.recoveryResponse : null;
     const loseRecovery = path === recoveryPath && state.loseRecovery;
+    const holdOriginalReceipt = scenario === "offline_recovery_command" &&
+      message.method === "GET" && path === state.holdOriginalReceiptPath;
+    if (holdOriginalReceipt) state.holdOriginalReceiptPath = null;
     const holdSeek = state.delayNextEvidence && message.method === "GET" && path.endsWith("/review-sessions/" + selectedSession);
     if (holdSeek) state.delayNextEvidence = false;
     const holdScope = state.delayNextScope && message.method === "GET" && path === "/api/v3/capabilities";
@@ -115,6 +118,18 @@ function page(shared = new Map(), options = {}) {
       throw new Error("Fixture lost transport before real WSGI received the saved command");
     }
     const response = await rpc(message);
+    if (holdOriginalReceipt) {
+      // Relay the actual already-committed receipt unchanged, even if the
+      // browser aborts before this synthetic transport releases its response.
+      assert.equal(response.status, 200);
+      assert.equal(response.headers["X-Cutline-Review-Scope"], "owner/default");
+      const value = JSON.parse(response.body);
+      assert.equal(value.run_id, rid);
+      assert.equal(path, commandPath + "/" + value.request_id);
+      assert.equal(value.outcome, "local_transition_committed");
+      assert.equal(value.provider_dispatch_authorized, false);
+      await new Promise(resolve => { state.heldOriginalReceipt = {resolve, signal: opts.signal}; });
+    }
     if (options.heldCommandIntent && path === intentPath) {
       // Only mask the real scoped read in this negative DOM transport. The
       // native capped timeout is independently exercised in the WSGI suite.
@@ -174,6 +189,7 @@ function page(shared = new Map(), options = {}) {
           assert.equal(value.state, "hold");
           state.staleOutcomeJSONConsumed = true;
         }
+        if (holdOriginalReceipt) state.originalReceiptJSONConsumed = true;
         if (modifyRecovery) modifyRecovery(value);
         if (path === intentPath && state.intentResponse && response.status === 200) state.intentResponse(value);
         if (options.malformedEvidence && path.endsWith("/review-sessions/" + selectedSession)) {
@@ -188,6 +204,16 @@ function page(shared = new Map(), options = {}) {
   };
   const context = {document: state.doc, window: state.window, fetch: request, sessionStorage: storage, crypto: webcrypto,
     AbortController, TextEncoder, URL, setTimeout, clearTimeout, console, history: {replaceState(_state, _unused, path) { state.path = path; }}};
+  if (options.observeOriginalReceiptDigest) {
+    context.crypto = {
+      randomUUID: webcrypto.randomUUID.bind(webcrypto),
+      subtle: {async digest(...args) {
+        const digest = await webcrypto.subtle.digest(...args);
+        if (state.originalReceiptJSONConsumed) state.originalReceiptDigestDone = true;
+        return digest;
+      }}
+    };
+  }
   if (options.commandShared) {
     const {values, locks, tabs} = options.commandShared;
     tabs.add(state);
@@ -632,7 +658,7 @@ async function run() {
     await until(() => /not proven rejected/.test(status(a)), "lost ack still does not produce a browser success");
     assert.equal([...sharedCommand.values.values()][0], saved);
 
-    const reopened = openTab();
+    const reopened = openTab({observeOriginalReceiptDigest: true});
     await loaded(reopened);
     await until(() => /request is saved/.test(status(reopened)), "queued original run has an unresolved local record");
     assert.equal(ready(reopened), false);
@@ -640,10 +666,44 @@ async function run() {
     await until(() => /Local recovery was recorded/.test(status(reopened)), "exact matching authoritative receipt");
     assert.equal(ready(reopened), false);
     assert.equal(dispatches(reopened).length, 0);
+
+    const outcomePath = commandPath + "/" + requestID;
+    reopened.holdOriginalReceiptPath = outcomePath;
+    check(reopened).click();
+    await until(() => Boolean(reopened.heldOriginalReceipt), "genuine original receipt delayed after ordinary Check");
+    const late = reopened.heldOriginalReceipt;
+    assert.equal(late.signal.aborted, false);
+    assert.equal(reopened.originalReceiptJSONConsumed, undefined);
+    const statusNode = reopened.n("recovery-command-status"), writesAfterScope = [];
+    const statusAccessor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(statusNode), "textContent");
+    Object.defineProperty(statusNode, "textContent", {
+      get() { return statusAccessor.get.call(this); },
+      set(value) { writesAfterScope.push(value); statusAccessor.set.call(this, value); }
+    });
     await rpc({control: "switch_workspace"});
+    const firstAfterScope = reopened.requests.length;
     reopened.windowListeners.get("focus")();
     assert.equal(reopened.n("recovery-command").hidden, true);
     await until(() => /Review paused/.test(reopened.n("review-status").textContent), "real scope rejection");
+    assert.equal(late.signal.aborted, true);
+    const readsBeforeRelease = reopened.requests.length;
+    assert.deepEqual(reopened.requests.slice(firstAfterScope).map(r => [r.method, r.path]), [
+      ["GET", "/api/v3/capabilities"]
+    ]);
+    writesAfterScope.length = 0;
+    late.resolve();
+    await until(() => reopened.originalReceiptJSONConsumed && reopened.originalReceiptDigestDone,
+                "old WSGI receipt reached the UI's real digest validation after scope stopped");
+    await tick();
+    assert.deepEqual(writesAfterScope, []);
+    assert.equal(status(reopened), "");
+    assert.equal(reopened.n("review-scoped-content").hidden, true);
+    assert.equal(reopened.n("recovery-command").hidden, true);
+    assert.equal(send(reopened).hidden, true);
+    assert.equal(send(reopened).disabled, true);
+    assert.match(reopened.n("review-status").textContent, /Review paused/);
+    assert.equal(reopened.requests.length, readsBeforeRelease, "no new intent, scope probe or send from late receipt");
+    assert.equal(sharedCommand.values.size, 1);
     assert.equal([...sharedCommand.values.values()][0], saved);
     assert.equal(dispatches(reopened).length, 0);
     assert.equal(sharedCommand.locks.size, 0);
