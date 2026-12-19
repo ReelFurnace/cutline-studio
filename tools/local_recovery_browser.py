@@ -71,6 +71,10 @@ def check_local_recovery(fixture, previous, command, api, cdp, js, home):
     probe_reads = []
     probe_open = threading.Event()
     unavailable_intent_probe = threading.Event()
+    narrow_check = threading.Event()
+    narrow_intent_captured = threading.Event()
+    narrow_intent_release = threading.Event()
+    narrow_intent_status = []
 
     def serve(environ, start):
         method, path = environ["REQUEST_METHOD"], environ["PATH_INFO"]
@@ -106,6 +110,29 @@ def check_local_recovery(fixture, previous, command, api, cdp, js, home):
                                    "run_id": held, "request_id": probe_id,
                                    "scope": {"account_id": "owner", "workspace_id": "default"},
                                    "outcome": "unknown", "provider_dispatch_authorized": False}
+                return [body]
+            if narrow_check.is_set() and path == intent_path:
+                # Witness the exact stock scoped intent read without changing
+                # its response or granting another request.
+                assert scoped_probe
+
+                def observe_narrow_intent(status, response_headers, exc_info=None):
+                    narrow_intent_status.append(int(status.split()[0]))
+                    return start(status, response_headers, exc_info)
+
+                response = fixture.studio(environ, observe_narrow_intent)
+                try:
+                    body = b"".join(response)
+                finally:
+                    if hasattr(response, "close"):
+                        response.close()
+                assert narrow_intent_status == [200]
+                value = json.loads(body)
+                assert value["run_id"] == held and value["scope"] == {"account_id": "owner", "workspace_id": "default"}
+                assert value["execution_digest"] == exact["execution_digest"]
+                assert value["may_start_paid_work"] is False
+                narrow_intent_captured.set()
+                assert narrow_intent_release.wait(8), "the native Check response was not released"
                 return [body]
             if path.startswith(command_path + "/"):
                 requests.append((method, path))
@@ -180,6 +207,23 @@ def check_local_recovery(fixture, previous, command, api, cdp, js, home):
             element = command(api + "/element", {"using": "css selector", "value": selector})
             identifier = element["element-6066-11e4-a52e-4f735466cecf"]
             command(api + "/element/" + identifier + "/value", {"text": "\ue007"})
+
+        def native_keys(value, *, shift=False):
+            actions = [{"type": "keyDown", "value": value}, {"type": "keyUp", "value": value}]
+            if shift:
+                actions = [{"type": "keyDown", "value": "\ue008"}, *actions,
+                           {"type": "keyUp", "value": "\ue008"}]
+            command(api + "/actions", {"actions": [{"type": "key", "id": "recovery-reflow-keyboard",
+                                                     "actions": actions}]})
+
+        def focused_visible(selector):
+            return js("const e=document.querySelector(" + json.dumps(selector) + ");"
+                      "if(!e || document.activeElement!==e || !document.hasFocus() || e.disabled"
+                      " || e.closest('[hidden]') || !e.matches(':focus-visible')) return false;"
+                      "const r=e.getBoundingClientRect();"
+                      "return r.width>0 && r.height>0 && r.left>=0 && r.right<=innerWidth"
+                      " && r.top>=0 && r.bottom<=innerHeight"
+                      " && e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));")
 
         def navigate():
             cdp("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
@@ -294,6 +338,70 @@ def check_local_recovery(fixture, previous, command, api, cdp, js, home):
             activate(owner)
             navigate()
             _wait(lambda: js(visible_send), "fresh owner intent after real peer lock release")
+            # One in-place narrow viewport witness; no navigation, re-enrollment,
+            # forced focus, or extra command admission. The existing 390px flow
+            # resumes unchanged after restoring device metrics.
+            cdp("Emulation.setDeviceMetricsOverride", width=320, height=844, deviceScaleFactor=1, mobile=True)
+            try:
+                _wait(lambda: js("return innerWidth===320 && document.hasFocus()"
+                                 " && document.documentElement.scrollWidth<=innerWidth")
+                      and js(visible_send), "320px stock opted-in recovery remains visible")
+                for _ in range(48):
+                    if focused_visible(check):
+                        break
+                    native_keys("\ue004")  # Tab; Chrome owns focus and scrolling.
+                else:
+                    raise AssertionError("320px Tab could not reach visible Check local recovery")
+                native_keys("\ue004")
+                assert focused_visible(send), "320px forward Tab did not reach visible Resume local render"
+                native_keys("\ue004", shift=True)
+                assert focused_visible(check), "320px reverse Tab did not return to visible Check local recovery"
+                assert not requests and not unexpected and not committed and not armed.is_set()
+                assert js("return localStorage.getItem(" + key_json + ")===null")
+                # Count browser initiations even while the single-threaded WSGI
+                # listener is waiting to deliver its genuine first response.
+                js("const original=window.fetch, path=" + json.dumps(intent_path) + ";"
+                   "const audit=window.narrowRecoveryCheck={attempts:0,stop:()=>{window.fetch=original;}};"
+                   "window.fetch=function(input, options){if(input===path&&options?.method==='GET') audit.attempts++;"
+                   "return Reflect.apply(original,this,arguments);};")
+                narrow_check.set()
+                try:
+                    native_keys("\ue007")  # Enter on the naturally focused read-only button.
+                    _wait(narrow_intent_captured.is_set, "320px Check reached the genuine scoped intent read", seconds=5)
+                    assert focused_visible(check), "320px pending Check lost visible keyboard focus"
+                    assert js("const e=document.querySelector(" + json.dumps(check) + ");"
+                              "return !e.disabled && e.getAttribute('aria-disabled')==='true';")
+                    assert not js(visible_send)
+                    native_keys("\ue007")
+                    native_keys("\ue007")
+                    assert js("return window.narrowRecoveryCheck.attempts===1")
+                    assert focused_visible(check), "repeated native Check changed focus during the owned read"
+                    narrow_intent_release.set()
+                    _wait(lambda: narrow_intent_status == [200] and js(visible_send)
+                          and js("const e=document.querySelector(" + json.dumps(check) + ");"
+                                 "return !e.disabled && !e.hasAttribute('aria-disabled');"),
+                          "320px Check released its genuine scoped current intent", seconds=5)
+                    assert js("return window.narrowRecoveryCheck.attempts===1")
+                finally:
+                    narrow_intent_release.set()
+                    narrow_check.clear()
+                    js("window.narrowRecoveryCheck.stop();delete window.narrowRecoveryCheck;")
+                assert focused_visible(check), "320px Check lost visible keyboard focus after the verified read"
+                native_keys("\ue004")
+                assert focused_visible(send), "320px Tab could not reach Resume after the verified read"
+                native_keys("\ue004", shift=True)
+                assert focused_visible(check), "320px reverse Tab could not return to Check after the verified read"
+                assert narrow_intent_status == [200] and not requests and not unexpected and not committed
+                assert not armed.is_set() and js("return localStorage.getItem(" + key_json + ")===null")
+                assert finance() == before_finance and graph.completed_assets(held) == sources
+                assert js("return innerWidth===320 && document.documentElement.scrollWidth<=innerWidth")
+                print("PASS: opted-in 320 CSS px local recovery; native Tab and reverse Tab, "
+                      "one read-only Check, visible retained keyboard focus, no command or saved-key write.",
+                      flush=True)
+            finally:
+                cdp("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+            assert js("return innerWidth===390 && document.documentElement.scrollWidth<=innerWidth")
+            assert js(visible_send)
             js("window.fixtureWriteEvents=0;window.addEventListener('storage',e=>{"
                "if(e.key===" + key_json + ")window.fixtureWriteEvents++;});")
             armed.set()
