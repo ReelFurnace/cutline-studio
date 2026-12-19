@@ -551,15 +551,24 @@ async function main() {
     const beforeRetry = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(beforeRetry.runs, 0); assert.equal(beforeRetry.admissions, 0);
 
-    // If retention fails, the known rejection was never re-sent. The live
-    // tab cannot revise; the prior durable snapshot is untouched.
+    // A successful scoped load first retires the cloned rejection. Test a
+    // failed retry against that exact retained state, not the older snapshot.
     const failedStorage = new Map(storage);
     const broken = page(failedStorage, {job, plan}); await ready(broken);
+    const booted = [...failedStorage];
+    assert.equal(broken.pending().body, admission);
+    assert.equal(JSON.parse(broken.pending().body).request_id, archived.request_id);
+    assert.equal(broken.pending().path, q.pending().path); assert.equal(broken.pending().kind, q.pending().kind);
+    assert.equal(broken.pending().rejected, undefined); assert.equal(broken.pending().rejectionAuthority, undefined);
+    assert.deepEqual(JSON.parse(failedStorage.get(storageKey)).lastRetriedRejection, archived);
+    assert.equal(postCount(broken), 0); assert.equal(broken.n("revise").hidden, true);
     broken.storageBroken = true; broken.n("retry").click();
     await until(() => broken.n("error").textContent.includes("cannot retain"), "retry retention failure");
     assert.equal(postCount(broken), 0);
     assert.equal(broken.n("retry").disabled, true); assert.equal(broken.n("revise").hidden, true);
-    assert.deepEqual([...failedStorage], [...storage]);
+    assert.match(broken.n("error").textContent, /no further save will be sent/i);
+    assert.deepEqual([...failedStorage], booted);
+    assert.equal(storage.get(storageKey), legacyRaw);
 
     await rpc({control: "clear_admission_failure"});
     const beforePosts = postCount(q);
