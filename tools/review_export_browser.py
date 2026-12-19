@@ -1,6 +1,8 @@
 """No-provider browser acceptance of ordinary Review's retained export links."""
+import base64
 from hashlib import sha256
 import json
+from math import ceil, floor
 import re
 import shutil
 import time
@@ -108,6 +110,154 @@ def prepare_owner_export(fixture, home, *, shots=7):
     return run, observed, proof, expected
 
 
+def check_retained_caption_paint(command, api, cdp, js, home, width):
+    """Observe native on-cue compositor pixels; not OCR or perceptual approval."""
+    sidecar = home / f"ordinary-review-downloads-{width}" / "captions.vtt"
+    # This exact file was already validated against the committed SHA-256.
+    timestamp = r"(\d+:\d{2}:\d{2}\.\d{3})"
+    cues = []
+    for block in sidecar.read_text(encoding="utf-8").strip().split("\n\n"):
+        rows = block.splitlines()
+        for i, row in enumerate(rows):
+            match = re.fullmatch(timestamp + " --> " + timestamp, row)
+            if match and rows[i + 1:]:
+                cues.append((*match.groups(), "\n".join(rows[i + 1:])))
+                break
+    assert cues, "the retained caption file has no selectable exact cue"
+    start_stamp, end_stamp, cue_text = max(cues, key=lambda cue: (cue[2].count("\n"), len(cue[2])))
+
+    def seconds(stamp):
+        h, m, s = stamp.split(":")
+        return int(h) * 3600 + int(m) * 60 + float(s)
+
+    start, end = seconds(start_stamp), seconds(end_stamp)
+    at = (start + end) / 2
+    assert start < at < end
+    player = "document.querySelector('#review-video')"
+    js("const v=" + player + ";v.scrollIntoView({block:'center',behavior:'instant'});")
+    _wait(lambda: js("const v=" + player + ";return v.readyState>=1 && v.textTracks.length===1 "
+                     "&& !!v.querySelector('track[src]') && v.paused && document.hasFocus()"),
+          "the retained Review player is ready for an on-cue sample", seconds=4)
+    original = js("const v=" + player + ";"
+                  "return {controls:v.controls,stock:v.hasAttribute('controls'),mode:v.textTracks[0].mode};")
+    assert original["controls"] is True and original["stock"] is True
+    assert original["mode"] in {"disabled", "hidden", "showing"}
+    try:
+        _check_paused_caption_paint(command, api, cdp, js, width, player, at, start, end,
+                                    start_stamp, end_stamp, cue_text)
+    finally:
+        js("const v=" + player + ";v.controls=true;v.textTracks[0].mode=" + json.dumps(original["mode"]) + ";")
+        assert js("const v=" + player + ";"
+                  "return {controls:v.controls,stock:v.hasAttribute('controls'),mode:v.textTracks[0].mode};") == original
+
+
+def _check_paused_caption_paint(command, api, cdp, js, width, player, at, start, end,
+                                start_stamp, end_stamp, cue_text):
+    js(f"const v={player};v.textTracks[0].mode='hidden';v.currentTime={at};")
+    cue_match = (
+        f"const v={player};return v.paused && !v.seeking && v.readyState>=2 && "
+        f"Math.abs(v.currentTime-{at})<0.01 && Array.from(v.textTracks[0].activeCues||[]).some(c=>"
+        f"Math.abs(c.startTime-{start})<0.002 && Math.abs(c.endTime-{end})<0.002"
+        f" && c.text==={json.dumps(cue_text)})"
+    )
+    _wait(lambda: js(cue_match), "retained exact on-cue frame is paused", seconds=4)
+    rect = ("const v=" + player + ",r=v.getBoundingClientRect();"
+            "return {x:r.x,y:r.y,w:r.width,h:r.height,sx:scrollX,sy:scrollY,vw:innerWidth,vh:innerHeight};")
+    original_rect = js(rect)
+    bounds = dict(original_rect)
+    for coord, extent in (("x", "w"), ("y", "h")):
+        low = ceil(bounds[coord])
+        bounds[extent] = floor(bounds[coord] + bounds[extent]) - low
+        bounds[coord] = low
+    assert bounds["vw"] == width and 0 <= bounds["x"] < bounds["x"]+bounds["w"] <= width
+    assert 0 <= bounds["y"] < bounds["y"]+bounds["h"] <= bounds["vh"]
+    assert bounds["w"] >= 100 and bounds["h"] >= 100
+    # Sample the lower player through its full integral bottom edge. The
+    # earlier four-pixel inset cut off the observed paint; UA controls are
+    # off for all three captures, so no controls-only inset is needed.
+    pad_x, pad_top = 4, bounds["h"] // 3
+    box = {"x": bounds["x"] + bounds["sx"] + pad_x,
+           "y": bounds["y"] + bounds["sy"] + pad_top,
+           "width": bounds["w"] - 2*pad_x,
+           "height": bounds["h"] - pad_top, "scale": 1}
+    actual_bottom = original_rect["y"] + original_rect["h"] + original_rect["sy"]
+    captured_bottom = box["y"] + box["height"]
+    assert 0 <= actual_bottom - captured_bottom < 1
+    assert js("const v=" + player + ",r=v.getBoundingClientRect();"
+              "return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===v;")
+
+    def settled_paint(mode):
+        acknowledged = command(api + "/execute/async", {
+            "script": "const [mode,done]=arguments;"
+                      "const v=document.querySelector('#review-video');"
+                      "v.textTracks[0].mode=mode;"
+                      "requestAnimationFrame(()=>requestAnimationFrame(()=>done(v.textTracks[0].mode)));",
+            "args": [mode]})
+        assert acknowledged == mode and js(cue_match)
+        assert js("const v=" + player + ";return !v.controls && !v.hasAttribute('controls');")
+        assert js(rect) == original_rect
+        data = cdp("Page.captureScreenshot", format="png", fromSurface=True,
+                   captureBeyondViewport=False, clip=box)["data"]
+        raw = base64.b64decode(data, validate=True)
+        assert 24 <= len(raw) <= 1_000_000 and raw[:8] == b"\x89PNG\r\n\x1a\n"
+        assert raw[12:16] == b"IHDR" and (
+            int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
+        ) == (box["width"], box["height"])
+        assert js(rect) == original_rect and js(cue_match)
+        return data, raw
+
+    js("const v=" + player + ";v.controls=false;")
+    try:
+        hidden_before, _ = settled_paint("hidden")
+        shown, shown_bytes = settled_paint("showing")
+        hidden_after, _ = settled_paint("hidden")
+    finally:
+        js("const v=" + player + ";v.controls=true;")
+    assert js(rect) == original_rect and js(cue_match)
+    # Decode only the three captured images in the browser. No screenshot,
+    # pixels, cue text, raw response URL or identifier are printed.
+    delta = command(api + "/execute/async", {
+        "script": """const [images,done]=arguments;
+            Promise.all(images.map(async text=>{
+                const raw=Uint8Array.from(atob(text),c=>c.charCodeAt(0));
+                const img=await createImageBitmap(new Blob([raw],{type:'image/png'}));
+                const c=document.createElement('canvas');c.width=img.width;c.height=img.height;
+                const ctx=c.getContext('2d');ctx.drawImage(img,0,0);img.close();
+                return [c.width,c.height,ctx.getImageData(0,0,c.width,c.height).data];
+            })).then(([a,b,c])=>{
+                if(a[0]!==b[0]||b[0]!==c[0]||a[1]!==b[1]||b[1]!==c[1]) return done(null);
+                let stable=true,count=0,left=a[0],top=a[1],right=-1,bottom=-1;
+                for(let i=0;i<a[2].length;i+=4){
+                    let changed=false;
+                    for(let ch=0;ch<3;ch++){
+                        if(a[2][i+ch]!==c[2][i+ch])stable=false;
+                        if(Math.abs(a[2][i+ch]-b[2][i+ch])>=20)changed=true;
+                    }
+                    if(changed){count++;const x=(i/4)%a[0],y=Math.floor(i/4/a[0]);
+                        left=Math.min(left,x);right=Math.max(right,x);
+                        top=Math.min(top,y);bottom=Math.max(bottom,y);}
+                }
+                done({stable,count,left,top,right,bottom,w:a[0],h:a[1]});
+            },()=>done(null));""",
+        "args": [[hidden_before, shown, hidden_after]]})
+    # Strict A/B/A rejects an unstable control or video frame. Changed
+    # pixels entirely inside the crop are evidence of on-cue native paint,
+    # not that a viewer can read every character or assess its accuracy.
+    assert delta and delta["stable"] and delta["count"] >= 25, (width, delta)
+    assert (delta["w"], delta["h"]) == (box["width"], box["height"])
+    assert 0 < delta["left"] <= delta["right"] < delta["w"]-1 and (
+        0 < delta["top"] <= delta["bottom"] < delta["h"]-1), (width, delta)
+    assert abs(delta["left"] + delta["right"] - (delta["w"] - 1)) <= delta["w"] / 3, (width, delta)
+    print(f"PASS: retained native caption paint at {width}px; cue {start_stamp} to {end_stamp}; "
+          f"paused={at:.3f}s; retained lines={cue_text.count(chr(10)) + 1}; "
+          f"video={bounds['w']}x{bounds['h']}; crop={delta['w']}x{delta['h']}; "
+          f"delta bounds={delta['left']},{delta['top']},{delta['right']},{delta['bottom']}; "
+          f"lower player edge={actual_bottom:.3f}, crop edge={captured_bottom:g} CSS px; "
+          f"unchanged rows above lower edge={delta['h'] - 1 - delta['bottom']}; "
+          f"shown screenshot SHA-256={sha256(shown_bytes).hexdigest()}. "
+          "No legibility, accuracy or human perceptual result.", flush=True)
+
+
 def check_owner_export(fixture, command, api, cdp, js, home, page):
     run, observed, proof, expected = prepare_owner_export(fixture, home)
     run_url = "/api/v3/runs/" + run
@@ -170,6 +320,7 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
             assert (actual[4:8] == b"ftyp" if name == "video.mp4"
                     else actual.startswith(b"WEBVTT") and b" --> " in actual)
         assert {item.name for item in directory.iterdir()} == {name for _, name in expected.values()}
+        check_retained_caption_paint(command, api, cdp, js, home, width)
         _ready_review_target(js, "#review-technical summary")
         _click(command, api, "#review-technical summary")
         _wait(lambda: js("return document.querySelector('#review-technical').open"
