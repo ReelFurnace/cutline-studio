@@ -470,6 +470,55 @@ class RepairSelectionAppTests(unittest.TestCase):
             self.assertEqual({table: cx.execute("SELECT count(*) FROM " + table).fetchone()[0] for table in before}, before)
         self.assert_uncharged()
 
+    def test_dom_rehearsal_ack_readback_preserves_exact_offline_commit(self):
+        from cutline.v3.repair_quote_rehearsal import RepairQuoteRehearsal
+        from test_v3_review_ui import HumanReviewUI
+
+        with patch.dict("os.environ", {"CUTLINE_V3_REPAIR_QUOTE_REHEARSAL": "1", "CUTLINE_V3_REVIEW_UI": "1"}):
+            self.studio = Studio(self.legacy, "local-offline-fixture")
+        self.assertEqual(self.call(self.path, data=self.selection())[0], 200)
+        endpoint = self.path.removesuffix("repair-selection") + "repair-quote-rehearsal"
+        counts = self.counts()
+        ack_attempts = 0
+        tables = ("v3_runs", "v3_attempts", "v3_spend_reservations", "v3_spend_holds", "budget_records")
+        with self.store.tx(False) as cx:
+            before = {table: cx.execute("SELECT count(*) FROM " + table).fetchone()[0] for table in tables}
+
+        def caller(path, *, method, body, headers):
+            nonlocal ack_attempts
+            if path == endpoint + "/acknowledge" and method == "POST":
+                ack_attempts += 1
+            wsgi = {"HTTP_" + key.upper().replace("-", "_"): value for key, value in headers.items()
+                    if key.lower() != "content-type"}
+            raw = None if body is None else body.encode("utf-8")
+            if path == endpoint + "/acknowledge" and method == "POST" and ack_attempts == 2:
+                # A genuine stale refusal. The client-side transport strips its
+                # body after verifying the exact server response.
+                with patch.object(RepairQuoteRehearsal, "_now", return_value=10 ** 11):
+                    status, returned_headers, value = self.call(path, method=method, raw=raw, headers=wsgi)
+                self.assertEqual((status, value.get("code")), (409, "REPAIR_REHEARSAL_STALE"))
+            else:
+                status, returned_headers, value = self.call(path, method=method, raw=raw, headers=wsgi)
+            return {"status": status, "headers": returned_headers,
+                    "body": value.decode() if isinstance(value, bytes) else json.dumps(value)}
+
+        with patch.dict("os.environ", {"PATH": self.hosted_tools_path}):
+            calls = HumanReviewUI.dom(
+                self, "repair_rehearsal_ack_readback", caller=caller, session_id=self.review["session_id"])
+        self.assertEqual([(r["method"], r["path"].removeprefix(endpoint)) for r in calls
+                          if r["path"].startswith(endpoint)],
+                         [("POST", "/prepare"), ("POST", "/acknowledge"), ("GET", ""),
+                          ("POST", "/prepare"), ("GET", ""), ("POST", "/prepare"),
+                          ("POST", "/acknowledge")])
+        self.assertEqual(ack_attempts, 2)
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_quotes").fetchone()[0], 3)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_acknowledgements").fetchone()[0], 1)
+            self.assertEqual({table: cx.execute("SELECT count(*) FROM " + table).fetchone()[0]
+                              for table in tables}, before)
+        self.assertEqual(self.counts(), counts)
+        self.assert_uncharged()
+
     def test_dom_rehearsal_scope_loss_discards_late_result_until_fresh_check(self):
         from shutil import which
         from test_v3_review_ui import HumanReviewUI

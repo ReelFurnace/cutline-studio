@@ -131,12 +131,13 @@
     if (!optional) stopForScope();
     return Object.assign(new Error(message), {scopeFailure: true});
   }
-  async function request(path, body, signal, optional = false) {
+  async function request(path, body, signal, optional = false, observeStatus) {
     const response = await fetch(path, {method: body === undefined ? "GET" : "POST", credentials: "same-origin",
       cache: "no-store", signal, redirect: "error", headers: {"X-Cutline-Workspace": scope,
         "X-Cutline-Review-Scope": identityScope,
         ...(body === undefined ? {} : {"Content-Type": "application/json", "X-Cutline-Intent": "studio"})},
       ...(body === undefined ? {} : {body})});
+    observeStatus?.(response.status);
     if (response.status === 401 || response.status === 403) {
       throw scopeFailure("This review's account or workspace is no longer active.", optional);
     }
@@ -912,8 +913,8 @@
     $("repair-rehearsal-confirm").disabled = !needsAck;
     $("repair-rehearsal-ack").disabled = !needsAck || !$("repair-rehearsal-confirm").checked;
   }
-  const repairRequest = (path, payload, signal, optional = false) => request(path,
-    payload === undefined ? undefined : JSON.stringify({api_version: version, ...payload}), signal, optional);
+  const repairRequest = (path, payload, signal, optional = false, observeStatus) => request(path,
+    payload === undefined ? undefined : JSON.stringify({api_version: version, ...payload}), signal, optional, observeStatus);
   function clearRepairRehearsal(revokeScope = false) {
     repairRehearsalRequest?.abort(); repairRehearsalRequest = null;
     if (revokeScope) {
@@ -1188,7 +1189,6 @@
           || ack.basis_sha256 !== basis.basis_sha256 || ack.graph_sha256 !== basis.graph_digest
           || ack.terms_version !== receipt.terms_version || ack.acknowledgement !== repairRehearsalAck
           || ack.real_consent !== false || ack.provider_dispatch_authorized !== false || ack.production_qualified !== false))) {
-      clearRepairRehearsal();
       throw new Error("This test receipt does not match the current repair selection.");
     }
     repairRehearsal = value;
@@ -1220,7 +1220,28 @@
         synthetic_work_units: current.receipt.synthetic_work_units, acknowledgement: repairRehearsalAck, confirmed: true};
       // Scope/auth errors from an obsolete rehearsal response may not
       // displace unrelated Review/repair work from a newer checked scope.
-      const value = await repairRequest(repairRehearsalEndpoint + "/" + action, payload, owner.signal, true);
+      let value, httpStatus;
+      try {
+        value = await repairRequest(repairRehearsalEndpoint + "/" + action, payload, owner.signal, true,
+          action === "acknowledge" ? status => { httpStatus = status; } : undefined);
+      } catch (failure) {
+        // Only an ambiguous acknowledgement may be recovered. Do not
+        // reinterpret a scope refusal or explicit stale/held outcome.
+        if (action !== "acknowledge" || !accept() || failure.name === "AbortError" || failure.scopeFailure
+            || failure.code === "REPAIR_REHEARSAL_STALE" || failure.code === "REPAIR_REHEARSAL_HELD"
+            || (httpStatus !== undefined && ![200, 201, 500, 502, 503, 504].includes(httpStatus))) throw failure;
+        $("repair-rehearsal-status").textContent = "Checking whether this exact offline acknowledgment was saved…";
+        try {
+          const saved = await repairRequest(repairRehearsalEndpoint, undefined, owner.signal, true);
+          if (accept()) viewRepairRehearsal(saved, basis, current);
+        } catch (unconfirmed) {
+          if (accept()) {
+            clearRepairRehearsal(!!unconfirmed.scopeFailure);
+            repairStatus("Offline acknowledgment could not be confirmed. Recheck the selected repair. Nothing was resent.");
+          }
+        }
+        return;
+      }
       if (accept()) viewRepairRehearsal(value, basis, action === "acknowledge" ? current : null);
     } catch (failure) {
       if (accept() && failure.name !== "AbortError") {
