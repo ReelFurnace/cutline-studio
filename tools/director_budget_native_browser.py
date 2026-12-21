@@ -35,8 +35,11 @@ ISSUE = ("ESTIMATE_EXCEEDS_BUDGET", "$.shots")
 SCREENS = ("01-synthetic-budget-held.png", "02-original-ceiling-focused.png")
 JOURNAL = {"v3_director_" + table for table in ("contexts", "jobs", "intents", "responses", "assessments", "results")}
 REVIEW_BASELINE = {"v3_plan_lineage_admissions", "v3_plan_lineage_plans", "v3_plan_lineage_edits", "v3_timing_plans"}
-_PHASES = {"setup", "review_baseline", "chrome", "open", "submit", "held_wire", "held_render", "held_focus",
-           "held_identity", "held_rows", "keyboard", "readonly_refresh", "network", "screens"}
+_CHROME_PHASES = {"chrome_driver_spawn", "chrome_driver_readiness", "chrome_session", "chrome_session_http_error",
+                  "chrome_session_timeout", "chrome_session_transport", "chrome_version"}
+_PHASES = {"setup", "review_baseline", "chrome", "chrome_device_metrics", "chrome_reduced_motion", "open", "submit",
+           "held_wire", "held_render", "held_focus", "held_identity", "held_rows", "keyboard", "readonly_refresh",
+           "network", "screens"} | _CHROME_PHASES
 _phase = "setup"
 
 
@@ -190,8 +193,17 @@ def run(out):
         stack.callback(server.shutdown)
 
         stage("chrome")
-        command, api, cdp, js, version = native.launch_chrome(stack, home, chrome, driver)
+        try:
+            command, api, cdp, js, version = native.launch_chrome(stack, home, chrome, driver)
+        except Exception:
+            # Reuse only the exact known static stage from the same launcher;
+            # never examine or print transport messages, bodies, or browser logs.
+            if native._PHASE in _CHROME_PHASES:
+                stage(native._PHASE)
+            raise
+        stage("chrome_device_metrics")
         cdp("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=1, mobile=True)
+        stage("chrome_reduced_motion")
         cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
         def node(target):
             return "document.getElementById(" + json.dumps("director-" + target) + ")"
