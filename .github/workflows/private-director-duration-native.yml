@@ -171,7 +171,10 @@ jobs:
           import sys
 
           known = {
-              b"runner": {b"namespace", b"local_tls", b"fresh_worker", b"chrome_start", b"stock_page",
+              b"runner": {b"namespace", b"local_tls", b"fresh_worker", b"chrome_driver_lookup",
+                           b"chrome_driver_spawn", b"chrome_driver_readiness", b"chrome_session",
+                           b"chrome_session_http_error", b"chrome_session_timeout", b"chrome_session_transport",
+                           b"chrome_version", b"chrome_initial_cdp", b"stock_page",
                            b"duration_preview", b"freeze_dispatch", b"exact_freeze_retry", b"adoption_disconnect",
                            b"reopen_worker", b"receipt_after_reload", b"network_observer"},
               b"worker": {b"namespace", b"data_guard", b"bootstrap_app", b"owner_session", b"before_enrollment_jobs",

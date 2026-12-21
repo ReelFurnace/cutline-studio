@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import build_opener, ProxyHandler, Request
 from wsgiref.simple_server import make_server
@@ -74,7 +75,10 @@ ACTION = {"PREVIEW": PREVIEW, "FREEZE": freeze.PATH, "ADOPT": adopt.PATH, "RECEI
 # Fixed diagnostic vocabulary: the persistent job never receives a raw
 # exception, WSGI request, cookie, URL, browser log or other fixture detail.
 _DIAGNOSTIC_STAGES = {
-    "runner": {"namespace", "local_tls", "fresh_worker", "chrome_start", "stock_page",
+    "runner": {"namespace", "local_tls", "fresh_worker", "chrome_driver_lookup",
+               "chrome_driver_spawn", "chrome_driver_readiness", "chrome_session",
+               "chrome_session_http_error", "chrome_session_timeout", "chrome_session_transport",
+               "chrome_version", "chrome_initial_cdp", "stock_page",
                "duration_preview", "freeze_dispatch", "exact_freeze_retry", "adoption_disconnect",
                "reopen_worker", "receipt_after_reload", "network_observer"},
     "worker": {"namespace", "data_guard", "bootstrap_app", "owner_session", "before_enrollment_jobs",
@@ -480,13 +484,13 @@ def start_worker(stack, home, port, mode):
     return proc,view["port"]
 
 
-def launch_chrome(stack, home):
-    chrome, driver = shutil.which("google-chrome"),shutil.which("chromedriver")
-    assert chrome and driver, "Hosted Chrome and matching ChromeDriver required; no skip."
+def launch_chrome(stack, home, chrome, driver):
+    _stage("chrome_driver_spawn")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
         port = sock.getsockname()[1]
-    proc = subprocess.Popen([driver,"--port="+str(port)],stdout=subprocess.DEVNULL)
+    proc = subprocess.Popen([driver,"--port="+str(port)],stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     stack.callback(stop,proc)
     client = build_opener(ProxyHandler({}))
     def command(path, value=None, method=None):
@@ -501,17 +505,35 @@ def launch_chrome(stack, home):
             return command("/status")["ready"]
         except OSError:
             return False
+    _stage("chrome_driver_readiness")
     _wait(ready,"native Chrome driver",seconds=8)
-    session = command("/session",{"capabilities":{"alwaysMatch":{"browserName":"chrome",
-        "acceptInsecureCerts":False, "goog:loggingPrefs":{"performance":"ALL"},
-        "goog:chromeOptions":{"binary":chrome,"args":["--headless=new","--disable-background-networking",
-            "--disable-sync","--no-first-run","--remote-debugging-pipe",
-            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-            "--user-data-dir="+str(home/"chrome")]}}}})
-    version = session["capabilities"]["browserVersion"]
-    assert VNAME.fullmatch(version)
+    _stage("chrome_session")
+    # Use the same ChromeDriver launch shape as hosted Saved Reader, within
+    # the same strict outer loopback-only namespace and a fresh private HOME.
+    # Keep explicit certificate verification and performance-event recording.
+    try:
+        session = command("/session",{"capabilities":{"alwaysMatch":{"browserName":"chrome",
+            "acceptInsecureCerts":False,"goog:loggingPrefs":{"performance":"ALL"},
+            "goog:chromeOptions":{"binary":chrome,"args":["--headless=new","--disable-background-networking",
+                "--disable-sync","--no-first-run","--user-data-dir="+str(home/"profile")]}}}})
+    except HTTPError:
+        _stage("chrome_session_http_error")
+        raise
+    except TimeoutError:
+        _stage("chrome_session_timeout")
+        raise
+    except URLError as err:
+        _stage("chrome_session_timeout" if isinstance(err.reason, TimeoutError) else "chrome_session_transport")
+        raise
+    except OSError:
+        _stage("chrome_session_transport")
+        raise
     api = "/session/"+session["sessionId"]
     stack.callback(lambda: command(api,method="DELETE"))
+    _stage("chrome_version")
+    version = session["capabilities"]["browserVersion"]
+    assert type(version) is str and VNAME.fullmatch(version)
+    assert session["capabilities"]["acceptInsecureCerts"] is False
     def cdp(command_name, **params):
         return command(api+"/goog/cdp/execute",{"cmd":command_name,"params":params})
     def js(source):
@@ -522,6 +544,11 @@ def launch_chrome(stack, home):
 def run():
     _stage("namespace")
     require_namespace()
+    # Resolve the stock hosted binaries before the fixture scrubs PATH, as
+    # Saved Reader does. There is no download, alternate binary or fallback.
+    _stage("chrome_driver_lookup")
+    chrome, driver = (shutil.which(name) for name in ("google-chrome","chromedriver"))
+    assert chrome and driver and all(Path(name).is_absolute() for name in (chrome,driver))
     _stage("local_tls")
     with ExitStack() as stack:
         os.umask(0o077)
@@ -535,8 +562,8 @@ def run():
         before = snapshot_observed_rows(home/"studio")
         assert not any(before.values()), "Only a fresh synthetic workspace is allowed"
         origin = "https://127.0.0.1:"+str(port)
-        _stage("chrome_start")
-        command,api,cdp,js,version = launch_chrome(stack,home)
+        command,api,cdp,js,version = launch_chrome(stack,home,chrome,driver)
+        _stage("chrome_initial_cdp")
         cdp("Emulation.setDeviceMetricsOverride",width=390,height=844,deviceScaleFactor=1,mobile=True)
         cdp("Emulation.setEmulatedMedia",features=[{"name":"prefers-reduced-motion","value":"reduce"}])
         native_clicks = []
