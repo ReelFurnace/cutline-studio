@@ -551,6 +551,8 @@
     constructor(field, message) { super(message + " Nothing was sent."); this.field = field; }
   }
 
+  class DurationProposalSizeError extends Error {}
+
   function durationProposalField(field, read, message) {
     try { return read(); }
     catch (_) { throw new DurationProposalInputError(field, message); }
@@ -580,7 +582,7 @@
       brief: {brief: $("brief").value, genre: $("genre").value.trim() || "Unspecified",
         audience: $("audience").value.trim() || "Unspecified", narration: $("narration").value,
         factual_mode: $("factual").value, required_video_modes: modes}});
-    if (new TextEncoder().encode(body).length > 262144) throw new Error();
+    if (new TextEncoder().encode(body).length > 262144) throw new DurationProposalSizeError();
     return body;
   }
   async function showDurationProposal() {
@@ -600,6 +602,8 @@
           const field = $(cause.field), details = field.closest("details");
           if (details) details.open = true;
           field.focus();
+        } else if (cause instanceof DurationProposalSizeError && current()) {
+          output.textContent = "This draft is too large to preview. Shorten the brief, saved response or source excerpts, then try again. Nothing was sent.";
         } else if (current()) {
           output.textContent = "The supplied draft could not be checked here. Nothing was sent.";
         }

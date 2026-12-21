@@ -347,6 +347,21 @@ async function main() {
     assert.equal(p.n("import-save").disabled, true);
     p.n("import-form").dispatch("submit");
     assert.equal(postCount(p), 0);
+    const response = p.n("response"), savedResponse = response.value;
+    const oversized = savedResponse + 'अ"'.repeat(55000);
+    assert.ok(oversized.length < 262144);
+    assert.ok(new TextEncoder().encode(JSON.stringify(oversized)).length > 262144);
+    const beforeSizeError = [p.n("brief").value, p.n("sources").value, p.pending()];
+    p.n("duration-proposal-check").focus();
+    response.value = oversized;
+    p.n("duration-proposal-check").click();
+    assert.match(p.n("duration-proposal-status").textContent,
+      /too large to preview.*Shorten the brief, saved response or source excerpts.*Nothing was sent/);
+    assert.equal(response.value, oversized);
+    assert.deepEqual([p.n("brief").value, p.n("sources").value, p.pending()], beforeSizeError);
+    assert.equal(p.doc.activeElement, p.n("duration-proposal-check"));
+    assert.equal(postCount(p), 0);
+    response.value = savedResponse;
     for (const mutate of [x => { x.preview_digest = [x.preview_digest]; },
         x => { x.scope = {...x.scope, extra: true}; }]) {
       p.mutateNextProposal = mutate; p.n("duration-proposal-check").click();
