@@ -71,6 +71,34 @@ VNAME = re.compile(r"[0-9]+(?:\.[0-9]+){2,3}")
 ACTION = {"PREVIEW": PREVIEW, "FREEZE": freeze.PATH, "ADOPT": adopt.PATH, "RECEIPT": adopt.READ_PATH}
 
 
+# Fixed diagnostic vocabulary: the persistent job never receives a raw
+# exception, WSGI request, cookie, URL, browser log or other fixture detail.
+_DIAGNOSTIC_STAGES = {
+    "runner": {"namespace", "local_tls", "fresh_worker", "chrome_start", "stock_page",
+               "duration_preview", "freeze_dispatch", "exact_freeze_retry", "adoption_disconnect",
+               "reopen_worker", "receipt_after_reload", "network_observer"},
+    "worker": {"namespace", "data_guard", "bootstrap_app", "owner_session", "before_enrollment_jobs",
+               "private_enrollment", "after_enrollment_jobs", "reopen_authority", "stock_jobs_request",
+               "other_fixture_request", "serve"},
+}
+_ROLE, _PHASE = "runner", "namespace"
+_DIAGNOSED = False
+
+
+def _stage(stage):
+    global _PHASE
+    assert stage in _DIAGNOSTIC_STAGES[_ROLE]
+    _PHASE = stage
+
+
+def _diagnose(stage=None):
+    global _DIAGNOSED
+    phase = _PHASE if stage is None else stage
+    if not _DIAGNOSED and phase in _DIAGNOSTIC_STAGES[_ROLE]:
+        _DIAGNOSED = True
+        print(f"NATIVE_DURATION_PHASE:{_ROLE}:{phase}", file=sys.stderr, flush=True)
+
+
 def require_namespace():
     if os.geteuid() == 0 or {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("Requires a disposable hosted machine and non-root loopback-only network namespace.")
@@ -143,8 +171,21 @@ def stop(process):
             process.wait(timeout=4)
 
 
+class _FixtureErrorSink:
+    def write(self, text):
+        return len(text)
+
+    def flush(self):
+        pass
+
+
 class FixtureTransport(Quiet):
     """Close only this request's loopback connection before WSGI sends headers."""
+    def get_stderr(self):
+        # Suppress WSGI traceback output without changing its HTTP response.
+        # The surrounding observer emits the fixed phase token instead.
+        return _FixtureErrorSink()
+
     def get_environ(self):
         env = super().get_environ()
         def disconnect():
@@ -290,8 +331,12 @@ def trace(home):
 
 
 def worker(home, port, fresh):
+    global _ROLE
+    _ROLE = "worker"
+    _stage("namespace")
     require_namespace()
     os.umask(0o077)
+    _stage("data_guard")
     root,parent = fixture_database(home,fresh=fresh)
     inv = [PREVIEW, freeze.PATH, freeze.PATH, adopt.PATH] if fresh else [adopt.READ_PATH]
     edits = 0
@@ -377,7 +422,20 @@ def worker(home, port, fresh):
         start(status,headers)
         return [result]
 
-    with make_server("127.0.0.1",port,fn,handler_class=FixtureTransport) as server:
+    def dispatch_observed(environ, start):
+        try:
+            return fn(environ, start)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            # Intentionally interrupted loopback connections are observations,
+            # not fixture failures. Preserve the actual socket behavior.
+            raise
+        except Exception:
+            _diagnose("stock_jobs_request" if environ.get("PATH_INFO") == "/api/v3/director/jobs"
+                      else "other_fixture_request")
+            raise
+
+    _stage("bootstrap_app")
+    with make_server("127.0.0.1",port,dispatch_observed,handler_class=FixtureTransport) as server:
         origin = "https://127.0.0.1:" + str(server.server_port)
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.load_cert_chain(home / "names.crt",home / "names.key")
@@ -387,18 +445,24 @@ def worker(home, port, fresh):
             assert app.accounts.login_enabled and app.credential is None
             assert app.worker is None and app.supervisor is None and not app.live.deployment_enabled
             if fresh:
+                _stage("owner_session")
                 bootstrap_cookie = fixture_owner_cookie(app,origin)
+                _stage("before_enrollment_jobs")
                 warm_stock_director(app,bootstrap_cookie)
+                _stage("private_enrollment")
                 freeze.enroll_for_operator(app)  # Disposable synthetic database only.
                 epoch = adopt.enroll_for_operator(app)
+                _stage("after_enrollment_jobs")
                 warm_stock_director(app,bootstrap_cookie)
                 write_marker(root/DATA_MARKER,{**parent,"root":str(root),
                     "root_identity":private_identity(root,directory=True),
                     "db_identity":private_identity(root/"studio.sqlite3",directory=False)})
             else:
+                _stage("reopen_authority")
                 with app.store.tx(False) as cx:
                     epoch = adopt._policy_row(cx,app.accounts)["epoch"]  # Read existing policy only, no enroll.
             print(json.dumps({"pid":os.getpid(),"port":server.server_port}),flush=True)
+            _stage("serve")
             server.serve_forever(poll_interval=.1)
 
 
@@ -456,7 +520,9 @@ def launch_chrome(stack, home):
 
 
 def run():
+    _stage("namespace")
     require_namespace()
+    _stage("local_tls")
     with ExitStack() as stack:
         os.umask(0o077)
         home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="cutline-native-duration-",dir="/tmp"))).resolve()
@@ -464,10 +530,12 @@ def run():
         stack.enter_context(patch.dict(os.environ,home_env(home),clear=True))
         assert all(shutil.which(name) for name in ("openssl","certutil")), "Hosted TLS tools required."
         prepare_local_cert(home)
+        _stage("fresh_worker")
         first,port = start_worker(stack,home,0,"fresh")
         before = snapshot_observed_rows(home/"studio")
         assert not any(before.values()), "Only a fresh synthetic workspace is allowed"
         origin = "https://127.0.0.1:"+str(port)
+        _stage("chrome_start")
         command,api,cdp,js,version = launch_chrome(stack,home)
         cdp("Emulation.setDeviceMetricsOverride",width=390,height=844,deviceScaleFactor=1,mobile=True)
         cdp("Emulation.setEmulatedMedia",features=[{"name":"prefers-reduced-motion","value":"reduce"}])
@@ -489,6 +557,7 @@ def run():
         def proof_unchanged():
             assert snapshot_observed_rows(home/"studio") == before
 
+        _stage("stock_page")
         command(api+"/url",{"url":origin+BOOTSTRAP})
         ready("import-save")
         assert js("return location.pathname==='/director'&&isSecureContext&&self.innerWidth===390")
@@ -498,6 +567,7 @@ def run():
         assert cookie["secure"] and cookie["httpOnly"] and cookie["sameSite"]=="Lax"
         assert cookie["domain"]=="127.0.0.1" and cookie["path"]=="/"
         del cookie,cookies
+        _stage("duration_preview")
         fixture = json.loads((ROOT/"tests/fixtures/v3_director/corpus.json").read_text())["cases"][0]
         draft, brief = fixture["candidate"], fixture["brief"]
         draft["manifest"]["duration_policy"]["target_frames"] = 870
@@ -515,11 +585,13 @@ def run():
         ready("duration-freeze")
         assert js("return document.getElementById('director-duration-proposal-status').textContent.includes('29.00 s (870 frames)')"
                   "&& document.getElementById('director-duration-proposal-status').textContent.includes('30.00 s (900 frames)')")
+        _stage("freeze_dispatch")
         click("duration-freeze")
         ready("duration-retry")
         exact_trace([(ACTION["PREVIEW"],200,200),(ACTION["FREEZE"],None,None)])
         assert contains("Nothing will retry automatically.")
         proof_unchanged()
+        _stage("exact_freeze_retry")
         click("duration-retry")
         ready("duration-adopt")
         retry_rows = trace(home)
@@ -528,6 +600,7 @@ def run():
         assert retry_rows[1]["command_sha256"] == retry_rows[2]["command_sha256"]
         committed_trace = [(ACTION["PREVIEW"],200,200),(ACTION["FREEZE"],None,None),
                            (ACTION["FREEZE"],201,201),(ACTION["ADOPT"],201,None)]
+        _stage("adoption_disconnect")
         click("duration-adopt")
         ready("duration-retry")
         exact_trace(committed_trace)
@@ -540,10 +613,12 @@ def run():
                 doc["binding"]["original_intent"]["preferred_frames"]) == (870,900,None)
         assert doc["import_started"] is False and doc["provider_dispatch_authorized"] is False
 
+        _stage("reopen_worker")
         stop(first)
         assert first.returncode is not None
         second, same = start_worker(stack,home,port,"reopened")
         assert same == port and second.pid != first.pid
+        _stage("receipt_after_reload")
         command(api+"/refresh",{},method="POST")  # Real reload of the same browser tab and HTTPS origin.
         ready("duration-receipt")
         assert js("return document.getElementById('director-duration-retry').hidden"
@@ -562,6 +637,7 @@ def run():
         proof_unchanged()
         assert native_clicks == ["no-preferred-length","duration-proposal-check","duration-freeze",
                                  "duration-retry","duration-adopt","duration-receipt"]
+        _stage("network_observer")
         posts = []
         network_failures = set()
         for item in command(api+"/se/log",{"type":"performance"}):
@@ -594,9 +670,13 @@ def run():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 5 and sys.argv[1] == "--worker" and sys.argv[4] in ("fresh","reopened"):
-        worker(Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4]=="fresh")
-    elif len(sys.argv) == 1:
-        run()
-    else:
-        raise SystemExit("Use the hosted isolated runner command with no arguments.")
+    try:
+        if len(sys.argv) == 5 and sys.argv[1] == "--worker" and sys.argv[4] in ("fresh","reopened"):
+            worker(Path(sys.argv[2]), int(sys.argv[3]), sys.argv[4]=="fresh")
+        elif len(sys.argv) == 1:
+            run()
+        else:
+            raise SystemExit("Use the hosted isolated runner command with no arguments.")
+    except Exception:
+        _diagnose()
+        raise SystemExit(1) from None

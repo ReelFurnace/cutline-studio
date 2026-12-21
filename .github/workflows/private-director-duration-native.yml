@@ -164,6 +164,35 @@ jobs:
           else
             code=$?
             printf 'Isolated browser fixture exited %d; no qualification receipt was accepted.\n' "$code" >&2
+            # Expose only fixed stage codes. No raw stderr/stdout, trace,
+            # exception messages, request data, browser logs, or credentials.
+            /usr/bin/python3 -I -B - "$fixture_home/native-errors.log" <<'PHASE'
+          import os
+          import sys
+
+          known = {
+              b"runner": {b"namespace", b"local_tls", b"fresh_worker", b"chrome_start", b"stock_page",
+                           b"duration_preview", b"freeze_dispatch", b"exact_freeze_retry", b"adoption_disconnect",
+                           b"reopen_worker", b"receipt_after_reload", b"network_observer"},
+              b"worker": {b"namespace", b"data_guard", b"bootstrap_app", b"owner_session", b"before_enrollment_jobs",
+                           b"private_enrollment", b"after_enrollment_jobs", b"reopen_authority", b"stock_jobs_request",
+                           b"other_fixture_request", b"serve"},
+          }
+          phases = {}
+          with open(sys.argv[1], "rb") as stream:
+              end = stream.seek(0, os.SEEK_END)
+              stream.seek(max(0, end - 16384))
+              for line in stream.read(16384).splitlines():
+                  tag, sep, suffix = line.partition(b":")
+                  role, second, phase = suffix.partition(b":")
+                  if tag == b"NATIVE_DURATION_PHASE" and sep and second and phase in known.get(role, ()):
+                      phases.setdefault(role, phase)
+          if not phases:
+              print("Native duration stage: unavailable before a recognized fixture phase.")
+          for role in (b"worker", b"runner"):
+              if role in phases:
+                  print("Native duration stage: " + role.decode("ascii") + "/" + phases[role].decode("ascii"))
+          PHASE
             exit "$code"
           fi
           /usr/bin/python3 -I -B - "$fixture_home/receipt.log" <<'PY'
