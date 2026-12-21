@@ -74,7 +74,37 @@ jobs:
                       or name.split("/", 1)[0] in {"release", "hotfix"}
                       or name in {"development", "staging", "main", "production"}):
                   raise SystemExit("Manual full Verify is only for an unprotected feature branch")
-          parallel = (event == "workflow_dispatch"
+          # Only this disposable same-repository synthetic-media draft may
+          # reuse the normal development checks. It never targets a release ref.
+          capture_parallel = False
+          if (event == "pull_request"
+                  and os.environ.get("GITHUB_BASE_REF") == "test/s3-92-protected-factual-qualification-dec21"
+                  and os.environ.get("GITHUB_HEAD_REF") == "qa/92-public-neutral-ffprobe-fixed-30703b94"):
+              import json
+              with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as capture_event_file:
+                  capture_event = json.load(capture_event_file)
+              capture_pr = capture_event["pull_request"]
+              capture_base = capture_pr["base"]
+              capture_head = capture_pr["head"]
+              capture_parallel = (
+                  capture_event.get("action") == "opened"
+                  and capture_pr.get("draft") is True
+                  and capture_pr.get("state") == "open"
+                  and capture_pr.get("labels") == []
+                  and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
+                  and capture_event["repository"]["id"] == 1486099011
+                  and capture_base["repo"]["id"] == 1486099011
+                  and capture_head["repo"]["id"] == 1486099011
+                  and capture_base["sha"] == "30703b94767319bcc32671b2eed844549762248f"
+                  and capture_base["ref"] == "test/s3-92-protected-factual-qualification-dec21"
+                  and capture_head["ref"] == "qa/92-public-neutral-ffprobe-fixed-30703b94"
+                  and type(capture_pr.get("number")) is int
+                  and capture_pr["number"] > 0
+                  and ref == f'refs/pull/{capture_pr["number"]}/merge'
+                  and os.environ.get("GITHUB_BASE_REF") == capture_base["ref"]
+                  and os.environ.get("GITHUB_HEAD_REF") == capture_head["ref"]
+              )
+          parallel = (capture_parallel or event == "workflow_dispatch"
                       or (event == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "development")
                       or (event == "push" and ref == "refs/heads/development"))
           staged = ((event == "push" and ref == "refs/heads/staging")
@@ -591,7 +621,37 @@ jobs:
                       or name.split("/", 1)[0] in {"release", "hotfix"}
                       or name in {"development", "staging", "main", "production"}):
                   raise SystemExit("Manual full Verify is only for an unprotected feature branch")
-          parallel = (event == "workflow_dispatch"
+          # Only this disposable same-repository synthetic-media draft may
+          # reuse the normal development checks. It never targets a release ref.
+          capture_parallel = False
+          if (event == "pull_request"
+                  and os.environ.get("GITHUB_BASE_REF") == "test/s3-92-protected-factual-qualification-dec21"
+                  and os.environ.get("GITHUB_HEAD_REF") == "qa/92-public-neutral-ffprobe-fixed-30703b94"):
+              import json
+              with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as capture_event_file:
+                  capture_event = json.load(capture_event_file)
+              capture_pr = capture_event["pull_request"]
+              capture_base = capture_pr["base"]
+              capture_head = capture_pr["head"]
+              capture_parallel = (
+                  capture_event.get("action") == "opened"
+                  and capture_pr.get("draft") is True
+                  and capture_pr.get("state") == "open"
+                  and capture_pr.get("labels") == []
+                  and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
+                  and capture_event["repository"]["id"] == 1486099011
+                  and capture_base["repo"]["id"] == 1486099011
+                  and capture_head["repo"]["id"] == 1486099011
+                  and capture_base["sha"] == "30703b94767319bcc32671b2eed844549762248f"
+                  and capture_base["ref"] == "test/s3-92-protected-factual-qualification-dec21"
+                  and capture_head["ref"] == "qa/92-public-neutral-ffprobe-fixed-30703b94"
+                  and type(capture_pr.get("number")) is int
+                  and capture_pr["number"] > 0
+                  and ref == f'refs/pull/{capture_pr["number"]}/merge'
+                  and os.environ.get("GITHUB_BASE_REF") == capture_base["ref"]
+                  and os.environ.get("GITHUB_HEAD_REF") == capture_head["ref"]
+              )
+          parallel = (capture_parallel or event == "workflow_dispatch"
                       or (event == "pull_request" and os.environ.get("GITHUB_BASE_REF") == "development")
                       or (event == "push" and ref == "refs/heads/development"))
           staged = ((event == "push" and ref == "refs/heads/staging")
