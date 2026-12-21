@@ -34,7 +34,9 @@ SCOPE = {"account_id": "owner", "workspace_id": "default"}
 ISSUE = ("ESTIMATE_EXCEEDS_BUDGET", "$.shots")
 SCREENS = ("01-synthetic-budget-held.png", "02-original-ceiling-focused.png")
 JOURNAL = {"v3_director_" + table for table in ("contexts", "jobs", "intents", "responses", "assessments", "results")}
-_PHASES = {"setup", "chrome", "open", "submit", "held", "keyboard", "readonly_refresh", "network", "screens"}
+REVIEW_BASELINE = {"v3_plan_lineage_admissions", "v3_plan_lineage_plans", "v3_plan_lineage_edits", "v3_timing_plans"}
+_PHASES = {"setup", "review_baseline", "chrome", "open", "submit", "held_wire", "held_render", "held_focus",
+           "held_identity", "held_rows", "keyboard", "readonly_refresh", "network", "screens"}
 _phase = "setup"
 
 
@@ -42,6 +44,24 @@ def stage(name):
     global _phase
     assert name in _PHASES
     _phase = name
+
+
+def warm_stock_review_schema(app, cookie):
+    """Initialize stock read-side schemas on a missing synthetic job, before the baseline."""
+    session = cookie.split(";", 1)[0]
+    assert app.accounts.authenticated(session)
+    meta = []
+    result = app({"REQUEST_METHOD":"GET", "PATH_INFO":"/api/v3/director/jobs/director_job_" + "0" * 32 + "/review",
+                  "QUERY_STRING":"", "HTTP_COOKIE":session, "HTTP_X_CUTLINE_WORKSPACE":"default",
+                  "HTTP_X_CUTLINE_REVIEW_SCOPE":"owner/default", "wsgi.input":BytesIO(b"")},
+                 lambda status, headers: meta.append(status))
+    try:
+        raw = b"".join(result)
+    finally:
+        if hasattr(result, "close"):
+            result.close()
+    assert len(meta) == 1 and meta[0].startswith("404 ")
+    assert json.loads(raw)["code"] == "DIRECTOR_JOB_UNAVAILABLE"
 
 
 def screenshot(command, api, js, output, name, target):
@@ -157,8 +177,14 @@ def run(out):
         stack.enter_context(patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("No provider dispatch")))
         bootstrap = native.fixture_owner_cookie(app, origin)
         native.warm_stock_director(app, bootstrap)
+        stage("review_baseline")
+        assert not any(native.snapshot_observed_rows(data_root).values())
+        warm_stock_review_schema(app, bootstrap)
         before = native.snapshot_observed_rows(data_root)
-        assert not any(before.values())
+        # A scoped stock GET materializes empty lineage/timing schemas. Keep
+        # making absence distinct from an empty table after this exact baseline.
+        assert not any(before.values()) and all(before[key] is not None for key in JOURNAL | REVIEW_BASELINE)
+        assert not observed and not unexpected and not result_documents
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         stack.callback(server.shutdown)
@@ -206,11 +232,22 @@ def run(out):
            "const e=document.getElementById('director-'+key);e.value=val;e.dispatchEvent(new Event('change',{bubbles:true}));}")
         assert unchanged_form("0.01")
         activate("import-save")
-        stage("held")
-        _wait(lambda: holding() and active("state-title"), "genuine scoped budget hold", seconds=8)
+        def ready_held():
+            stage("held_wire")
+            assert not unexpected
+            if tuple(observed) != POSTS:
+                return False
+            stage("held_render")
+            if not holding():
+                return False
+            stage("held_focus")
+            return active("state-title")
+        _wait(ready_held, "genuine scoped budget hold", seconds=8)
+        stage("held_identity")
         assert tuple(observed) == POSTS and not unexpected and len(result_documents) == 1
         job, = result_documents
         assert re.fullmatch(r"director_job_[a-f0-9]{32}", job) and js("return location.pathname") == "/director/" + job
+        stage("held_rows")
         held = native.snapshot_observed_rows(data_root)
         assert {name for name in before if held[name] != before[name]} == JOURNAL
         assert all(sum(held[name].values()) == 1 for name in JOURNAL)

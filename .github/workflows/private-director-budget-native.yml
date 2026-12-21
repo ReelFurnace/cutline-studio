@@ -112,7 +112,7 @@ jobs:
           else
             code=$?
             # Only static phase enum, never raw stderr, body, cookies or screenshot bytes.
-            stage="$(/usr/bin/tail -c 16384 "$work/stderr" | /usr/bin/grep -aE '^NATIVE_BUDGET_STAGE:(setup|chrome|open|submit|held|keyboard|readonly_refresh|network|screens)$' | /usr/bin/head -n 1 || true)"
+            stage="$(/usr/bin/tail -c 16384 "$work/stderr" | /usr/bin/grep -aE '^NATIVE_BUDGET_STAGE:(setup|review_baseline|chrome|open|submit|held_wire|held_render|held_focus|held_identity|held_rows|keyboard|readonly_refresh|network|screens)$' | /usr/bin/head -n 1 || true)"
             printf 'Native budget witness failed (exit %d, phase %s). No screenshots accepted.\n' "$code" "${stage:-unavailable}" >&2
             exit "$code"
           fi
