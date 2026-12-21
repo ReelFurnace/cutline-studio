@@ -79,11 +79,18 @@ _DIAGNOSTIC_STAGES = {
                "chrome_driver_spawn", "chrome_driver_readiness", "chrome_session",
                "chrome_session_http_error", "chrome_session_timeout", "chrome_session_transport",
                "chrome_version", "chrome_initial_cdp", "stock_page",
-               "duration_preview", "freeze_dispatch", "exact_freeze_retry", "adoption_disconnect",
+               "preview_authority", "preview_fixture", "preview_fields", "preview_toggle_keyboard",
+               "preview_toggle_checked", "preview_command_keyboard", "preview_result",
+               "preview_fields_rejected", "preview_text", "preview_freeze_ready",
+               "freeze_dispatch", "exact_freeze_retry", "adoption_disconnect",
                "reopen_worker", "receipt_after_reload", "network_observer"},
     "worker": {"namespace", "data_guard", "bootstrap_app", "owner_session", "before_enrollment_jobs",
                "private_enrollment", "after_enrollment_jobs", "reopen_authority", "stock_jobs_request",
-               "other_fixture_request", "serve"},
+               "other_fixture_request", "preview_post_method_or_path", "preview_post_origin",
+               "preview_post_auth_header", "preview_post_scope", "preview_post_session",
+               "preview_post_body", "preview_app_call", "preview_app_auth_status",
+               "preview_app_unavailable", "preview_app_other_refusal", "preview_app_scope",
+               "preview_app_contract", "serve"},
 }
 _ROLE, _PHASE = "runner", "namespace"
 _DIAGNOSED = False
@@ -371,18 +378,34 @@ def worker(home, port, fresh):
             return [body]
         if method in {"GET","HEAD"}:
             return app(environ,start)
-        if (method != "POST" or edits >= len(inv) or path != inv[edits]
-                or environ.get("HTTP_ORIGIN") != origin or environ.get("HTTP_AUTHORIZATION")
-                or environ.get("HTTP_X_CUTLINE_REVIEW_SCOPE") != "owner/default"
-                or environ.get("HTTP_X_CUTLINE_WORKSPACE") != "default"
-                or not app.accounts.authenticated(environ.get("HTTP_COOKIE", ""))):
+        expected_preview = fresh and edits == 0
+        refusal = None
+        if method != "POST" or edits >= len(inv) or path != inv[edits]:
+            refusal = "preview_post_method_or_path"
+        elif environ.get("HTTP_ORIGIN") != origin:
+            refusal = "preview_post_origin"
+        elif environ.get("HTTP_AUTHORIZATION"):
+            refusal = "preview_post_auth_header"
+        elif (environ.get("HTTP_X_CUTLINE_REVIEW_SCOPE") != "owner/default"
+              or environ.get("HTTP_X_CUTLINE_WORKSPACE") != "default"):
+            refusal = "preview_post_scope"
+        elif not app.accounts.authenticated(environ.get("HTTP_COOKIE", "")):
+            refusal = "preview_post_session"
+        if refusal:
+            if expected_preview:
+                _diagnose(refusal)
             scope_ok = False
             append_trace(home,{"phase":label,"unexpected_post":True})
             return reply("405 Method Not Allowed")
-        raw_length = environ.get("CONTENT_LENGTH","")
-        assert raw_length.isdecimal() and 1 <= int(raw_length) <= 262144
-        body = environ["wsgi.input"].read(int(raw_length))
-        assert len(body) == int(raw_length)
+        try:
+            raw_length = environ.get("CONTENT_LENGTH","")
+            assert raw_length.isdecimal() and 1 <= int(raw_length) <= 262144
+            body = environ["wsgi.input"].read(int(raw_length))
+            assert len(body) == int(raw_length)
+        except Exception:
+            if expected_preview:
+                _diagnose("preview_post_body")
+            raise
         row = {"phase":label, "path":path, "body_sha256":sha256(body).hexdigest()}
         if path == freeze.PATH:
             command = environ.get("HTTP_X_CUTLINE_DRAFT_COMMAND","")
@@ -397,17 +420,45 @@ def worker(home, port, fresh):
             environ["cutline.test.disconnect"]()
             raise AssertionError("Transport interruption did not stop the unsent Freeze")
         response = []
-        data = app({**environ,"wsgi.input":BytesIO(body)},lambda status,hdr:response.append((status,hdr)))
         try:
-            result = b"".join(data)
-        finally:
-            if hasattr(data,"close"):
-                data.close()
-        status, headers = response[0]
-        code = int(status.split()[0])
+            data = app({**environ,"wsgi.input":BytesIO(body)},lambda status,hdr:response.append((status,hdr)))
+            try:
+                result = b"".join(data)
+            finally:
+                if hasattr(data,"close"):
+                    data.close()
+            status, headers = response[0]
+            code = int(status.split()[0])
+        except Exception:
+            if expected_preview:
+                _diagnose("preview_app_call")
+            raise
+        if expected_preview and code != 200:
+            _diagnose("preview_app_auth_status" if code in {401,403} else
+                      "preview_app_unavailable" if code == 404 else "preview_app_other_refusal")
         assert code == (200 if path in (PREVIEW,adopt.READ_PATH) else 201)
         row["app_status"] = row["visible_status"] = code
-        proof = json.loads(result)
+        if expected_preview:
+            hdr = dict(headers)
+            if (hdr.get("X-Cutline-Workspace") != "default"
+                    or hdr.get("X-Cutline-Review-Scope") != "owner/default"):
+                _diagnose("preview_app_scope")
+                raise AssertionError("The genuine preview response did not bind the synthetic owner scope.")
+        try:
+            proof = json.loads(result)
+            if expected_preview:
+                assert proof["scope"] == {"account_id":"owner","workspace_id":"default"}
+                assert proof["api_version"] == "cutline.api.v3"
+                assert proof["schema_version"] == "cutline.director-duration-proposal.v1"
+                assert proof["fps"] == 30 and proof["length_adopted"] is False
+                assert proof["provider_dispatch_authorized"] is False
+                assert (proof["requested_preferred_frames"],proof["proposed_preferred_frames"],
+                        proof["planned_frames"]) == (None,870,900)
+                assert SHA.fullmatch(proof["preview_digest"])
+        except Exception:
+            if expected_preview:
+                _diagnose("preview_app_contract")
+            raise
         if path in (adopt.PATH,adopt.READ_PATH):
             doc, canonical_sha = stored_adoption(root)
             assert proof["receipt"] == doc and proof["receipt_sha256"] == canonical_sha
@@ -566,7 +617,7 @@ def run():
         _stage("chrome_initial_cdp")
         cdp("Emulation.setDeviceMetricsOverride",width=390,height=844,deviceScaleFactor=1,mobile=True)
         cdp("Emulation.setEmulatedMedia",features=[{"name":"prefers-reduced-motion","value":"reduce"}])
-        native_clicks = []
+        native_activations = []
 
         def ready(name):
             expression = "document.getElementById("+json.dumps("director-"+name)+")"
@@ -576,7 +627,22 @@ def run():
             ready(name)
             js("document.getElementById("+json.dumps("director-"+name)+").scrollIntoView({block:'center',behavior:'instant'})")
             _click(command,api,"#director-"+name)
-            native_clicks.append(name)
+            native_activations.append(name)
+        def native_key_activate(name, key):
+            # Tab and activate the same controls through browser-trusted input,
+            # as the ordinary Director preview proof does. No script activation.
+            ready(name)
+            target = json.dumps("director-"+name)
+            def press(value):
+                command(api+"/actions",{"actions":[{"type":"key","id":"director-duration-keyboard",
+                    "actions":[{"type":"keyDown","value":value},{"type":"keyUp","value":value}]}]})
+            for _ in range(75):
+                if js("return document.activeElement.id === "+target):
+                    press(key)
+                    native_activations.append(name)
+                    return
+                press("\ue004")
+            raise AssertionError("Expected the Director control to be keyboard-reachable.")
         def contains(needle):
             return js("return document.getElementById('director-duration-actions-status').textContent.includes("+json.dumps(needle)+")")
         def exact_trace(rows):
@@ -594,7 +660,13 @@ def run():
         assert cookie["secure"] and cookie["httpOnly"] and cookie["sameSite"]=="Lax"
         assert cookie["domain"]=="127.0.0.1" and cookie["path"]=="/"
         del cookie,cookies
-        _stage("duration_preview")
+        _stage("preview_authority")
+        assert js("return document.visibilityState==='visible' && "
+                  "document.querySelector('meta[name=director-duration-actions]').content==='on'")
+        ready("no-preferred-length")
+        assert js("return !document.getElementById('director-no-preferred-length').checked && "
+                  "document.getElementById('director-duration-proposal-check').disabled")
+        _stage("preview_fixture")
         fixture = json.loads((ROOT/"tests/fixtures/v3_director/corpus.json").read_text())["cases"][0]
         draft, brief = fixture["candidate"], fixture["brief"]
         draft["manifest"]["duration_policy"]["target_frames"] = 870
@@ -602,16 +674,37 @@ def run():
                     "narration":brief["narration"],"factual":brief["factual_mode"],
                     "maximum":str(brief["duration_policy"]["maximum_frames"]//30),
                     "minimum-mode":"off" if brief["duration_policy"]["minimum_frames"] is None else "on",
-                    "minimum":str((brief["duration_policy"]["minimum_frames"] or 0)//30),
+                    "minimum":("" if brief["duration_policy"]["minimum_frames"] is None else
+                               str(brief["duration_policy"]["minimum_frames"]//30)),
                     "quote-cap":"","sources":json.dumps(brief["sources"]),
                     "modes":json.dumps(brief["required_video_modes"]),"response":json.dumps(draft)}
-        js("for (const [key,val] of Object.entries("+json.dumps(settings)+")) {"
-           "const e=document.getElementById('director-'+key);e.value=val;e.dispatchEvent(new Event('change',{bubbles:true}));}")
-        click("no-preferred-length")
-        click("duration-proposal-check")
-        ready("duration-freeze")
+        _stage("preview_fields")
+        assert js("const inputs=Object.entries("+json.dumps(settings)+"); for (const [key,val] of inputs) {"
+                  "const e=document.getElementById('director-'+key);e.value=val;e.dispatchEvent(new Event('change',{bubbles:true}));}"
+                  "return inputs.every(([key,val])=>document.getElementById('director-'+key).value===val)")
+        _stage("preview_toggle_keyboard")
+        native_key_activate("no-preferred-length","\ue00d")
+        _stage("preview_toggle_checked")
+        assert js("return document.getElementById('director-no-preferred-length').checked && "
+                  "document.getElementById('director-import-save').disabled")
+        _stage("preview_command_keyboard")
+        native_key_activate("duration-proposal-check","\ue007")
+        _stage("preview_result")
+        def preview_result():
+            state = js("const s=document.getElementById('director-duration-proposal-status').textContent;"
+                       "return !s||s==='Checking the supplied plan…' ? 0 : "
+                       "s.endsWith('Nothing was sent.') ? 1 : 2")
+            if state == 1:
+                _stage("preview_fields_rejected")
+                raise AssertionError("The native form rejected the synthetic preview before dispatch.")
+            return state == 2
+        _wait(preview_result,"genuine optional duration preview",seconds=8)
+        exact_trace([(ACTION["PREVIEW"],200,200)])
+        _stage("preview_text")
         assert js("return document.getElementById('director-duration-proposal-status').textContent.includes('29.00 s (870 frames)')"
                   "&& document.getElementById('director-duration-proposal-status').textContent.includes('30.00 s (900 frames)')")
+        _stage("preview_freeze_ready")
+        ready("duration-freeze")
         _stage("freeze_dispatch")
         click("duration-freeze")
         ready("duration-retry")
@@ -662,8 +755,8 @@ def run():
         assert last["phase"] == "restarted" and last["receipt_sha256"] == digest and last["replayed"] is True
         assert stored_adoption(home/"studio") == (doc,digest)
         proof_unchanged()
-        assert native_clicks == ["no-preferred-length","duration-proposal-check","duration-freeze",
-                                 "duration-retry","duration-adopt","duration-receipt"]
+        assert native_activations == ["no-preferred-length","duration-proposal-check","duration-freeze",
+                                      "duration-retry","duration-adopt","duration-receipt"]
         _stage("network_observer")
         posts = []
         network_failures = set()
@@ -688,7 +781,7 @@ def run():
         print(json.dumps({"qualification":"private_native_duration_restart_v1","browser":version,
             "css_viewport":390,"native_same_page_freeze_retry":True, "adoption_201_withheld":True,
             "fresh_process_same_https_origin":True,"receipt_sha256":digest,"committed_freeze_rows":1,
-            "browser_post_requests":len(posts),"native_command_clicks":len(native_clicks)-1,
+            "browser_post_requests":len(posts),"native_command_activations":len(native_activations)-1,
             "browser_connection_losses_before_http_response":2,"automatic_duplicate_requests":0,
             "canonical_adoption_rows":1,"native_adoption_binding_rows":1,"adopted_frames":870,
             "planned_frames":900,"original_preference_frames":None,
