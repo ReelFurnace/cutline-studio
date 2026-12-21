@@ -24,12 +24,46 @@
     ? createHandoff?.nonce(location.pathname,location.hash) : null;
   let handoffBusy = false, handoffUsed = false, handoffEligible = false;
   let durationProposalEpoch = 0, durationProposalController = null;
+  const durationMode = meta("duration-actions");
+  const durationEpoch = document.querySelector('meta[name="director-duration-authority-epoch"]')?.content;
+  const durationID = s => typeof s === "string" && /^[a-f0-9]{32}$/.test(s);
+  const durationHash = s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
+  const durationActionsOffered = ["on","read"].includes(durationMode) && durationID(durationEpoch);
+  const durationWriteOffered = durationActionsOffered && durationMode === "on";
+  const durationStorageKey = "cutline.duration-actions.v2:" + identity + ":" + durationEpoch;
+  const validDurationFrames = n => Number.isInteger(n) && n >= 450 && n <= 1800;
+  function validDurationPointer(p) {
+    return p !== null && typeof p === "object" && Object.keys(p).sort().join() === "adopt,draft,epoch,freeze,identity,preview,snapshot,witness"
+      && p.identity === identity && p.epoch === durationEpoch && durationID(p.draft) && durationID(p.freeze)
+      && durationHash(p.preview) && durationHash(p.snapshot)
+      && (p.witness === null || durationHash(p.witness))
+      && (p.adopt === null || durationID(p.adopt) && durationHash(p.witness));
+  }
+  let durationAction = null, durationChoice = null, durationEvidence = null, durationKnown = false;
+  let durationPointer = null, durationStorageOK = true;
+  // Intentional same-page lifetime: never reconstruct or store either write
+  // packet from the typed pointer, browser storage, or renewed form inputs.
+  let pendingDurationBytes = null;
+  if (durationActionsOffered) {
+    try {
+      const text = sessionStorage.getItem(durationStorageKey);
+      if (text !== null) {
+        if (text.length > 1024) throw new Error();
+        const prior = JSON.parse(text);
+        if (!validDurationPointer(prior)) throw new Error();
+        durationPointer = prior;
+      }
+    } catch (_) { durationStorageOK = false; }
+  }
   const checkingWithoutPreference = () => saved.noPreferredPreview === true;
   const durationProposalEligible = () => preflightHistoryVerified && account === "owner" && workspace === scope;
   const durationProposalActive = () => document.visibilityState === "visible" && checked && !busy && !halted
     && storageOK && !saved.pending && durationProposalEligible() && checkingWithoutPreference();
   function clearDurationProposal() {
     durationProposalEpoch++;
+    durationAction?.abort();
+    durationChoice = null; durationEvidence = null; durationKnown = false;
+    if (durationActionsOffered) $("duration-actions-status").textContent = "";
     durationProposalController?.abort();
     durationProposalController = null;
     if ($("duration-proposal-status")) $("duration-proposal-status").textContent = "";
@@ -51,6 +85,7 @@
     $("video").pause(); $("video").removeAttribute("src"); $("video").replaceChildren(); $("video").load(); $("video").hidden = true; activeMedia = "";
   }
   function stopForScope() {
+    pendingDurationBytes = null;
     disarmRejection();
     halted = true; checked = false; generation++; controller?.abort(); unloadMedia();
     resetPreflight();
@@ -156,10 +191,11 @@
       $("duration-proposal-panel").hidden = halted || !(eligible || noPreference);
       $("no-preferred-length").checked = noPreference;
       $("no-preferred-length").disabled = !fresh;
-      $("duration-proposal-check").disabled = !durationProposalActive() || !!durationProposalController;
+      $("duration-proposal-check").disabled = !durationProposalActive() || !!durationProposalController || !!durationAction;
       $("target").disabled = noPreference;
       $("target").required = !noPreference;
     }
+    refreshDurationActions();
     $("import-save").disabled = !fresh || noPreference;
     $("refresh").disabled = halted || busy;
     $("retry").disabled = halted || busy || !storageOK || !saved.pending;
@@ -177,10 +213,13 @@
     $("timing-fields").disabled = !fresh || !timing;
     $("edit-admit").disabled = !fresh || !timingPlan?.current_binding || !$("local-confirm").checked;
   }
-  async function request(path, body, signal) {
+  async function request(path, body, signal, draftCommand, nativeEpoch) {
+    if ((draftCommand !== undefined || nativeEpoch !== undefined) && path !== base + "/draft-freeze") throw new Error();
     const response = await fetch(path, {method: body === undefined ? "GET" : "POST", credentials: "same-origin", cache: "no-store", redirect: "error", signal,
       headers: {"X-Cutline-Workspace": scope, "X-Cutline-Review-Scope": identity,
-        ...(body === undefined ? {} : {"Content-Type": "application/json", "X-Cutline-Intent": "studio"})}, ...(body === undefined ? {} : {body})});
+        ...(body === undefined ? {} : {"Content-Type": "application/json", "X-Cutline-Intent": "studio"}),
+        ...(draftCommand === undefined ? {} : {"X-Cutline-Draft-Command": draftCommand}),
+        ...(nativeEpoch === undefined ? {} : {"X-Cutline-Duration-Authority": nativeEpoch})}, ...(body === undefined ? {} : {body})});
     if (signal?.aborted) throw new Error("The saved-state check was superseded.");
     if ([401, 403].includes(response.status)) { stopForScope(); throw new Error("This page's account or workspace is no longer active."); }
     let value;
@@ -438,7 +477,7 @@
     } catch (e) { if (current()) { resetPreflight(); unloadMedia(); error(e.message, true); status("Saved state could not be checked. Inputs and unfinished saves are retained."); } }
     finally { if (current()) controls(); }
   }
-  function identityChanged() { disarmRejection(); generation++; controller?.abort(); checked = false; review = plan = run = timing = timingPlan = null; resetPreflight(); unloadMedia(); $("detail").hidden = true; $("run-section").hidden = true; $("timing-form").hidden = true; $("local-confirm").checked = false; }
+  function identityChanged() { pendingDurationBytes = null; disarmRejection(); generation++; controller?.abort(); checked = false; review = plan = run = timing = timingPlan = null; resetPreflight(); unloadMedia(); $("detail").hidden = true; $("run-section").hidden = true; $("timing-form").hidden = true; $("local-confirm").checked = false; }
   function selectJob(job) {
     if (!patterns.job.test(job)) throw new Error("The returned job identifier is invalid.");
     if (saved.selected.job !== job) { saved.selected = {job, plan: "", run: "", timing: ""}; }
@@ -626,6 +665,10 @@
         throw new Error();
       output.textContent = "No preferred length set. The supplied plan proposes " + seconds(value.proposed_preferred_frames)
         + ". Its planned timeline is " + seconds(value.planned_frames) + ". No length was adopted.";
+      if (durationActionsOffered) {
+        durationChoice = {body,value};
+        if (durationPointer) $("duration-actions-status").textContent = "Check the original saved receipt before starting another action.";
+      }
     } catch (e) {
       if (current()) output.textContent = /^DURATION_/.test(e.code || "")
         ? e.message : "The duration proposal could not be checked. No length was adopted.";
@@ -633,6 +676,197 @@
       if (token === durationProposalEpoch) { durationProposalController = null; controls(); }
     }
   }
+  function refreshDurationActions() {
+    if (!durationActionsOffered) return;
+    const open = !halted && (durationPointer || durationProposalEligible() && checkingWithoutPreference());
+    $("duration-actions").hidden = !open;
+    const ready = open && checked && !durationAction && durationStorageOK && !busy && !saved.pending
+      && document.visibilityState === "visible";
+    const activeWriter = ready && durationWriteOffered && durationProposalActive();
+    $("duration-freeze").disabled = !activeWriter || !durationChoice || !!durationPointer;
+    $("duration-adopt").disabled = !activeWriter || !durationChoice || !durationEvidence || !!durationPointer?.adopt;
+    const retry = pendingDurationBytes && pendingDurationBytes.pointer === durationPointer && !durationKnown;
+    $("duration-retry").hidden = !retry;
+    $("duration-retry").disabled = !activeWriter || !retry || durationChoice?.body !== pendingDurationBytes.preview;
+    $("duration-receipt").disabled = !ready || !durationPointer;
+    $("duration-new-draft").disabled = !ready || !durationWriteOffered || !durationKnown || !durationPointer;
+  }
+
+  function shaPointer(bytes) {
+    return crypto.subtle.digest("SHA-256", new TextEncoder().encode(bytes))
+      .then(digest => [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2,"0")).join(""));
+  }
+
+  function durationReceipt(p, value) {
+    if (!exactKeys(value,"api_version,preview_digest,replayed,snapshot_sha256,witness,witness_sha256")
+        || value.preview_digest !== p.preview || value.snapshot_sha256 !== p.snapshot
+        || typeof value.replayed !== "boolean" || !durationHash(value.witness_sha256)) throw new Error();
+    const d = value.witness;
+    checkScope(d?.scope);
+    if (d?.schema_version !== "cutline.director-draft-witness.v1" || d.request_id !== p.freeze
+        || d.draft_id !== p.draft || d.generation !== 1 || d.original_intent?.preferred_frames !== null
+        || d.length_adopted !== false || d.provider_dispatch_authorized !== false || d.fps !== 30
+        || !validDurationFrames(d.proposed_preferred_frames) || !validDurationFrames(d.planned_frames)) throw new Error();
+    return d;
+  }
+
+  function adoptedDuration(p, value) {
+    if (!exactKeys(value,"api_version,authority_epoch,draft_id,receipt,receipt_sha256,replayed,witness_sha256")
+        || value.authority_epoch !== p.epoch || value.draft_id !== p.draft || value.witness_sha256 !== p.witness
+        || typeof value.replayed !== "boolean" || !durationHash(value.receipt_sha256)) throw new Error();
+    const r = value.receipt;
+    checkScope(r?.binding?.scope);
+    if (r?.schema_version !== "cutline.director-duration-adoption-receipt.v1" || r.request_id !== p.adopt
+        || r.binding?.draft_revision_id !== p.freeze || r.binding?.input_digests?.preview_sha256 !== p.preview
+        || r.binding?.original_intent?.preferred_frames !== null || r.binding?.fps !== 30
+        || !validDurationFrames(r.adopted_preferred_frames) || !validDurationFrames(r.binding.planned_frames)
+        || r.adopted_preferred_frames !== r.binding.proposed_preferred_frames
+        || r.import_started !== false || r.provider_dispatch_authorized !== false) throw new Error();
+    return r;
+  }
+
+  function rememberDuration(p) {
+    try {
+      if (!validDurationPointer(p)) throw new Error();
+      sessionStorage.setItem(durationStorageKey, JSON.stringify(p));
+      durationPointer = p;
+      return true;
+    } catch (_) {
+      durationStorageOK = false;
+      $("duration-actions-status").textContent = "This tab couldn’t retain the exact receipt reference. No further action will be sent.";
+      controls();
+      return false;
+    }
+  }
+
+  function durationLookup(p) {
+    return {api_version: version, request_id: p.freeze, draft_id: p.draft,
+      preview_digest: p.preview, snapshot_sha256: p.snapshot};
+  }
+
+  function adoptedAction(p, confirm) {
+    return {...durationLookup(p), request_id: p.adopt, schema_version: "cutline.director-duration-adopt-frozen.v2",
+      authority_epoch: p.epoch,
+      freeze_request_id: p.freeze, witness_sha256: p.witness, generation: 1,
+      ...(confirm ? {confirmed_use_proposed_length: true} : {})};
+  }
+
+  function adoptionDefinitelyNotAdmitted(p, value) {
+    return exactKeys(value,"api_version,authority_epoch,draft_id,freeze_request_id,generation,outcome,preview_digest,request_id,schema_version,snapshot_sha256,witness_sha256")
+      && value.schema_version === "cutline.director-duration-adoption-nonadmission.v1"
+      && value.outcome === "different_request_permanently_owns_frozen_revision"
+      && value.authority_epoch === p.epoch && value.request_id === p.adopt && value.draft_id === p.draft
+      && value.freeze_request_id === p.freeze && value.generation === 1 && value.witness_sha256 === p.witness
+      && value.preview_digest === p.preview && value.snapshot_sha256 === p.snapshot;
+  }
+
+  function showAdoptionNonadmission() {
+    // Keep the exact pending reference until an explicit Start another click.
+    // Never enable another attempt against the already-used frozen revision.
+    pendingDurationBytes = null; durationEvidence = null; durationKnown = true;
+    $("duration-actions-status").textContent = "A different saved action already used this draft. The original reference is kept here. Start another draft to continue.";
+  }
+
+  async function sendExactDuration(p, savedBytes, choice, signal, current) {
+    if (p !== durationPointer || savedBytes !== pendingDurationBytes || savedBytes.pointer !== p
+        || choice?.body !== savedBytes.preview || durationProposalPayload() !== savedBytes.preview
+        || !current()) return;
+    const output = $("duration-actions-status");
+    output.textContent = p.adopt ? "Saving the suggested duration for this draft…" : "Saving checked draft fingerprints…";
+    const value = await request(savedBytes.path, savedBytes.body, signal, savedBytes.command,
+                                p.adopt ? undefined : p.epoch);
+    if (!current() || durationPointer !== p || durationProposalPayload() !== savedBytes.preview) return;
+    if (p.adopt) {
+      if (adoptionDefinitelyNotAdmitted(p,value)) { showAdoptionNonadmission(); return; }
+      const r = adoptedDuration(p,value);
+      if (r.adopted_preferred_frames !== choice.value.proposed_preferred_frames || r.binding.planned_frames !== choice.value.planned_frames) throw new Error();
+      pendingDurationBytes = null; durationKnown = true; durationEvidence = null;
+      output.textContent = "Saved duration: " + seconds(r.adopted_preferred_frames) + ". Planned timeline: " +
+        seconds(r.binding.planned_frames) + ". Original preference unchanged. No import or paid work started.";
+    } else {
+      const d = durationReceipt(p,value);
+      if (d.planned_frames !== choice.value.planned_frames || d.proposed_preferred_frames !== choice.value.proposed_preferred_frames) throw new Error();
+      if (!rememberDuration({...p,witness:value.witness_sha256})) return;
+      pendingDurationBytes = null; durationEvidence = value.witness_sha256; durationKnown = true;
+      output.textContent = "Draft evidence saved. No preferred duration has been set.";
+    }
+  }
+
+  async function performDurationAction(kind) {
+    const button = $(kind === "recover" ? "duration-receipt" : "duration-" + kind);
+    if (!durationActionsOffered || button.disabled || durationAction) return;
+    const run = new AbortController(), epoch = durationProposalEpoch, page = generation;
+    const current = () => durationAction === run && epoch === durationProposalEpoch && page === generation
+      && !run.signal.aborted && (kind === "recover" ? checked && !halted && !saved.pending && document.visibilityState === "visible" : durationProposalActive());
+    const output = $("duration-actions-status");
+    durationAction = run; durationKnown = false; controls();
+    try {
+      const choice = durationChoice;
+      if (kind === "freeze") {
+        if (!choice || durationProposalPayload() !== choice.body) throw new Error();
+        const p = {identity, epoch: durationEpoch, draft: requestID().replaceAll("-",""), freeze: requestID().replaceAll("-",""),
+          preview: choice.value.preview_digest, snapshot: await shaPointer(choice.body), witness: null, adopt: null};
+        if (!current() || durationProposalPayload() !== choice.body) return;
+        if (!rememberDuration(p)) return;
+        const command = ["freeze-v2",p.freeze,p.draft,"0","-",p.preview,p.snapshot,"save-digest-only"].join(".");
+        pendingDurationBytes = Object.freeze({pointer:p, path:base + "/draft-freeze", body:choice.body, preview:choice.body, command});
+        await sendExactDuration(p,pendingDurationBytes,choice,run.signal,current);
+      } else if (kind === "adopt") {
+        const savedPointer = durationPointer;
+        if (!choice || !durationEvidence || savedPointer?.witness !== durationEvidence
+            || savedPointer.preview !== choice.value.preview_digest || durationProposalPayload() !== choice.body) throw new Error();
+        const hash = await shaPointer(choice.body);
+        if (!current() || durationPointer !== savedPointer || durationProposalPayload() !== choice.body) return;
+        if (hash !== savedPointer.snapshot) throw new Error();
+        const p = {...savedPointer,adopt:requestID().replaceAll("-","")};
+        if (!rememberDuration(p)) return;
+        pendingDurationBytes = Object.freeze({pointer:p, path:base + "/duration-adoption",
+          body:JSON.stringify(adoptedAction(p,true)), preview:choice.body});
+        await sendExactDuration(p,pendingDurationBytes,choice,run.signal,current);
+      } else if (kind === "retry") {
+        if (!pendingDurationBytes || !durationPointer) return;
+        await sendExactDuration(durationPointer,pendingDurationBytes,choice,run.signal,current);
+      } else {
+        const p = durationPointer;
+        if (!p) return;
+        output.textContent = "Checking the exact saved receipt. No action is being repeated…";
+        if (p.adopt) {
+          const value = await request(base + "/duration-adoption/receipt",JSON.stringify(adoptedAction(p,false)),run.signal);
+          if (!current() || durationPointer !== p) return;
+          if (adoptionDefinitelyNotAdmitted(p,value)) { showAdoptionNonadmission(); return; }
+          const r = adoptedDuration(p,value); pendingDurationBytes = null; durationKnown = true;
+          output.textContent = "Previous saved duration: " + seconds(r.adopted_preferred_frames) + ". Planned timeline: " +
+            seconds(r.binding.planned_frames) + ". This check did not start any work.";
+        } else {
+          const value = await request(base + "/draft-freeze/receipt",JSON.stringify({...durationLookup(p),
+            schema_version:"cutline.director-draft-freeze-receipt-query.v2"}),run.signal);
+          if (!current() || durationPointer !== p) return;
+          const d = durationReceipt(p,value);
+          if (!rememberDuration({...p,witness:value.witness_sha256})) return;
+          pendingDurationBytes = null; durationKnown = true;
+          output.textContent = "Previous draft evidence verified. Check the same current preview before using its duration.";
+          if (choice && choice.value.preview_digest === p.preview && durationProposalPayload() === choice.body) {
+            const hash = await shaPointer(choice.body);
+            if (!current() || durationProposalPayload() !== choice.body) return;
+            if (hash === p.snapshot && d.planned_frames === choice.value.planned_frames
+                && d.proposed_preferred_frames === choice.value.proposed_preferred_frames) {
+              durationEvidence = value.witness_sha256;
+              output.textContent = "Draft evidence verified against the current preview. No preferred duration has been set.";
+            }
+          }
+        }
+      }
+    } catch (_) {
+      if (current()) output.textContent = durationPointer
+        ? pendingDurationBytes?.pointer === durationPointer
+          ? "The saved result wasn’t verified. Check its receipt, or explicitly retry the same action with the original checked draft. Nothing will retry automatically."
+          : "The saved result wasn’t verified. You can still check its receipt. This page no longer has the original request bytes; it cannot retry the action."
+        : "This draft could not be checked safely. No action was sent.";
+    } finally {
+      if (durationAction === run) { durationAction = null; controls(); }
+    }
+  }
+
   function importPayload() {
     const target = integer($("target").value, 15, 60, "Preferred length"), maximum = integer($("maximum").value, target, 60, "Maximum length");
     const floorEnabled = $("minimum-mode").value === "on";
@@ -767,6 +1001,23 @@
   $("import-form").addEventListener("input", formChanged);
   $("import-form").addEventListener("change", formChanged);
   $("duration-proposal-check")?.addEventListener("click", showDurationProposal);
+  if (durationActionsOffered) {
+    $("duration-freeze").addEventListener("click", () => performDurationAction("freeze"));
+    $("duration-adopt").addEventListener("click", () => performDurationAction("adopt"));
+    $("duration-retry").addEventListener("click", () => performDurationAction("retry"));
+    $("duration-receipt").addEventListener("click", () => performDurationAction("recover"));
+    $("duration-new-draft").addEventListener("click", () => {
+      if ($("duration-new-draft").disabled || !durationKnown) return;
+      try {
+        sessionStorage.removeItem(durationStorageKey);
+        durationPointer = null; pendingDurationBytes = null; clearDurationProposal(); controls();
+        $("duration-actions-status").textContent = "Previous saved history was kept. Check the current draft before saving again.";
+        $("duration-proposal-check").focus();
+      } catch (_) {
+        durationStorageOK = false; controls();
+      }
+    });
+  }
   $("minimum-mode").addEventListener("change", controls);
   $("import-form").addEventListener("submit", event => { event.preventDefault(); if (!checked || busy || halted || saved.pending || !storageOK || checkingWithoutPreference()) return; attempt(() => { captureForm(); if (storageOK) return queue(importPayload()); }); });
   $("local-confirm").addEventListener("change", controls);

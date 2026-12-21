@@ -1,8 +1,8 @@
 """Pure Director adoption receipt compiler, not persistence or authorization.
 
-No route calls this module. A future caller must authenticate the private
-offline owner, derive evidence in memory from the current exact supplied draft,
-and separately verify/store the immutable receipt. Hashes are bindings, not
+This compiler does not grant route access. A caller must authenticate the
+private offline owner, prove the exact saved draft, and independently verify
+and store the immutable receipt. Hashes are bindings, not
 signatures, proof of a gesture, spending authority, or an import instruction.
 """
 from dataclasses import dataclass

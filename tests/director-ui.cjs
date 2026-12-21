@@ -77,9 +77,12 @@ function dom() {
 function page(shared = new Map(), options = {}) {
   const state = dom(); state.storage = shared; state.requests = [];
   state.failNextRead = false; state.loseNextWrite = false; state.delayNextRead = false; state.releases = [];
-  const storage = {getItem: key => shared.get(key) || null, setItem(key, value) { if (state.storageBroken) throw new Error("Storage full"); shared.set(key, value); }};
+  const storage = {getItem: key => shared.get(key) || null, removeItem: key => shared.delete(key),
+    setItem(key, value) { if (state.storageBroken) throw new Error("Storage full"); shared.set(key, value); }};
   state.storageBroken = !!options.storageBroken;
   state.metadata.job = options.job ?? initialJob ?? ""; state.metadata.plan = options.plan || "";
+  state.metadata["duration-actions"] = options.durationEpoch ? "on" : "off";
+  state.metadata["duration-authority-epoch"] = options.durationEpoch;
   const request = async (path, opts = {}) => {
     assert.ok(path.startsWith("/api/v3/"), "only the dedicated V3 API is reachable");
     const message = {path, method: opts.method || "GET", body: opts.body, headers: opts.headers};
@@ -93,6 +96,9 @@ function page(shared = new Map(), options = {}) {
     const hold = state.delayNextRead && message.method === "GET" || durationProposal && state.delayNextProposal;
     if (durationProposal) state.delayNextProposal = false;
     if (hold && message.method === "GET") state.delayNextRead = false;
+    if (state.dropBeforePath === path) {
+      state.dropBeforePath = null; throw new Error("Software fixture did not deliver the request");
+    }
     const response = await rpc(message);
     if (hold) await new Promise(resolve => state.releases.push(resolve));
     if (state.loseNextWrite && message.method === "POST" && (!state.losePath || path === state.losePath)) {
@@ -334,6 +340,59 @@ async function main() {
     assert.equal(q.n("minimum").value, "30");
     assert.equal(q.n("minimum").disabled, true);
     assert.equal(postCount(q), 0);
+  } else if (scenario === "native_duration_exact_retry") {
+    const config = JSON.parse((await rpc({control:"nativeDuration"})).body);
+    const storage = new Map(), options = {durationEpoch:config.epoch}, p = page(storage,options);
+    const prefix = "/api/v3/director/";
+    const writes = (page, action) => posts(page).filter(r => r.path === prefix + action);
+    await ready(p); fill(p,fixture);
+    p.n("no-preferred-length").checked = true; p.n("no-preferred-length").dispatch("change");
+    p.n("duration-proposal-check").click();
+    await until(() => !p.n("duration-freeze").disabled,"checked optional-duration draft");
+    p.dropBeforePath = prefix + "draft-freeze";
+    p.n("duration-freeze").click();
+    await until(() => !p.n("duration-retry").disabled,"same-page exact retry");
+    assert.equal(writes(p,"draft-freeze").length,1);
+    const originalFreeze = writes(p,"draft-freeze")[0];
+    // A reloaded page has the lookup metadata but no retryable original bytes.
+    const gone = page(new Map(storage),options); await ready(gone);
+    assert.ok(gone.n("duration-retry").disabled && gone.n("duration-retry").hidden);
+    gone.n("duration-receipt").click();
+    await until(() => /no longer has the original request bytes/.test(gone.n("duration-actions-status").textContent),"missing receipt stays unresolved");
+    assert.equal(writes(gone,"draft-freeze").length,0);
+    assert.equal(gone.n("duration-new-draft").disabled,true);
+    p.n("duration-receipt").click();
+    await until(() => !p.n("duration-retry").disabled,"404 did not clear original pointer");
+    assert.equal(p.n("duration-new-draft").disabled,true);
+    assert.equal(writes(p,"draft-freeze").length,1);
+    const brief = p.n("brief"), originalBrief = brief.value;
+    brief.value += " Edited locally"; brief.dispatch("input");
+    assert.ok(p.n("duration-retry").disabled);
+    brief.value = originalBrief; brief.dispatch("input");
+    p.n("duration-proposal-check").click();
+    await until(() => !p.n("duration-retry").disabled,"identical original draft checked again");
+    p.n("duration-retry").click();
+    await until(() => !p.n("duration-adopt").disabled,"same-ID Freeze saved");
+    assert.equal(writes(p,"draft-freeze").length,2);
+    assert.deepEqual(writes(p,"draft-freeze")[1], originalFreeze);
+
+    // The next request really commits; deliberately withhold its returned 201.
+    p.loseNextWrite = true; p.losePath = prefix + "duration-adoption";
+    p.inspectDroppedWrite = e => e.status;
+    p.n("duration-adopt").click();
+    await until(() => !p.n("duration-retry").disabled && p.droppedWriteEvidence === 201,"genuinely committed adoption with withheld response");
+    const originalAdoption = writes(p,"duration-adoption")[0];
+    p.n("duration-retry").click();
+    await until(() => /Saved duration:/.test(p.n("duration-actions-status").textContent),"same-ID adoption replay verified");
+    assert.equal(writes(p,"duration-adoption").length,2);
+    assert.deepEqual(writes(p,"duration-adoption")[1], originalAdoption);
+    assert.ok(p.n("duration-retry").disabled && p.n("duration-retry").hidden);
+
+    const restarted = page(new Map(storage),options); await ready(restarted);
+    const writesBefore = writes(restarted,"duration-adoption").length;
+    restarted.n("duration-receipt").click();
+    await until(() => /Previous saved duration:/.test(restarted.n("duration-actions-status").textContent),"same stored receipt after reinitialization");
+    assert.equal(writes(restarted,"duration-adoption").length,writesBefore);
   } else if (scenario === "duration_proposal_current_and_reload") {
     const storage = new Map(), first = page(storage);
     await ready(first); fill(first, fixture);
