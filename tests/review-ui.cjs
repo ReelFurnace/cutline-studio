@@ -112,12 +112,31 @@ function page(shared = new Map(), options = {}) {
     const holdRehearsalProof = path === "/api/v3/repair-workbench"
       && state.delayRehearsalProbeAfter === state.rehearsalCapabilityReads;
     if (holdRehearsalProof) state.delayRehearsalProbeAfter = undefined;
+    const rehearsalAck = scenario === "repair_rehearsal_ack_readback" && message.method === "POST"
+      && path.endsWith("/repair-quote-rehearsal/acknowledge");
+    if (rehearsalAck && state.loseAckBeforeDispatch) throw new Error("Fixture lost ACK before WSGI received it");
     const commandPost = path === commandPath && message.method === "POST";
     if (commandPost && state.loseBeforeCommand) {
       state.loseBeforeCommand = false;
       throw new Error("Fixture lost transport before real WSGI received the saved command");
     }
     const response = await rpc(message);
+    if (rehearsalAck && state.loseAckAfterCommit) {
+      assert.equal(response.status, 201, "the actual WSGI acknowledgment committed");
+      const value = JSON.parse(response.body), body = JSON.parse(message.body);
+      assert.equal(value.status, "acknowledged");
+      assert.equal(value.acknowledgement.receipt_id, body.receipt_id);
+      assert.equal(value.acknowledgement.receipt_sha256, body.receipt_sha256);
+      assert.equal(value.provider_dispatch_authorized, false);
+      state.lostAcknowledgment = value;
+      throw new Error("Fixture lost only the genuinely committed acknowledgment response");
+    }
+    if (rehearsalAck && state.dropRefusalBody) {
+      assert.equal(response.status, 409, "fixture received an actual WSGI stale refusal");
+      assert.equal(JSON.parse(response.body).code, "REPAIR_REHEARSAL_STALE");
+      state.bodylessRefusalObserved = true;
+      response.body = "";
+    }
     if (holdOriginalReceipt) {
       // Relay the actual already-committed receipt unchanged, even if the
       // browser aborts before this synthetic transport releases its response.
@@ -190,6 +209,10 @@ function page(shared = new Map(), options = {}) {
           state.staleOutcomeJSONConsumed = true;
         }
         if (holdOriginalReceipt) state.originalReceiptJSONConsumed = true;
+        if (scenario === "repair_rehearsal_ack_readback" && message.method === "GET"
+            && path.endsWith("/repair-quote-rehearsal") && response.status === 200) {
+          state.savedAcknowledgment = value;
+        }
         if (modifyRecovery) modifyRecovery(value);
         if (path === intentPath && state.intentResponse && response.status === 200) state.intentResponse(value);
         if (options.malformedEvidence && path.endsWith("/review-sessions/" + selectedSession)) {
@@ -417,6 +440,58 @@ async function run() {
     assert.equal(p.n("review-technical").hidden, true);
     assert.equal(postCount(p), 0);
     process.stderr.write("PASS technical export: real WSGI/Verify, refused obsolete proof and scope change.\n");
+    return;
+  }
+  if (scenario === "repair_rehearsal_ack_readback") {
+    const section = p.n("repair-rehearsal"), check = p.n("repair-quote-check"), prep = p.n("repair-rehearsal-prepare"),
+      confirm = p.n("repair-rehearsal-confirm"), ack = p.n("repair-rehearsal-ack"),
+      note = p.n("repair-rehearsal-status"), hold = p.n("repair-status");
+    const readbacks = () => p.requests.filter(r => r.method === "GET" && r.path.endsWith("/repair-quote-rehearsal"));
+    const prepare = async () => {
+      await until(() => !check.disabled && p.rehearsalCapabilityReads >= 2, "fresh rehearsal capability");
+      check.click();
+      await until(() => !section.hidden && !prep.disabled, "verified current basis");
+      prep.click();
+      await until(() => /Exact test receipt prepared/.test(note.textContent) && !confirm.disabled, "prepared receipt");
+      assert.equal(ack.disabled, true);
+      confirm.checked = true; confirm.dispatch("change");
+      assert.equal(ack.disabled, false);
+    };
+    await prepare();
+    p.loseAckAfterCommit = true;
+    ack.click();
+    await until(() => /Offline acknowledgment recorded/.test(note.textContent), "original ACK recovered via GET");
+    assert.equal(readbacks().length, 1);
+    assert.deepEqual(p.savedAcknowledgment.acknowledgement, p.lostAcknowledgment.acknowledgement);
+    assert.equal(p.savedAcknowledgment.receipt_sha256, p.lostAcknowledgment.receipt_sha256);
+    assert.equal(postCount(p), 2, "only one Prepare and one ACK POST");
+    assert.equal(ack.disabled, true);
+
+    p.loseAckAfterCommit = false;
+    await prepare();
+    p.loseAckBeforeDispatch = true;
+    ack.click();
+    await until(() => /could not be confirmed/.test(hold.textContent), "prepared state is not successful ACK proof");
+    assert.equal(readbacks().length, 2);
+    assert.equal(p.savedAcknowledgment.status, "prepared");
+    assert.notEqual(p.savedAcknowledgment.receipt_sha256, p.lostAcknowledgment.receipt_sha256);
+    assert.equal(section.hidden, true);
+    assert.equal(ack.disabled, true);
+    ack.dispatch("click"); prep.dispatch("click"); await tick();
+    assert.equal(postCount(p), 4, "no automatic or stale repeat after either readback");
+    assert.equal(readbacks().length, 2, "one scoped readback per ambiguous ACK");
+
+    p.loseAckBeforeDispatch = false;
+    await prepare();
+    p.dropRefusalBody = true;
+    ack.click();
+    await until(() => /could not be verified/.test(hold.textContent), "definitive response remains visible without a body");
+    assert.equal(p.bodylessRefusalObserved, true);
+    assert.equal(readbacks().length, 2, "no fallback read after definitive HTTP refusal");
+    assert.equal(postCount(p), 6);
+    assert.equal(section.hidden, true);
+    assert.equal(ack.disabled, true);
+    process.stderr.write("PASS scoped repair ACK: real commit read back, unsent ACK unconfirmed, 409 not retried.\n");
     return;
   }
   if (scenario === "repair_rehearsal_scope") {
