@@ -122,7 +122,23 @@ class DirectorDraftFreezeTests(TestCase):
         with patch.object(self.app.workspaces, "store", side_effect=AssertionError("must not select a store")):
             self.assertEqual(self.submit()[0], 404)
             with self.root.tx(False) as cx:
-                self.assertFalse(cx.execute("SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_director_freeze_*'").fetchall())
+                self.assertFalse(cx.execute("SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_private_duration_freeze_*'").fetchall())
+            for retired in ("v3_director_freeze_history", "v3_director_native_adopt_binding"):
+                with self.subTest(retired=retired):
+                    # Synthetic sentinel only; deliberately emulate a retired
+                    # experiment without interpreting or touching any real data.
+                    with self.root.tx() as cx:
+                        cx.execute(f"CREATE TABLE {retired}(witness TEXT NOT NULL)")
+                        cx.execute(f"INSERT INTO {retired} VALUES ('keep synthetic evidence')")
+                    with self.assertRaises(APIError) as held:
+                        enroll_for_operator(self.app)
+                    self.assertEqual(held.exception.code, "DIRECTOR_FREEZE_HELD")
+                    self.assertEqual(self.submit()[0], 409)
+                    with self.root.tx() as cx:
+                        self.assertEqual([tuple(r) for r in cx.execute(f"SELECT witness FROM {retired}")],
+                                         [("keep synthetic evidence",)])
+                        self.assertFalse(cx.execute("SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_private_duration_*'").fetchall())
+                        cx.execute(f"DROP TABLE {retired}")
             enroll_for_operator(self.app)
             for origin_headers in ({"HTTP_ORIGIN": "https://other.example.test"},
                                    {"HTTP_AUTHORIZATION": self.app.credential},
@@ -130,7 +146,7 @@ class DirectorDraftFreezeTests(TestCase):
                                    {"HTTP_COOKIE": self.cookie + "; reelfurnace-workspace=" + "1" * 32}):
                 self.assertEqual(self.submit(headers=origin_headers)[0], 404)
             self.assertEqual(request(self.app, PATH, "GET", self.cookie)[0], 405)
-            with patch.object(self.app, "v3_director_freeze_enabled", False):
+            with patch.object(self.app, "v3_private_duration_freeze_enabled", False):
                 self.assertEqual(self.submit()[0], 404)
         self.assertEqual(self.counts(), before)
 
@@ -148,11 +164,11 @@ class DirectorDraftFreezeTests(TestCase):
         with patch.object(proposal, "evaluate", side_effect=evaluate_then_logout):
             self.assertEqual(self.submit()[0], 401)
         with self.root.tx(False) as cx:
-            self.assertEqual(cx.execute("SELECT count(*) FROM v3_director_freeze_history").fetchone()[0], 0)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_private_duration_freeze_history").fetchone()[0], 0)
         self.assertEqual(self.counts(), before)
         disable_for_operator(self.app)
         with self.root.tx(False) as cx:
-            self.assertEqual(cx.execute("SELECT enabled FROM v3_director_freeze_policy").fetchone()[0], 0)
+            self.assertEqual(cx.execute("SELECT enabled FROM v3_private_duration_freeze_policy").fetchone()[0], 0)
         with self.assertRaises(APIError) as held:
             enroll_for_operator(self.app)
         self.assertEqual(getattr(held.exception, "code", None), "DIRECTOR_FREEZE_HELD")
@@ -191,7 +207,7 @@ print(json.dumps([status,data]))
         self.assertEqual(json.loads(finished.stdout), [200, {**actual, "replayed": True}])
         self.assertEqual(self.submit(request_id="1" * 32)[0], 409)
         with self.root.tx(False) as cx:
-            self.assertEqual(cx.execute("SELECT count(*) FROM v3_director_freeze_history").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_private_duration_freeze_history").fetchone()[0], 1)
         self.assertEqual(self.counts(), before)
 
     def test_exact_preview_body_limit_does_not_lose_capacity_at_freeze(self):
@@ -221,7 +237,7 @@ print(json.dumps([status,data]))
                                        headers={"HTTP_X_CUTLINE_DRAFT_COMMAND": bad}, request_stream=MustNotRead(exact))
             self.assertEqual((status, error["code"]), (400, "DIRECTOR_FREEZE_PACKET"))
         with self.root.tx(False) as cx:
-            self.assertEqual(cx.execute("SELECT count(*) FROM v3_director_freeze_history").fetchone()[0], 0)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_private_duration_freeze_history").fetchone()[0], 0)
         status, _, saved = self.submit(raw=exact, preview_sha=checked["preview_digest"])
         self.assertEqual(status, 201, saved)
         self.assertEqual(saved["snapshot_sha256"], sha256(exact).hexdigest())
@@ -237,7 +253,7 @@ print(json.dumps([status,data]))
         before = self.counts()
         status, _, no_action = request(self.app, "/director", "GET", self.cookie)
         self.assertEqual(status, 200)
-        self.assertIn(b'name="director-duration-actions" content="off"', no_action)
+        self.assertNotIn(b'name="director-duration-actions"', no_action)
         enroll_for_operator(self.app)
         self.assertFalse(adopt.available(self.app, self.cookie))
         with patch.object(self.app, "v3_director_duration_adopt_enabled", False):
@@ -247,8 +263,18 @@ print(json.dumps([status,data]))
         self.assertEqual(adopt.available(self.app, self.cookie), epoch)
         self.assertIn(('name="director-duration-authority-epoch" content="' + epoch + '"').encode(),
                       request(self.app, "/director", "GET", self.cookie)[2])
-        self.assertIn(b'name="director-duration-actions" content="on"',
-                      request(self.app, "/director", "GET", self.cookie)[2])
+        page_status, page_headers, page = request(self.app, "/director", "GET", self.cookie)
+        self.assertEqual(page_status, 200)
+        self.assertIn(b'name="director-duration-actions" content="on"', page)
+        self.assertEqual(page_headers["Cache-Control"], "private, no-store")
+        self.assertEqual(int(page_headers["Content-Length"]), len(page))
+        self.assertIn("frame-ancestors 'none'", page_headers["Content-Security-Policy"])
+        cross_status, cross_headers, cross_page = request(self.app, "/director", "GET", self.cookie,
+                                                         headers={"HTTP_ORIGIN":"https://unrelated.example.test"})
+        self.assertEqual(cross_status, 200)
+        self.assertEqual(cross_headers["Content-Security-Policy"], page_headers["Content-Security-Policy"])
+        self.assertNotIn(b'name="director-duration-actions"', cross_page)
+        self.assertEqual(request(self.app, "/director", "GET")[0], 401)
 
         candidate = json.loads(self.snapshot["response"])
         candidate["manifest"]["duration_policy"]["target_frames"] = 870
@@ -321,9 +347,9 @@ print(json.dumps([status,data]))
             input=json.dumps({"root": str(self.root.root), "cookie": self.cookie, "read": history}))
         self.assertEqual(json.loads(finished.stdout), [200, {**saved, "replayed": True}])
         with self.root.tx(False) as cx:
-            self.assertEqual(cx.execute("SELECT count(*) FROM v3_director_freeze_history").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_private_duration_freeze_history").fetchone()[0], 1)
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_duration_adoption_receipts").fetchone()[0], 1)
-            self.assertEqual(cx.execute("SELECT count(*) FROM v3_director_native_adopt_binding").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_private_duration_adopt_binding").fetchone()[0], 1)
         self.assertEqual(self.counts(), before)
 
     @skipUnless(_NODE_PATH, "Node required for the software DOM harness")
@@ -331,6 +357,11 @@ print(json.dumps([status,data]))
         enroll_for_operator(self.app)
         epoch = adopt.enroll_for_operator(self.app)
         before = self.counts()
+        stock_status, stock_headers, stock = request(self.app, "/api/v3/director/jobs", "GET", self.cookie)
+        self.assertEqual(stock_status, 200, "stock Director journal remains readable after private enrollment")
+        self.assertEqual(stock_headers["X-Cutline-Review-Scope"], "owner/default")
+        self.assertEqual(stock["scope"], {"account_id":"owner","workspace_id":"default"})
+        self.assertEqual(stock["jobs"], [])
         self.assertEqual(self.submit(headers={"HTTP_X_CUTLINE_DURATION_AUTHORITY": "0" * 32})[0], 404)
         child = subprocess.Popen([_NODE_PATH, "tests/director-ui.cjs", "native_duration_exact_retry"],
                                  cwd=Path(__file__).resolve().parent.parent,
@@ -369,6 +400,14 @@ print(json.dumps([status,data]))
                         code, headers, body = request(self.app, path, message["method"], self.cookie,
                                                       headers=incoming, raw_data=encoded)
                         replies.append((path, code))
+                        if path == "/api/v3/director/jobs":
+                            # Fail at the actual stock bridge boundary instead
+                            # of reducing an auth/scope failure to a DOM timeout.
+                            self.assertEqual(code, 200, "stock /jobs transport status")
+                            self.assertEqual(headers.get("X-Cutline-Workspace"), "default")
+                            self.assertEqual(headers.get("X-Cutline-Review-Scope"), "owner/default")
+                            self.assertEqual(body.get("api_version"), API_VERSION)
+                            self.assertEqual(body.get("scope"), {"account_id":"owner","workspace_id":"default"})
                     child.stdin.write((json.dumps({"id": message["id"], "status": code,
                                                     "headers": headers, "body": json.dumps(body)}) + "\n").encode())
                     child.stdin.flush()
@@ -388,7 +427,7 @@ print(json.dumps([status,data]))
         self.assertEqual([code for path, code in replies if path == adopt.PATH], [201, 200])
         self.assertEqual([code for path, code in replies if path == adopt.READ_PATH], [200])
         with self.root.tx(False) as cx:
-            self.assertEqual(cx.execute("SELECT count(*) FROM v3_director_freeze_history").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_private_duration_freeze_history").fetchone()[0], 1)
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_duration_adoption_receipts").fetchone()[0], 1)
-            self.assertEqual(cx.execute("SELECT count(*) FROM v3_director_native_adopt_binding").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_private_duration_adopt_binding").fetchone()[0], 1)
         self.assertEqual(self.counts(), before)

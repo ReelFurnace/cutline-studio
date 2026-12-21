@@ -39,9 +39,9 @@ from cutline.server import Quiet, Studio
 from cutline.v3 import director_draft_freeze as freeze, director_duration_adopt_frozen as adopt
 from cutline.v3.director_duration_proposal import PATH as PREVIEW
 from cutline.v3.execution import digest_json
-from review_export_browser import _click, _wait
+from tools.review_export_browser import _click, _wait
 from test_public_accounts import signed_fixture
-from workspace_names_browser import prepare_local_cert
+from tools.workspace_names_browser import prepare_local_cert
 
 CLIENT = "cutline-native-duration.apps.googleusercontent.com"
 SUB = "cutline-native-duration-fixture-owner"
@@ -201,21 +201,40 @@ def fixture_owner_cookie(app, origin):
     return cookie
 
 
+def checked_stock_jobs(app, environ):
+    # Only inspect the genuine authenticated stock response; do not mint a
+    # capability or mutate a saved record to make the fixture pass.
+    assert app.accounts.authenticated(environ.get("HTTP_COOKIE", ""))
+    meta = []
+    result = app(environ, lambda status, headers: meta.append((status, headers)))
+    try:
+        body = b"".join(result)
+    finally:
+        if hasattr(result, "close"):
+            result.close()
+    status, headers = meta[0]
+    hdr = dict(headers)
+    assert status.startswith("200 ") and hdr["X-Cutline-Review-Scope"] == "owner/default"
+    assert hdr["X-Cutline-Workspace"] == "default" and hdr["Cache-Control"] == "private, no-store"
+    actual = json.loads(body)
+    assert actual["api_version"] == "cutline.api.v3"
+    assert actual["scope"] == {"account_id":"owner","workspace_id":"default"} and actual["jobs"] == []
+    return status, headers, body
+
+
 def warm_stock_director(app, cookie):
     """The optional ledger cannot initialize core app/Director tables."""
-    meta = []
-    root = app({"REQUEST_METHOD":"GET","PATH_INFO":"/api/v3/director/jobs","QUERY_STRING":"",
-                "HTTP_COOKIE":cookie.split(";",1)[0],"HTTP_X_CUTLINE_WORKSPACE":"default",
-                "HTTP_X_CUTLINE_REVIEW_SCOPE":"owner/default","wsgi.input":BytesIO(b"")},
-               lambda status, headers: meta.append((status,dict(headers))))
-    try:
-        body = b"".join(root)
-    finally:
-        if hasattr(root,"close"):
-            root.close()
-    status, hdr = meta[0]
-    assert status.startswith("200 ") and hdr["X-Cutline-Review-Scope"] == "owner/default"
-    assert json.loads(body)["jobs"] == []
+    checked_stock_jobs(app, {"REQUEST_METHOD":"GET","PATH_INFO":"/api/v3/director/jobs","QUERY_STRING":"",
+                             "HTTP_COOKIE":cookie.split(";",1)[0],"HTTP_X_CUTLINE_WORKSPACE":"default",
+                             "HTTP_X_CUTLINE_REVIEW_SCOPE":"owner/default","wsgi.input":BytesIO(b"")})
+
+
+def stock_browser_reads(home):
+    path = home / "stock-jobs-observed.jsonl"
+    if not path.exists():
+        return []
+    assert path.stat().st_size <= 4096
+    return [json.loads(line) for line in path.read_text().splitlines()]
 
 
 def snapshot_observed_rows(root):
@@ -245,9 +264,9 @@ def stored_adoption(root):
     cx = sqlite3.connect((root / "studio.sqlite3").as_uri() + "?mode=ro", uri=True)
     try:
         cx.execute("BEGIN")
-        assert cx.execute("SELECT count(*) FROM v3_director_freeze_history").fetchone() == (1,)
+        assert cx.execute("SELECT count(*) FROM v3_private_duration_freeze_history").fetchone() == (1,)
         saved, = cx.execute("SELECT request_id,receipt_sha256,document_json FROM " + CANONICAL).fetchall()
-        native, = cx.execute("SELECT request_id,receipt_sha256 FROM v3_director_native_adopt_binding").fetchall()
+        native, = cx.execute("SELECT request_id,receipt_sha256 FROM v3_private_duration_adopt_binding").fetchall()
         assert native == saved[:2]
         doc = json.loads(saved[2])
         assert digest_json(doc) == saved[1] and SHA.fullmatch(saved[1])
@@ -292,6 +311,15 @@ def worker(home, port, fresh):
             bootstrapped = True
             cookie, bootstrap_cookie = bootstrap_cookie, None
             return reply("303 See Other", headers=[("Location","/director"), ("Set-Cookie",cookie)])
+        if method == "GET" and path == "/api/v3/director/jobs":
+            status, headers, body = checked_stock_jobs(app,environ)
+            # Keep genuine browser setup/reload reads out of the POST trace.
+            prior_reads = stock_browser_reads(home)
+            assert len(prior_reads) < 32
+            with (home/"stock-jobs-observed.jsonl").open("a",encoding="utf-8") as observed:
+                observed.write(json.dumps({"phase":label,"owned_stock_jobs":200})+"\n")
+            start(status,headers)
+            return [body]
         if method in {"GET","HEAD"}:
             return app(environ,start)
         if (method != "POST" or edits >= len(inv) or path != inv[edits]
@@ -363,6 +391,7 @@ def worker(home, port, fresh):
                 warm_stock_director(app,bootstrap_cookie)
                 freeze.enroll_for_operator(app)  # Disposable synthetic database only.
                 epoch = adopt.enroll_for_operator(app)
+                warm_stock_director(app,bootstrap_cookie)
                 write_marker(root/DATA_MARKER,{**parent,"root":str(root),
                     "root_identity":private_identity(root,directory=True),
                     "db_identity":private_identity(root/"studio.sqlite3",directory=False)})
@@ -520,6 +549,9 @@ def run():
         assert js("return document.getElementById('director-duration-retry').hidden"
                   "&& document.getElementById('director-duration-retry').disabled")
         exact_trace(committed_trace)  # Reconnect did not resend anything.
+        owned_reads = stock_browser_reads(home)
+        assert owned_reads and owned_reads[0] == {"phase":"first","owned_stock_jobs":200}
+        assert owned_reads[-1] == {"phase":"restarted","owned_stock_jobs":200}
         click("duration-receipt")
         _wait(lambda: contains("Previous saved duration: 29.00 s (870 frames). Planned timeline: 30.00 s (900 frames)."),
               "exact historical receipt after process restart",seconds=8)

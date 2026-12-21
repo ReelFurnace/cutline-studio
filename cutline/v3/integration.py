@@ -85,6 +85,14 @@ def install(studio):
         from .private_native_readback import install_private_stream_lifetime
         install_private_stream_lifetime(studio)
     studio.tenants.admission.register_kind("v3", 1, capacity_snapshot)
+    # Install only the isolated private duration dispatcher, using the same
+    # per-instance integration seam as private stream custody. Never change
+    # ordinary Studio startup, admission lock, or API parser.
+    if (os.getenv("CUTLINE_V3_DIRECTOR_FREEZE") == "1" and studio.v3_director_journal_enabled
+            and studio.v3_export_technical_status_enabled and not studio.accounts.public_signup
+            and not studio.live.deployment_enabled):
+        from .director_duration_wsgi import install as install_private_duration
+        install_private_duration(studio, adoption_enabled=os.getenv("CUTLINE_V3_DIRECTOR_NATIVE_DURATION_ADOPT") == "1")
 
 
 def api_for(studio, member, workspace_id, store):

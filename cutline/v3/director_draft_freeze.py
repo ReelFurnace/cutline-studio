@@ -13,7 +13,7 @@ from ..db import Conflict, Store
 from ..google_accounts import SESSION_COOKIE
 from ..workspaces import COOKIE as WORKSPACE_COOKIE
 from . import api as request_api, director_draft_witness as witness, director_duration_proposal as proposal
-from .api import API_VERSION, APIError, fields, read_json, read_wsgi_body, read_wsgi_json
+from .api import API_VERSION, MAX_BODY, APIError, fields, read_json, read_wsgi_json, request_size_error
 from .director_journal import JournalError, _pins
 from .duration_intent import DurationIntent
 from .execution import TrustedScope, canonical, digest_json
@@ -33,37 +33,39 @@ _SCOPE = TrustedScope("owner", "default")
 _ID = re.compile(r"[a-f0-9]{32}")
 _SHA = re.compile(r"[a-f0-9]{64}")
 _MAX_HISTORY = 128
-_META = "v3_director_freeze_policy"
-_TABLE = "v3_director_freeze_history"
+# Stock DirectorJournal owns the disjoint v3_director_* identity namespace.
+# Its existing strict roster is not loosened for this separate opt-in ledger.
+_META = "v3_private_duration_freeze_policy"
+_TABLE = "v3_private_duration_freeze_history"
 _SCHEMA = {
-    _META: ("table", """CREATE TABLE v3_director_freeze_policy (
+    _META: ("table", """CREATE TABLE v3_private_duration_freeze_policy (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner_identity TEXT NOT NULL,
         policy_sha256 TEXT NOT NULL, enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))"""),
-    _TABLE: ("table", """CREATE TABLE v3_director_freeze_history (
+    _TABLE: ("table", """CREATE TABLE v3_private_duration_freeze_history (
         request_id TEXT PRIMARY KEY NOT NULL, draft_id TEXT NOT NULL, generation INTEGER NOT NULL,
         preview_sha256 TEXT NOT NULL, body_sha256 TEXT NOT NULL, witness_sha256 TEXT NOT NULL,
         document_json TEXT NOT NULL CHECK(length(CAST(document_json AS BLOB)) <= 8192),
         UNIQUE(draft_id,generation))"""),
-    "v3_director_freeze_policy_disable_only": ("trigger", """CREATE TRIGGER v3_director_freeze_policy_disable_only
-        BEFORE UPDATE ON v3_director_freeze_policy WHEN NOT (
+    "v3_private_duration_freeze_policy_disable_only": ("trigger", """CREATE TRIGGER v3_private_duration_freeze_policy_disable_only
+        BEFORE UPDATE ON v3_private_duration_freeze_policy WHEN NOT (
         OLD.enabled=1 AND NEW.enabled=0 AND OLD.singleton=NEW.singleton
         AND OLD.owner_identity=NEW.owner_identity AND OLD.policy_sha256=NEW.policy_sha256)
         BEGIN SELECT RAISE(ABORT,'Director Freeze policy can only be disabled'); END"""),
-    "v3_director_freeze_policy_no_delete": ("trigger", """CREATE TRIGGER v3_director_freeze_policy_no_delete
-        BEFORE DELETE ON v3_director_freeze_policy
+    "v3_private_duration_freeze_policy_no_delete": ("trigger", """CREATE TRIGGER v3_private_duration_freeze_policy_no_delete
+        BEFORE DELETE ON v3_private_duration_freeze_policy
         BEGIN SELECT RAISE(ABORT,'Director Freeze policy cannot be removed'); END"""),
-    "v3_director_freeze_policy_no_replace": ("trigger", """CREATE TRIGGER v3_director_freeze_policy_no_replace
-        BEFORE INSERT ON v3_director_freeze_policy WHEN EXISTS(SELECT 1 FROM v3_director_freeze_policy)
+    "v3_private_duration_freeze_policy_no_replace": ("trigger", """CREATE TRIGGER v3_private_duration_freeze_policy_no_replace
+        BEFORE INSERT ON v3_private_duration_freeze_policy WHEN EXISTS(SELECT 1 FROM v3_private_duration_freeze_policy)
         BEGIN SELECT RAISE(ABORT,'Director Freeze policy cannot be replaced'); END"""),
-    "v3_director_freeze_history_no_update": ("trigger", """CREATE TRIGGER v3_director_freeze_history_no_update
-        BEFORE UPDATE ON v3_director_freeze_history
+    "v3_private_duration_freeze_history_no_update": ("trigger", """CREATE TRIGGER v3_private_duration_freeze_history_no_update
+        BEFORE UPDATE ON v3_private_duration_freeze_history
         BEGIN SELECT RAISE(ABORT,'Director Freeze history is immutable'); END"""),
-    "v3_director_freeze_history_no_delete": ("trigger", """CREATE TRIGGER v3_director_freeze_history_no_delete
-        BEFORE DELETE ON v3_director_freeze_history
+    "v3_private_duration_freeze_history_no_delete": ("trigger", """CREATE TRIGGER v3_private_duration_freeze_history_no_delete
+        BEFORE DELETE ON v3_private_duration_freeze_history
         BEGIN SELECT RAISE(ABORT,'Director Freeze history is immutable'); END"""),
-    "v3_director_freeze_history_no_replace": ("trigger", """CREATE TRIGGER v3_director_freeze_history_no_replace
-        BEFORE INSERT ON v3_director_freeze_history WHEN EXISTS(
-        SELECT 1 FROM v3_director_freeze_history WHERE request_id=NEW.request_id
+    "v3_private_duration_freeze_history_no_replace": ("trigger", """CREATE TRIGGER v3_private_duration_freeze_history_no_replace
+        BEFORE INSERT ON v3_private_duration_freeze_history WHEN EXISTS(
+        SELECT 1 FROM v3_private_duration_freeze_history WHERE request_id=NEW.request_id
         OR (draft_id=NEW.draft_id AND generation=NEW.generation))
         BEGIN SELECT RAISE(ABORT,'Director Freeze history cannot be replaced'); END"""),
 }
@@ -80,7 +82,7 @@ def _unavailable():
 
 def _same_scope(studio):
     store, accounts = studio.store, studio.accounts
-    if (studio.v3_director_freeze_enabled is not True or studio.v3_director_journal_enabled is not True
+    if (getattr(studio, "v3_private_duration_freeze_enabled", False) is not True or studio.v3_director_journal_enabled is not True
             or studio.v3_export_technical_status_enabled is not True or studio.live.deployment_enabled
             or accounts.public_signup or not accounts.login_enabled or not accounts.origin
             or type(store) is not Store or store._allow_create or accounts.store is not store
@@ -96,6 +98,8 @@ def _policy():
                        ("proposal", proposal.__file__), ("witness", witness.__file__),
                        ("request_parser", request_api.__file__),
                        ("native_adoption_ingress", here / "director_duration_adopt_frozen.py"),
+                       ("native_adoption_wsgi", here / "director_duration_wsgi.py"),
+                       ("integration", here / "integration.py"),
                        ("native_adoption_compiler", here / "director_duration_adoption.py"),
                        ("native_adoption_store", here / "director_duration_adoption_store.py")):
         f = Path(file)
@@ -107,8 +111,17 @@ def _policy():
 
 
 def _schema(cx):
+    # An earlier, unshipped pilot used stock Director's prefix. Never create a
+    # fresh ledger over those rows nor silently migrate/delete them. The
+    # qualified new pilot accepts a pristine disjoint namespace only.
+    retired = cx.execute("SELECT 1 FROM sqlite_master WHERE "
+                         "name GLOB 'v3_director_freeze_*' OR tbl_name GLOB 'v3_director_freeze_*' OR "
+                         "name GLOB 'v3_director_native_adopt_*' OR tbl_name GLOB 'v3_director_native_adopt_*' "
+                         "LIMIT 1").fetchone()
+    if retired is not None:
+        raise _held()
     rows = cx.execute("SELECT name,type,sql FROM sqlite_master WHERE sql IS NOT NULL AND "
-                      "(name GLOB 'v3_director_freeze_*' OR tbl_name IN (?,?)) LIMIT ?",
+                      "(name GLOB 'v3_private_duration_freeze_*' OR tbl_name IN (?,?)) LIMIT ?",
                       (_META, _TABLE, len(_SCHEMA) + 1)).fetchall()
     if not rows:
         return False
@@ -266,6 +279,19 @@ def _receipt_query(environ):
     return packet
 
 
+def _read_exact_body(environ):
+    try:
+        size = int(environ.get("CONTENT_LENGTH") or 0)
+    except (TypeError, ValueError, OverflowError):
+        raise request_size_error() from None
+    if not 1 <= size <= MAX_BODY:
+        raise request_size_error()
+    raw = environ["wsgi.input"].read(size)
+    if not isinstance(raw, bytes) or len(raw) != size:
+        raise request_size_error()
+    return raw
+
+
 def handle(studio, environ):
     """Called only from the fixed stock WSGI endpoints before catalog selection."""
     store, accounts = _same_scope(studio)
@@ -300,7 +326,7 @@ def handle(studio, environ):
             # The exact already-checked API request is the *entire* request
             # body. No wrapper overhead or secondary payload limit applies.
             packet = _bounded_command(environ)
-            raw = read_wsgi_body(environ)
+            raw = _read_exact_body(environ)
             if sha256(raw).hexdigest() != packet["snapshot_sha256"]:
                 raise APIError(409, "DIRECTOR_FREEZE_CHANGED", "Check the current draft again before saving.")
             approved, evidence = proposal.evaluate(_SCOPE, read_json(raw))

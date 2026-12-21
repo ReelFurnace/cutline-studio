@@ -78,8 +78,6 @@ class Studio:
         self.workspaces = Workspaces(store)
         self.tenants = Tenants(store,self.workspaces,members=self.accounts.members,hosted=self.accounts.public_signup)
         v3_integration.install(self)
-        self.v3_director_freeze_enabled = os.getenv("CUTLINE_V3_DIRECTOR_FREEZE") == "1"
-        self.v3_director_duration_adopt_enabled = os.getenv("CUTLINE_V3_DIRECTOR_NATIVE_DURATION_ADOPT") == "1"
         self.caption_export_lock = threading.Lock()
         self.credential = ("Basic "+base64.b64encode(("owner:"+password).encode()).decode()) if password and not self.accounts.public_signup else None
 
@@ -128,20 +126,6 @@ class Studio:
             return [payload] if isinstance(payload,bytes) else payload
 
         method,path = e["REQUEST_METHOD"],e["PATH_INFO"]
-        if path in ("/api/v3/director/draft-freeze", "/api/v3/director/draft-freeze/receipt",
-                    "/api/v3/director/duration-adoption", "/api/v3/director/duration-adoption/receipt"):
-            # The permit comes only from the enrolled owner database and stock
-            # Google session. Never select/create a workspace from this request.
-            if path.startswith("/api/v3/director/duration-adoption"):
-                from .v3.director_duration_adopt_frozen import handle
-            else:
-                from .v3.director_draft_freeze import handle
-            try:
-                code, value = handle(self, e)
-            except APIError as error:
-                return respond(f"{error.status} {HTTPStatus(error.status).phrase}", error.public(), private=True)
-            return respond(f"{code} {HTTPStatus(code).phrase}", value, private=True,
-                           more=[("X-Cutline-Workspace", "default"), ("X-Cutline-Review-Scope", "owner/default")])
         review_page = path == "/reviews" or bool(re.fullmatch(rf"/reviews/{RUN}", path))
         director_page = path == "/director" or bool(re.fullmatch(r"/director/director_job_[a-f0-9]{32}", path))
         inspector_page = path == "/plan-inspector" or bool(re.fullmatch(r"/plan-inspector/director_job_[a-f0-9]{32}", path))
@@ -376,20 +360,8 @@ class Studio:
                 selected = query.get("plan", [""])
                 if len(selected) != 1 or (selected[0] and not re.fullmatch(r"director_plan_[a-f0-9]{32}", selected[0])):
                     return respond("400 Bad Request", {"error": "Use a saved plan-review link."}, private=True)
-                duration_epoch, duration_mode = None, "off"
-                if google_session and not basic_session and "HTTP_AUTHORIZATION" not in e and not public and workspace_id == DEFAULT:
-                    from .v3.director_duration_adopt_frozen import available
-                    duration_epoch = available(self, cookie)
-                    if duration_epoch:
-                        duration_mode = "on"
-                    else:
-                        duration_epoch = available(self, cookie, read=True)
-                        if duration_epoch:
-                            duration_mode = "read"
                 context = {"scope": scope, "account": member or "owner", "workspace": workspace_id,
-                           "job": path.removeprefix("/director/") if path != "/director" else "", "plan": selected[0],
-                           "duration-actions": duration_mode,
-                           "duration-authority-epoch": duration_epoch or ""}
+                           "job": path.removeprefix("/director/") if path != "/director" else "", "plan": selected[0]}
                 tags = "".join('<meta name="director-' + key + '" content="' + html.escape(value, quote=True) + '">'
                                for key, value in context.items())
                 page = (WEB / "director.html").read_text().replace("<!-- director-context -->", tags)

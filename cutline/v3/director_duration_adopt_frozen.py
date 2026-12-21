@@ -23,18 +23,19 @@ PATH = "/api/v3/director/duration-adoption"
 READ_PATH = PATH + "/receipt"
 ACTION_SCHEMA = "cutline.director-duration-adopt-frozen.v2"
 TERMINAL_SCHEMA = "cutline.director-duration-adoption-nonadmission.v1"
-_POLICY = "v3_director_native_adopt_policy"
-_BINDING = "v3_director_native_adopt_binding"
+# Native duration rows cannot occupy the stock Director journal namespace.
+_POLICY = "v3_private_duration_adopt_policy"
+_BINDING = "v3_private_duration_adopt_binding"
 _AUTHORITY_SCHEMA = {
-    _POLICY: ("table", """CREATE TABLE v3_director_native_adopt_policy(
+    _POLICY: ("table", """CREATE TABLE v3_private_duration_adopt_policy(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner_identity TEXT NOT NULL,
         epoch TEXT NOT NULL, exact_policy_sha256 TEXT NOT NULL, freeze_policy_sha256 TEXT NOT NULL,
         enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))"""),
-    _BINDING: ("table", """CREATE TABLE v3_director_native_adopt_binding(
+    _BINDING: ("table", """CREATE TABLE v3_private_duration_adopt_binding(
         request_id TEXT PRIMARY KEY NOT NULL, freeze_request_id TEXT NOT NULL UNIQUE, epoch TEXT NOT NULL,
         packet_sha256 TEXT NOT NULL, receipt_sha256 TEXT NOT NULL)"""),
-    "v3_director_native_adopt_policy_disable_only": ("trigger", """CREATE TRIGGER v3_director_native_adopt_policy_disable_only
-        BEFORE UPDATE ON v3_director_native_adopt_policy WHEN NOT (
+    "v3_private_duration_adopt_policy_disable_only": ("trigger", """CREATE TRIGGER v3_private_duration_adopt_policy_disable_only
+        BEFORE UPDATE ON v3_private_duration_adopt_policy WHEN NOT (
         OLD.enabled=1 AND NEW.enabled=0 AND OLD.singleton=NEW.singleton
         AND OLD.owner_identity=NEW.owner_identity AND OLD.epoch=NEW.epoch
         AND OLD.exact_policy_sha256=NEW.exact_policy_sha256 AND OLD.freeze_policy_sha256=NEW.freeze_policy_sha256)
@@ -47,7 +48,7 @@ for _name, _table, _action, _when in (
         ("binding_no_delete", _BINDING, "DELETE", ""),
         ("binding_no_replace", _BINDING, "INSERT", f" WHEN EXISTS(SELECT 1 FROM {_BINDING}"
           " WHERE request_id=NEW.request_id OR freeze_request_id=NEW.freeze_request_id)")):
-    _key = "v3_director_native_adopt_" + _name
+    _key = "v3_private_duration_adopt_" + _name
     _AUTHORITY_SCHEMA[_key] = ("trigger", f"CREATE TRIGGER {_key} BEFORE {_action} ON {_table}"
                                f"{_when} BEGIN SELECT RAISE(ABORT,'Native duration history is immutable'); END")
 
@@ -57,7 +58,7 @@ _FIELDS = {"api_version", "schema_version", "request_id", "draft_id", "freeze_re
 
 def _adapter(studio, environ=None):
     legacy, accounts = freeze._same_scope(studio)
-    if studio.v3_director_duration_adopt_enabled is not True:
+    if getattr(studio, "v3_director_duration_adopt_enabled", False) is not True:
         raise freeze._unavailable()
     if environ is not None:
         if environ["REQUEST_METHOD"] != "POST":
@@ -71,7 +72,7 @@ def _adapter(studio, environ=None):
 
 def _authority_schema(cx):
     rows = cx.execute("SELECT name,type,sql FROM sqlite_master WHERE sql IS NOT NULL AND "
-                      "(name GLOB 'v3_director_native_adopt_*' OR tbl_name IN (?,?)) LIMIT ?",
+                      "(name GLOB 'v3_private_duration_adopt_*' OR tbl_name IN (?,?)) LIMIT ?",
                       (_POLICY, _BINDING, len(_AUTHORITY_SCHEMA) + 1)).fetchall()
     if not rows:
         return False

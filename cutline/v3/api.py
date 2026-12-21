@@ -56,11 +56,7 @@ def request_size_error():
 
 
 def read_wsgi_json(environ):
-    return read_json(read_wsgi_body(environ))
-
-
-def read_wsgi_body(environ):
-    """Validate the declared V3 size and read exactly that many unchanged bytes."""
+    """Validate the declared V3 size before touching the request stream."""
     try:
         size = int(environ.get("CONTENT_LENGTH") or 0)
     except (TypeError, ValueError, OverflowError):
@@ -70,7 +66,7 @@ def read_wsgi_body(environ):
     raw = environ["wsgi.input"].read(size)
     if not isinstance(raw, bytes) or len(raw) != size:
         raise request_size_error()
-    return raw
+    return read_json(raw)
 
 
 def read_json(raw):

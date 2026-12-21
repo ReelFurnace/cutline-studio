@@ -10,6 +10,7 @@ on:
       - 'cutline/v3/director_duration_adopt_frozen.py'
       - 'cutline/v3/director_duration_adoption.py'
       - 'cutline/v3/director_duration_adoption_store.py'
+      - 'cutline/v3/director_duration_wsgi.py'
       - 'tests/test_v3_director_draft_freeze.py'
       - 'tools/director_duration_native_browser.py'
 
@@ -45,7 +46,7 @@ jobs:
           test "$(git show -s --format=%P "$EXPECTED_MERGE")" = "$EXPECTED_BASE $EXPECTED_HEAD"
           pilot_changes=(
             .github/workflows/private-director-duration-native.yml
-            cutline/server.py cutline/v3/api.py cutline/v3/director_draft_freeze.py
+            cutline/v3/integration.py cutline/v3/director_duration_wsgi.py cutline/v3/director_draft_freeze.py
             cutline/v3/director_duration_adopt_frozen.py cutline/v3/director_duration_adoption.py
             cutline/v3/director_duration_adoption_store.py cutline/v3/director_duration_proposal.py
             tests/director-ui.cjs tests/test_v3_director_draft_freeze.py
@@ -92,7 +93,7 @@ jobs:
             cutline/v3/director_duration_adopt_frozen.py cutline/v3/director_duration_adoption.py
             cutline/v3/director_duration_adoption_store.py cutline/v3/director_duration_proposal.py
             cutline/v3/director_journal.py cutline/v3/duration_intent.py cutline/v3/execution.py
-            cutline/v3/integration.py cutline/v3/store.py requirements.txt
+            cutline/v3/integration.py cutline/v3/director_duration_wsgi.py cutline/v3/store.py requirements.txt
             tests/director-ui.cjs tests/fixtures/v3_director/corpus.json tests/test_public_accounts.py
             tests/test_v3_director_draft_freeze.py
             tools/director_duration_native_browser.py tools/review_export_browser.py tools/workspace_names_browser.py

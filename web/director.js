@@ -24,7 +24,7 @@
     ? createHandoff?.nonce(location.pathname,location.hash) : null;
   let handoffBusy = false, handoffUsed = false, handoffEligible = false;
   let durationProposalEpoch = 0, durationProposalController = null;
-  const durationMode = meta("duration-actions");
+  const durationMode = document.querySelector('meta[name="director-duration-actions"]')?.content || "off";
   const durationEpoch = document.querySelector('meta[name="director-duration-authority-epoch"]')?.content;
   const durationID = s => typeof s === "string" && /^[a-f0-9]{32}$/.test(s);
   const durationHash = s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
