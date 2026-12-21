@@ -1,0 +1,160 @@
+name: QA92 neutral synthetic acquisition (one-shot)
+on:
+  pull_request:
+    branches: [test/s3-92-protected-factual-qualification-dec21]
+    types: [labeled]
+    paths:
+      - '.github/workflows/qa92-public-neutral-once.yml'
+      - 'tools/qa92_public_neutral_acquire.py'
+      - 'tools/qa92_public_neutral_validate.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qa92-neutral-only-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  neutral-fixture:
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'enhancement' &&
+      join(github.event.pull_request.labels.*.name, ',') == 'enhancement' &&
+      github.event.sender.id == 90269544 &&
+      github.event.repository.id == 1486099011 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.head.repo.id == 1486099011 &&
+      github.event.pull_request.base.repo.id == 1486099011 &&
+      github.event.pull_request.base.sha == '30703b94767319bcc32671b2eed844549762248f' &&
+      github.event.pull_request.head.ref == 'qa/92-public-neutral-parallel-30703b94' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      SOURCE_HEAD: 30703b94767319bcc32671b2eed844549762248f
+      SOURCE_TREE: ba5c647ee9a55ba19b20929a6f7f768ff639a3bb
+      EXPECTED_CANDIDATE: ${{ github.event.pull_request.head.sha }}
+      # Both literal hashes and candidate tree are reviewed out-of-band before
+      # owner-controlled activation; changed source cannot extend the pilot.
+      VERIFY_SHA256: c982dc1ab0379e994938e9898c627d8d8f2f10d58f280fb92bfbefc7e9fa6076
+      ACQUIRE_SHA256: a2bde7c6e972db9836be8a71bf736cb26c7a5642f2aaaa79f465c2c85c2f3ff2
+      VALIDATE_SHA256: 917695aa197f9826d469c3bfe4b13112dc11ba4b77882098388d69a9e90f4f5c
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require exact single-parent neutral acquisition candidate
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          exec 3>&1
+          exec >/dev/null 2>&1
+          trap 'printf "%s\n" QA92_SOURCE_HELD >&3' ERR
+          export LC_ALL=C
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_HEAD"
+          test "$(git rev-parse "$SOURCE_HEAD^{tree}")" = "$SOURCE_TREE"
+          test "$(git diff-tree --no-commit-id --no-renames -r --name-status "$SOURCE_HEAD" HEAD)" = "$(printf 'A\t%s\nM\t%s\nA\t%s\nA\t%s\n' .github/workflows/qa92-public-neutral-once.yml .github/workflows/verify.yml tools/qa92_public_neutral_acquire.py tools/qa92_public_neutral_validate.py)"
+          for path in .github/workflows/qa92-public-neutral-once.yml .github/workflows/verify.yml tools/qa92_public_neutral_acquire.py tools/qa92_public_neutral_validate.py; do
+            test "$(git ls-tree HEAD -- "$path" | cut -d ' ' -f1)" = 100644
+          done
+          printf '%s  %s\n' "$ACQUIRE_SHA256" tools/qa92_public_neutral_acquire.py             "$VALIDATE_SHA256" tools/qa92_public_neutral_validate.py "$VERIFY_SHA256" .github/workflows/verify.yml | sha256sum --status --check
+          printf "%s\n" QA92_SOURCE_PINNED >&3
+
+      - name: Require known Noble host tools or hold
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          exec 3>&1
+          exec >/dev/null 2>&1
+          trap 'printf "%s\n" QA92_TOOLCHAIN_HELD >&3' ERR
+          . /etc/os-release
+          test "$VERSION_CODENAME" = noble
+          # Same official signed Noble source pattern already used by Verify.
+          # Bootstrap only on disposable infrastructure; never in child media job.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          grep -qx 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' /etc/apt/sources.list.d/ubuntu.sources
+          apt_flags=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          if ! { test -x /usr/bin/ffmpeg && test -x /usr/bin/ffprobe && test -x /usr/bin/prlimit             && /usr/bin/python3 -I -B -c 'import cryptography'             && /usr/bin/ffmpeg -hide_banner -filters 2>/dev/null | grep ' flite ' >/dev/null             && /usr/bin/ffmpeg -hide_banner -encoders 2>/dev/null | grep ' libx264 ' >/dev/null; }; then
+            sudo -n /usr/bin/timeout 70s /usr/bin/apt-get "${apt_flags[@]}" update -qq 3>&- >/dev/null
+            sudo -n /usr/bin/timeout 100s /usr/bin/env DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get                 "${apt_flags[@]}" install -y --no-install-recommends ffmpeg util-linux python3-cryptography 3>&- >/dev/null
+          fi
+          /usr/bin/python3 -I -B -c 'import cryptography'
+          /usr/bin/ffmpeg -hide_banner -filters 2>/dev/null | grep ' flite ' >/dev/null
+          /usr/bin/ffmpeg -hide_banner -encoders 2>/dev/null | grep ' libx264 ' >/dev/null
+          printf "%s\n" QA92_TOOLCHAIN_READY >&3
+
+      - name: Acquire and independently validate only neutral approved files
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          exec 3>&1
+          exec >/dev/null 2>&1
+          trap 'printf "%s\n" QA92_ACQUISITION_HELD >&3' ERR
+          umask 077
+          export LC_ALL=C
+          stage="$(mktemp -d "$RUNNER_TEMP/qa92-stage.XXXXXXXX")"
+          mkdir -m700 "$stage/src" "$stage/driver" "$stage/scratch"
+          git archive "$SOURCE_HEAD" | tar --extract --directory "$stage/src" --no-same-owner --no-same-permissions
+          install -m0444 tools/qa92_public_neutral_acquire.py "$stage/driver/acquire.py"
+          install -m0444 tools/qa92_public_neutral_validate.py "$stage/driver/validate.py"
+          test -z "$(find "$stage/src" ! -type d ! -type f -print -quit)"
+          sudo -n chown -R root:root "$stage/src" "$stage/driver"
+          sudo -n find "$stage/src" -type f -exec chmod 0444 {} +
+          sudo -n find "$stage/src" -type d -exec chmod 0555 {} +
+          sudo -n chmod 0555 "$stage/driver"
+          sudo -n chown 65534:65534 "$stage/scratch"
+          sudo -n mkdir -m0755 "$stage/jail"
+          host_net="$(stat -Lc '%i' /proc/self/ns/net)"
+          sudo -n /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/timeout --kill-after=10s 510s             /usr/bin/unshare --net --mount --ipc --pid --fork --kill-child=KILL --mount-proc             /bin/bash -euc '
+              source_dir="$1"; driver_dir="$2"; scratch_dir="$3"; jail="$4"
+              /usr/bin/mount --make-rprivate /
+              /usr/bin/install -d -m0755 "$jail/usr" "$jail/src" "$jail/driver" "$jail/scratch"                   "$jail/proc" "$jail/dev" "$jail/etc" "$jail/tmp"
+              for name in bin sbin lib lib64; do ln -s "usr/$name" "$jail/$name"; done
+              mount --bind /usr "$jail/usr"
+              mount -o remount,bind,ro,nodev,nosuid "$jail/usr"
+              mount --bind "$source_dir" "$jail/src"
+              mount -o remount,bind,ro,nodev,nosuid "$jail/src"
+              mount --bind "$driver_dir" "$jail/driver"
+              mount -o remount,bind,ro,nodev,nosuid "$jail/driver"
+              mount --bind "$scratch_dir" "$jail/scratch"
+              mount -t proc -o nodev,nosuid,noexec proc "$jail/proc"
+              mount -t tmpfs -o mode=1777,size=512M,nodev,nosuid,noexec tmpfs "$jail/tmp"
+              for name in null zero random urandom; do
+                  touch "$jail/dev/$name"
+                  mount --bind "/dev/$name" "$jail/dev/$name"
+              done
+              /usr/sbin/ip link set lo up
+              child() {
+                /usr/sbin/chroot --userspec=65534:65534 --groups=65534 "$jail" /usr/bin/env -i                   PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 HOME=/scratch/home TMPDIR=/scratch/tmp                   /usr/bin/python3 -I -B "$@"
+              }
+              child /driver/acquire.py "$5" "$6" "$7"
+              child /driver/validate.py inside
+            ' _ "$stage/src" "$stage/driver" "$stage/scratch" "$stage/jail" "$SOURCE_HEAD" "$SOURCE_TREE" "$host_net" 3>&-
+          # Child and its PID namespace have exited; outside is checksum-only.
+          sudo -n chown "$(id -u):$(id -g)" "$stage/scratch" "$stage/scratch/neutral-safe" "$stage/scratch/neutral-approved-index.json"
+          for path in "$stage/scratch"/neutral-safe/case-{01,02,03}.{mp4,vtt}; do
+            test -f "$path" && test ! -L "$path"
+            sudo -n chown --no-dereference "$(id -u):$(id -g)" "$path"
+          done
+          /usr/bin/python3 -I -B tools/qa92_public_neutral_validate.py export "$stage/scratch" "$RUNNER_TEMP/qa92-neutral-upload"
+          printf "%s\n" QA92_NEUTRAL_VALIDATED >&3
+
+      - name: Retain only six neutral synthetic clips and captions
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qa92-neutral-synthetic-media
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: false
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/qa92-neutral-upload/case-01.mp4
+            ${{ runner.temp }}/qa92-neutral-upload/case-01.vtt
+            ${{ runner.temp }}/qa92-neutral-upload/case-02.mp4
+            ${{ runner.temp }}/qa92-neutral-upload/case-02.vtt
+            ${{ runner.temp }}/qa92-neutral-upload/case-03.mp4
+            ${{ runner.temp }}/qa92-neutral-upload/case-03.vtt
