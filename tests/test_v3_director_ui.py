@@ -346,6 +346,9 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
     def test_lost_preview_and_run_acknowledgements_never_duplicate_admission(self):
         self.dom("lost_preview_admission")
 
+    def test_floor_on_committed_admission_replays_unchanged_after_edits_and_real_workspace_switch(self):
+        self.dom("lost_admission_floor_on_scope")
+
     def test_feature_disable_and_reenable_keep_original_pending_save(self):
         self.dom("disabled_pending")
 

@@ -109,6 +109,8 @@ function page(shared = new Map(), options = {}) {
       }
       throw new Error("Software fixture withheld the write response");
     }
+    if (state.inspectDeliveredWrite && message.method === "POST" && path === state.inspectDeliveredPath)
+      state.inspectDeliveredWrite(response);
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
       headers: {get: key => response.headers[key] || null}, json: async () => {
         const value = JSON.parse(response.body);
@@ -678,6 +680,108 @@ async function main() {
     assert.equal(JSON.parse(storage.get(storageKey)).lastRetriedRejection, undefined);
     const counts = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(counts.plans, 1); assert.equal(counts.admissions, 1); assert.equal(counts.runs, 1); assert.equal(counts.money, 0);
+  } else if (scenario === "lost_admission_floor_on_scope") {
+    const storage = new Map(), p = page(storage);
+    await ready(p);
+    const originalPolicy = {...fixture.brief.duration_policy, minimum_frames: 450};
+    fixture.brief.duration_policy = {...originalPolicy};
+    fixture.candidate.manifest.duration_policy = {...originalPolicy};
+    await imported(p, fixture);
+    await prepared(p);
+    const [storageKey, preparedRaw] = [...storage.entries()][0];
+    const {job, plan} = JSON.parse(preparedRaw).selected;
+    const headers = {"X-Cutline-Workspace": "default", "X-Cutline-Review-Scope": "owner/default"};
+    const route = "/api/v3/director/execution-plans/" + plan + "/admit";
+    p.losePath = route;
+    p.inspectDroppedWrite = (response, message) => {
+      const receipt = JSON.parse(response.body), request = JSON.parse(message.body);
+      assert.equal(message.method, "POST"); assert.equal(message.path, route);
+      assert.equal(request.confirmed_offline, true); assert.equal(request.api_version, "cutline.api.v3");
+      for (const [name, value] of Object.entries(headers)) {
+        assert.equal(message.headers[name], value); assert.equal(response.headers[name], value);
+      }
+      assert.equal(response.status, 201); assert.equal(receipt.api_version, "cutline.api.v3");
+      assert.equal(receipt.plan_id, plan); assert.equal(receipt.replayed, false);
+      assert.equal(receipt.provider_dispatch_authorized, false); assert.equal(receipt.production_qualified, false);
+      assert.match(receipt.id, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+      return {run: receipt.id, request: request.request_id, receipt};
+    };
+    p.loseNextWrite = true; p.n("admit").click();
+    await until(() => !!p.pending() && !p.n("retry").disabled
+      && p.n("error").textContent.includes("Could not confirm whether this save finished"), "floor-on committed admission response withheld");
+    const original = p.pending().body, confirmed = p.droppedWriteEvidence;
+    assert.ok(confirmed, "the withheld result must be a genuine 201, not a transport-shaped refusal");
+    assert.equal(p.pending().kind, "admit");
+    assert.equal(p.pending().plan, plan);
+    assert.equal(JSON.parse(original).request_id, confirmed.request);
+    assert.equal(posts(p).at(-1).body, original);
+    const lineagePath = "/api/v3/runs/" + confirmed.run + "/director-lineage";
+    async function get(path, status = 200) {
+      const result = await rpc({path, method:"GET", headers});
+      assert.equal(result.status, status);
+      if (status === 200) for (const [name, value] of Object.entries(headers)) assert.equal(result.headers[name], value);
+      return JSON.parse(result.body);
+    }
+    const committed = await get(lineagePath);
+    const saved = await get("/api/v3/director/jobs/" + job + "/evidence");
+    assert.equal(committed.run_id, confirmed.run); assert.equal(committed.plan_id, plan);
+    assert.equal(committed.job_id, job); assert.equal(committed.admission.request_id, confirmed.request);
+    assert.equal(committed.admission.state, "queued");
+    assert.equal(committed.provider_dispatch_authorized, false);
+    assert.deepEqual(saved.request.input.brief.duration_policy, originalPolicy);
+    const counts = JSON.parse((await rpc({control: "counts"})).body);
+    assert.equal(counts.runs, 1); assert.equal(counts.admissions, 1); assert.equal(counts.plans, 1); assert.equal(counts.money, 0);
+
+    p.n("minimum-mode").value = "off"; p.n("minimum-mode").dispatch("change");
+    p.n("target").value = "40"; p.n("target").dispatch("change");
+    p.n("maximum").value = "50"; p.n("maximum").dispatch("change");
+    p.n("quote-cap").value = "2.00"; p.n("quote-cap").dispatch("change");
+    p.n("brief").value = "Edited form while the original floor-on admission is pending.";
+    p.n("brief").dispatch("input");
+    assert.equal(p.pending().body, original);
+    assert.equal(p.n("import-save").disabled, true);
+    p.windowListeners.get("pagehide")();
+    const raw = storage.get(storageKey);
+    await rpc({control: "switch_real_workspace"});
+    const wrong = page(storage, {job, plan});
+    await until(() => /account or workspace changed/i.test(wrong.n("status").textContent), "real alternate workspace refuses original admission review");
+    const refusal = await get(lineagePath, 409);
+    assert.equal(refusal.code, "WORKSPACE_CHANGED");
+    wrong.n("retry").click(); await tick();
+    assert.equal(postCount(wrong), 0);
+    assert.equal(wrong.n("index").hidden, true); assert.equal(wrong.n("detail").hidden, true);
+    assert.equal(wrong.pending().body, original);
+    assert.equal(storage.get(storageKey), raw);
+
+    await rpc({control: "restore_real_workspace"});
+    const q = page(storage, {job, plan}); await ready(q);
+    assert.equal(postCount(q), 0);
+    assert.match(q.n("run-state").textContent, /queued/);
+    assert.equal(q.n("minimum-mode").value, "off");
+    assert.equal(q.n("target").value, "40"); assert.equal(q.n("maximum").value, "50");
+    assert.equal(q.n("quote-cap").value, "2.00");
+    assert.equal(q.n("brief").value, "Edited form while the original floor-on admission is pending.");
+    assert.equal(q.pending().body, original);
+    q.n("refresh").click(); await ready(q);
+    assert.equal(postCount(q), 0); assert.equal(q.n("admit").disabled, true);
+    let replay;
+    q.inspectDeliveredPath = route;
+    q.inspectDeliveredWrite = response => { replay = response; };
+    q.n("retry").click(); await settled(q);
+    assert.ok(replay, "the explicit Retry must receive a genuine replay receipt");
+    assert.equal(replay.status, 200);
+    for (const [name, value] of Object.entries(headers)) assert.equal(replay.headers[name], value);
+    assert.deepEqual(JSON.parse(replay.body), {...confirmed.receipt, replayed:true});
+    assert.deepEqual(posts(q).map(({path, body}) => ({path, body})), [{path:route, body:original}]);
+    assert.equal(JSON.parse(storage.get(storageKey)).selected.run, confirmed.run);
+    const afterLineage = await get(lineagePath);
+    assert.equal(afterLineage.run_id, confirmed.run); assert.equal(afterLineage.plan_sha256, committed.plan_sha256);
+    assert.equal(afterLineage.admission.admission_sha256, committed.admission.admission_sha256);
+    const afterJob = await get("/api/v3/director/jobs/" + job + "/evidence");
+    assert.equal(afterJob.request_digest, saved.request_digest);
+    assert.deepEqual(afterJob.request.input.brief.duration_policy, originalPolicy);
+    assert.deepEqual(JSON.parse((await rpc({control: "counts"})).body), counts);
+
   } else if (scenario === "disabled_pending") {
     const storage = new Map(), p = page(storage); await ready(p); fill(p, fixture);
     p.loseNextWrite = true; p.n("import-form").dispatch("submit"); await until(() => !!p.pending() && !p.n("error").hidden, "unfinished import");
