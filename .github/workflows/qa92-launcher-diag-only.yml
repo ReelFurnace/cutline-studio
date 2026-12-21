@@ -1,0 +1,188 @@
+name: QA92 launcher diagnostic only
+on:
+  push:
+    branches: [qa/92-launcher-diagnostic-30703b94]
+permissions:
+  contents: read
+concurrency:
+  group: qa92-launcher-diagnostic-only
+  cancel-in-progress: false
+jobs:
+  launcher-only:
+    if: >-
+      github.event.created == true &&
+      github.event.before == '0000000000000000000000000000000000000000' &&
+      github.event.repository.id == 1486099011 &&
+      github.event.sender.id == 90269544 &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    env:
+      SOURCE_HEAD: 30703b94767319bcc32671b2eed844549762248f
+      SOURCE_TREE: ba5c647ee9a55ba19b20929a6f7f768ff639a3bb
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check exact launcher diagnostic source
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          exec 3>&1
+          exec >/dev/null 2>&1
+          trap 'printf "%s\n" QA92_DIAG_SOURCE_HELD >&3' ERR
+          export LC_ALL=C
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_HEAD"
+          test "$(git rev-parse "$SOURCE_HEAD^{tree}")" = "$SOURCE_TREE"
+          test "$(git diff-tree --no-commit-id --no-renames -r --name-status "$SOURCE_HEAD" HEAD)" = "$(printf 'A\t%s\n' .github/workflows/qa92-launcher-diag-only.yml)"
+          test "$(git ls-tree HEAD -- .github/workflows/qa92-launcher-diag-only.yml | cut -d ' ' -f1)" = 100644
+          printf "%s\n" QA92_DIAG_SOURCE_READY >&3
+
+      - name: Require known Noble host tools or hold
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          exec 3>&1
+          exec >/dev/null 2>&1
+          trap 'printf "%s\n" QA92_TOOLCHAIN_HELD >&3' ERR
+          . /etc/os-release
+          test "$VERSION_CODENAME" = noble
+          # Same official signed Noble source pattern already used by Verify.
+          # Bootstrap only on disposable infrastructure; never in child media job.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          grep -qx 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' /etc/apt/sources.list.d/ubuntu.sources
+          apt_flags=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          if ! { test -x /usr/bin/ffmpeg && test -x /usr/bin/ffprobe && test -x /usr/bin/prlimit             && /usr/bin/python3 -I -B -c 'import cryptography'             && /usr/bin/ffmpeg -hide_banner -filters 2>/dev/null | grep ' flite ' >/dev/null             && /usr/bin/ffmpeg -hide_banner -encoders 2>/dev/null | grep ' libx264 ' >/dev/null; }; then
+            sudo -n /usr/bin/timeout 70s /usr/bin/apt-get "${apt_flags[@]}" update -qq 3>&- >/dev/null
+            sudo -n /usr/bin/timeout 100s /usr/bin/env DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get                 "${apt_flags[@]}" install -y --no-install-recommends ffmpeg util-linux python3-cryptography 3>&- >/dev/null
+          fi
+          /usr/bin/python3 -I -B -c 'import cryptography'
+          /usr/bin/ffmpeg -hide_banner -filters 2>/dev/null | grep ' flite ' >/dev/null
+          /usr/bin/ffmpeg -hide_banner -encoders 2>/dev/null | grep ' libx264 ' >/dev/null
+          printf "%s\n" QA92_TOOLCHAIN_READY >&3
+
+      - name: Verify launcher phases without running the app or producing clips
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          exec 3>&1
+          exec >/dev/null 2>&1
+          phase=SOURCE_ARCHIVE
+          trap 'printf "QA92_DIAG_HELD_%s\n" "$phase" >&3' ERR
+          umask 077
+          export LC_ALL=C
+          stage="$(mktemp -d "$RUNNER_TEMP/qa92-diag.XXXXXXXX")"
+          mkdir -m700 "$stage/src" "$stage/driver" "$stage/scratch"
+          git archive "$SOURCE_HEAD" | tar --extract --directory "$stage/src" --no-same-owner --no-same-permissions
+          test -z "$(find "$stage/src" ! -type d ! -type f -print -quit)"
+          printf "%s\n" QA92_DIAG_SOURCE_ARCHIVE_READY >&3
+          phase=DRIVER_SETUP
+          cat >"$stage/driver/launch_check.py" <<'PY'
+          import os
+          import re
+          import stat
+          import sys
+          from pathlib import Path
+
+          def require(value):
+              if not value:
+                  raise SystemExit(1)
+
+          stage, inode = sys.argv[1:]
+          if stage == "ISOLATION":
+              require(os.getuid() == os.geteuid() == os.getgid() == os.getegid() == 65534)
+              require(set(os.getgroups()) <= {65534})
+              require(re.fullmatch(r"[1-9][0-9]{0,20}", inode) is not None)
+              require(os.stat("/proc/self/ns/net").st_ino != int(inode))
+              devices = Path("/proc/net/dev").read_text().splitlines()[2:]
+              require({line.split(":", 1)[0].strip() for line in devices} == {"lo"})
+              require(len(Path("/proc/net/route").read_text().splitlines()) == 1)
+              require(set(os.environ) <= {"PATH", "LANG", "LC_ALL", "HOME", "TMPDIR"})
+              require(os.environ.get("HOME") == "/scratch/home")
+              for item in Path("/proc/self/fd").iterdir():
+                  try:
+                      require(not os.readlink(item).startswith("socket:"))
+                  except FileNotFoundError:
+                      pass
+              require(all(os.statvfs(p).f_flag & os.ST_RDONLY for p in ("/src", "/driver")))
+              require(not Path("/src/.git").exists() and not Path("/src/.env").exists())
+              scratch = Path("/scratch").lstat()
+              require(stat.S_ISDIR(scratch.st_mode) and scratch.st_uid == 65534
+                      and stat.S_IMODE(scratch.st_mode) == 0o700
+                      and not any(Path("/scratch").iterdir()))
+          elif stage == "DEPENDENCY":
+              from cryptography.fernet import Fernet
+              require(callable(Fernet))
+          else:
+              raise SystemExit(1)
+          PY
+          sudo -n chown -R root:root "$stage/src" "$stage/driver"
+          sudo -n find "$stage/src" -type f -exec chmod 0444 {} +
+          sudo -n find "$stage/src" -type d -exec chmod 0555 {} +
+          sudo -n chmod 0444 "$stage/driver/launch_check.py"
+          sudo -n chmod 0555 "$stage/driver"
+          sudo -n chown 65534:65534 "$stage/scratch"
+          sudo -n mkdir -m0755 "$stage/jail"
+          host_net="$(stat -Lc '%i' /proc/self/ns/net)"
+          # File is outside the chroot; only the trusted root launcher writes it.
+          sudo -n /usr/bin/install -m0644 /dev/null "$stage/phase"
+          phase=NAMESPACE
+          if sudo -n /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/timeout --kill-after=5s 55s \
+                /usr/bin/unshare --net --mount --ipc --pid --fork --kill-child=KILL --mount-proc \
+                /bin/bash -s -- "$stage/src" "$stage/driver" "$stage/scratch" "$stage/jail" "$stage/phase" "$host_net" 3>&- <<'SH'
+          set -euo pipefail
+          source_dir="$1"; driver_dir="$2"; scratch_dir="$3"; jail="$4"; receipt="$5"; inode="$6"
+          mark() { printf "%s\n" "$1" >"$receipt"; }
+          mark MOUNTS
+          /usr/bin/mount --make-rprivate /
+          /usr/bin/install -d -m0755 "$jail/usr" "$jail/src" "$jail/driver" "$jail/scratch" \
+               "$jail/proc" "$jail/dev" "$jail/etc" "$jail/tmp"
+          for name in bin sbin lib lib64; do ln -s "usr/$name" "$jail/$name"; done
+          mount --bind /usr "$jail/usr"
+          mount -o remount,bind,ro,nodev,nosuid "$jail/usr"
+          mount --bind "$source_dir" "$jail/src"
+          mount -o remount,bind,ro,nodev,nosuid "$jail/src"
+          mount --bind "$driver_dir" "$jail/driver"
+          mount -o remount,bind,ro,nodev,nosuid "$jail/driver"
+          mount --bind "$scratch_dir" "$jail/scratch"
+          mount -t proc -o nodev,nosuid,noexec proc "$jail/proc"
+          mount -t tmpfs -o mode=1777,size=512M,nodev,nosuid,noexec tmpfs "$jail/tmp"
+          for name in null zero random urandom; do
+              touch "$jail/dev/$name"
+              mount --bind "/dev/$name" "$jail/dev/$name"
+          done
+          mark LOOPBACK
+          /usr/sbin/ip link set lo up
+          child() {
+            /usr/sbin/chroot --userspec=65534:65534 --groups=65534 "$jail" /usr/bin/env -i \
+              PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8 HOME=/scratch/home TMPDIR=/scratch/tmp "$@" </dev/null
+          }
+          mark INTERPRETER
+          child /usr/bin/python3 -I -B -c 'import os; assert os.geteuid() == 65534'
+          mark ISOLATION
+          child /usr/bin/python3 -I -B /driver/launch_check.py ISOLATION "$inode"
+          mark DEPENDENCY
+          child /usr/bin/python3 -I -B /driver/launch_check.py DEPENDENCY "$inode"
+          mark FFPROBE
+          child /usr/bin/ffprobe -version
+          mark FFMPEG
+          child /usr/bin/ffmpeg -version
+          child /usr/bin/ffmpeg -hide_banner -filters | grep -F ' flite ' >/dev/null
+          child /usr/bin/ffmpeg -hide_banner -encoders | grep -F ' libx264 ' >/dev/null
+          mark COMPLETE
+          SH
+          then
+            test "$(cat "$stage/phase")" = COMPLETE
+            printf "%s\n" QA92_DIAG_LAUNCHER_READY >&3
+          else
+            last="$(cat "$stage/phase")"
+            case "$last" in
+              '') phase=NAMESPACE ;;
+              MOUNTS|LOOPBACK|INTERPRETER|ISOLATION|DEPENDENCY|FFPROBE|FFMPEG) phase="$last" ;;
+              *) phase=UNEXPECTED_RECEIPT ;;
+            esac
+            printf "QA92_DIAG_HELD_%s\n" "$phase" >&3
+            exit 1
+          fi
