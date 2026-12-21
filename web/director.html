@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <!-- director-context -->
+<!-- director-duration-capability -->
 <title>Plan review | ReelFurnace</title>
 <link rel="icon" href="/home-mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/studio.css">
@@ -93,6 +94,15 @@
 <p id="director-duration-proposal-help" class="small">Checks the supplied response without saving or adopting a length. To use the existing import, enter your own preferred length. No paid work is available here.</p>
 <button id="director-duration-proposal-check" type="button" class="secondary" disabled>Check the proposed length</button>
 <p id="director-duration-proposal-status" class="small" role="status"></p>
+<div id="director-duration-actions" hidden>
+<p id="director-duration-actions-help" class="small">Saving draft evidence records a reference to this checked draft. Using a suggested duration is a separate choice and does not change the original preference or timeline, start an import or render, or spend money.</p>
+<button id="director-duration-freeze" type="button" class="secondary" disabled aria-describedby="director-duration-actions-help">Save draft evidence</button>
+<button id="director-duration-adopt" type="button" class="secondary" disabled aria-describedby="director-duration-actions-help">Use suggested duration</button>
+<button id="director-duration-retry" type="button" class="secondary" hidden disabled>Retry the exact pending action</button>
+<button id="director-duration-receipt" type="button" class="secondary" disabled>Check saved receipt</button>
+<button id="director-duration-new-draft" type="button" class="secondary" disabled>Start another draft</button>
+<p id="director-duration-actions-status" class="small" role="status"></p>
+</div>
 </div>
 <button id="director-import-save" type="submit">Save and check imported plan</button>
 </fieldset>

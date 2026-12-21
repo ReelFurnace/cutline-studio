@@ -1,0 +1,263 @@
+name: Private Director duration native pilot
+on:
+  pull_request:
+    branches: [development]
+    types: [opened, synchronize, reopened, ready_for_review]
+    # Non-required pilot, not a dependency graph for the ordinary Verify lane.
+    paths:
+      - '.github/workflows/private-director-duration-native.yml'
+      - 'cutline/v3/director_draft_freeze.py'
+      - 'cutline/v3/director_duration_adopt_frozen.py'
+      - 'cutline/v3/director_duration_adoption.py'
+      - 'cutline/v3/director_duration_adoption_store.py'
+      - 'cutline/v3/director_duration_wsgi.py'
+      - 'tests/test_v3_director_draft_freeze.py'
+      - 'tools/director_duration_native_browser.py'
+
+permissions:
+  contents: read
+
+jobs:
+  duration-restart-native:
+    name: Classify and qualify the private Director duration pilot
+    if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'development' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Classify the isolated pilot and bind exact source when applicable
+        id: exact
+        shell: bash
+        env:
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_MERGE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for reference in "$EXPECTED_BASE" "$EXPECTED_HEAD" "$EXPECTED_MERGE"; do
+            [[ "$reference" =~ ^[0-9a-f]{40}$ ]]
+          done
+          test "$(git rev-parse HEAD)" = "$EXPECTED_MERGE"
+          test "$(git show -s --format=%P "$EXPECTED_MERGE")" = "$EXPECTED_BASE $EXPECTED_HEAD"
+          pilot_changes=(
+            .github/workflows/private-director-duration-native.yml
+            cutline/v3/integration.py cutline/v3/director_duration_wsgi.py cutline/v3/director_draft_freeze.py
+            cutline/v3/director_duration_adopt_frozen.py cutline/v3/director_duration_adoption.py
+            cutline/v3/director_duration_adoption_store.py cutline/v3/director_duration_proposal.py
+            tests/director-ui.cjs tests/test_v3_director_draft_freeze.py
+            tools/director_duration_native_browser.py
+            web/director.html web/director.js
+          )
+          changed_file="$(mktemp)"
+          trap 'rm -f "$changed_file"' EXIT
+          git diff --no-renames --name-only -z "$EXPECTED_BASE" "$EXPECTED_MERGE" > "$changed_file"
+          mapfile -d '' changed < "$changed_file"
+          not_applicable() {
+            printf 'applicable=false\n' >> "$GITHUB_OUTPUT"
+            printf 'Private Director duration native pilot: **Not applicable** (%s). No native qualification ran and no receipt was accepted.\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          for path in "${changed[@]}"; do
+            in_scope=false
+            for input in "${pilot_changes[@]}"; do
+              if [[ "$path" == "$input" ]]; then
+                in_scope=true
+                break
+              fi
+            done
+            if [[ "$in_scope" != true ]]; then
+              not_applicable 'mixed unrelated changes'
+              exit 0
+            fi
+          done
+          if [[ "${#changed[@]}" -eq 0 ]]; then
+            not_applicable 'empty exact diff'
+            exit 0
+          fi
+          if [[ "$(git show 'HEAD:requirements.txt')" != 'cryptography==51.0.1' ]]; then
+            not_applicable 'different dependency baseline than this pilot'
+            exit 0
+          fi
+          # Exact applicable pilot only. Do not slow unrelated CI or certify
+          # the head if it differs from what the current merge event contains.
+          tree="$(git rev-parse "${EXPECTED_MERGE}^{tree}")"
+          test "$(git rev-parse "${EXPECTED_HEAD}^{tree}")" = "$tree"
+          inputs=(
+            .github/workflows/private-director-duration-native.yml
+            cutline/db.py cutline/google_accounts.py cutline/schema.sql cutline/server.py
+            cutline/v3/api.py cutline/v3/director_draft_freeze.py cutline/v3/director_draft_witness.py
+            cutline/v3/director_duration_adopt_frozen.py cutline/v3/director_duration_adoption.py
+            cutline/v3/director_duration_adoption_store.py cutline/v3/director_duration_proposal.py
+            cutline/v3/director_journal.py cutline/v3/duration_intent.py cutline/v3/execution.py
+            cutline/v3/integration.py cutline/v3/director_duration_wsgi.py cutline/v3/store.py requirements.txt
+            tests/director-ui.cjs tests/fixtures/v3_director/corpus.json tests/test_public_accounts.py
+            tests/test_v3_director_draft_freeze.py
+            tools/director_duration_native_browser.py tools/review_export_browser.py tools/workspace_names_browser.py
+            web/controls.css web/director.css web/director.html web/director.js
+            web/shell.css web/shell.js web/studio.css
+          )
+          for path in "${inputs[@]}"; do
+            test "$(git cat-file -t "HEAD:$path")" = blob
+            test -f "$path"
+            test ! -L "$path"
+          done
+          git diff --quiet
+          git diff --cached --quiet
+          printf 'applicable=true\ntree=%s\nbase=%s\nhead=%s\nmerge=%s\n' \
+            "$tree" "$EXPECTED_BASE" "$EXPECTED_HEAD" "$EXPECTED_MERGE" >> "$GITHUB_OUTPUT"
+
+      - name: Require checked host browser and trusted local TLS tools
+        if: steps.exact.outputs.applicable == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for binary in google-chrome chromedriver openssl; do
+            command -v "$binary" >/dev/null
+          done
+          packages=()
+          if ! command -v certutil >/dev/null; then packages+=(libnss3-tools); fi
+          if ! /usr/bin/python3 -c 'import ensurepip' >/dev/null 2>&1; then packages+=(python3-venv); fi
+          if (("${#packages[@]}")); then
+            sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${sources[@]}" update -qq
+            sudo apt-get "${sources[@]}" install -y --no-install-recommends "${packages[@]}"
+          fi
+
+      - name: Require the real isolated Chrome result, with no automatic duplicate
+        if: steps.exact.outputs.applicable == 'true'
+        shell: bash
+        env:
+          BOUND_TREE: ${{ steps.exact.outputs.tree }}
+          BOUND_BASE: ${{ steps.exact.outputs.base }}
+          BOUND_HEAD: ${{ steps.exact.outputs.head }}
+          BOUND_MERGE: ${{ steps.exact.outputs.merge }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BOUND_MERGE"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BOUND_TREE"
+          git diff --quiet
+          git diff --cached --quiet
+          test "$(cat requirements.txt)" = 'cryptography==51.0.1'
+          fixture_home="$(mktemp -d)"
+          trap 'rm -rf "$fixture_home"' EXIT
+          install -d -m 700 "$fixture_home/clean"
+          /usr/bin/python3 -m venv "$fixture_home/venv"
+          # Runner tooling only: fixed binary wheels, not candidate dependencies or scripts.
+          /usr/bin/env -i HOME="$fixture_home/clean" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            "$fixture_home/venv/bin/python" -I -m pip --isolated --disable-pip-version-check \
+              install --index-url https://pypi.org/simple --no-cache-dir --only-binary=:all: --no-deps \
+                cryptography==51.0.1 cffi==2.1.1 pycparser==3.12
+          # Ephemeral GitHub-hosted VM. Only the network namespace is isolated.
+          # Root sets up loopback and drops privileges before any candidate code.
+          if sudo unshare --net /bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups /usr/bin/env -i \
+              HOME="$3" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+              /usr/bin/timeout --kill-after=5s 165s "$4" -I -B tools/director_duration_native_browser.py
+          ' _ "$(id -u)" "$(id -g)" "$fixture_home/clean" "$fixture_home/venv/bin/python" \
+            > "$fixture_home/receipt.log" 2> "$fixture_home/native-errors.log"; then
+            :
+          else
+            code=$?
+            printf 'Isolated browser fixture exited %d; no qualification receipt was accepted.\n' "$code" >&2
+            # Expose only fixed stage codes. No raw stderr/stdout, trace,
+            # exception messages, request data, browser logs, or credentials.
+            /usr/bin/python3 -I -B - "$fixture_home/native-errors.log" <<'PHASE'
+          import os
+          import sys
+
+          known = {
+              b"runner": {b"namespace", b"local_tls", b"fresh_worker", b"chrome_driver_lookup",
+                           b"chrome_driver_spawn", b"chrome_driver_readiness", b"chrome_session",
+                           b"chrome_session_http_error", b"chrome_session_timeout", b"chrome_session_transport",
+                           b"chrome_version", b"chrome_initial_cdp", b"stock_page",
+                           b"preview_authority", b"preview_fixture", b"preview_fields", b"preview_toggle_keyboard",
+                           b"preview_toggle_checked", b"preview_command_keyboard", b"preview_result",
+                           b"preview_fields_rejected", b"preview_text", b"preview_freeze_ready",
+                           b"freeze_dispatch", b"exact_freeze_retry", b"adoption_disconnect",
+                           b"reopen_worker", b"receipt_after_reload", b"network_observer"},
+              b"worker": {b"namespace", b"data_guard", b"bootstrap_app", b"owner_session", b"before_enrollment_jobs",
+                           b"private_enrollment", b"after_enrollment_jobs", b"reopen_authority", b"stock_jobs_request",
+                           b"other_fixture_request", b"preview_post_method_or_path", b"preview_post_origin",
+                           b"preview_post_auth_header", b"preview_post_scope", b"preview_post_session",
+                           b"preview_post_body", b"preview_app_call", b"preview_app_auth_status",
+                           b"preview_app_unavailable", b"preview_app_other_refusal", b"preview_app_scope",
+                           b"preview_app_contract", b"serve"},
+          }
+          phases = {}
+          with open(sys.argv[1], "rb") as stream:
+              end = stream.seek(0, os.SEEK_END)
+              stream.seek(max(0, end - 16384))
+              for line in stream.read(16384).splitlines():
+                  tag, sep, suffix = line.partition(b":")
+                  role, second, phase = suffix.partition(b":")
+                  if tag == b"NATIVE_DURATION_PHASE" and sep and second and phase in known.get(role, ()):
+                      phases.setdefault(role, phase)
+          if not phases:
+              print("Native duration stage: unavailable before a recognized fixture phase.")
+          for role in (b"worker", b"runner"):
+              if role in phases:
+                  print("Native duration stage: " + role.decode("ascii") + "/" + phases[role].decode("ascii"))
+          PHASE
+            exit "$code"
+          fi
+          /usr/bin/python3 -I -B - "$fixture_home/receipt.log" <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          def fail():
+              raise SystemExit("Expected exactly one valid isolated native-duration result.")
+
+          def unique(pairs):
+              result = dict(pairs)
+              if len(result) != len(pairs):
+                  fail()
+              return result
+
+          with pathlib.Path(sys.argv[1]).open("rb") as output:
+              wire = output.read(8193)
+          if len(wire) > 8192 or not wire.endswith(b"\n") or wire.count(b"\n") != 1:
+              fail()
+          try:
+              data = json.loads(wire.decode("utf-8"), object_pairs_hook=unique)
+          except (ValueError, UnicodeError, RecursionError):
+              fail()
+          fixed = {
+              "qualification":"private_native_duration_restart_v1",
+              "css_viewport":390,
+              "native_same_page_freeze_retry":True,
+              "adoption_201_withheld":True,
+              "fresh_process_same_https_origin":True,
+              "committed_freeze_rows":1,
+              "browser_post_requests":5,
+              "native_command_activations":5,
+              "browser_connection_losses_before_http_response":2,
+              "automatic_duplicate_requests":0,
+              "canonical_adoption_rows":1,
+              "native_adoption_binding_rows":1,
+              "adopted_frames":870,
+              "planned_frames":900,
+              "original_preference_frames":None,
+              "observed_studio_execution_and_ledger_rows_unchanged":True,
+              "observed_execution_and_ledger_tables":40,
+          }
+          if type(data) is not dict or data.keys() != fixed.keys() | {"browser", "receipt_sha256"}:
+              fail()
+          if any(type(data[key]) is not type(value) or data[key] != value for key, value in fixed.items()):
+              fail()
+          for key, pattern in (("browser", r"[0-9]+(?:\.[0-9]+){2,3}"), ("receipt_sha256", r"[a-f0-9]{64}")):
+              if type(data[key]) is not str or not re.fullmatch(pattern, data[key]):
+                  fail()
+          print(f"Native Chrome {data['browser']}: one exact synthetic receipt; digest {data['receipt_sha256']}")
+          PY
+          {
+            printf 'Applicable private Director duration native pilot qualified on GitHub-hosted Chrome.\n\n'
+            printf 'Composite %s; base %s; head %s; tree %s.\n\n' "$BOUND_MERGE" "$BOUND_BASE" "$BOUND_HEAD" "$BOUND_TREE"
+            printf 'One explicit byte-identical Freeze retry; one committed adoption response interrupted before HTTP delivery; exact receipt after a fresh Python process; no automatic duplicate. Adopted 870 frames; plan 900; original preference unset. Forty observed execution and ledger tables unchanged. Scope is synthetic and offline only.\n'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -5,6 +5,7 @@ from . import director
 from .api import APIError, API_VERSION, fields
 from .director_journal import OfflineImportedResponses, _pins, _repairable_candidate_findings
 from .duration_intent import DurationIntent, DurationIntentError
+from .director_draft_witness import DraftWitnessEvidence
 from .execution import TrustedScope, canonical, compile_execution, digest_json
 from .manifest import Limits
 from .registry import offline_profiles
@@ -14,7 +15,12 @@ SCHEMA = "cutline.director-duration-proposal.v1"
 
 
 def preview(scope, data):
-    """Pure domain evaluation; this function has no store or transport."""
+    """Return the unchanged public read-only proposal."""
+    return evaluate(scope, data)[0]
+
+
+def evaluate(scope, data):
+    """Evaluate the checked snapshot once; typed evidence never leaves the server."""
     fields(data, {"api_version", "duration_intent", "maximum_frames", "brief",
                   "sources", "response", "quote_ceiling_cents"})
     if not isinstance(scope, TrustedScope) or scope.account_id != "owner":
@@ -63,12 +69,18 @@ def preview(scope, data):
     if not (intent.minimum_frames or 450) <= planned <= maximum:
         raise APIError(422, "DURATION_TIMELINE_HELD",
                        "The planned timeline does not fit the original duration bounds. No length was adopted.")
+    pins = _pins()
+    policy_sha = digest_json(pins)
     identity = digest_json({"schema_version": SCHEMA, "scope": scope.to_dict(),
         "draft": {key: value for key, value in data.items() if key != "response"},
         "response_sha256": response_sha, "manifest_sha256": result.manifest_digest,
-        "known_policy_sha256": digest_json(_pins()), "proposed_preferred_frames": proposed,
+        "known_policy_sha256": policy_sha, "proposed_preferred_frames": proposed,
         "planned_frames": planned})
-    return {"api_version": API_VERSION, "schema_version": SCHEMA, "scope": scope.to_dict(),
+    public = {"api_version": API_VERSION, "schema_version": SCHEMA, "scope": scope.to_dict(),
             "requested_preferred_frames": None, "proposed_preferred_frames": proposed,
             "planned_frames": planned, "fps": 30, "preview_digest": identity,
             "length_adopted": False, "provider_dispatch_authorized": False}
+    evidence = DraftWitnessEvidence(scope, intent, maximum, proposed, planned, result.brief_digest,
+        digest_json(data["sources"]), response_sha, result.manifest_digest, compiled.revision.digest,
+        policy_sha, digest_json(pins["capabilities"]))
+    return public, evidence
