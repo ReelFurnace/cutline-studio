@@ -5,6 +5,7 @@ hardware, visual quality or human creative acceptance. All records are isolated
 software fixtures; no HTTP server, network, provider or external credential.
 """
 from dataclasses import replace
+from decimal import Decimal
 import json
 import os
 import selectors
@@ -339,6 +340,22 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
         self.enable_private_preflight()
         self.dom("unsupported_capability")
 
+    def test_known_synthetic_video_lower_bound_holds_before_local_prepare_or_paid_action(self):
+        from cutline.v3 import director_journal, registry
+        self.enable_private_preflight()
+        # Inject a synthetic rate at the journal boundary, never into the
+        # product registry. The normal journal computes and returns the real
+        # budget finding; the browser does not receive a forged app response.
+        priced = replace(registry.OFFLINE, output_usd_per_second=Decimal("0.10"))
+        with (patch.object(director_journal, "offline_profiles", return_value={priced.profile_id: priced}),
+              patch("cutline.v3.costing.BudgetLedger.reserve", side_effect=AssertionError("No reservation")),
+              patch("cutline.v3.provider_adapters.OmniAdapter.submit", side_effect=AssertionError("No provider dispatch")),
+              patch("socket.socket", side_effect=AssertionError("No network"))):
+            requests = self.dom("known_video_over_budget")
+        self.assertEqual([row["path"] for row in requests if row["method"] == "POST"],
+                         ["/api/v3/director/contexts", "/api/v3/director/jobs"])
+        self.assertEqual(set(self.lineage_counts().values()), {0})
+
     def test_absent_manifest_target_is_not_silently_replaced_by_form_default(self):
         self.enable_private_preflight()
         self.dom("absent_manifest_target")
@@ -348,6 +365,9 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
 
     def test_floor_on_committed_admission_replays_unchanged_after_edits_and_real_workspace_switch(self):
         self.dom("lost_admission_floor_on_scope")
+
+    def test_floor_off_committed_admission_replays_unchanged_after_edits_and_real_workspace_switch(self):
+        self.dom("lost_admission_floor_off_scope")
 
     def test_feature_disable_and_reenable_keep_original_pending_save(self):
         self.dom("disabled_pending")
