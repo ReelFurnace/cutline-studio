@@ -1,0 +1,179 @@
+name: Private Director budget keyboard witness
+on:
+  pull_request:
+    branches: [development]
+    types: [opened, synchronize, reopened, ready_for_review]
+    # Narrow one-lane closure proof; not a dependency graph for ordinary CI.
+    paths:
+      - '.github/workflows/private-director-budget-native.yml'
+      - 'tools/director_budget_native_browser.py'
+
+permissions:
+  contents: read
+
+jobs:
+  director-budget-native:
+    name: Qualify the exact private synthetic Director budget hold
+    if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'development' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Bind the exact private qualification input
+        id: exact
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          CANDIDATE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          for sha in "$BASE" "$PR_HEAD" "$CANDIDATE"; do [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; done
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test "$(git show -s --format=%P "$CANDIDATE")" = "$BASE $PR_HEAD"
+          planned=(
+            .github/workflows/private-director-budget-native.yml
+            tests/director-ui.cjs
+            tests/test_v3_director_ui.py
+            tools/director_budget_native_browser.py
+            web/director.js
+          )
+          paths="$(mktemp)"
+          trap 'rm -f "$paths"' EXIT
+          git diff --name-only --no-renames -z "$BASE" "$CANDIDATE" > "$paths"
+          mapfile -d '' actual < "$paths"
+          if [[ "${actual[*]}" != "${planned[*]}" ]] || [[ "$(git show HEAD:requirements.txt)" != 'cryptography==51.0.1' ]]; then
+            printf 'applicable=false\n' >> "$GITHUB_OUTPUT"
+            printf 'Private Director budget keyboard witness: **Not applicable**. No native result or screenshots accepted.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$(git rev-parse "${PR_HEAD}^{tree}")" = "$tree"
+          for path in "${planned[@]}" tools/director_duration_native_browser.py \
+             tools/workspace_names_browser.py tests/fixtures/v3_director/corpus.json requirements.txt; do
+            test "$(git cat-file -t "HEAD:$path")" = blob
+            test -f "$path"
+            test ! -L "$path"
+          done
+          git diff --quiet
+          git diff --cached --quiet
+          printf 'applicable=true\ntree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Require pinned browser and local trust tools
+        if: steps.exact.outputs.applicable == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for binary in google-chrome chromedriver openssl; do command -v "$binary" >/dev/null; done
+          packages=()
+          if ! command -v certutil >/dev/null; then packages+=(libnss3-tools); fi
+          if ! /usr/bin/python3 -c 'import ensurepip' >/dev/null 2>&1; then packages+=(python3-venv); fi
+          if (("${#packages[@]}")); then
+            sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${sources[@]}" update -qq
+            sudo apt-get "${sources[@]}" install -y --no-install-recommends "${packages[@]}"
+          fi
+
+      - name: Prove keyboard recovery without a new write
+        id: proof
+        if: steps.exact.outputs.applicable == 'true'
+        shell: bash
+        env:
+          EXPECTED_TREE: ${{ steps.exact.outputs.tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          git diff --quiet
+          git diff --cached --quiet
+          work="$(mktemp -d)"
+          target="$(mktemp -d /tmp/cutline-native-budget-output.XXXXXXXX)"
+          printf 'out=%s\n' "$target" >> "$GITHUB_OUTPUT"
+          trap 'rm -rf "$work"' EXIT
+          install -d -m 700 "$work/clean"
+          /usr/bin/python3 -m venv "$work/venv"
+          /usr/bin/env -i HOME="$work/clean" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            "$work/venv/bin/python" -I -m pip --isolated --disable-pip-version-check \
+            install --index-url https://pypi.org/simple --no-cache-dir --only-binary=:all: --no-deps \
+              cryptography==51.0.1 cffi==2.1.1 pycparser==3.12
+          # Only loopback in a disposable GitHub VM; this is not mount isolation.
+          if sudo unshare --net /bin/bash -ec '
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups /usr/bin/env -i \
+              HOME="$3" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+              /usr/bin/timeout --kill-after=5s 105s "$4" -I -B tools/director_budget_native_browser.py "$5"
+          ' _ "$(id -u)" "$(id -g)" "$work/clean" "$work/venv/bin/python" "$target" \
+            > "$work/receipt" 2> "$work/stderr"; then
+            :
+          else
+            code=$?
+            # Only static phase enum, never raw stderr, body, cookies or screenshot bytes.
+            stage="$(/usr/bin/tail -c 16384 "$work/stderr" | /usr/bin/grep -aE '^NATIVE_BUDGET_STAGE:(setup|chrome|open|submit|held|keyboard|readonly_refresh|network|screens)$' | /usr/bin/head -n 1 || true)"
+            printf 'Native budget witness failed (exit %d, phase %s). No screenshots accepted.\n' "$code" "${stage:-unavailable}" >&2
+            exit "$code"
+          fi
+          /usr/bin/python3 -I -B - "$work/receipt" "$target" <<'CHECK'
+          from hashlib import sha256
+          import json
+          from pathlib import Path
+          import re
+          import sys
+
+          def pairs(raw):
+              result = dict(raw)
+              assert len(result) == len(raw)
+              return result
+
+          with Path(sys.argv[1]).open("rb") as source:
+              wire = source.read(4097)
+          assert 0 < len(wire) <= 4096 and wire.endswith(b"\n") and wire.count(b"\n") == 1
+          receipt = json.loads(wire, object_pairs_hook=pairs)
+          fixed = {"proof":"synthetic_director_budget_keyboard_v1", "css_viewport":390,
+                   "fixture_only":True, "actual_director_posts":2, "new_writes_after_rejection":0,
+                   "planning_ceiling_cents":1, "authoritative_budget_rejection":True,
+                   "edit_constraints_focused_original_cap":True, "rejected_record_unchanged_after_edited_reload":True,
+                   "execution_or_spend_rows_changed":False}
+          names = {"01-synthetic-budget-held.png": "held_png_sha256",
+                   "02-original-ceiling-focused.png": "focus_png_sha256"}
+          assert set(receipt) == set(fixed) | set(names.values()) | {"browser"}
+          for key, value in fixed.items():
+              assert type(receipt[key]) is type(value) and receipt[key] == value
+          assert re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", receipt["browser"])
+          output = Path(sys.argv[2])
+          assert set(names) == {p.name for p in output.iterdir()}
+          for name, key in names.items():
+              p = output / name
+              assert not p.is_symlink() and p.is_file()
+              with p.open("rb") as png:
+                  data = png.read(2_000_001)
+              assert 24 <= len(data) <= 2_000_000 and data[:24] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x01\x86\x00\x00\x03\x4c"
+              assert sha256(data).hexdigest() == receipt[key]
+          assert receipt["held_png_sha256"] != receipt["focus_png_sha256"]
+          CHECK
+          printf 'qualified=true\n' >> "$GITHUB_OUTPUT"
+          printf 'Private Director budget keyboard witness: passed. Synthetic held review and unchanged ceiling; two import writes total, none on edit/refresh/reload, no execution or spend.\n' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain only the two synthetic Director screenshots
+        if: steps.proof.outputs.qualified == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: director-budget-synthetic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.proof.outputs.out }}/01-synthetic-budget-held.png
+            ${{ steps.proof.outputs.out }}/02-original-ceiling-focused.png
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove synthetic screenshots from the fixture host
+        if: always() && steps.proof.outputs.out != ''
+        shell: bash
+        env:
+          OUT: ${{ steps.proof.outputs.out }}
+        run: |
+          set -euo pipefail
+          [[ "$OUT" =~ ^/tmp/cutline-native-budget-output\.[A-Za-z0-9]{8}$ ]]
+          rm -rf -- "$OUT"

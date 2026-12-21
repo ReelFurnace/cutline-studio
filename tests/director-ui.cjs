@@ -531,6 +531,42 @@ async function main() {
     p.n("edit-constraint-focus").click();
     assert.deepEqual(p.pending(), pending);
     assert.equal(postCount(p), before);
+  } else if (scenario === "known_video_over_budget") {
+    const p = page(); await ready(p);
+    const baseline = JSON.parse((await rpc({control:"counts"})).body);
+    fill(p, fixture);
+    p.n("quote-cap").value = "0.01"; p.n("quote-cap").dispatch("change");
+    const brief = p.n("brief").value, raw = p.n("response").value;
+    p.n("import-form").dispatch("submit"); await settled(p);
+    assert.deepEqual(posts(p).map(x=>x.path), ["/api/v3/director/contexts","/api/v3/director/jobs"]);
+    const input = JSON.parse(posts(p)[1].body);
+    assert.equal(input.quote_ceiling_cents, 1);
+    assert.equal(input.brief.brief, brief); assert.equal(input.responses[0], raw);
+    assert.match(p.n("state").textContent, /Saved staterejected/);
+    assert.match(p.n("state").textContent, /\$0\.01 USD · not spending approval/);
+    assert.match(p.n("state").textContent, /Paid generation estimateUnavailable/);
+    assert.match(p.n("state").textContent, /Authorized paid exposureNo paid spending authorized/);
+    assert.ok(p.n("issues").children.some(row => row.textContent.includes("ESTIMATE_EXCEEDS_BUDGET")
+      && row.textContent.includes("known video-output estimate alone exceeds the caller's ceiling")));
+    assert.match(p.n("edit-constraint-help").textContent, /not a complete quote or spending approval/);
+    assert.equal(p.n("shots").children.length, 0);
+    assert.equal(p.n("edit-constraint").hidden, false);
+    p.n("edit-constraint-focus").click();
+    assert.equal(p.doc.activeElement, p.n("quote-cap"));
+    assert.equal(p.n("quote-cap").value, "0.01");
+    assert.equal(p.n("response").value, raw); assert.equal(p.n("brief").value, brief);
+    p.n("local-confirm").checked = true; p.n("local-confirm").dispatch("change");
+    p.n("prepare").click(); p.n("admit").click(); await tick();
+    assert.equal(p.n("prepare").disabled, true); assert.equal(p.n("admit").disabled, true);
+    assert.equal(postCount(p), 2);
+    p.n("quote-cap").value = "2.00"; p.n("quote-cap").dispatch("change");
+    p.n("refresh").click(); await ready(p);
+    assert.equal(postCount(p), 2); assert.equal(p.pending(), null);
+    assert.equal(p.n("quote-cap").value, "2.00"); assert.equal(p.n("response").value, raw);
+    assert.match(p.n("state").textContent, /\$0\.01 USD · not spending approval/);
+    assert.match(p.n("state").textContent, /Saved staterejected/);
+    const counts = JSON.parse((await rpc({control:"counts"})).body);
+    assert.deepEqual(counts, {...baseline, contexts:baseline.contexts+1, jobs:baseline.jobs+1});
   } else if (["unsupported_capability", "absent_manifest_target"].includes(scenario)) {
     const p = page(); await ready(p);
     const manifest = fixture.candidate.manifest;
@@ -680,10 +716,13 @@ async function main() {
     assert.equal(JSON.parse(storage.get(storageKey)).lastRetriedRejection, undefined);
     const counts = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(counts.plans, 1); assert.equal(counts.admissions, 1); assert.equal(counts.runs, 1); assert.equal(counts.money, 0);
-  } else if (scenario === "lost_admission_floor_on_scope") {
+  } else if (["lost_admission_floor_on_scope","lost_admission_floor_off_scope"].includes(scenario)) {
     const storage = new Map(), p = page(storage);
     await ready(p);
-    const originalPolicy = {...fixture.brief.duration_policy, minimum_frames: 450};
+    const floorOn = scenario === "lost_admission_floor_on_scope";
+    const editedMode = floorOn ? "off" : "on";
+    const editedBrief = "Edited form while the original admission is pending.";
+    const originalPolicy = {...fixture.brief.duration_policy, minimum_frames: floorOn ? 450 : null};
     fixture.brief.duration_policy = {...originalPolicy};
     fixture.candidate.manifest.duration_policy = {...originalPolicy};
     await imported(p, fixture);
@@ -708,7 +747,7 @@ async function main() {
     };
     p.loseNextWrite = true; p.n("admit").click();
     await until(() => !!p.pending() && !p.n("retry").disabled
-      && p.n("error").textContent.includes("Could not confirm whether this save finished"), "floor-on committed admission response withheld");
+      && p.n("error").textContent.includes("Could not confirm whether this save finished"), "committed admission response withheld");
     const original = p.pending().body, confirmed = p.droppedWriteEvidence;
     assert.ok(confirmed, "the withheld result must be a genuine 201, not a transport-shaped refusal");
     assert.equal(p.pending().kind, "admit");
@@ -732,11 +771,12 @@ async function main() {
     const counts = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(counts.runs, 1); assert.equal(counts.admissions, 1); assert.equal(counts.plans, 1); assert.equal(counts.money, 0);
 
-    p.n("minimum-mode").value = "off"; p.n("minimum-mode").dispatch("change");
+    p.n("minimum-mode").value = editedMode; p.n("minimum-mode").dispatch("change");
+    p.n("minimum").value = "25"; p.n("minimum").dispatch("change");
     p.n("target").value = "40"; p.n("target").dispatch("change");
     p.n("maximum").value = "50"; p.n("maximum").dispatch("change");
     p.n("quote-cap").value = "2.00"; p.n("quote-cap").dispatch("change");
-    p.n("brief").value = "Edited form while the original floor-on admission is pending.";
+    p.n("brief").value = editedBrief;
     p.n("brief").dispatch("input");
     assert.equal(p.pending().body, original);
     assert.equal(p.n("import-save").disabled, true);
@@ -754,13 +794,31 @@ async function main() {
     assert.equal(storage.get(storageKey), raw);
 
     await rpc({control: "restore_real_workspace"});
+    await rpc({control: "disable_feature"});
+    const disabled = page(storage, {job, plan});
+    await until(() => !disabled.n("error").hidden, "disabled Director holds the original admitted request");
+    assert.equal(postCount(disabled), 0);
+    assert.equal(disabled.pending().body, original);
+    let declined;
+    disabled.inspectDeliveredPath = route;
+    disabled.inspectDeliveredWrite = response => { declined = response; };
+    disabled.n("retry").click();
+    await until(() => declined && !disabled.n("retry").disabled, "disabled feature refuses the exact explicit retry");
+    assert.equal(declined.status, 404);
+    assert.equal(JSON.parse(declined.body).code, "DIRECTOR_DISABLED");
+    assert.deepEqual(posts(disabled).map(({path,body})=>({path,body})), [{path:route,body:original}]);
+    assert.equal(disabled.pending().body, original);
+    assert.equal(disabled.n("revise").hidden, true); assert.equal(disabled.n("admit").disabled, true);
+    assert.deepEqual(JSON.parse((await rpc({control:"counts"})).body), counts);
+    disabled.windowListeners.get("pagehide")();
+    await rpc({control: "enable_feature"});
     const q = page(storage, {job, plan}); await ready(q);
     assert.equal(postCount(q), 0);
     assert.match(q.n("run-state").textContent, /queued/);
-    assert.equal(q.n("minimum-mode").value, "off");
+    assert.equal(q.n("minimum-mode").value, editedMode); assert.equal(q.n("minimum").value, "25");
     assert.equal(q.n("target").value, "40"); assert.equal(q.n("maximum").value, "50");
     assert.equal(q.n("quote-cap").value, "2.00");
-    assert.equal(q.n("brief").value, "Edited form while the original floor-on admission is pending.");
+    assert.equal(q.n("brief").value, editedBrief);
     assert.equal(q.pending().body, original);
     q.n("refresh").click(); await ready(q);
     assert.equal(postCount(q), 0); assert.equal(q.n("admit").disabled, true);
@@ -907,6 +965,11 @@ async function main() {
     assert.equal(postCount(p), postsBeforeRead);
     assert.equal(p.n("revise").hidden, true); assert.equal(p.pending().body, original);
     await rpc({control: "clear_admission_failure"});
+    p.n("minimum-mode").value = "on"; p.n("minimum-mode").dispatch("change");
+    p.n("minimum").value = "15"; p.n("minimum").dispatch("change");
+    p.n("target").value = "35"; p.n("target").dispatch("change");
+    assert.equal(p.pending().body, original);
+    assert.equal(postCount(p), postsBeforeRead);  // Edits do not authorize a new submission.
     p.losePath = p.pending().path;
     p.inspectDroppedWrite = (response, message) => {
       const body = JSON.parse(response.body), detail = body.details?.[0];
@@ -942,6 +1005,7 @@ async function main() {
     assert.equal(stillRejected.runs, 0); assert.equal(stillRejected.admissions, 0);
     restored.n("revise").click(); await ready(restored);
     assert.equal(restored.pending(), null);
+    assert.equal(postCount(restored), 1);  // Revision is explicit but does not itself admit anything.
     restored.n("local-confirm").checked = true; restored.n("local-confirm").dispatch("change");
     assert.equal(restored.n("admit").disabled, false);
     restored.n("admit").click(); await settled(restored);

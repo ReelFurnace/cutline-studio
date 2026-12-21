@@ -286,6 +286,8 @@
         return {field: "target", help: "Check the preferred length, maximum and optional minimum against the original brief. The saved review will not change."};
     }
     if (state === "rejected" && savedReview.manifest === null) {
+      if (isQuoteCap(value.planning_quote_constraint_cents) && originalIssue("ESTIMATE_EXCEEDS_BUDGET", "$.shots"))
+        return {field: "quote-cap", help: "The known video estimate alone exceeds this draft’s planning ceiling. Review the ceiling or revise the plan. This is not a complete quote or spending approval."};
       if (originalIssue("MISSING_FIELD", "$.duration_policy.target_frames") ||
           originalIssue("BRIEF_DURATION_CHANGED", "$.manifest.duration_policy"))
         return {field: "response", help: "Supply a corrected response whose duration matches the original brief. The saved review will not change."};
