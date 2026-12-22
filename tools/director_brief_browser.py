@@ -25,10 +25,14 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         studio = Studio(root, "offline-director-browser-fixture")
     assert studio.v3_director_journal_enabled and studio.worker is None and studio.supervisor is None
     writes = []
+    api_requests = []
     accepted_posts = {"/api/v3/director/contexts", "/api/v3/director/jobs", "/api/v3/director/duration-proposal"}
 
     def application(environ, respond):
         method, path = environ["REQUEST_METHOD"], environ["PATH_INFO"]
+        if path.startswith("/api/"):
+            api_requests.append((method, path, environ.get("HTTP_X_CUTLINE_WORKSPACE"),
+                                 environ.get("HTTP_X_CUTLINE_REVIEW_SCOPE")))
         if method not in {"GET", "HEAD"}:
             writes.append((method, path))
             if method != "POST" or path not in accepted_posts:
@@ -48,10 +52,12 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
         command(api + "/actions", {"actions": [{"type": "key", "id": "director-brief-keyboard",
             "actions": [{"type": "keyDown", "value": value}, {"type": "keyUp", "value": value}]}]})
 
-    def tab_to(name):
+    def tab_to(name, *, initial_picker=False):
+        enter = "window.__cutline179RequestAudit.beginInitialTab();" if initial_picker else ""
         for _ in range(75):
-            if js("return document.activeElement.id === " + json.dumps("director-" + name)):
+            if js(enter + "return document.activeElement.id === " + json.dumps("director-" + name)):
                 return
+            enter = ""
             key("\ue004")
         raise AssertionError("Director keyboard target unreachable: " + name)
 
@@ -71,6 +77,237 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
             field.value=value;
             field.dispatchEvent(new Event("change",{bubbles:true}));
         }""".replace("VALUES", json.dumps(values)))
+
+    def check_intent_pickers(values, width):
+        # Capture trusted lifecycle events before the stock listeners run.
+        # Observe the actual native fetch without altering args or responses.
+        lines = (Path(__file__).resolve().parents[1] / "web/director.js").read_text().splitlines()
+        focus_line = lines.index('  window.addEventListener("focus", () => attempt(refresh));') + 1
+        visibility_line = lines.index('    if (document.visibilityState === "visible") attempt(refresh);') + 1
+        source_lines = {"focus": focus_line, "visibility": visibility_line}
+        for tag, source in {
+            "startup": "  controls(); refresh();",
+            "manual": '  $("refresh").addEventListener("click", () => { error(""); attempt(refresh); });',
+            "after-save": '      await refresh(); if (!halted) $("state-title").focus();',
+        }.items():
+            assert lines.count(source) == 1, tag
+            source_lines[tag] = lines.index(source) + 1
+        js("""const original = window.fetch, seen = [], diagnostic = [];
+            const sourceLine = LIFECYCLE_LINES;
+            let eventProof = null, observedLifecycle = null, phase = 'before-first-tab';
+            let initialTab = false;
+            const targetKind = target => target === window ? 'window' :
+                target === document ? 'document' : 'other';
+            function recordLifecycle(kind, event) {
+                observedLifecycle = {kind, target:targetKind(event.target), trusted:event.isTrusted,
+                    visible:document.visibilityState === 'visible', clock:performance.now()};
+            }
+            function onFocus(event) {
+                recordLifecycle('focus', event);
+                // Retain the actual event only for the gated first Tab traversal.
+                // At fetch it must still be synchronously dispatched to the stock
+                // window listener; do not accept a replayed or later element event.
+                if (event.isTrusted && initialTab && phase === 'initial-tab')
+                    eventProof = {kind:'focus', clock:performance.now(), event};
+            }
+            function onVisibility(event) {
+                recordLifecycle('visibility', event);
+                // Visibility remains diagnostic only; it is not a qualifying read.
+            }
+            function onKey(event) {
+                if (!event.isTrusted) return;
+                const id = event.target?.id;
+                if (event.key === 'Tab') phase = initialTab ? 'initial-tab' : 'later-tab';
+                else if (event.key === 'Escape') phase = 'escape';
+                else if (event.key === 'Enter' && id === 'director-import-save') phase = 'required-submit-key';
+                else if (id === 'director-narration-chooser') phase = 'narration-key';
+                else if (id === 'director-factual-chooser') phase = 'factual-key';
+            }
+            function onPointer(event) {
+                if (event.isTrusted && event.pointerType === 'touch')
+                    phase = event.type === 'pointerdown' ? 'touch-down' : 'touch-up';
+            }
+            function onInvalid(event) {
+                if (event.isTrusted && event.target?.id === 'director-factual')
+                    phase = 'required-invalid';
+            }
+            window.addEventListener('focus', onFocus, true);
+            document.addEventListener('visibilitychange', onVisibility, true);
+            document.addEventListener('keydown', onKey, true);
+            document.addEventListener('pointerdown', onPointer, true);
+            document.addEventListener('pointerup', onPointer, true);
+            document.addEventListener('invalid', onInvalid, true);
+            window.__cutline179RequestAudit = {seen, diagnostic,
+                beginInitialTab: () => { initialTab = true; },
+                endInitialTab: () => { initialTab = false; eventProof = null; },
+                stop: () => {
+                window.fetch = original;
+                window.removeEventListener('focus', onFocus, true);
+                document.removeEventListener('visibilitychange', onVisibility, true);
+                document.removeEventListener('keydown', onKey, true);
+                document.removeEventListener('pointerdown', onPointer, true);
+                document.removeEventListener('pointerup', onPointer, true);
+                document.removeEventListener('invalid', onInvalid, true);
+            }};
+            window.fetch = function(input, options) {
+                const director = location.origin + '/director.js:';
+                const frames = String(new Error().stack || '').split('\\n').map(frame => frame.trim());
+                const proof = eventProof;
+                const synchronousFocus = proof?.event.currentTarget === window &&
+                    (proof.event.eventPhase === Event.AT_TARGET || proof.event.eventPhase === Event.BUBBLING_PHASE) &&
+                    (window.event == null || window.event === proof.event);
+                const stock = WIDTH === 390 && initialTab && phase === 'initial-tab' &&
+                    synchronousFocus && performance.now() - proof.clock < 500 &&
+                    frames.some(frame => frame.startsWith('at refresh (' + director) ||
+                                         frame.startsWith('at async refresh (' + director)) &&
+                    frames.some(frame => frame.includes(director + sourceLine[proof.kind] + ':'));
+                const bound = stock && input === '/api/v3/director/jobs' &&
+                    options?.method === 'GET' && options.credentials === 'same-origin' &&
+                    options.cache === 'no-store' && options.redirect === 'error' &&
+                    !Object.hasOwn(options, 'body') &&
+                    options.headers?.['X-Cutline-Workspace'] === 'default' &&
+                    options.headers?.['X-Cutline-Review-Scope'] === 'owner/default';
+                if (diagnostic.length < 8) {
+                    // Exact recognized external-script URL and numeric source line,
+                    // independent of its function-name prefix or surrounding parentheses.
+                    const calls = Object.entries(sourceLine).filter(([,line]) =>
+                        frames.some(frame => frame.includes(director + line + ':'))).map(([tag]) => tag);
+                    const event = observedLifecycle;
+                    const delta = event ? performance.now() - event.clock : null;
+                    diagnostic.push({phase, calls, get:options?.method === 'GET',
+                        history:input === '/api/v3/director/jobs',
+                        signature:options?.credentials === 'same-origin' && options.cache === 'no-store' &&
+                            options.redirect === 'error' && !Object.hasOwn(options, 'body'),
+                        workspace:options?.headers?.['X-Cutline-Workspace'] === 'default',
+                        scope:options?.headers?.['X-Cutline-Review-Scope'] === 'owner/default',
+                        refreshNamed:frames.some(frame => frame.startsWith('at refresh (' + director) ||
+                            frame.startsWith('at async refresh (' + director)),
+                        lifecycle:event && {kind:event.kind, target:event.target, trusted:event.trusted,
+                            visible:event.visible, lag:delta < 25 ? 'under-25ms' : delta < 500 ? 'under-500ms' : 'stale'},
+                        focusDispatch:Boolean(synchronousFocus), bound:Boolean(bound)});
+                }
+                if (bound) eventProof = null; // One accepted read per observed event.
+                seen.push(bound ? proof.kind : null);
+                return Reflect.apply(original, this, arguments);
+            };""".replace("LIFECYCLE_LINES", json.dumps(source_lines)).replace("WIDTH", str(width)))
+        try:
+            exercise_intent_pickers(values, width)
+        finally:
+            js("""window.__cutline179RequestAudit.stop();
+                delete window.__cutline179RequestAudit;""")
+
+    def exercise_intent_pickers(values, width):
+        # Both real DOM controls enhance in place; their form values and native
+        # validity still belong to the original selects. The duration control
+        # and the existing submit/retry path must not change.
+        assert js("return [...document.querySelectorAll('main .choice-trigger')].map(x=>x.id)") == [
+            "director-narration-chooser", "director-factual-chooser"]
+        for field, label in (("narration", "Narration"), ("factual", "Factual intent")):
+            prefix = "document.getElementById(" + json.dumps("director-" + field + "-chooser") + ")"
+            assert js("return " + prefix + ".getAttribute('aria-label')") == label
+            assert js("return " + prefix + ".type") == "button"
+        assert js("return document.getElementById('director-factual').required")
+        assert js("return document.getElementById('director-factual-chooser').getAttribute('aria-required') === 'true'")
+        start = len(api_requests)
+
+        def call_counts(*, end_initial_tab=False):
+            leave = "window.__cutline179RequestAudit.endInitialTab();" if end_initial_tab else ""
+            return len(api_requests), js(leave + "return window.__cutline179RequestAudit.seen.length")
+
+        def opened(field):
+            return f"document.getElementById('director-{field}-chooser-list').matches(':popover-open')"
+
+        def focused(field):
+            return f"document.activeElement.id === 'director-{field}-chooser'"
+
+        def choose(field, value, index_key):
+            assert js("return " + focused(field))
+            key("\ue007")
+            wait(opened(field))
+            key(index_key)
+            key("\ue007")
+            wait(f"document.getElementById('director-{field}').value === " + json.dumps(value))
+            assert js("return " + focused(field)) and not js("return " + opened(field))
+
+        try:
+            tab_to("narration-chooser", initial_picker=True)
+        finally:
+            before_open = call_counts(end_initial_tab=True)
+        key("\ue007")
+        wait(opened("narration"))
+        rect = js("const r=document.getElementById('director-narration-chooser-list').getBoundingClientRect();"
+                  "return [r.left,r.right,r.top,r.bottom,innerWidth,innerHeight]")
+        assert 0 <= rect[0] < rect[1] <= rect[4] and 0 <= rect[2] < rect[3] <= rect[5], rect
+        key("\ue00c")
+        wait("!(" + opened("narration") + ")")
+        assert call_counts() == before_open, "Opening and dismissing the picker made an API call"
+        assert js("return " + focused("narration"))
+        assert js("return document.getElementById('director-narration').value") == values["narration"]
+        opposite = "none" if values["narration"] == "english" else "english"
+        choose("narration", opposite, "\ue010" if opposite == "none" else "\ue011")
+        choose("narration", values["narration"], "\ue010" if values["narration"] == "none" else "\ue011")
+
+        key("\ue004")
+        choose("factual", "", "\ue011")
+        tab_to("import-save")
+        before_invalid = call_counts()
+        key("\ue007")
+        wait(focused("factual"))
+        assert call_counts() == before_invalid, "Invalid picker submission made an API call"
+        assert js("return document.getElementById('director-factual').validity.valueMissing")
+        assert js("return document.getElementById('director-factual-chooser').getAttribute('aria-invalid') === 'true'")
+        choose("factual", values["factual"], "\ue010" if values["factual"] == "nonfiction" else "\ue015")
+        assert js("return !document.getElementById('director-factual-chooser').hasAttribute('aria-invalid')")
+        if width == 390:
+            tab_to("narration-chooser")
+            key("\ue007")
+            wait(opened("narration"))
+            index = 1 if opposite == "none" else 0
+            x, y = js("const r=document.getElementById('director-narration-chooser-option-" + str(index) +
+                      "').getBoundingClientRect();return [Math.round((r.left+r.right)/2),Math.round((r.top+r.bottom)/2)]")
+            command(api + "/actions", {"actions": [{"type": "pointer", "id": "director-intent-touch",
+                "parameters": {"pointerType": "touch"}, "actions": [
+                    {"type": "pointerMove", "origin": "viewport", "duration": 0, "x": x, "y": y},
+                    {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]}]})
+            wait("document.getElementById('director-narration').value === " + json.dumps(opposite))
+            assert js("return " + focused("narration")) and not js("return " + opened("narration"))
+            choose("narration", values["narration"], "\ue010" if values["narration"] == "none" else "\ue011")
+        audit = js("const {seen,diagnostic}=window.__cutline179RequestAudit;return {seen,diagnostic}")
+        seen, diagnostic = audit["seen"], audit["diagnostic"]
+        actual = api_requests[start:]
+        if width == 320:
+            assert not actual and not seen, (len(actual), len(seen), seen[:8], diagnostic)
+        else:
+            stock_read = ("GET", "/api/v3/director/jobs", "default", "owner/default")
+            actual_signature = [row == stock_read for row in actual[:8]]
+            assert len(actual) <= len(seen) <= 2 and all(item == "focus" for item in seen), (
+                len(actual), actual_signature, len(seen), seen[:8], diagnostic)
+            assert all(row == stock_read for row in actual), (len(actual), actual_signature, len(seen), seen[:8], diagnostic)
+            if seen:
+                print(f"Director 390px: attributed {len(seen)} stock refresh attempt(s) during first native Tab traversal", flush=True)
+
+    def check_intent_restore(values, page):
+        # Simulate a browser without the Popover feature only on this reload.
+        # The actual native selects, scoped form restore and no-submit behavior
+        # still run without the enhancement; remove before the next load.
+        token = cdp("Page.addScriptToEvaluateOnNewDocument",
+                    source="Reflect.deleteProperty(HTMLElement.prototype,'showPopover')")["identifier"]
+        try:
+            command(api + "/url", {"url": page})
+            wait("document.querySelector('#director-import-save')?.disabled === false")
+            assert js("return !('showPopover' in HTMLElement.prototype) && !document.querySelector('main .choice-trigger')")
+            for field in ("narration", "factual"):
+                assert js(f"return document.getElementById('director-{field}').value") == values[field]
+                assert js(f"return document.getElementById('director-{field}').tabIndex") >= 0
+        finally:
+            cdp("Page.removeScriptToEvaluateOnNewDocument", identifier=token)
+        command(api + "/url", {"url": page})
+        wait("document.querySelector('#director-import-save')?.disabled === false && "
+             "document.getElementById('director-factual-chooser') !== null")
+        for field in ("narration", "factual"):
+            assert js(f"return document.getElementById('director-{field}').value") == values[field]
+            assert js(f"return document.querySelector('#director-{field}-chooser .choice-label').textContent === "
+                      f"document.getElementById('director-{field}').selectedOptions[0].label")
 
     def capture(name, section):
         if evidence_dir is None:
@@ -94,12 +331,30 @@ def check_director_brief(command, api, cdp, js, home, evidence_dir=None):
             for index, (width, case_id, shots) in enumerate(((320, "silent_window_30", 2),
                     (390, "science_prism_30", 4), (1440, "science_water_cycle_30", 7))):
                 cdp("Emulation.setDeviceMetricsOverride", width=width, height=844, deviceScaleFactor=1, mobile=width < 500)
-                command(api + "/url", {"url": f"http://127.0.0.1:{server.server_port}/director"})
-                wait("document.querySelector('#director-import-save')?.disabled === false")
+                page = f"http://127.0.0.1:{server.server_port}/director"
+                if width == 390:
+                    # Reuse this scenario's normal incoming navigation for
+                    # fallback. The 320px journey already saved both values
+                    # through the actual chooser; one extra load re-enables it.
+                    earlier = field_values(cases["silent_window_30"], "5.07")
+                    prior_writes = list(writes)
+                    check_intent_restore(earlier, page)
+                    assert writes == prior_writes
+                else:
+                    command(api + "/url", {"url": page})
+                cdp("Page.bringToFront")
+                wait("document.visibilityState === 'visible' && document.hasFocus() && "
+                     "document.querySelector('#director-import-save')?.disabled === false && "
+                     "document.getElementById('director-factual-chooser') !== null")
                 assert js("return innerWidth") == width
                 assert js("return document.documentElement.scrollWidth <= innerWidth")
                 values = field_values(cases[case_id], "0.001" if index == 0 else "5.07")
                 set_fields(values)
+                if width in (320, 390):
+                    prior_writes = list(writes)
+                    check_intent_pickers(values, width)
+                    assert writes == prior_writes
+                    print(f"PASS: Director intent picker at {width}px; native keys, zero picker API requests", flush=True)
                 assert js("return document.getElementById('director-minimum').disabled")
                 if index == 0:
                     tab_to("minimum-mode")
