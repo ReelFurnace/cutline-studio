@@ -220,6 +220,21 @@ class Studio:
         review_scope=f"{member or 'owner'}/{workspace_id}"
         needs_setup=bool(member and self.tenants.needs_onboarding(catalog))
         google_signed_in=bool(google_session or member)
+        def receipt_view():
+            if not (google_session or member):
+                return None
+            return self.accounts.create_receipt_session_view(cookie, member=member, scope=scope)
+
+        def receipt_view_headers():
+            requested = e.get("HTTP_X_CUTLINE_CREATE_RECEIPT")
+            if requested is None:
+                return ()
+            current_view = receipt_view()
+            if (not isinstance(requested, str) or not re.fullmatch(r"[0-9a-f]{64}", requested)
+                    or current_view is None or not hmac.compare_digest(requested, current_view)):
+                raise Conflict("This tab's sign-in changed or cannot be confirmed. Reload Create to check the saved request.")
+            return (("X-Cutline-Create-Receipt", current_view),)
+
         def youtube():
             return self.accounts.youtube_for_workspace(store,member=member,workspace_id=workspace_id)
         if oauth and oauth.group(1)=="youtube":
@@ -393,7 +408,15 @@ class Studio:
                     raw = raw.replace(b"<!-- v3-review-link -->", b'<a class="link-button secondary" href="/reviews">Review saved videos</a>')
                 if self.v3_director_journal_enabled:
                     raw = raw.replace(b"<!-- v3-director-link -->", b'<a class="link-button secondary" href="/director">Review an imported plan</a>')
-                return respond("200 OK",raw,"text/html; charset=utf-8")
+                signed_create = page == "index.html" and bool(google_session or member)
+                if signed_create:
+                    try:
+                        view = receipt_view() or "unavailable"
+                    except (sqlite3.Error, OSError):
+                        view = "unavailable"
+                    raw = raw.replace(b"<!-- create-receipt-view -->",
+                                      ('<meta name="create-receipt-view" content="' + view + '">').encode())
+                return respond("200 OK",raw,"text/html; charset=utf-8",private=signed_create)
         if method=="GET" and path=="/api/settings":
             sessions={"count":0,"sessions":[]}
             if google_session or member:
@@ -417,7 +440,14 @@ class Studio:
                                      "youtube":{"configured":self.accounts.youtube_enabled,
                                                 "channels":channels,"channel":channels[0] if channels else None,**connection}})
         if method=="GET" and path=="/api/workspaces":
-            return respond("200 OK",{"active":workspace_id,"workspace_scope":scope,"workspaces":catalog.list()})
+            try:
+                headers = receipt_view_headers()
+            except Conflict as error:
+                return respond("409 Conflict",{"error":str(error)},private=True)
+            except (sqlite3.Error,OSError):
+                return respond("503 Service Unavailable",{"error":"The current sign-in cannot be verified yet."},private=True)
+            return respond("200 OK",{"active":workspace_id,"workspace_scope":scope,"workspaces":catalog.list()},
+                           more=headers,private=bool(headers))
         if method=="GET" and path=="/api/providers":
             authenticated=bool(owner_session or member)
             p=provider_status(include_key_mask=authenticated)
@@ -439,6 +469,12 @@ class Studio:
         submission = re.fullmatch(rf"/api/submissions/({RUN})",path)
         if method=="GET" and submission:
             try:
+                headers = receipt_view_headers()
+            except Conflict as error:
+                return respond("409 Conflict",{"error":str(error)},private=True)
+            except (sqlite3.Error,OSError):
+                return respond("503 Service Unavailable",{"error":"The current sign-in cannot be verified yet."},private=True)
+            try:
                 result=self.tenants.admission.lookup(member,workspace_id,submission.group(1),scope=scope)
                 if result["admission"]["status"]=="unknown":
                     with store.tx(False) as cx:
@@ -446,7 +482,7 @@ class Studio:
                     if row:
                         result["id"]=row["run_id"]
                         result["admission"]["status"]="admitted"
-                return respond("200 OK",result)
+                return respond("200 OK",result,more=headers,private=bool(headers))
             except (Conflict,sqlite3.Error,OSError):
                 return respond("503 Service Unavailable",{"error":"The submission outcome cannot be checked yet. Keep the same request ID."})
         if method=="GET" and path=="/api/library":

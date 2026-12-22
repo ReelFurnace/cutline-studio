@@ -292,18 +292,37 @@ function createBusy(value) {
   $("check-submission").disabled=value;
   suggestionControls();
 }
+const mountedReceiptView=document.querySelector('meta[name="create-receipt-view"]')?.content||null;
+async function checkSavedReceipt(entry,scope) {
+  if (mountedReceiptView===null) return req("/api/submissions/"+entry.id);
+  const held="This tab’s sign-in can’t be verified. Reload Create before checking the saved request.";
+  if (!/^[0-9a-f]{64}$/.test(mountedReceiptView)) throw Error(held);
+  const read=async url=>{
+    const response=await fetch(url,{
+      cache:"no-store",credentials:"same-origin",headers:{"X-Cutline-Create-Receipt":mountedReceiptView}
+    });
+    if (!response.ok||response.headers.get("X-Cutline-Create-Receipt")!==mountedReceiptView) throw Error(held);
+    return response.json();
+  };
+  const result=await read("/api/submissions/"+entry.id);
+  const current=await read("/api/workspaces");
+  if (current.workspace_scope!==scope) throw Error(held);
+  return result;
+}
 $("check-submission")?.addEventListener("click",async () => {
   if (locked||!submission) return;
   createBusy(true);
   const entry=submission,scope=pageScope;
   try {
-    const r=await req("/api/submissions/"+entry.id);
+    const r=await checkSavedReceipt(entry,scope);
     if (!sameSubmission(r,entry,scope)) return;
     if (r.admission.status==="admitted"&&r.id!==null) acknowledged(r.id);
     else if (definitiveNonAdmission(r,entry,scope)) return;
     else recovery("This submission hasn’t appeared yet. If it is still in transit, it could still be accepted. Retry the same settings to reuse its ID.");
-  } catch (_) { recovery(maybeQueued); }
-  finally { createBusy(false); }
+  } catch (_) {
+    recovery(mountedReceiptView===null ? maybeQueued
+      : "The saved request is unchanged. Reload Create if your sign-in changed, then check it again.");
+  } finally { createBusy(false); }
 });
 $("new")?.addEventListener("submit",async event => {
   event.preventDefault();

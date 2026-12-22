@@ -343,6 +343,11 @@ class GoogleAccounts:
             row=self._member_session(cx,cookie_header,now)
             return row["token_hash"] if row and row["member_id"]==member else None
 
+    def create_receipt_session_view(self, cookie_header, *, member, scope):
+        """A read-only equality marker, never accepted as authentication."""
+        session = self.youtube_session_hash(cookie_header, self._now(), member=member)
+        return _sha("cutline-create-receipt-view-v1\0" + scope + "\0" + session) if session else None
+
     def youtube_for_workspace(self,store,*,member,workspace_id):
         """Return the YouTube service for a workspace resolved by the caller."""
         if member is not None and not (isinstance(member,str) and re.fullmatch(r"[a-f0-9]{32}",member)):
