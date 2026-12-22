@@ -229,6 +229,67 @@ class Studio:
                 return respond("503 Service Unavailable", {"error": "Saved storyboard display is unavailable."}, private=True)
             return respond("200 OK", raw, "text/javascript; charset=utf-8", private=True)
 
+        def library_selection_enabled():
+            return (os.getenv("CUTLINE_V3_LIBRARY_EXPORT_SELECTION") == "1" and not public
+                    and not self.live.deployment_enabled and getattr(self, "v3_review_ui_enabled", False))
+
+        library_review = re.fullmatch(rf"/library/review/({RUN})", path)
+        if library_review or path == "/library-selection.js":
+            if (not library_selection_enabled() or not owner_session or member is not None
+                    or method not in ("GET", "HEAD")):
+                return respond("404 Not Found", {"error": "Saved export selection is unavailable."}, private=True)
+            try:
+                if self.workspaces.active(cookie) != DEFAULT:
+                    return respond("404 Not Found", {"error": "Saved export selection is unavailable."}, private=True)
+                if library_review:
+                    raw = (WEB / "library-review.html").read_bytes().replace(
+                        b"<!-- library-selection-run -->", library_review.group(1).encode("ascii"))
+                    return respond("200 OK", raw, "text/html; charset=utf-8",
+                                   [("Referrer-Policy", "no-referrer")], private=True)
+                raw = (WEB / "library-selection.js").read_bytes()
+                return respond("200 OK", raw, "text/javascript; charset=utf-8", private=True)
+            except (Conflict, sqlite3.Error, OSError):
+                return respond("503 Service Unavailable", {"error": "Saved workspace data is unavailable."}, private=True)
+
+        library_selection = re.fullmatch(rf"/api/v3/runs/({RUN})/library-export-selection", path)
+        if library_selection:
+            # Request headers compare with, but cannot select, an authenticated
+            # workspace. This flag is process configuration, not a request flag.
+            if not library_selection_enabled():
+                return respond("404 Not Found", {"error": "Saved export selection is unavailable."}, private=True)
+            if not (owner_session or member):
+                more = () if not self.credential else [("WWW-Authenticate", 'Basic realm="ReelFurnace", charset="UTF-8"')]
+                return respond("401 Unauthorized", {"error": "Sign in before selecting a saved export."}, more=more, private=True)
+            if not owner_session or member is not None:
+                return respond("404 Not Found", {"error": "Saved export selection is unavailable."}, private=True)
+            if method not in ("GET", "HEAD"):
+                return respond("405 Method Not Allowed", {"error": "Use GET or HEAD to check a saved export."},
+                               more=[("Allow", "GET, HEAD")], private=True)
+            from .v3.execution import TrustedScope
+            from .v3.library_export_selection import verify_library_export_selection
+
+            try:
+                workspace = self.workspaces.active(cookie)
+                review_identity = "owner/" + workspace
+                query = verify_read_scope(workspace, review_identity)
+                if query or e.get("QUERY_STRING"):
+                    raise APIError(400, "LIBRARY_EXPORT_SELECTION_INVALID", "Use an exact saved export selection.")
+                if workspace != DEFAULT:
+                    return respond("404 Not Found", {"error": "Saved export selection is unavailable."}, private=True)
+                # An exact digest is an equality comparison, not admission,
+                # creative approval, or authorization for the media path.
+                value = verify_library_export_selection(
+                    self.store, TrustedScope("owner", workspace), library_selection.group(1),
+                    e.get("HTTP_X_CUTLINE_LIBRARY_SELECTION"),
+                )
+                return respond("200 OK", value, more=[("X-Cutline-Workspace", workspace),
+                    ("X-Cutline-Review-Scope", review_identity)], private=True)
+            except APIError as error:
+                status = HTTPStatus(error.status)
+                return respond(f"{status.value} {status.phrase}", error.public(), private=True)
+            except (Conflict, sqlite3.Error, OSError):
+                return respond("503 Service Unavailable", {"error": "Saved workspace data is unavailable."}, private=True)
+
         storyboard = re.fullmatch(rf"/api/v3/runs/({RUN})/compiled-storyboard", path)
         if storyboard:
             from .v3.compiled_storyboard import read_compiled_storyboard, unavailable
@@ -463,6 +524,29 @@ class Studio:
                     raw = raw.replace(b"<!-- v3-review-link -->", b'<a class="link-button secondary" href="/reviews">Review saved videos</a>')
                 if self.v3_director_journal_enabled:
                     raw = raw.replace(b"<!-- v3-director-link -->", b'<a class="link-button secondary" href="/director">Review an imported plan</a>')
+                private_library = (page == "library.html" and library_selection_enabled()
+                                   and owner_session and member is None and workspace_id == DEFAULT)
+                if private_library:
+                    from .v3.execution import TrustedScope
+                    from .v3.library_export_selection import recent_library_export_binding
+
+                    try:
+                        selection = recent_library_export_binding(store, TrustedScope("owner", DEFAULT))
+                    except APIError:
+                        selection = None
+                    if selection is not None:
+                        run = html.escape(selection["run_id"], quote=True)
+                        digest = html.escape(selection["selection_digest"], quote=True)
+                        card = ('<section class="panel" aria-labelledby="library-v3-title">'
+                                '<h2 id="library-v3-title">Saved V3 export</h2>'
+                                '<p>Check the exact verified revision before opening a review.</p>'
+                                '<button type="button" id="library-selection-open" '
+                                f'data-run="{run}" data-selection="{digest}" disabled>Check saved export</button>'
+                                '<p id="library-selection-status" role="status"></p></section>'
+                                '<script defer src="/library-selection.js"></script>')
+                        raw = raw.replace(b"<!-- library-v3-selection -->", card.encode())
+                if page == "library.html":
+                    raw = raw.replace(b"<!-- library-v3-selection -->", b"")
                 signed_create = page == "index.html" and bool(google_session or member)
                 if signed_create:
                     try:
@@ -471,7 +555,7 @@ class Studio:
                         view = "unavailable"
                     raw = raw.replace(b"<!-- create-receipt-view -->",
                                       ('<meta name="create-receipt-view" content="' + view + '">').encode())
-                return respond("200 OK",raw,"text/html; charset=utf-8",private=signed_create)
+                return respond("200 OK",raw,"text/html; charset=utf-8",private=signed_create or private_library)
         if method=="GET" and path=="/api/settings":
             sessions={"count":0,"sessions":[]}
             if google_session or member:
