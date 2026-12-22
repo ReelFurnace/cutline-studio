@@ -1,0 +1,181 @@
+name: QA97 native 200% scoped recovery (no uploads)
+on:
+  pull_request:
+    branches: [development]
+    types: [labeled]
+    paths:
+      - '.github/workflows/qa97-native-recovery.yml'
+      - 'tools/qa97_native_recovery.py'
+      - 'tools/qa97_recovery_fixture.py'
+      - 'tools/qa97_saved_reader.py'
+permissions:
+  contents: read
+concurrency:
+  group: qa97-native-recovery-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  native-recovery:
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'enhancement' &&
+      join(github.event.pull_request.labels.*.name, ',') == 'enhancement' &&
+      github.event.sender.id == 90269544 &&
+      github.event.repository.id == 1486099011 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.head.repo.id == 1486099011 &&
+      github.event.pull_request.base.repo.id == 1486099011 &&
+      github.event.pull_request.base.sha == 'f160c4e98fd37f54d12972a9f89f1c9ee53df456' &&
+      github.event.pull_request.head.ref == 'qa/97-native-recovery-f160c4e' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      SOURCE_HEAD: f160c4e98fd37f54d12972a9f89f1c9ee53df456
+      SOURCE_TREE: 984b4578e71fa7205ebe3919bfdcfc105b12012b
+      ACTUATOR_SHA256: 777c06075a355650069a65835c7ba0bab97e6b4abb062c7d932662038b3d544a
+      RECOVERY_SHA256: 75257ace4615b80331378d26635b43406f1fc4a557d5ea9e146aa5a99cff4e81
+      READER_SHA256: a16b0fb0e7cda54d6c8aa57bc33d5d0e7208ffaf00783617708ba5c8dc65250f
+    steps:
+      - name: Install stock desktop prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "$VERSION_CODENAME" = noble
+          grep -qx 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' /etc/apt/sources.list.d/ubuntu.sources
+          packages=(xvfb xauth x11-utils xdotool openbox libnss3-tools python3-cryptography
+                    ffmpeg util-linux fonts-dejavu-core iproute2)
+          desktop_ready() {
+            for name in "${packages[@]}"; do
+              test "$(dpkg-query -W -f='${db:Status-Status}' "$name" 2>/dev/null)" = installed || return 1
+            done
+            for exe in google-chrome chromedriver Xvfb xauth xdpyinfo xprop xdotool openbox certutil ffmpeg ffprobe prlimit findmnt unshare setpriv ip; do
+              command -v "$exe" >/dev/null || return 1
+            done
+            /usr/bin/python3 -I -B -c 'import cryptography' || return 1
+            /usr/bin/ffmpeg -hide_banner -filters 2>/dev/null | grep -F ' flite ' >/dev/null || return 1
+            /usr/bin/ffmpeg -hide_banner -encoders 2>/dev/null | grep -F ' libx264 ' >/dev/null || return 1
+          }
+          if desktop_ready; then
+            printf '%s\n' QA97_DESKTOP_PREINSTALLED
+            exit 0
+          fi
+          sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-
+                   -o APT::Get::AllowUnauthenticated=false -o Acquire::Retries=1
+                   -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=25)
+          # Run only the signed runner sources before checking out product code.
+          # Emit only bounded phase tokens; never dump apt environment or raw output.
+          apt_stage() {
+            local mark="$1" deadline="$2" rc
+            shift 2
+            printf 'QA97_APT_%s_START\n' "$mark"
+            if sudo -n /usr/bin/timeout --kill-after=8s "$deadline" /usr/bin/env -i \
+                PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive \
+                /usr/bin/apt-get "${sources[@]}" "$@" >/dev/null 2>&1; then
+              printf 'QA97_APT_%s_OK\n' "$mark"
+            else
+              rc=$?
+              case "$rc" in
+                124|137) printf 'QA97_APT_%s_TIMEOUT\n' "$mark" ;;
+                *) printf 'QA97_APT_%s_FAILED\n' "$mark" ;;
+              esac
+              return 1
+            fi
+          }
+          apt_stage INDEX 115s -o APT::Update::Error-Mode=any update -qq
+          apt_stage DOWNLOAD 150s install -y --download-only --no-install-recommends "${packages[@]}"
+          apt_stage INSTALL 100s install -y --no-download --no-install-recommends "${packages[@]}"
+          if ! desktop_ready; then
+            printf '%s\n' QA97_DESKTOP_RUNTIME_INCOMPLETE
+            exit 1
+          fi
+          printf '%s\n' QA97_DESKTOP_PREREQUISITES_READY
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require exact reviewed parent and isolated scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_HEAD"
+          test "$(git rev-parse "$SOURCE_HEAD^{tree}")" = "$SOURCE_TREE"
+          expected="$(printf 'A\t%s\nA\t%s\nA\t%s\nA\t%s\n' \
+            .github/workflows/qa97-native-recovery.yml tools/qa97_native_recovery.py \
+            tools/qa97_recovery_fixture.py tools/qa97_saved_reader.py)"
+          test "$(git diff-tree --no-commit-id --no-renames -r --name-status "$SOURCE_HEAD" HEAD)" = "$expected"
+          for path in .github/workflows/qa97-native-recovery.yml tools/qa97_native_recovery.py \
+                      tools/qa97_recovery_fixture.py tools/qa97_saved_reader.py; do
+            test "$(git ls-tree HEAD -- "$path" | cut -d ' ' -f1)" = 100644
+          done
+          printf '%s  %s\n' "$ACTUATOR_SHA256" tools/qa97_native_recovery.py \
+            "$RECOVERY_SHA256" tools/qa97_recovery_fixture.py "$READER_SHA256" tools/qa97_saved_reader.py \
+            | sha256sum --status --check
+          printf '%s\n' QA97_RECOVERY_SOURCE_PINNED
+      - name: Probe exact native recovery in an output-free session
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          name=qa97recover
+          sudo -n useradd --system --no-create-home --shell /usr/sbin/nologin "$name"
+          uid="$(id -u "$name")"; gid="$(id -g "$name")"
+          scratch="$(mktemp -d /var/tmp/qa97-recovery.XXXXXXXX)"
+          trap 'sudo -n rm -rf -- "$scratch"' EXIT
+          mkdir -m700 "$scratch/repo"
+          git archive "$EXPECTED_HEAD" | tar --extract --directory "$scratch/repo" --no-same-owner --no-same-permissions
+          test -z "$(find "$scratch/repo" ! -type f ! -type d -print -quit)"
+          test ! -e "$scratch/repo/.git" && test ! -e "$scratch/repo/.env"
+          chmod 0755 "$scratch"
+          chmod -R a+rX,go-w "$scratch/repo"
+          printf '%s\n' QA97_RECOVERY_ISOLATED_LAUNCH
+          # Retain no raw data; a streaming allowlist observes only fixed success stage tokens.
+          set +e
+          sudo -n /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/timeout --kill-after=6s 160s \
+            /usr/bin/unshare --net --mount --ipc --pid --fork --kill-child=KILL --mount-proc /bin/bash -ec '
+              /usr/bin/mount --make-rprivate /
+              /usr/bin/mount --bind "$3/repo" "$3/repo"
+              /usr/bin/mount -o remount,bind,ro,nodev,nosuid "$3/repo"
+              /usr/bin/mount -t tmpfs -o mode=1777,size=768M,nosuid,nodev tmpfs /tmp
+              /usr/bin/mount -t tmpfs -o mode=0755,size=128M,nosuid,nodev tmpfs /run
+              /usr/bin/mount -t tmpfs -o mode=1777,size=192M,nosuid,nodev tmpfs /dev/shm
+              /usr/bin/install -d -m 1777 /tmp/.X11-unix
+              /usr/sbin/ip link set lo up
+              test -z "$(/usr/sbin/ip -o route show table main)"
+              cd "$3/repo"
+              exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups /usr/bin/env -i \
+                HOME=/tmp LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
+                /usr/bin/python3 -I -B tools/qa97_native_recovery.py
+            ' _ "$uid" "$gid" "$scratch" 2>&1 | /usr/bin/awk '
+              BEGIN {
+                words[1] = "QA97_RECOVERY_NATIVE_200_READ_ONLY_CHECK"
+                words[2] = "QA97_RECOVERY_NATIVE_200_SINGLE_LOCAL_COMMAND"
+                words[3] = "QA97_RECOVERY_NATIVE_200_SAME_RECEIPT"
+                words[4] = "QA97_RECOVERY_NATIVE_200_VERIFIED_OWN_AND_PRIOR_EXPORTS"
+              }
+              {
+                for (i = 1; i <= 4; i++) {
+                  if ($0 == words[i]) {
+                    if (i != accepted + 1) invalid = 1
+                    if (!invalid) { accepted = i; print words[i]; fflush() }
+                  }
+                }
+              }
+              END {
+                if (invalid) { print "QA97_RECOVERY_RECEIPT_ORDER_HELD"; exit 42 }
+                if (accepted != 4) { print "QA97_RECOVERY_RECEIPT_INCOMPLETE"; exit 43 }
+              }
+            '
+          rc=("${PIPESTATUS[@]}")
+          set -e
+          case "${rc[0]}" in
+            124|137) printf '%s\n' QA97_RECOVERY_LAUNCH_DEADLINE_HELD; exit 1 ;;
+            0) ;;
+            *) printf '%s\n' QA97_RECOVERY_APP_OR_LAUNCH_HELD; exit 1 ;;
+          esac
+          test "${rc[1]}" = 0
+          printf '%s\n' QA97_RECOVERY_NATIVE_200_CHAIN_PASSED_NO_UPLOAD
