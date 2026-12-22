@@ -806,17 +806,50 @@ $("runs-filter")?.addEventListener("change",event=>{
   const list=$("runs");
   if (list && lastCollectionView.has(list)) listing(list,latestRuns,false,event.target.value);
 });
+function showLibraryRestart(message,scopeChanged=false) {
+  const list=$("library"), button=$("library-more"), status=$("library-page-status"), restart=$("library-restart");
+  const focus=document.activeElement;
+  const recovery=$("saved-recovery-list");
+  const moveFocus=focus===button || focus===document.body || (focus &&
+    (list.contains(focus) || (scopeChanged && recovery?.contains(focus))));
+  libraryBefore=null;
+  libraryRuns=[];
+  lastCollectionView.delete(list);
+  list.replaceChildren();
+  button.hidden=true;
+  if (scopeChanged) {
+    workspaceChanged=true;
+    button.disabled=true;
+    if (recovery) {
+      recovery.replaceChildren();
+      lastCollectionView.delete(recovery);
+      $("saved-recovery").hidden=true;
+    }
+  }
+  status.textContent=message;
+  restart.hidden=false;
+  if (moveFocus) restart.focus();
+}
+const holdLibraryScope=()=>showLibraryRestart("The active workspace changed. Start again to load its Library.",true);
 async function loadLibrary(before=null) {
   const list=$("library"), button=$("library-more"), status=$("library-page-status");
-  if (libraryLoading) return;
+  if (libraryLoading || workspaceChanged || !pageScope) return;
+  const scope=pageScope;
+  const sameScope=()=>!workspaceChanged && pageScope===scope;
   libraryLoading=true;
   button.disabled=true;
   list.setAttribute("aria-busy","true");
   if (before) status.textContent="Loading older Shorts…";
   try {
     const data=await req("/api/library"+(before?"?before="+encodeURIComponent(before):""));
-    if ((data.workspace_scope||data.workspace_id)!==pageScope)
-      throw Error("The active workspace changed. Reload before continuing.");
+    if (!sameScope()) return;
+    const responseScope=data?.workspace_scope??data?.workspace_id;
+    if (typeof responseScope!=="string" || !responseScope)
+      throw Error("The Library could not verify this page’s workspace. Try again.");
+    if (responseScope!==scope) {
+      holdLibraryScope();
+      return;
+    }
     const known=new Set(before?libraryRuns.map(run=>run.id):[]);
     const added=data.runs.filter(run=>!known.has(run.id));
     libraryRuns=before?[...libraryRuns,...added]:added;
@@ -830,11 +863,17 @@ async function loadLibrary(before=null) {
       ? (libraryBefore?added.length+" more Shorts loaded.":"You’ve reached the oldest saved Short.")
       : "";
   } catch (err) {
+    if (!sameScope()) return;
     if (!before) throw err;
+    if (before===libraryBefore && err.status===404 &&
+        err.response?.error==="This library page is no longer available. Reload to start again.") {
+      showLibraryRestart("This page is no longer available. Start again to load the latest saved Shorts.");
+      return;
+    }
     status.textContent=err.message||"Couldn’t load older Shorts. Try again.";
   } finally {
     libraryLoading=false;
-    button.disabled=false;
+    button.disabled=!sameScope();
     list.removeAttribute("aria-busy");
   }
 }
@@ -842,14 +881,16 @@ $("library-more")?.addEventListener("click",()=>{
   if (libraryBefore&&!libraryLoading) void loadLibrary(libraryBefore);
 });
 async function refresh() {
-  if (polling) return;
+  if (polling || ($("library") && workspaceChanged)) return;
   polling=true;
   try {
     const data=await req("/api/runs");
+    if ($("library") && workspaceChanged) return;
     const workspace=data.workspace_id||"default";
     const scope=data.workspace_scope||workspace;
     if (pageScope&&pageScope!==scope) {
       workspaceChanged=true;
+      if ($("library")) holdLibraryScope();
       pendingSuggestion=null;
       suggestionReady=false;
       suggestionControls();
@@ -914,7 +955,10 @@ async function refresh() {
       latestRuns=data.runs;
       listing($("runs"),latestRuns,false,$("runs-filter")?.value||"all");
     }
-    if ($("library")) await loadLibrary();
+    if ($("library")) {
+      await loadLibrary();
+      if (workspaceChanged) return;
+    }
     if ($("key-status")) {
       const settings=await req("/api/settings");
       $("key-status").textContent=settings.key_configured?"Configured":"Not configured";

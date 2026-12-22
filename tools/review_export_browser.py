@@ -67,14 +67,26 @@ def _review_reader_state(js):
               " downloads:document.querySelectorAll('#review-downloads a').length};")
 
 
-def prepare_owner_export(fixture, home, *, shots=7):
+def prepare_owner_export(fixture, home, *, shots=7, split_scene=False):
     # Preparation uses the real WSGI app and worker, not fake Review
     # responses, route overrides, working-database grafts, or receipt writes.
     required = ("ffmpeg", "ffprobe", "prlimit")
     if not all(shutil.which(name) for name in required):
         raise RuntimeError("Ordinary Review export browser check requires FFmpeg/ffprobe/prlimit; no skip.")
     planned_audio = synthesize_offline(SCRIPT, home / "review-export-planning.wav")
-    plan = fixture.plan(manifest=fixture_manifest(shots, speech_metadata=planned_audio))
+    manifest = fixture_manifest(shots, speech_metadata=planned_audio)
+    if split_scene:
+        # Return to the first scene after a different one without changing the
+        # selected clip durations or the cross-cut narration/silence.
+        alternate = manifest["shots"][2:5]
+        events = [event for shot in alternate for event in shot["event_ids"]]
+        original = manifest["scenes"][0]
+        original["event_ids"] = [event for event in original["event_ids"] if event not in events]
+        manifest["scenes"].append({"id": "scene_1", "event_ids": events,
+            "description": "A different synthetic scene between two visits to the first."})
+        for shot in alternate:
+            shot["scene_id"] = "scene_1"
+    plan = fixture.plan(manifest=manifest)
     status, _, admitted = fixture.admit(plan, request_id="ordinary-owner-export-browser")
     assert status == 201, (status, admitted.get("code", "NO_API_CODE"))
     run = admitted["id"]
@@ -184,8 +196,19 @@ def _download_path_state(file, size_bytes, expected_names):
 
 
 def check_owner_export(fixture, command, api, cdp, js, home, page, *, export_download):
-    run, observed, proof, expected = prepare_owner_export(fixture, home)
+    measure = fixture.studio.v3_compiled_storyboard_enabled
+    run, observed, proof, expected = prepare_owner_export(fixture, home, split_scene=measure)
     run_url = "/api/v3/runs/" + run
+    if measure:
+        status, _, timing = fixture.call(run_url + "/compiled-storyboard")
+        assert status == 200, timing.get("code")
+        assert [scene["id"] for scene in timing["scenes"]] == ["scene_0", "scene_1", "scene_0"]
+        assert [len(scene["shots"]) for scene in timing["scenes"]] == [2, 3, 2]
+        narration, silence = timing["audio"]
+        assert narration["kind"] == "narration" and silence["kind"] == "silence"
+        assert silence["start_frame"] + silence["duration_frames"] == 720
+        assert sum(0 < shot["start_frame"] < narration["duration_frames"]
+                   for scene in timing["scenes"] for shot in scene["shots"]) >= 2
     for width in (320, 390):
         directory = home / f"ordinary-review-downloads-{width}"
         directory.mkdir(mode=0o700)
@@ -228,6 +251,23 @@ def check_owner_export(fixture, command, api, cdp, js, home, page, *, export_dow
             "Narration: Complete", "Silence: Complete", "Timeline: Complete",
             "Render: Complete", "Captions: Complete", "Technical check: Complete"]
         assert not any(node["node_id"] in labels[i] for i, node in enumerate(observed["nodes"]))
+        if measure:
+            storyboard = "#review-storyboard-pane > summary"
+            read = "#review-storyboard-read"
+            for selector in (storyboard, read):
+                _ready_review_target(js, selector)
+                target = command(api + "/element", {"using": "css selector", "value": selector})
+                identifier = target["element-6066-11e4-a52e-4f735466cecf"]
+                command(api + "/element/" + identifier + "/value", {"text": "\ue007"})
+            _wait(lambda: js("return document.querySelectorAll('#review-storyboard-scenes ol > li').length === 7"
+                             " && document.querySelectorAll('#review-storyboard-audio > li').length === 2"),
+                  "seven measured shots, cross-cut narration and the silence row")
+            assert js("return document.activeElement === document.querySelector('#review-storyboard-read')"
+                      " && Array.from(document.querySelectorAll('#review-storyboard-scenes h4'),h=>h.textContent).join('|')"
+                      " === 'Scene scene_0|Scene scene_1|Scene scene_0'"
+                      " && document.querySelector('#review-storyboard-status').textContent.includes('0:24.000 measured duration')"
+                      " && document.querySelector('#review-storyboard-audio li:last-child').textContent.includes('Intentional silence')"
+                      " && !document.querySelector('#review-storyboard-caption-details').hidden")
         assert js("return document.documentElement.scrollWidth <= innerWidth")
         for label, (revision, name) in expected.items():
             path = run_url + "/exports/" + revision.revision_id

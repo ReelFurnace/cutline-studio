@@ -265,7 +265,9 @@ def run(evidence_dir=None, *, local_recovery_only=False):
         command(api+"/url", {"url": "about:blank"})
         f = V3Routes()
         f.root = Store(home / "ordinary-export-data")
-        f.studio = Studio(f.root, "browser-fixture")
+        with patch.dict(os.environ, {"CUTLINE_V3_REVIEW_STORYBOARD": "1"}):
+            f.studio = Studio(f.root, "browser-fixture")
+        assert f.studio.v3_compiled_storyboard_enabled
         f.auth = f.studio.credential
         assert f.studio.worker is None and f.studio.supervisor is None
         check_owner_export(f, command, api, cdp, js, home, page, export_download=export_download)
