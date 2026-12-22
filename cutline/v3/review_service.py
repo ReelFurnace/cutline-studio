@@ -541,8 +541,8 @@ class ReviewService:
                 data["request_id"], digest_json(data), encoded, canonical(decision), digest_json(decision), now))
             return self._view(cx, session)
 
-    def _declared_factual_context(self, cx, view):
-        """Read-only context display; never creates a source-review evidence record."""
+    def _declared_factual_lineage(self, cx, view):
+        """Read-only exact direct lineage; never confers factual authority."""
         if not view["current_binding"]:
             return None
         from .director_execution import DirectorExecution, LineageError
@@ -576,10 +576,16 @@ class ReviewService:
                     or digest_json(review["manifest"]) != saved["manifest_sha256"]
                     or digest_json(review["claims"]) != plan["claims_sha256"]):
                 return None
-            # The plans, claims and immutable pin identities stay server-side.
-            return {"claims_count": len(review["claims"]), "sources_count": len(review["sources"])}
+            return lineage
         except (Conflict, LineageError, JournalError, TimingError, sqlite3.Error, KeyError, ValueError, TypeError):
             return None
+
+    def _declared_factual_context(self, cx, view):
+        lineage = self._declared_factual_lineage(cx, view)
+        if lineage is None:
+            return None
+        review = lineage["binding"]["review"]
+        return {"claims_count": len(review["claims"]), "sources_count": len(review["sources"])}
 
     def session(self, run_id, session_id):
         with self._tx() as cx:

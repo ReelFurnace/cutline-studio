@@ -18,7 +18,10 @@ from .speech import CAPTION_COMPILER_VERSION
 
 _QUIET_JOIN_REVISION = re.compile(rf"/api/v3/runs/({_RUN})/quiet-join-revision")
 _DIRECTOR_REVIEW = re.compile(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})/review")
+_REVIEW_START = re.compile(rf"/api/v3/runs/({_RUN})/review-sessions")
 _DECLARED_REVIEW = re.compile(rf"/api/v3/runs/({_RUN})/review-sessions/(review_session_[a-f0-9]{{32}})")
+_FACTUAL_OBSERVATIONS = re.compile(_DECLARED_REVIEW.pattern + "/factual-observations")
+_FACTUAL_OBSERVATION_RECEIPT = re.compile(_FACTUAL_OBSERVATIONS.pattern + r"/([A-Za-z0-9_-]{1,128})")
 _EXPORT_TECHNICAL_STATUS = re.compile(rf"/api/v3/runs/({_RUN})/export-technical-status")
 _OFFLINE_RECOVERY = re.compile(rf"/api/v3/runs/({_RUN})/offline-recovery")
 _LOCAL_RENDER_RECOVERY = re.compile(rf"/api/v3/runs/({_RUN})/(offline-render-recovery-intent|offline-render-recovery-commands)(?:/(rr_[a-f0-9]{{32}}))?")
@@ -206,6 +209,29 @@ class MotionPreviewAPI(V3API):
             raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
 
     def get(self, path):
+        receipt = _FACTUAL_OBSERVATION_RECEIPT.fullmatch(path)
+        factual = _FACTUAL_OBSERVATIONS.fullmatch(path)
+        if factual or receipt:
+            if not (self.director_enabled and self.export_technical_status_enabled
+                    and self.scope.account_id == "owner"):
+                raise APIError(404, "FACTUAL_OBSERVATIONS_UNAVAILABLE", "Claim observations are not available here.")
+            from .claim_observations import session_panel, unavailable
+            from .review_service import ReviewError, ReviewService
+            try:
+                with self.store.tx(False, share_reads=True) as cx:
+                    cx.execute("PRAGMA query_only=ON")
+                    if not cx.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                      "AND name='v3_review_schema'").fetchone():
+                        raise unavailable()
+                    reader = ReviewService(self.store, initialize=False)
+                    run, session = (receipt or factual).groups()[:2]
+                    return {"api_version": API_VERSION,
+                            **session_panel(reader, cx, run, session, strict=True,
+                                            request_id=receipt.group(3) if receipt else None)}
+            except ReviewError as error:
+                raise APIError(error.status, error.code, error.message) from None
+            except (Conflict, sqlite3.Error, OSError):
+                raise APIError(409, "FACTUAL_OBSERVATIONS_HELD", "The saved claim observation could not be checked.") from None
         declared_review = _DECLARED_REVIEW.fullmatch(path)
         if declared_review and self.director_enabled:
             from .review_service import ReviewError, ReviewService
@@ -215,6 +241,10 @@ class MotionPreviewAPI(V3API):
                                   "AND name='v3_review_schema'").fetchone():
                         cx.execute("PRAGMA query_only=ON")
                         reader = ReviewService(self.store, initialize=False)
+                        if self.export_technical_status_enabled and self.scope.account_id == "owner":
+                            from .claim_observations import session_panel
+                            return {"api_version": API_VERSION,
+                                    **session_panel(reader, cx, *declared_review.groups())}
                         return {"api_version": API_VERSION,
                                 **reader.session_with_declared_context(cx, *declared_review.groups())}
             except ReviewError as error:
@@ -323,6 +353,28 @@ class MotionPreviewAPI(V3API):
         return result
 
     def post(self, path, data):
+        factual = _FACTUAL_OBSERVATIONS.fullmatch(path)
+        if factual:
+            if not (self.director_enabled and self.export_technical_status_enabled
+                    and self.scope.account_id == "owner"):
+                raise APIError(404, "FACTUAL_OBSERVATIONS_UNAVAILABLE", "Claim observations are not available here.")
+            from .claim_observations import attach, unavailable
+            from .review_service import ReviewError, ReviewService
+            fields(data, {"api_version", "request_id", "basis", "claim", "channel", "evidence_id",
+                          "start_frame", "end_frame", "confirmed"})
+            try:
+                with self.store.tx(True, share_reads=True) as cx:
+                    if not cx.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                      "AND name='v3_review_schema'").fetchone():
+                        raise unavailable()
+                    reader = ReviewService(self.store, initialize=False)
+                    value, replayed = attach(reader, cx, *factual.groups(),
+                                             {k: v for k, v in data.items() if k != "api_version"})
+                    return (200 if replayed else 201), {"api_version": API_VERSION, **value}
+            except ReviewError as error:
+                raise APIError(error.status, error.code, error.message) from None
+            except (Conflict, sqlite3.Error, OSError):
+                raise APIError(409, "FACTUAL_OBSERVATIONS_HELD", "The saved claim observation could not be checked.") from None
         local = _LOCAL_RENDER_RECOVERY.fullmatch(path)
         if local:
             from .offline_recovery_commands import OfflineRenderRecovery, unavailable
@@ -403,7 +455,11 @@ class MotionPreviewAPI(V3API):
                 raise APIError(409, "REPAIR_ORIGIN_HELD", "The original binding, saved review, or proposed evidence is unavailable.") from None
             except sqlite3.Error:
                 raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
-        return super().post(path, data)
+        status, value = super().post(path, data)
+        if _REVIEW_START.fullmatch(path) and self.director_enabled and self.export_technical_status_enabled:
+            # This optional scoped read capability does not change the saved v1 session.
+            return status, {**value, "factual_observations_readback": True}
+        return status, value
 
     def run(self, run_id):
         value = super().run(run_id)

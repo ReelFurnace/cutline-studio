@@ -50,6 +50,7 @@
   let costRequest = null, technicalRequest = null, scopeEpoch = 0, costScopeChecked = false;
   let generation = 0, controller = null, builtSession = "", activeMedia = "", confirmation = null;
   const fields = new Map(), evidenceJumps = new Set();
+  let factualPanel = null, factualFields = null, factualRead = null, factualReadSession = "", factualAction = null;
   let evidenceSeek = null, scopeCheck = null, recoveryRead = 0, recoveryRequest = null;
   let localCommandContext = null, localCommandOwner = null, localCommandChoice = null;
   const el = (tag, text, className) => {
@@ -88,6 +89,8 @@
 
   function stopForScope() {
     scopeCheck?.abort(); scopeCheck = null;
+    factualRead?.abort(); factualRead = null; factualReadSession = "";
+    factualAction?.abort(); factualAction = null;
     $("review-scoped-content").hidden = true;
     clearSavedOutcome();
     clearRunRecovery();
@@ -180,7 +183,8 @@
   function updateControls() {
     const locked = !canEdit();
     $("review-evidence-fields").disabled = locked;
-    $("review-submit-open").disabled = locked;
+    if (factualFields) factualFields.disabled = locked;
+    $("review-submit-open").disabled = locked || claimSavePending();
     for (const field of fields.values()) field.box.disabled = locked;
     $("review-start").disabled = !checked || halted || busy || !!scopeCheck || !storageOK || !!saved.pending || run?.state !== "review" || session?.state === "open";
     $("review-refresh").disabled = halted || busy;
@@ -825,6 +829,288 @@
         || !Number.isSafeInteger(context.sources_count) || context.sources_count < 0) return [];
     return [["Declared nonfiction context", `Planned claims: ${context.claims_count}. Supplied sources: ${context.sources_count}. Sources, speech and on-screen claims are not verified.`]];
   }
+  const factualChannels = {narration_heard: ["Heard in narration", "audio_playback"],
+    on_screen_seen: ["Seen on screen (not captions)", "temporal_segment"]};
+  function checkedFactualPanel(view) {
+    const data = view.factual_observations;
+    if (data?.schema_version !== "cutline.claim-observations.v1"
+        || data.source_support !== "inconclusive" || data.review_basis !== "personal_declaration"
+        || typeof data.basis !== "string" || !/^[a-f0-9]{64}$/.test(data.basis)
+        || !Array.isArray(data.claims) || !data.claims.length || data.claims.length > 128
+        || !Array.isArray(data.links) || data.links.length > 128
+        || !Array.isArray(data.narration_windows) || data.narration_windows.length > 32
+        || !data.narration_windows.every(row => Array.isArray(row) && row.length === 2
+          && row.every(Number.isSafeInteger) && row[0] >= 0 && row[0] < row[1]
+          && row[1] <= view.binding.context.frames)) return null;
+    if (!data.claims.every((claim, i) => claim?.ordinal === i + 1 && typeof claim.statement === "string"
+        && claim.statement.length > 0 && claim.statement.length <= 4096)) return null;
+    const registry = evidenceRegistry(view);
+    if (!data.links.every(item => item && Number.isInteger(item.claim) && item.claim >= 1
+        && item.claim <= data.claims.length && Object.hasOwn(factualChannels, item.channel)
+        && registry.get(item.evidence_id)?.kind === factualChannels[item.channel][1]
+        && Number.isInteger(item.start_frame) && Number.isInteger(item.end_frame)
+        && item.start_frame >= registry.get(item.evidence_id).start_frame
+        && item.start_frame < item.end_frame && item.end_frame <= registry.get(item.evidence_id).end_frame)) return null;
+    return data;
+  }
+  const claimKey = view => `${storageKey}:claim-observation.v1:${view.session_id}`;
+  const claimPath = view => `${api}/review-sessions/${view.session_id}/factual-observations`;
+  const claimRequestFields = ["request_id", "basis", "claim", "channel", "evidence_id", "start_frame", "end_frame", "confirmed"];
+  function readClaimPending(view) {
+    let raw;
+    try { raw = sessionStorage.getItem(claimKey(view)); }
+    catch (_) { return null; }
+    if (raw === null) return null;
+    try {
+      const data = JSON.parse(raw);
+      if (raw.length > 32768 || !data || Object.keys(data).length !== claimRequestFields.length + 1
+          || data.api_version !== version || !claimRequestFields.every(key => Object.hasOwn(data, key))
+          || typeof data.request_id !== "string" || !/^[a-f0-9-]{36}$/.test(data.request_id)
+          || typeof data.basis !== "string" || !/^[a-f0-9]{64}$/.test(data.basis)
+          || !Number.isInteger(data.claim) || data.claim < 1 || data.claim > 128
+          || !Object.hasOwn(factualChannels, data.channel) || typeof data.evidence_id !== "string"
+          || !/^evidence_[a-f0-9]{32}$/.test(data.evidence_id)
+          || !Number.isInteger(data.start_frame) || !Number.isInteger(data.end_frame)
+          || data.start_frame < 0 || data.end_frame <= data.start_frame || data.confirmed !== true) return {invalid: true};
+      return {raw, data};
+    } catch (_) { return {invalid: true}; }
+  }
+  function claimSavePending() { return !!(session && readClaimPending(session)?.raw); }
+  function sameClaimBinding(view, other) {
+    return view.binding.execution_digest === other.binding.execution_digest
+      && view.binding.manifest_sha256 === other.binding.manifest_sha256
+      && view.binding.artifacts?._render?.sha256 === other.binding.artifacts?._render?.sha256
+      && view.binding.artifacts?._render?.revision_id === other.binding.artifacts?._render?.revision_id;
+  }
+  function renderClaimPending(panel, view, pending, text, retry) {
+    const section = el("section", undefined, "review-claim-pending");
+    section.append(el("h4", "Claim link not confirmed"), el("p", text));
+    if (!pending.invalid) {
+      const check = el("button", "Check saved claim link"); check.type = "button";
+      check.addEventListener("click", () => { void claimAction(view, pending, false); });
+      section.append(check);
+      if (retry) {
+        const send = el("button", "Retry the exact claim link"); send.type = "button";
+        send.addEventListener("click", () => { void claimAction(view, pending, true); });
+        section.append(send);
+      }
+    }
+    panel.append(section);
+  }
+  async function claimAction(view, pending, write) {
+    if (!pending?.raw || factualAction || session !== view || !checked || halted || scopeCheck || busy
+        || document.hidden || readClaimPending(view)?.raw !== pending.raw || write && !canEdit()) return;
+    // A background panel read must not replace this exact receipt's view.
+    const background = factualRead;
+    factualRead = null;
+    background?.abort();
+    const active = factualAction = new AbortController(), epoch = scopeEpoch, token = generation;
+    const current = () => factualAction === active && session === view && epoch === scopeEpoch && token === generation
+      && checked && !halted && !scopeCheck && !busy && !document.hidden && readClaimPending(view)?.raw === pending.raw;
+    renderFactualObservations(view, write ? "Sending this exact saved link…" : "Checking the saved request without sending it…");
+    updateControls();
+    try {
+      const path = write ? claimPath(view) : `${claimPath(view)}/${pending.data.request_id}`;
+      const fresh = await request(path, write ? pending.raw : undefined, active.signal, true);
+      if (!current()) return;
+      checkSession(fresh, view.session_id);
+      const receipt = fresh.factual_observation_receipt, panel = checkedFactualPanel(fresh);
+      const ack = sameClaimBinding(view, fresh) && panel?.basis === pending.data.basis
+        && receipt?.status === "recorded" && Object.keys(receipt).length === claimRequestFields.length + 1
+        && claimRequestFields.every(key => receipt[key] === pending.data[key])
+        && panel.links.some(link => ["claim", "channel", "evidence_id", "start_frame", "end_frame"]
+          .every(key => link[key] === pending.data[key]));
+      if (ack) {
+        sessionStorage.removeItem(claimKey(view));
+        if (fresh.state !== view.state || fresh.current_binding !== view.current_binding) renderSession(fresh);
+        else {
+          session = {...view, factual_observations: fresh.factual_observations, declared_factual_context: fresh.declared_factual_context};
+          renderFactualObservations(session); updateControls();
+        }
+        status("Claim observation linked. Source support is still Inconclusive.");
+      } else if (!write && sameClaimBinding(view, fresh) && panel?.basis === pending.data.basis
+          && receipt?.status === "not_found" && receipt.request_id === pending.data.request_id
+          && fresh.current_binding === true && fresh.state === "open") {
+        renderFactualObservations(view, "No receipt found for this request. You can retry the identical saved link explicitly.", true);
+      } else renderFactualObservations(view, "The exact claim link could not be confirmed. Check saved state; no request will be sent automatically.");
+    } catch (failure) {
+      if (!current()) return;
+      if (failure.scopeFailure === true) stopForScope();
+      else if (failure.status === 404 || failure.status === 409) renderFactualObservations(view,
+        "The original claim link cannot be confirmed in this saved review. The exact request is retained; no resend is available from this check.");
+      else renderFactualObservations(view, "The claim link could not be confirmed. You can check the saved request without resending it.");
+    } finally { if (factualAction === active) factualAction = null; }
+  }
+  function startClaimSave(view, payload) {
+    if (session !== view || !canEdit() || factualAction || readClaimPending(view) !== null) return;
+    try {
+      const raw = JSON.stringify({api_version: version, request_id: crypto.randomUUID(), ...payload});
+      sessionStorage.setItem(claimKey(view), raw);
+      const pending = readClaimPending(view);
+      if (pending?.raw !== raw) throw new Error("Claim save could not be retained");
+      void claimAction(view, pending, true);
+    } catch (_) { error("This claim request could not be saved for recovery. No claim request was sent."); }
+  }
+  function renderFactualObservations(view, pendingText, retry = false) {
+    factualPanel?.remove(); factualPanel = factualFields = null;
+    const data = checkedFactualPanel(view), pending = readClaimPending(view);
+    if (pending && (!view.current_binding || !data)) {
+      // Never expose claim content from a stale view. The scoped receipt read
+      // may still acknowledge an exact earlier save on an expired session.
+      const section = factualPanel = el("section", undefined, "review-claims");
+      renderClaimPending(section, view, pending, pending.invalid ? "Claim request storage could not be read. Ordinary Review still works."
+        : (pendingText || "The earlier link still needs an exact receipt. This check will not send it."), retry);
+      $("review-observations").after(section); return;
+    }
+    if (!view.current_binding || !data) return;
+    const panel = factualPanel = el("section", undefined, "review-claims");
+    panel.append(el("h3", "Declared claims and playback notes"),
+      el("p", "Source support: Inconclusive. These are personal observations, not source verification or proof of what another reviewer saw or heard."));
+    const list = el("ol");
+    for (const claim of data.claims) {
+      const row = el("li"), details = el("ul"); row.append(el("strong", claim.statement), details);
+      for (const [channel, [label]] of Object.entries(factualChannels)) {
+        const links = data.links.filter(item => item.claim === claim.ordinal && item.channel === channel);
+        details.append(el("li", links.length
+          ? `${label}: Note linked · ${links.map(evidenceRange).join("; ")}`
+          : `${label}: No observation linked · Inconclusive`));
+      }
+      list.append(row);
+    }
+    panel.append(list);
+    if (pending) {
+      renderClaimPending(panel, view, pending, pending.invalid ? "Claim request storage could not be read. Ordinary Review still works."
+        : (pendingText || "The earlier link still needs an exact receipt. This check will not send it."), retry);
+      $("review-observations").after(panel); return;
+    }
+    const registry = evidenceRegistry(view);
+    if (view.state === "open" && [...registry.values()].some(item => ["audio_playback", "temporal_segment"].includes(item.kind))) {
+      const form = el("form"), group = factualFields = el("fieldset");
+      const claim = el("select"), channel = el("select"), evidence = el("select");
+      const start = el("input"), end = el("input"), confirmation = el("input"), save = el("button", "Link claim observation");
+      const label = (text, field) => { const node = el("label"); node.append(el("span", text), field); return node; };
+      const option = (value, text) => { const node = el("option", text); node.value = value; return node; };
+      start.type = end.type = "number"; start.step = end.step = "1"; start.required = end.required = true;
+      confirmation.type = "checkbox"; confirmation.required = true; save.type = "submit";
+      claim.append(...data.claims.map(item => option(String(item.ordinal), item.statement)));
+      const choices = key => {
+        const kind = factualChannels[key]?.[1];
+        return [...registry.values()].filter(item => item.kind === kind && (key !== "narration_heard" ||
+          data.narration_windows.some(([a, b]) => Math.max(a, item.start_frame) < Math.min(b, item.end_frame))));
+      };
+      const possible = Object.entries(factualChannels).filter(([key]) => choices(key).length);
+      channel.append(...possible.map(([key, [text]]) => option(key, text)));
+      const resetRange = () => {
+        confirmation.checked = false;
+        const item = registry.get(evidence.value);
+        if (!item) return;
+        start.min = String(item.start_frame); end.min = String(item.start_frame + 1);
+        start.max = String(item.end_frame - 1); end.max = String(item.end_frame);
+        const window = channel.value === "narration_heard" && data.narration_windows.find(([a, b]) =>
+          Math.max(a, item.start_frame) < Math.min(b, item.end_frame));
+        start.value = String(window ? Math.max(window[0], item.start_frame) : item.start_frame);
+        end.value = String(window ? Math.min(window[1], item.end_frame) : item.end_frame);
+      };
+      const refreshEvidence = () => {
+        evidence.replaceChildren(...choices(channel.value)
+          .map(item => option(item.id, `${evidenceRange(item)} · ${item.note}`)));
+        resetRange();
+      };
+      channel.addEventListener("change", refreshEvidence); evidence.addEventListener("change", resetRange);
+      for (const control of [claim, start, end]) control.addEventListener("input", () => { confirmation.checked = false; });
+      group.append(el("legend", "Link a saved playback note to a claim"), label("Declared claim", claim),
+        label("Observation channel", channel), label("Saved note", evidence), label("Start frame", start),
+        label("End frame (excluded)", end),
+        label("I personally heard or saw this claim in the selected channel and range.", confirmation), save);
+      form.append(group); if (possible.length) panel.append(form); refreshEvidence();
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        if (!canEdit() || view !== session || !confirmation.checked) return;
+        const item = registry.get(evidence.value), a = Number(start.value), b = Number(end.value);
+        if (!item || !start.value || !end.value || !Number.isInteger(a) || !Number.isInteger(b)
+            || a < item.start_frame || a >= b || b > item.end_frame) {
+          error("Choose a range within the saved note."); return;
+        }
+        if (channel.value === "narration_heard" && !data.narration_windows.some(([first, last]) => first <= a && b <= last)) {
+          error("Choose a range inside one measured narration window, without spanning silence."); return;
+        }
+        if (data.links.some(link => link.claim === Number(claim.value) && link.channel === channel.value
+            && link.evidence_id === item.id && link.start_frame === a && link.end_frame === b)) {
+          error("That exact observation is already linked."); return;
+        }
+        startClaimSave(view, {basis: data.basis, claim: Number(claim.value), channel: channel.value,
+          evidence_id: item.id, start_frame: a, end_frame: b, confirmed: true});
+      });
+    } else if (view.state === "open") {
+      panel.append(el("p", "First save a listening note or a specific visual observation. Caption comparisons cannot be linked here."));
+    }
+    $("review-observations").after(panel);
+  }
+  function knownFactualRead(previous, view) {
+    if (previous?.current_binding !== true || previous.session_id !== view.session_id
+        || !sameClaimBinding(previous, view)) return null;
+    const panel = checkedFactualPanel(previous);
+    return panel ? {session: view.session_id, basis: panel.basis} : null;
+  }
+  function showFactualUnavailable(view) {
+    // Preserve only the independently saved Review and pending link envelope,
+    // never the previous claim statements, timestamps or availability.
+    const clean = {...view};
+    delete clean.factual_observations;
+    delete clean.declared_factual_context;
+    session = clean;
+    renderFactualObservations(clean);
+    const panel = factualPanel || (factualPanel = el("section", undefined, "review-claims"));
+    panel.append(el("h3", "Claim notes unavailable"),
+      el("p", "The previous claim notes could not be checked for this saved review. Refresh to recheck the scope and video without sending a save."));
+    const reload = el("button", "Refresh saved review"); reload.type = "button";
+    reload.addEventListener("click", () => { if (session === clean) void refresh(); });
+    panel.append(reload);
+    if (!panel.parentNode) $("review-observations").after(panel);
+    updateControls();
+  }
+  function showFactualReadRetry(view, known) {
+    if (readClaimPending(view)) { renderFactualObservations(view); return; }
+    factualPanel?.remove(); factualPanel = null; factualFields = null;
+    const panel = factualPanel = el("section", undefined, "review-claims");
+    panel.append(el("h3", "Declared claim notes"),
+      el("p", "Review saved. The optional claim notes could not be loaded. Checking again only reads saved data."));
+    const retry = el("button", "Check saved claim notes"); retry.type = "button";
+    retry.addEventListener("click", () => { void loadFactualReadback(view, known); });
+    panel.append(retry); $("review-observations").after(panel);
+  }
+  async function loadFactualReadback(view, known) {
+    if (session !== view || !view.current_binding || !checked || halted || scopeCheck || busy || factualAction
+        || document.hidden) return;
+    factualRead?.abort();
+    const active = factualRead = new AbortController(), epoch = scopeEpoch, token = generation;
+    factualReadSession = view.session_id;
+    const current = () => session === view && factualRead === active && epoch === scopeEpoch && token === generation
+      && checked && !halted && !scopeCheck && !busy && !factualAction && !document.hidden;
+    try {
+      const fresh = await request(`${api}/review-sessions/${view.session_id}/factual-observations`, undefined, active.signal, true);
+      if (!current()) return;
+      checkSession(fresh, view.session_id);
+      const panel = checkedFactualPanel(fresh);
+      if (known?.session === view.session_id && panel?.basis !== known.basis) { showFactualUnavailable(view); return; }
+      if (fresh.current_binding !== true || fresh.state !== view.state || fresh.review?.id !== view.review?.id
+          || fresh.binding.execution_digest !== view.binding.execution_digest
+          || fresh.binding.manifest_sha256 !== view.binding.manifest_sha256
+          || fresh.binding.artifacts?._render?.sha256 !== view.binding.artifacts?._render?.sha256
+          || fresh.binding.artifacts?._render?.revision_id !== view.binding.artifacts?._render?.revision_id
+          || !panel) { showFactualReadRetry(view, known); return; }
+      // The accepted mutation owns its acknowledgment; this read owns only
+      // the optional panel. Do not replace ratings, draft, focus or pending data.
+      session = {...view, declared_factual_context: fresh.declared_factual_context, factual_observations: fresh.factual_observations};
+      renderFactualObservations(session); updateControls();
+    } catch (failure) {
+      if (!current()) return;
+      if (failure.scopeFailure === true) stopForScope();
+      else if (failure.status === 404) {
+        if (known?.session === view.session_id) showFactualUnavailable(view);
+      } else if (failure.name !== "AbortError") showFactualReadRetry(view, known);
+    } finally { if (factualRead === active) factualRead = null; }
+  }
   function renderSession(value) {
     session = value;
     saved.selected = session.session_id; persist();
@@ -849,7 +1135,7 @@
       : "Recorded under your signed-in account. Viewing is your explicit declaration; a separate person's identity is not independently verified.";
     pairs($("review-binding"), [["Session", session.session_id], ["Saved video", session.binding.artifacts._render.sha256],
       ["Review criteria", session.binding.rubric], ["Duration", `${session.binding.context.frames / 30} seconds`]]);
-    buildRatings(); renderEvidence();
+    buildRatings(); renderEvidence(); renderFactualObservations(session);
     const retained = draft(), notes = [];
     if (retained.evidence?.note) notes.push(el("p", `Observation note: ${retained.evidence.note}`));
     for (const [name, row] of Object.entries(retained.ratings || {})) if (row.reason) notes.push(el("p", `${labels[name] || "Rating"}: ${row.reason}`));
@@ -1779,6 +2065,8 @@
   });
 
   async function refresh() {
+    factualRead?.abort(); factualRead = null;
+    factualAction?.abort(); factualAction = null;
     clearPrivateNative(); clearNormalization(); clearQuietJoin();
     clearRepairRehearsal(true);
     if (halted || busy) return;
@@ -1854,12 +2142,18 @@
     resetCosts();
     cancelEvidenceSeek();
     $("review-evidence-playback-status").textContent = "";
+    factualRead?.abort(); factualRead = null;
+    factualAction?.abort(); factualAction = null;
     const operation = saved.pending; busy = true; const token = ++generation; controller?.abort(); controller = new AbortController(); updateControls();
     error(""); status("Saving your review record…");
     try {
       const response = await request(operation.path, operation.body, controller.signal, true);
       if (token !== generation || epoch !== scopeEpoch || halted || scopeCheck) return;
       const value = checkSession(response, operation.kind === "start" ? null : operation.session);
+      const known = knownFactualRead(session, value);
+      const optionalClaimRead = account === "owner" && ((operation.kind === "start" && value.factual_observations_readback === true) ||
+        (["evidence", "submit"].includes(operation.kind)
+          && (factualReadSession === value.session_id || session?.factual_observations)));
       checked = true;
       saved.pending = null;
       if (operation.kind === "evidence") {
@@ -1873,6 +2167,7 @@
       if (operation.kind === "submit") $("result-title").focus();
       else if (operation.kind === "start") $("review-evidence-kind").focus();
       else $("review-evidence-kind").focus();
+      if (optionalClaimRead) void Promise.resolve().then(() => loadFactualReadback(value, known));
     } catch (failure) {
       if (token !== generation || epoch !== scopeEpoch || halted || scopeCheck || failure.name === "AbortError") return;
       if (failure.scopeFailure === true) { stopForScope(); return; }
@@ -1951,6 +2246,7 @@
   });
   $("review-ratings-form").addEventListener("submit", event => {
     event.preventDefault(); if (!canEdit()) return; error("");
+    if (claimSavePending()) { error("Check the pending claim link before submitting this review."); return; }
     try {
       confirmation = validateRatings(); captureDraft();
       const counts = {}; for (const row of confirmation) counts[row.status] = (counts[row.status] || 0) + 1;
@@ -1962,7 +2258,7 @@
   $("review-confirm-cancel").addEventListener("click", closeConfirmation);
   $("review-confirm").addEventListener("cancel", event => { event.preventDefault(); closeConfirmation(); });
   $("review-confirm-save").addEventListener("click", () => {
-    if (!canEdit() || !confirmation || !$("review-ratings-attest").checked) return;
+    if (!canEdit() || claimSavePending() || !confirmation || !$("review-ratings-attest").checked) return;
     const rows = confirmation; closeConfirmation(); startMutation("submit", {dimensions: rows, attestation: ratingAttestation});
   });
   function showScopedReview() {

@@ -11,6 +11,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -25,7 +26,7 @@ from cutline.v3.media_probe import MediaError
 from cutline.v3.motion_preview import MotionPreviewAPI
 from cutline.v3.quality_report import DIMENSIONS, RUBRIC, SCHEMA, Evidence, ReviewContext, assess
 from cutline.v3.render import offline_handlers
-from cutline.v3.review_service import RATING_ATTESTATION, ReviewError, ReviewService
+from cutline.v3.review_service import PLAYBACK_ATTESTATION, RATING_ATTESTATION, ReviewError, ReviewService
 from cutline.v3.timeline import validate_timeline
 from cutline.v3.worker import Worker
 from tools.v3_render_fixture import fixture_manifest
@@ -339,6 +340,13 @@ class FactualSourceCaptionFixtureTests(bridge_fixtures.BridgeFixture, unittest.T
             self.assertIsNone(cx.execute("SELECT 1 FROM sqlite_master WHERE name='v3_review_schema'").fetchone())
         missing = ("/api/v3/runs/" + "0" * 8 + "-" + "0000-" * 3 + "0" * 12
                    + "/review-sessions/review_session_" + "0" * 32)
+        with patch.object(self, "studio", studio), patch.multiple(studio, v3_review_ui_enabled=True,
+                v3_export_technical_status_enabled=True, v3_director_journal_enabled=True):
+            optional = self.call(missing + "/factual-observations")
+        self.assertEqual(optional["status"], 404, optional)
+        self.assertEqual(json.loads(optional["body"])["code"], "FACTUAL_OBSERVATIONS_UNAVAILABLE")
+        with fresh.tx(False) as cx:
+            self.assertIsNone(cx.execute("SELECT 1 FROM sqlite_master WHERE name='v3_review_schema'").fetchone())
         with patch.object(self, "studio", studio), patch(
                 "cutline.v3.api.ReviewService", wraps=ReviewService) as legacy_reader:
             result = self.call(missing)
@@ -350,9 +358,177 @@ class FactualSourceCaptionFixtureTests(bridge_fixtures.BridgeFixture, unittest.T
             self.assertIsNotNone(cx.execute("SELECT 1 FROM sqlite_master WHERE name='v3_review_schema'").fetchone())
             self.assertIsNone(cx.execute("SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_director_*'").fetchone())
 
+    def _exercise_claim_observations(self, run, session_id):
+        endpoint = f"/api/v3/runs/{run}/review-sessions/{session_id}"
+        target = endpoint + "/factual-observations"
+
+        def read():
+            response = self.call(endpoint)
+            self.assertEqual(response["status"], 200, response)
+            return json.loads(response["body"])
+
+        def send(data, state, code=None, **kwargs):
+            response = self.call(target, method="POST", body={"api_version": "cutline.api.v3", **data}, **kwargs)
+            self.assertEqual(response["status"], state, response)
+            value = json.loads(response["body"])
+            if code:
+                self.assertEqual(value["code"], code)
+            return value
+
+        # The inherited Director fixture intentionally starts with Review UI off.
+        # Exercise the actual private admission conjunction, not a partial flag.
+        with patch.multiple(self.studio, v3_review_ui_enabled=True, v3_export_technical_status_enabled=True):
+            before = self._snapshot_rows()
+            initial = read()
+            self.assertIn("factual_observations", initial, "Enabled private Review must expose the scoped claim panel.")
+            panel = initial["factual_observations"]
+            self.assertEqual(panel["claims"], [{"ordinal": 1, "statement": _KNOWN_STATEMENT}])
+            self.assertEqual(panel["links"], [])
+            self.assertEqual(panel["source_support"], "inconclusive")
+            self.assertEqual(self._snapshot_rows(), before)
+            frames = initial["binding"]["context"]["frames"]
+            start, end = panel["narration_windows"][0]
+            self.assertLess(end, frames)
+            for kind, first, last in (("audio_playback", 0, frames), ("temporal_segment", end, frames),
+                                      ("caption_comparison", 0, frames)):
+                self.reader.record_evidence(run, session_id, {"request_id": "claim-fixture-" + kind,
+                    "kind": kind, "start_frame": first, "end_frame": last, "attestation": PLAYBACK_ATTESTATION,
+                    "note": "Fixture-only declaration; not a real reviewer."})
+            evidence = {r["kind"]: r["id"] for r in read()["evidence"]}
+            heard = {"request_id": "claim-fixture-heard", "basis": panel["basis"], "claim": 1,
+                     "channel": "narration_heard", "evidence_id": evidence["audio_playback"],
+                     "start_frame": start, "end_frame": end, "confirmed": True}
+            protected = self._snapshot_rows()
+            send({**heard, "confirmed": False}, 400, "FACTUAL_OBSERVATION_FIELDS")
+            send({**heard, "basis": "0" * 64}, 409, "FACTUAL_OBSERVATION_STALE")
+            send({**heard, "evidence_id": evidence["caption_comparison"]}, 400, "FACTUAL_OBSERVATION_INTERVAL")
+            send({**heard, "start_frame": end, "end_frame": frames}, 400, "FACTUAL_OBSERVATION_INTERVAL")
+            send(heard, 409, "WORKSPACE_CHANGED", headers={"X-Cutline-Review-Scope": "owner/other"})
+            self.assertEqual(self._snapshot_rows(), protected)
+            for flag in ("v3_director_journal_enabled", "v3_review_ui_enabled"):
+                with self.subTest(disabled_flag=flag), patch.object(self.studio, flag, False):
+                    denied = self.call(target)
+                    self.assertEqual(denied["status"], 404, denied)
+                    self.assertEqual(json.loads(denied["body"])["code"], "FACTUAL_OBSERVATIONS_UNAVAILABLE")
+                    send(heard, 404, "FACTUAL_OBSERVATIONS_UNAVAILABLE")
+                    self.assertNotIn("factual_observations", read())
+            self.assertEqual(self._snapshot_rows(), protected)
+            receipt_path = target + "/" + heard["request_id"]
+            missing = self.call(receipt_path)
+            self.assertEqual(missing["status"], 200, missing)
+            self.assertEqual(json.loads(missing["body"])["factual_observation_receipt"],
+                             {"status": "not_found", "request_id": heard["request_id"]})
+            self.assertEqual(self._snapshot_rows(), protected)
+            first = send(heard, 201)
+            self.assertEqual(first["factual_observation_receipt"], {"status": "recorded", **heard})
+            replay = send(heard, 200)
+            self.assertEqual(replay["factual_observation_receipt"], first["factual_observation_receipt"])
+            self.assertEqual(replay["factual_observations"], first["factual_observations"])
+            checked = self.call(receipt_path)
+            self.assertEqual(checked["status"], 200, checked)
+            self.assertEqual(json.loads(checked["body"])["factual_observation_receipt"], first["factual_observation_receipt"])
+            send({**heard, "confirmed": True, "end_frame": end - 1}, 409, "REVIEW_REPLAY_CONFLICT")
+            send({**heard, "request_id": "claim-fixture-duplicate"}, 409, "FACTUAL_OBSERVATION_DUPLICATE")
+            seen = {**heard, "request_id": "claim-fixture-seen", "channel": "on_screen_seen",
+                    "evidence_id": evidence["temporal_segment"], "start_frame": end, "end_frame": frames}
+            second = send(seen, 201)
+            matched = read()
+            self.assertEqual(matched["factual_observations"], second["factual_observations"])
+            self.assertEqual([r["channel"] for r in matched["factual_observations"]["links"]],
+                             ["narration_heard", "on_screen_seen"])
+            self.assertEqual(matched["binding"], initial["binding"])
+            self.assertFalse(matched["binding"]["context"]["source_map_complete"])
+            self.assertFalse(matched["quality_accepted"] or matched["production_qualified"]
+                             or matched["provider_dispatch_authorized"])
+            self.assertEqual({k: v for k, v in self._snapshot_rows().items() if k != "sqlite_master"},
+                             {k: v for k, v in protected.items() if k != "sqlite_master"})
+            with self.store.tx(False) as cx:
+                self.assertEqual(cx.execute("SELECT count(*) FROM v3_claim_observations").fetchone()[0], 2)
+            with self.store.tx(True) as cx:
+                with self.assertRaises(sqlite3.IntegrityError):
+                    cx.execute("UPDATE v3_claim_observations SET document='tampered'")
+                with self.assertRaises(sqlite3.IntegrityError):
+                    cx.execute("INSERT OR REPLACE INTO v3_claim_observations SELECT * FROM v3_claim_observations")
+            with self.store.tx(True) as cx:
+                cx.execute("CREATE TRIGGER unexpected_claim_extra BEFORE INSERT ON v3_claim_observations BEGIN SELECT 1; END")
+            try:
+                self.assertNotIn("factual_observations", read())
+                send(heard, 409, "FACTUAL_OBSERVATIONS_HELD")
+            finally:
+                with self.store.tx(True) as cx:
+                    cx.execute("DROP TRIGGER unexpected_claim_extra")
+            render = self.reader.assets.get(self.store.artifact_for_run(run, "_render"))
+            file = self.reader.assets.path(render, verify=True)
+            temporary = file.with_suffix(".link-fixture-hidden")
+            file.rename(temporary)
+            try:
+                stale = read()
+                self.assertFalse(stale["current_binding"])
+                self.assertNotIn("factual_observations", stale)
+                send(heard, 404, "FACTUAL_OBSERVATIONS_UNAVAILABLE")
+            finally:
+                temporary.rename(file)
+
+            def submit(path, request_id):
+                response = self.call(path + "/submit", method="POST", body={
+                    "api_version": "cutline.api.v3", "request_id": request_id,
+                    "dimensions": None, "attestation": RATING_ATTESTATION})
+                self.assertEqual(response["status"], 201, response)
+                value = json.loads(response["body"])
+                self.assertEqual(value["state"], "submitted")
+                self.assertFalse(value["quality_accepted"])
+                return value
+
+            # An attach transaction committed first remains visible and exactly
+            # replayable after the independent immutable v1 decision closes the session.
+            after_attach_first = submit(endpoint, "claim-fixture-attach-first-decision")
+            kept = read()
+            self.assertEqual(kept["review"], after_attach_first["review"])
+            self.assertEqual(kept["factual_observations"], matched["factual_observations"])
+            self.assertEqual(send(heard, 200)["factual_observation_receipt"], first["factual_observation_receipt"])
+            send({**heard, "request_id": "claim-fixture-after-attach-first-decision"},
+                 409, "FACTUAL_OBSERVATION_CLOSED")
+
+            # In the reverse commit order, prepare an otherwise valid exact
+            # claim/interval while open, then commit Decision before its first POST.
+            other = self.reader.create_session(run, {"request_id": "claim-fixture-decision-first"})["session_id"]
+            self.reader.record_evidence(run, other, {"request_id": "claim-fixture-decision-first-audio",
+                "kind": "audio_playback", "start_frame": 0, "end_frame": frames,
+                "attestation": PLAYBACK_ATTESTATION, "note": "Offline test observation only."})
+            other_endpoint = f"/api/v3/runs/{run}/review-sessions/{other}"
+            other_open = json.loads(self.call(other_endpoint)["body"])
+            potential = {**heard, "request_id": "claim-fixture-decision-first-link",
+                         "basis": other_open["factual_observations"]["basis"],
+                         "evidence_id": other_open["evidence"][0]["id"]}
+            decision_first = submit(other_endpoint, "claim-fixture-decision-first-decision")
+            other_target = other_endpoint + "/factual-observations"
+            after_decision = self._snapshot_rows()
+            refused = self.call(other_target, method="POST", body={"api_version": "cutline.api.v3", **potential})
+            self.assertEqual(refused["status"], 409, refused)
+            self.assertEqual(json.loads(refused["body"])["code"], "FACTUAL_OBSERVATION_CLOSED")
+            no_receipt = self.call(other_target + "/" + potential["request_id"])
+            self.assertEqual(no_receipt["status"], 200, no_receipt)
+            result = json.loads(no_receipt["body"])
+            self.assertEqual(result["factual_observation_receipt"],
+                             {"status": "not_found", "request_id": potential["request_id"]})
+            self.assertEqual(result["review"], decision_first["review"])
+            self.assertEqual(result["factual_observations"]["links"], [])
+            self.assertEqual(self._snapshot_rows(), after_decision)
+            with self.store.tx(False) as cx:
+                self.assertEqual(cx.execute("SELECT count(*) FROM v3_claim_observations").fetchone()[0], 2)
+
     def test_exact_caption_contradiction_supported_and_withheld_sources_never_promote(self):
         bad, bad_session = self._arrange(_WRONG_STATEMENT, "wrong")
         good, good_session = self._arrange(_KNOWN_STATEMENT, "matching")
+        self._exercise_claim_observations(good, good_session)
+        if shutil.which("node"):
+            from test_v3_review_ui import HumanReviewUI
+
+            with patch.object(self, "run_id", good, create=True), patch.multiple(
+                    self.studio, v3_review_ui_enabled=True, v3_export_technical_status_enabled=True):
+                for scenario in ("factual_claim_ack", "factual_claim_ack_optional_late"):
+                    with self.subTest(dom_order=scenario):
+                        HumanReviewUI.dom(self, scenario)
         historical = self.reader.submit(bad, bad_session, {
             "request_id": "legacy-unknown-facts-fixture", "dimensions": None, "attestation": RATING_ATTESTATION})
         self.assertFalse(historical["quality_accepted"])
