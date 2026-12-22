@@ -12,7 +12,9 @@ import threading
 import time
 from unittest.mock import patch
 from urllib.error import HTTPError
-from wsgiref.simple_server import make_server
+from uuid import uuid4
+from wsgiref.simple_server import WSGIServer, make_server
+from socketserver import ThreadingMixIn
 
 from cutline.db import Store
 from cutline.google_accounts import SESSION_COOKIE
@@ -197,3 +199,147 @@ def check_workspace_names(command, api, cdp, js, home):
         assert len(trace) == 12 and all(path in accepted_posts for path, _ in trace), trace
         print("PASS: 12 native form submissions at 320/390; Unicode NFC/astral/Hindi 80 accepted, "
               "81 rejected; reloaded SQLite names match; no provider or other mutation.")
+
+
+def check_create_receipt_read(command, api, cdp, js, home):
+    """Qualify an already-saved synthetic receipt during legitimate sign-in renewal."""
+    class LocalServer(ThreadingMixIn, WSGIServer):
+        daemon_threads = True
+
+    reached, release, finished = threading.Event(), threading.Event(), threading.Event()
+    trace, rejected_writes = [], []
+    marker_header = "X-Cutline-Create-Receipt"
+    marker_env = "HTTP_X_CUTLINE_CREATE_RECEIPT"
+    rid = str(uuid4())
+    receipt_path = "/api/submissions/" + rid
+
+    def serve(environ, start):
+        path, method = environ["PATH_INFO"], environ["REQUEST_METHOD"]
+        if method not in ("GET", "HEAD"):
+            rejected_writes.append(method)
+            start("405 Method Not Allowed", [("Content-Length", "0")])
+            return [b""]
+        if method != "GET" or path not in (receipt_path, "/api/workspaces") or marker_env not in environ:
+            return studio(environ, start)
+        response = []
+        made = studio(environ, lambda status, headers: response.append((status, headers)))
+        try:
+            body = b"".join(made)
+        finally:
+            if hasattr(made, "close"):
+                made.close()
+        status, headers = response[0]
+        decoded = json.loads(body)
+        trace.append((path, int(status.split()[0]), marker_header in dict(headers), set(decoded)))
+        if path == receipt_path:
+            if reached.is_set() or status != "200 OK":
+                start("503 Service Unavailable", [("Content-Length", "0")])
+                return [b""]
+            admission = decoded.get("admission", {})
+            if (decoded.get("id") != run_id or admission.get("status") != "admitted"
+                    or admission.get("request_id") != rid or admission.get("workspace_scope") != member + "/default"):
+                raise AssertionError("the held receipt did not match the exact admitted synthetic request")
+            reached.set()
+            if not release.wait(12):
+                start("503 Service Unavailable", [("Content-Length", "0")])
+                return [b""]
+        else:
+            finished.set()
+        start(status, headers)
+        return [body]
+
+    def wait(predicate, description):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(.05)
+        raise AssertionError(description)
+
+    with ExitStack() as stack:
+        server = stack.enter_context(make_server(
+            "127.0.0.1", 0, serve, server_class=LocalServer, handler_class=Quiet))
+        origin = "https://127.0.0.1:" + str(server.server_port)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(home / "names.crt", home / "names.key")
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        stack.enter_context(patch.dict(os.environ, {
+            "CUTLINE_PUBLIC_SIGNUP": "1", "CUTLINE_PUBLIC_ORIGIN": origin,
+            "CUTLINE_GOOGLE_OWNER_SUB": "offline-owner", "CUTLINE_GOOGLE_CLIENT_ID": "local.apps.googleusercontent.com",
+            "CUTLINE_GOOGLE_CLIENT_SECRET": "synthetic-offline", "CUTLINE_ENABLE_LIVE": "0",
+            "CUTLINE_PUBLIC_LIVE": "0", "CUTLINE_V3_OFFLINE": "1",
+        }))
+        studio = Studio(Store(home / "create-receipt-db"), None)
+        assert studio.accounts.login_enabled and not studio.live.deployment_enabled
+        assert studio.worker is None and studio.supervisor is None
+        now = studio.accounts._now()
+        member_subject = "synthetic-receipt-account"
+        session = studio.accounts._create_member_session(member_subject, "", now+3600, now+3600)
+        member = studio.accounts.member(SESSION_COOKIE+"="+session)
+        assert member
+        store = studio.tenants.workspaces(member).store("default")
+        store.save_workspace({"name": "Receipt workspace", "brief": "Synthetic fixture", "voice": "Kore", "cap": 550})
+        run_id = store.create("Synthetic saved receipt", "Kore", "fixture", 0, request_id=rid)
+        assert run_id and len(store.list()) == 1
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        stack.callback(server.shutdown)
+
+        initial = command(api + "/window")
+        children = []
+        def activate(handle):
+            command(api + "/window", {"handle": handle})
+            cdp("Network.enable")
+            cdp("Network.setExtraHTTPHeaders", headers={})
+
+        def clean_browser():
+            release.set()
+            for handle in reversed(children):
+                activate(handle)
+                command(api + "/window", method="DELETE")
+            activate(initial)
+            cdp("Network.clearBrowserCookies")
+        stack.callback(clean_browser)
+
+        def put_session(value):
+            cdp("Network.deleteCookies", name=SESSION_COOKIE, url=origin)
+            assert cdp("Network.setCookie", name=SESSION_COOKIE, value=value, url=origin,
+                       path="/", secure=True, httpOnly=True, sameSite="Lax")["success"]
+
+        activate(initial)
+        cdp("Network.clearBrowserCookies")
+        put_session(session)
+        command(api + "/url", {"url": origin + "/create"})
+        storage_key = "cutline.pending-create.v1:" + member + "/default"
+        pending = json.dumps({"id": rid, "signature": "a" * 64})
+        js("sessionStorage.setItem(" + json.dumps(storage_key) + "," + json.dumps(pending) + ")")
+        command(api + "/refresh", {})
+        button = "document.querySelector('#check-submission')"
+        wait(lambda: js("return !document.querySelector('#submission-recovery')?.hidden && "
+                        + button + " && !" + button + ".disabled"), "stock Create Check did not become available")
+        js(button + "?.scrollIntoView({block:'center',behavior:'instant'})")
+        element = command(api + "/element", {"using": "css selector", "value": "#check-submission"})
+        command(api + "/element/" + element["element-6066-11e4-a52e-4f735466cecf"] + "/click", {})
+        assert reached.wait(8), "saved receipt was not processed in the mounted session"
+
+        other = command(api + "/window/new", {"type": "tab"})["handle"]
+        children.append(other)
+        activate(other)
+        renewal_time = studio.accounts._now()
+        renewed = studio.accounts._create_member_session(
+            member_subject, SESSION_COOKIE+"="+session, renewal_time+3600, renewal_time+3600)
+        assert studio.accounts.member(SESSION_COOKIE+"="+renewed) == member and session != renewed
+        assert studio.accounts.member(SESSION_COOKIE+"="+session) is None
+        put_session(renewed)
+        activate(initial)
+        release.set()
+        assert finished.wait(8), "the separate current-session confirmation did not arrive"
+        wait(lambda: js("return document.querySelector('#submission-status')?.textContent."
+                        "includes('The saved request is unchanged.')"), "the browser did not preserve the held request")
+        assert js("return location.pathname") == "/create"
+        assert js("return sessionStorage.getItem(" + json.dumps(storage_key) + ")") == pending
+        assert len(trace) == 2
+        assert trace[0][:3] == (receipt_path, 200, True) and "admission" in trace[0][3]
+        assert trace[1] == ("/api/workspaces", 409, False, {"error"})
+        assert not rejected_writes and len(store.list()) == 1
+        print("PASS: native Create held its saved request after sign-in renewal during a receipt read; "
+              "one genuine read, one current-session refusal, no writes or duplicate run.")

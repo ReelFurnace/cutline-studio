@@ -51,15 +51,17 @@ class AssetStore:
         if type(store) is not V3Store:
             raise Conflict("A trusted scoped execution store is required for artifacts.")
         self.store, self.root = store, store.root
-        self._read_only = read_only
         with self.store.tx(False):
             pass
-        # Exact retained-byte reads use the validated path in path(), not
-        # a freshly provisioned work or asset directory.
-        self.directory = None if read_only else self.private_directory("assets")
+        # The existing private-media adapters initialize only store, root
+        # and directory. Keep the read-only mode in that same contract.
+        # Reads use path(); they do not provision a work or asset directory.
+        self.directory = None if read_only else self.root / "v3" / "assets"
+        if self.directory is not None:
+            self.directory = self.private_directory("assets")
 
     def private_directory(self, name):
-        if self._read_only:
+        if self.directory is None:
             raise Conflict("This saved asset reader cannot create private directories.")
         if name not in ("assets", "work"):
             raise ValueError("Unknown private artifact directory.")
@@ -97,7 +99,7 @@ class AssetStore:
 
     def ingest(self, source: Path, *, asset_id, kind, metadata, provenance,
                producer_node_id=None, producer_attempt_id=None) -> AssetRevision:
-        if self._read_only:
+        if self.directory is None:
             raise Conflict("This saved asset reader cannot ingest media.")
         # A retained AssetStore instance must also respect a later schema hold
         # before reading or copying new artifact bytes.
