@@ -229,7 +229,7 @@ def capture(out, label, required, trigger, env, sink, *, gui=None, control=False
     polite = next(((tag,focus,phrase) for tag,focus,phrase in CHALLENGES if label=="orca-polite-control-"+tag),None)
     if polite and (not control or required!=[polite[2]] or gui is None):
         raise ValueError("Invalid synthetic polite challenge")
-    app = label in ("key-removal-live","library-unavailable-reason")
+    app = label in ("key-removal-live","library-unavailable-reason","review-cancelled-live")
     require_preroll = polite or app
     def inspect_inputs():
         inputs = json.loads(sp.check_output(["pactl","--format=json","list","sink-inputs"],env=env,timeout=3))
@@ -616,7 +616,7 @@ def run(out, env, sink):
 
 
 
-def launch(out):
+def launch(out, *, app_probe=run):
     """Own every session service. No inherited display, accessibility bus, audio or desktop state."""
     if os.getuid()==0 or {name for _,name in socket.if_nameindex()}!={"lo"}:
         raise RuntimeError("Requires dedicated unprivileged, loopback-only disposable namespace")
@@ -713,7 +713,7 @@ def launch(out):
             return bool(re.search(r"SPEECH: Using speech server factory:[^\n]*speechdispatcherfactory",log))
         until(orca_ready,12)
         print('QA66 private_orca_speech_dispatcher_selected=true',flush=True)
-        run(out.resolve(),env,sinks[0]["index"])
+        app_probe(out.resolve(),env,sinks[0]["index"])
 
 
 if __name__=="__main__":
