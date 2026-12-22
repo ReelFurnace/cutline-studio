@@ -36,21 +36,116 @@ def prepare_local_cert(home):
                     "-t", "P,,", "-i", str(cert)], check=True)
 
 
+def check_library_keyboard_restart(store, command, api, js, origin, library_trace):
+    # Use the same fixture IDs and deliberately tied insert order as WSGI paging.
+    from test_library_paging_contract import EXCLUDED, NEWEST, TIED, TIED_IDS, LibraryPagingContract
+    seed = LibraryPagingContract._seed
+    with store.tx() as cx:
+        assert cx.execute("SELECT count(*) FROM runs").fetchone()[0] == 0
+        for ordinal, run_id in enumerate(TIED_IDS):
+            seed(cx, run_id, TIED, "review" if ordinal % 2 == 0 else "approved")
+            if ordinal == 19:
+                seed(cx, EXCLUDED[0], TIED, "hold")
+        seed(cx, EXCLUDED[1], TIED + 2, "running")
+    ordered = list(reversed(TIED_IDS))
+    marker = ordered[29]
+    new_first_page = [NEWEST, *ordered[:29]]
+    unavailable = ("before=" + marker, 404, "LIBRARY_CURSOR_UNAVAILABLE")
+    first = ("", 200, None)
+
+    def wait(description, predicate):
+        end = time.monotonic() + 6
+        while time.monotonic() < end:
+            if predicate():
+                return
+            time.sleep(.05)
+        raise AssertionError(description)
+
+    def links():
+        return js("return [...document.querySelectorAll('#library .library-title')]"
+                  ".map(link=>link.getAttribute('href'))")
+
+    def run_links(ids):
+        return ["/runs/" + run_id for run_id in ids]
+
+    def press(value):
+        command(api + "/actions", {"actions": [{"type": "key", "id": "library-keyboard",
+                "actions": [{"type": "keyDown", "value": value}, {"type": "keyUp", "value": value}]}]})
+
+    command(api + "/url", {"url": origin + "/library"})
+    wait("stock Library did not show the ordered first tied page",
+         lambda: links() == run_links(ordered[:30]))
+    assert js("return innerWidth===390 && location.pathname==='/library'")
+    assert library_trace == [first]
+    seen_document = js("return performance.timeOrigin")
+    with store.tx() as cx:
+        seed(cx, NEWEST, TIED + 1, "review")
+        assert cx.execute("UPDATE runs SET state='hold' WHERE id=? AND state IN ('review','approved')",
+                          (marker,)).rowcount == 1
+
+    # Native keyboard navigation only; do not focus or activate either control via JS.
+    deadline = time.monotonic() + 6
+    for _ in range(100):
+        if js("return document.activeElement?.id==='library-more'"):
+            break
+        if time.monotonic() >= deadline:
+            raise AssertionError("Tab did not reach Load older Shorts")
+        press("\uE004")
+    else:
+        raise AssertionError("Tab did not reach Load older Shorts")
+    press("\uE006")
+    wait("the stale cursor did not expose Start again",
+         lambda: js("let a=document.getElementById('library-restart');"
+                    "return !!a && !a.hidden && document.activeElement===a"))
+    assert js("const a=document.getElementById('library-restart'),r=a.getBoundingClientRect(),s=getComputedStyle(a);"
+              "return a.matches(':focus-visible') && a.getAttribute('href')==='/library' && a.innerText==='Start again'"
+              " && s.visibility==='visible' && s.outlineStyle!=='none' && parseFloat(s.outlineWidth)>0"
+              " && r.width>0 && r.height>0 && r.bottom>0 && r.top<innerHeight"
+              " && !document.querySelector('#library a') && document.getElementById('library-more').hidden")
+    assert js("const s=document.getElementById('library-page-status');"
+              "return s.getAttribute('role')==='status' && s.textContent.includes('This page is no longer available')")
+    assert library_trace == [first, unavailable], "the stale cursor must not automatically retry"
+    press("\uE006")
+    wait("Enter on Start again did not navigate to the fresh ordered Library",
+         lambda: js("return location.pathname==='/library' && performance.timeOrigin") != seen_document
+                 and links() == run_links(new_first_page))
+    assert js("return location.origin") == origin
+    assert js("return document.getElementById('library-restart').hidden && "
+              "!document.getElementById('library-more').hidden")
+    assert library_trace == [first, unavailable, first], "expected one explicit first-page restart"
+    with store.tx(False) as cx:
+        assert cx.execute("SELECT count(*) FROM budget_records").fetchone()[0] == 0
+
+
 def check_workspace_names(command, api, cdp, js, home):
     trace = []
+    library_trace = None
     accepted_posts = {"/api/settings", "/api/workspaces"}
 
     def app(environ, start):
         path, verb = environ["PATH_INFO"], environ["REQUEST_METHOD"]
-        if verb not in ("GET", "HEAD") and (verb != "POST" or path not in accepted_posts):
+        if verb not in ("GET", "HEAD") and (library_trace is not None or verb != "POST" or path not in accepted_posts):
             trace.append((path, 405))
             start("405 Method Not Allowed", [("Content-Length", "0")])
             return [b""]
+        observed = []
+        paging = library_trace if verb == "GET" and path == "/api/library" else None
         def result(status, headers):
             if verb == "POST":
                 trace.append((path, int(status.split()[0])))
+            if paging is not None:
+                observed.append(int(status.split()[0]))
             return start(status, headers)
-        return studio(environ, result)
+        response = studio(environ, result)
+        if paging is not None:
+            status, = observed
+            code = None
+            if status == 404:
+                # Stock JSON WSGI response; read only its machine code, never log its body or credentials.
+                assert isinstance(response, list) and len(response) == 1 and len(response[0]) <= 4096
+                code = json.loads(response[0]).get("code")
+            paging.append((environ["QUERY_STRING"], status, code))
+        return response
 
     def wait(description, predicate):
         end = time.monotonic() + 6
@@ -199,6 +294,12 @@ def check_workspace_names(command, api, cdp, js, home):
         assert len(trace) == 12 and all(path in accepted_posts for path, _ in trace), trace
         print("PASS: 12 native form submissions at 320/390; Unicode NFC/astral/Hindi 80 accepted, "
               "81 rejected; reloaded SQLite names match; no provider or other mutation.")
+        # The final 390px member and selected workspace are already verified by the real Settings UI.
+        # From here the local WSGI harness rejects any HTTP method other than GET/HEAD.
+        library_trace = []
+        check_library_keyboard_restart(catalog.store(wid), command, api, js, origin, library_trace)
+        assert len(trace) == 12, "the scoped Library restart attempted a mutating request"
+        print("PASS: stock Library keyboard restart after one typed stale cursor; exact fresh tied first page; no app writes.")
 
 
 def check_create_receipt_read(command, api, cdp, js, home):

@@ -865,8 +865,11 @@ async function loadLibrary(before=null) {
   } catch (err) {
     if (!sameScope()) return;
     if (!before) throw err;
-    if (before===libraryBefore && err.status===404 &&
-        err.response?.error==="This library page is no longer available. Reload to start again.") {
+    const code=err.response?.code;
+    // Keep only the exact old response body compatible during a mixed-version rollout.
+    const cursorUnavailable=code==="LIBRARY_CURSOR_UNAVAILABLE" ||
+      (code===undefined && err.response?.error==="This library page is no longer available. Reload to start again.");
+    if (before===libraryBefore && err.status===404 && cursorUnavailable) {
       showLibraryRestart("This page is no longer available. Start again to load the latest saved Shorts.");
       return;
     }

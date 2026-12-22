@@ -550,7 +550,8 @@ class Studio:
                 return respond("400 Bad Request",{"error":"Invalid library page. Reload the Library to start again."})
             page=store.library_page(before)
             if page is None:
-                return respond("404 Not Found",{"error":"This library page is no longer available. Reload to start again."})
+                return respond("404 Not Found",{"error":"This library page is no longer available. Reload to start again.",
+                                                  "code":"LIBRARY_CURSOR_UNAVAILABLE"})
             runs,next_before=page
             return respond("200 OK",{"runs":runs,"next_before":next_before,
                                      "workspace_id":workspace_id,"workspace_scope":scope})
