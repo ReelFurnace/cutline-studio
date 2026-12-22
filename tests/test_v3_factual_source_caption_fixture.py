@@ -14,12 +14,15 @@ import shutil
 import unittest
 from unittest.mock import patch
 
-from cutline.db import Conflict
+from cutline.db import Conflict, Store
+from cutline.server import Studio
+from cutline.v3.assets import AssetStore
 from cutline.v3.audio import synthesize_offline
 from cutline.v3.director_execution import LineageError
 from cutline.v3.director_journal import JournalError
 from cutline.v3.execution import canonical, digest_json
 from cutline.v3.media_probe import MediaError
+from cutline.v3.motion_preview import MotionPreviewAPI
 from cutline.v3.quality_report import DIMENSIONS, RUBRIC, SCHEMA, Evidence, ReviewContext, assess
 from cutline.v3.render import offline_handlers
 from cutline.v3.review_service import RATING_ATTESTATION, ReviewError, ReviewService
@@ -325,7 +328,27 @@ class FactualSourceCaptionFixtureTests(bridge_fixtures.BridgeFixture, unittest.T
         with self.store.tx(False) as cx:
             return {table: tuple(map(tuple, cx.execute("SELECT * FROM " + table + " ORDER BY rowid")))
                     for table in ("v3_runs", "v3_attempts", "v3_assets", "v3_review_sessions", "v3_review_decisions",
-                                  "v3_review_evidence", "budget_records", "v3_spend_reservations", "sqlite_master")}
+                                  "v3_review_evidence", "v3_plan_lineage_admissions", "v3_plan_lineage_plans",
+                                  "v3_director_contexts", "v3_director_jobs", "v3_director_results",
+                                  "budget_records", "v3_spend_reservations", "sqlite_master")}
+
+    def test_first_detailed_review_get_keeps_legacy_absent_schema_behavior(self):
+        fresh = Store(Path(self.temp.name) / "empty-review")
+        studio = Studio(fresh, "director-fixture-only")
+        with fresh.tx(False) as cx:
+            self.assertIsNone(cx.execute("SELECT 1 FROM sqlite_master WHERE name='v3_review_schema'").fetchone())
+        missing = ("/api/v3/runs/" + "0" * 8 + "-" + "0000-" * 3 + "0" * 12
+                   + "/review-sessions/review_session_" + "0" * 32)
+        with patch.object(self, "studio", studio), patch(
+                "cutline.v3.api.ReviewService", wraps=ReviewService) as legacy_reader:
+            result = self.call(missing)
+        legacy_reader.assert_called_once()
+        self.assertEqual(legacy_reader.call_args.kwargs, {})
+        self.assertEqual(result["status"], 404, result)
+        self.assertEqual(json.loads(result["body"])["code"], "REVIEW_UNAVAILABLE")
+        with fresh.tx(False) as cx:
+            self.assertIsNotNone(cx.execute("SELECT 1 FROM sqlite_master WHERE name='v3_review_schema'").fetchone())
+            self.assertIsNone(cx.execute("SELECT 1 FROM sqlite_master WHERE name GLOB 'v3_director_*'").fetchone())
 
     def test_exact_caption_contradiction_supported_and_withheld_sources_never_promote(self):
         bad, bad_session = self._arrange(_WRONG_STATEMENT, "wrong")
@@ -334,6 +357,49 @@ class FactualSourceCaptionFixtureTests(bridge_fixtures.BridgeFixture, unittest.T
             "request_id": "legacy-unknown-facts-fixture", "dimensions": None, "attestation": RATING_ATTESTATION})
         self.assertFalse(historical["quality_accepted"])
         before = self._snapshot_rows()
+        endpoint = f"/api/v3/runs/{bad}/review-sessions/{bad_session}"
+        self.assertTrue(self.studio.v3_director_journal_enabled)
+        with patch("cutline.v3.director_execution.TimingService",
+                   side_effect=AssertionError("Review must not instantiate the timing service.")), \
+                patch("cutline.v3.review_service.AssetStore", wraps=AssetStore) as review_assets:
+            response = self.call(endpoint)
+        review_assets.assert_called_once()
+        self.assertIs(review_assets.call_args.kwargs["read_only"], True)
+        self.assertEqual(response["status"], 200, response)
+        view = json.loads(response["body"])
+        self.assertEqual(view["declared_factual_context"], {"claims_count": 1, "sources_count": 1})
+        self.assertIs(view["binding"]["context"]["source_map_complete"], False)
+        self.assertIs(view["quality_accepted"], False)
+        self.assertEqual(self._snapshot_rows(), before)
+
+        with patch.object(self.studio, "v3_director_journal_enabled", False), patch.object(
+                MotionPreviewAPI, "get", autospec=True, side_effect=MotionPreviewAPI.get) as stock_get:
+            disabled = self.call(endpoint)
+        stock_get.assert_called_once()
+        self.assertIs(stock_get.call_args.args[0].director_enabled, False)
+        self.assertEqual(disabled["status"], 200, disabled)
+        self.assertNotIn("declared_factual_context", json.loads(disabled["body"]))
+        crossed_response = self.call(f"/api/v3/runs/{good}/review-sessions/{bad_session}")
+        self.assertEqual(crossed_response["status"], 404, crossed_response)
+        self.assertNotIn("declared_factual_context", json.loads(crossed_response["body"]))
+        changed_scope = self.call(endpoint, headers={"X-Cutline-Review-Scope": "owner/other"})
+        self.assertEqual(changed_scope["status"], 409, changed_scope)
+        self.assertNotIn("declared_factual_context", json.loads(changed_scope["body"]))
+        self.assertEqual(self._snapshot_rows(), before)
+
+        render = self.reader.assets.get(self.store.artifact_for_run(bad, "_render"))
+        disk = self.reader.assets.path(render, verify=True)
+        parked = disk.with_suffix(".fixture-hidden")
+        disk.rename(parked)
+        try:
+            stale = self.call(endpoint)
+            self.assertEqual(stale["status"], 200, stale)
+            stale_view = json.loads(stale["body"])
+            self.assertIs(stale_view["current_binding"], False)
+            self.assertNotIn("declared_factual_context", stale_view)
+            self.assertEqual(self._snapshot_rows(), before)
+        finally:
+            parked.rename(disk)
         contradiction = compare_fixture(self.bridge, self.reader, bad, bad_session, _SOURCE_BYTES)
         withheld = compare_fixture(self.bridge, self.reader, bad, bad_session, None)
         not_allowlisted = compare_fixture(self.bridge, self.reader, bad, bad_session,

@@ -18,6 +18,7 @@ from .speech import CAPTION_COMPILER_VERSION
 
 _QUIET_JOIN_REVISION = re.compile(rf"/api/v3/runs/({_RUN})/quiet-join-revision")
 _DIRECTOR_REVIEW = re.compile(r"/api/v3/director/jobs/(director_job_[a-f0-9]{32})/review")
+_DECLARED_REVIEW = re.compile(rf"/api/v3/runs/({_RUN})/review-sessions/(review_session_[a-f0-9]{{32}})")
 _EXPORT_TECHNICAL_STATUS = re.compile(rf"/api/v3/runs/({_RUN})/export-technical-status")
 _OFFLINE_RECOVERY = re.compile(rf"/api/v3/runs/({_RUN})/offline-recovery")
 _LOCAL_RENDER_RECOVERY = re.compile(rf"/api/v3/runs/({_RUN})/(offline-render-recovery-intent|offline-render-recovery-commands)(?:/(rr_[a-f0-9]{{32}}))?")
@@ -205,6 +206,21 @@ class MotionPreviewAPI(V3API):
             raise APIError(503, "REPAIR_SELECTION_STORAGE_UNAVAILABLE", "Repair storage is unavailable. Reload before retrying.") from None
 
     def get(self, path):
+        declared_review = _DECLARED_REVIEW.fullmatch(path)
+        if declared_review and self.director_enabled:
+            from .review_service import ReviewError, ReviewService
+            try:
+                with self.store.tx(False, share_reads=True) as cx:
+                    if cx.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                  "AND name='v3_review_schema'").fetchone():
+                        cx.execute("PRAGMA query_only=ON")
+                        reader = ReviewService(self.store, initialize=False)
+                        return {"api_version": API_VERSION,
+                                **reader.session_with_declared_context(cx, *declared_review.groups())}
+            except ReviewError as error:
+                raise APIError(error.status, error.code, error.message) from None
+            # An absent Review schema takes the historical GET path below.
+            # Optional enrichment does not create any Review/Director history.
         if path == "/api/v3/director/create-brief-handoff":
             # Reuse the installed, stricter private offline owner workbench
             # boundary; Studio already bound current authentication and scope.
