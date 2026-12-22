@@ -451,16 +451,23 @@ async function run() {
     assert.match(status.textContent, /Needs reassessment: shot_0\. Preserved shots: shot_1\./);
     assert.doesNotMatch(status.textContent, /Replacement candidates:|Removed from proposal:/);
     assert.match(status.textContent, /No verified maximum cost.*Paid replacements cannot start.*previous export is retained/);
+    const selectionReads = () => p.requests.filter(r => r.method === "GET" && r.path === api + "/repair-selection").length;
     for (const reason of ["old selection token", "different workspace", "inconsistent impact"]) {
-      const before = p.rehearsalCapabilityReads;
+      const before = p.rehearsalCapabilityReads, beforeSelection = selectionReads();
       p.n("review-refresh").click();
       await loaded(p);
-      await until(() => !check.disabled && p.rehearsalCapabilityReads >= before + 2, "fresh saved selection");
+      // A normal refresh reuses discovery, but rereads the exact selection
+      // and freshly proves the scoped workbench before the next quote check.
+      await until(() => !check.disabled && selectionReads() > beforeSelection
+        && p.rehearsalCapabilityReads > before, "fresh saved selection and scoped proof");
+      assert.equal(selectionReads(), beforeSelection + 1);
+      assert.equal(p.rehearsalCapabilityReads, before + 1);
       check.click();
       await until(() => /changed or no longer verifies/.test(error.textContent), reason + " must be refused");
       assert.equal(status.textContent, "");
       assert.equal(p.n("repair-impact").textContent, "");
       assert.equal(prepare.disabled, true);
+      assert.equal(check.disabled, true);
     }
     assert.equal(postCount(p), 0);
     process.stderr.write("PASS selected repair impact: exact scoped read-only result and three inconsistent responses refused.\n");

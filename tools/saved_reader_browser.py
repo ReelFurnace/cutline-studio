@@ -33,7 +33,7 @@ from test_v3_pinned_caption_alignment import CASE as PINNED_AUDIO, scene
 from test_v3_routes import V3Routes
 from settings_key_feedback_browser import check_key_feedback, check_lifecycle
 from director_brief_browser import check_director_brief
-from workspace_names_browser import check_workspace_names, prepare_local_cert
+from workspace_names_browser import check_create_receipt_read, check_workspace_names, prepare_local_cert
 from repair_workbench_browser import check_repair_workbench
 from review_export_browser import check_owner_export, _click, _foreground_review, _ready_review_target, _wait
 from quiet_join_review_browser import check_quiet_join_review
@@ -270,6 +270,7 @@ def run(evidence_dir=None, *, local_recovery_only=False):
         check_owner_export(f, command, api, cdp, js, home, page)
         assert not writes, writes
         check_workspace_names(command, api, cdp, js, home)
+        check_create_receipt_read(command, api, cdp, js, home)
         check_key_feedback(command,api,cdp,js)
         check_lifecycle(command,api,cdp,js)
         check_director_brief(command, api, cdp, js, home, evidence_dir)

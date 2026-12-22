@@ -90,6 +90,49 @@ class PublicAccountsTests(TestCase):
     def post(self, path, data, cookie, scope, **opts):
         return self.call(path,method="POST",data=data,cookie=cookie,scope=scope,**opts)
 
+    def test_create_receipt_check_links_current_sign_in_without_changing_legacy_reads(self):
+        alice=self.login("receipt-member-sub")
+        scope=self.settings(alice)["workspace_scope"]
+        self.assertEqual(self.post("/api/settings",self.setup,alice,scope)[0],200)
+        request_id=str(uuid4())
+
+        def view_of(cookie):
+            code,headers,page=self.call("/create",cookie=cookie)
+            self.assertEqual((code,dict(headers)["Cache-Control"]),(200,"private, no-store"))
+            marker=b'name="create-receipt-view" content="'
+            self.assertEqual(page.count(marker),1)
+            value=page.split(marker,1)[1].split(b'"',1)[0].decode()
+            self.assertRegex(value,r"^[0-9a-f]{64}$")
+            self.assertNotIn(cookie.split("=",1)[1].encode(),page)
+            return value
+
+        view=view_of(alice)
+        self.assertEqual(view_of(alice),view)
+        path="/api/submissions/"+request_id
+        for endpoint in (path,"/api/workspaces"):
+            code,headers,_=self.call(endpoint,cookie=alice,extra={"HTTP_X_CUTLINE_CREATE_RECEIPT":view})
+            self.assertEqual(code,200)
+            self.assertEqual(dict(headers)["X-Cutline-Create-Receipt"],view)
+            self.assertEqual(dict(headers)["Cache-Control"],"private, no-store")
+            code,headers,_=self.call(endpoint,cookie=alice)
+            self.assertEqual(code,200)
+            self.assertNotIn("X-Cutline-Create-Receipt",dict(headers))
+
+        renewed=self.login("receipt-member-sub",prior=alice)
+        self.assertEqual(self.settings(renewed)["workspace_scope"],scope)
+        updated=view_of(renewed)
+        self.assertNotEqual(updated,view)
+        for endpoint in (path,"/api/workspaces"):
+            code,headers,body=self.call(endpoint,cookie=renewed,extra={"HTTP_X_CUTLINE_CREATE_RECEIPT":view})
+            self.assertEqual(code,409)
+            self.assertEqual(dict(headers)["Cache-Control"],"private, no-store")
+            self.assertNotIn("X-Cutline-Create-Receipt",dict(headers))
+            self.assertEqual(set(body),{"error"})
+            self.assertNotIn(request_id,body["error"])
+            code,headers,_=self.call(endpoint,cookie=renewed,extra={"HTTP_X_CUTLINE_CREATE_RECEIPT":updated})
+            self.assertEqual(code,200)
+            self.assertEqual(dict(headers)["X-Cutline-Create-Receipt"],updated)
+
     def test_public_landing_is_read_only_and_owner_password_cannot_sign_in(self):
         self.assertEqual(self.call("/")[0],200)
         self.assertEqual(self.call("/home.css")[0],200)

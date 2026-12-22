@@ -12,7 +12,7 @@ const drafts=new Map(), storage={
 };
 function page(base,{drop=false,failStorage=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false, waitForSuggestion=null,workspaceChecks=null,createReply=null,lookupReply=null,spendingReply=null}={}) {
   const nodes=new Map(), sent=[], visited=[];
-  const dom={body:{},getElementById:id=>nodes.get(id),createElement:element};
+  const dom={querySelector:()=>null,body:{},getElementById:id=>nodes.get(id),createElement:element};
   function element() {
     return {hidden:false,options:[],value:"",checked:false,handlers:{},attributes:{},
       addEventListener(k,cb){this.handlers[k]=cb},replaceChildren(...items){this.options=items},
@@ -119,7 +119,7 @@ async function checkRunsView() {
     runs:[{id:randomUUID(),mode:"live",topic:"A saved idea",state:"hold"},
           {id:randomUUID(),mode:"live",topic:"A moving idea",state:"running"}]};
   let poll;
-  const context={document:{getElementById:id=>({runs:list,"runs-filter":filter,connection:status,error}[id]),createElement:item},
+  const context={document:{querySelector:()=>null,getElementById:id=>({runs:list,"runs-filter":filter,connection:status,error}[id]),createElement:item},
     location:{pathname:"/runs"},fetch:async()=>Response.json(data),setInterval:fn=>{poll=fn;}};
   vm.runInNewContext(source,context);
   for(let i=0;i<30&&!list.children.length;i++) await new Promise(r=>setTimeout(r,5));
@@ -149,7 +149,7 @@ async function checkOnboarding() {
     els["setup-key"].value=key;
     const sent=[],visited=[];
     vm.runInNewContext(js,{
-      document:{getElementById:id=>els[id]},location:{replace:path=>visited.push(path)},
+      document:{querySelector:()=>null,getElementById:id=>els[id]},location:{replace:path=>visited.push(path)},
       fetch:async(path,opts)=>{
         if (opts.method==="POST") {
           assert.equal(opts.headers["X-Cutline-Workspace"],scope);

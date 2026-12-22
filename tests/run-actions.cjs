@@ -28,7 +28,7 @@ function walk(item) {return [item,...item.children.flatMap(walk)]}
   let connection="",detailFailed=false;
   Object.defineProperty(nodes.connection,"textContent",{get:()=>connection,set:v=>{changes.push(v);connection=v;}});
 
-  const context={document:{getElementById:id=>nodes[id],createElement:node},location:{pathname:"/runs/"+id},setInterval(){},
+  const context={document:{querySelector:()=>null,getElementById:id=>nodes[id],createElement:node},location:{pathname:"/runs/"+id},setInterval(){},
     fetch:async(path,options={})=>{
       if(options.method==="POST") {sent.push([path,JSON.parse(options.body)]);return Response.json({ok:true,url:path})}
       if(detailFailed && path!=="/api/runs") throw Error("Unavailable");

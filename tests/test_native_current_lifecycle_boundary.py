@@ -23,10 +23,11 @@ import types
 import unittest
 from unittest.mock import patch
 
+from native_server_compat import checked_retained_server
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 PINS = {
-    "cutline/server.py": "b481020e50b6890113bcfac853f5382d745f476d5ee5596b0af35c204b09096e",
     "cutline/restore_gate.py": "5017755f64465306c74850504fa64e4fdf5711096d017d6f14ff72c5b808bce9",
     "cutline/v3/api.py": "67b08a5989e875a9aa6407f0caf0dd6469fcba7f7c2c1495f3b38056a8e734dc",
     "deploy/node404/deploy-cutline": "7b5f82681c7e2481873fce30c53a1d637aae8203d7b397726ecbed16390d6f47",
@@ -35,6 +36,9 @@ MARKER = b"cutline.native-boundary.disposable.v1\n"
 
 
 def exact_sources():
+    # Preserve the original current-server byte witness, and assert the
+    # executable candidate remains identical outside its WSGI dispatcher.
+    checked_retained_server(ROOT)
     for name, digest in PINS.items():
         if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest:
             raise AssertionError("Native evidence source changed: " + name)
@@ -213,7 +217,12 @@ class NativeCurrentLifecycleBoundaryTests(unittest.TestCase):
                 self.assertEqual(raw.count(guard), 1)
                 self.assertLess(raw.index(guard), raw.index(b"db = Store(options.data"))
                 raw = raw.replace(guard, b"")
-                self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                archived = checked_retained_server(ROOT).read_bytes()
+                self.assertEqual(archived.count(guard), 1)
+                self.assertLess(archived.index(guard), archived.index(b"db = Store(options.data"))
+                # The exact #72 reconstruction is from untouched archive
+                # bytes. The checks below still compare actual candidate AST.
+                self.assertEqual(hashlib.sha256(archived.replace(guard, b"")).hexdigest(),
                                  "bc8a446137c65f386fe401aaceff438d18733cbfaee87bd18d93f85c387450f3")
             return ast.parse(raw)
         def protected(path):
