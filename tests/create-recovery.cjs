@@ -2,7 +2,7 @@
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const vm=require("node:vm");
-const {randomUUID,webcrypto}=require("node:crypto");
+const {createHash,randomUUID,webcrypto}=require("node:crypto");
 const source=fs.readFileSync("web/studio.js","utf8");
 const ownerAuth="Basic "+Buffer.from("owner:offline-recovery-harness-only").toString("base64");
 const drafts=new Map(), storage={
@@ -10,8 +10,8 @@ const drafts=new Map(), storage={
   setItem:(k,v)=>drafts.set(k,v),
   removeItem:k=>drafts.delete(k)
 };
-function page(base,{drop=false,failStorage=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false, waitForSuggestion=null,workspaceChecks=null,createReply=null,lookupReply=null,spendingReply=null}={}) {
-  const nodes=new Map(), sent=[], visited=[];
+function page(base,{drop=false,failStorage=false,silentStorageWrite=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false, waitForSuggestion=null,workspaceChecks=null,createReply=null,lookupReply=null,spendingReply=null,digest=null,initialTopic="Which kind of light reaches the Moon?"}={}) {
+  const nodes=new Map(), sent=[], wires=[], receiptReads=[], visited=[], storageChanges=[];
   const dom={querySelector:()=>null,body:{},getElementById:id=>nodes.get(id),createElement:element};
   function element() {
     return {hidden:false,options:[],value:"",checked:false,handlers:{},attributes:{},
@@ -24,13 +24,19 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
   nodes.get("cap").value="5.50";
   nodes.get("queue").disabled=true;
   nodes.get("voice").value="Charon";
-  nodes.get("topic").value="Which kind of light reaches the Moon?";
+  nodes.get("topic").value=initialTopic;
   dom.activeElement=nodes.get("topic");
   const context={document:dom, location:{pathname:"/create",assign:id=>visited.push(id)},
-    crypto:{randomUUID,subtle:webcrypto.subtle}, TextEncoder, URL,
-    sessionStorage:failStorage?{getItem(){throw Error("disabled");}}:storage,
+    crypto:{randomUUID,subtle:digest?{digest}:webcrypto.subtle}, TextEncoder, URL,
+    sessionStorage:failStorage?{getItem(){throw Error("disabled");}}:{
+      getItem:storage.getItem,
+      setItem(k,v){storageChanges.push("set");if(!silentStorageWrite)storage.setItem(k,v)},
+      removeItem(k){storageChanges.push("remove");storage.removeItem(k)},
+    },
     fetch:async(path,options)=>{
       if(options.method==="POST") sent.push(JSON.parse(options.body));
+      if(path==="/api/runs"&&options.method==="POST") wires.push(options.body);
+      if(path.startsWith("/api/submissions/")) receiptReads.push(path);
       if(path==="/api/runs"&&options.method==="POST"&&createReply) return createReply(JSON.parse(options.body));
       if(path==="/api/v3/spending"&&spendingReply) return spendingReply(options);
       if(path.startsWith("/api/submissions/")&&lookupReply) return lookupReply(path.split("/").pop());
@@ -67,7 +73,7 @@ function page(base,{drop=false,failStorage=false,suggestion=null,active="default
     }
     throw Error("Create did not load the workspace.");
   }
-  return {nodes,sent,visited,ready,dom,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
+  return {nodes,sent,wires,receiptReads,visited,storageChanges,ready,dom,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
     check:async()=>{await ready();return nodes.get("check-submission").handlers.click()},
     changeScope:async scope=>{currentScope=scope;await context.refresh();}};
 }
@@ -106,6 +112,93 @@ async function checkAuthoritativeOutcomes(base) {
   assert.equal(drafts.size,1,"the old scope retains its recovery identity");
   drafts.clear();
   console.log("PASS: authoritative rejection correction, unknown lookup retention, fresh approval and delayed scope fencing.");
+}
+async function checkWireBoundRecovery(base) {
+  const key="cutline.pending-create.v1";
+  const sha=value=>createHash("sha256").update(value,"utf8").digest("hex");
+  const payload={topic:"Which kind of light reaches the Moon?",voice:"Charon",mode:"live",cap:550,confirmed:true};
+  const id=randomUUID();
+  const signature=sha(JSON.stringify(payload));
+  const legacy=JSON.stringify({id,signature});
+  const current={id,signature,scope:"default",wire_format:"create-live-json-v1",
+    wire_sha256:sha(JSON.stringify({...payload,request_id:id}))};
+  const unknown=(expectedScope="default")=>requestId=>Response.json({id:null,admission:{
+    status:"unknown",safe_to_start_new:false,request_id:requestId,workspace_scope:expectedScope}});
+  let unexpected=0;
+  const noPost=()=>{unexpected++; return Response.json({error:"Unexpected POST"},{status:503});};
+
+  drafts.set(key,legacy);
+  const older=page(base,{currentScope:"owner/default",lookupReply:unknown("owner/default"),createReply:noPost});
+  await older.ready();
+  assert.deepEqual(older.receiptReads,[],"mount does not check a pending receipt");
+  await older.submit();
+  assert.deepEqual(older.wires,[],"v1 has no full-wire proof to upgrade into a retry");
+  await older.check();
+  assert.deepEqual(older.receiptReads,["/api/submissions/"+id],"v1 owner alias retains explicit readback");
+  assert.equal(drafts.get(key),legacy);
+  assert.match(older.nodes.get("submission-status").textContent,/cannot verify its original submission bytes/);
+  drafts.clear();
+
+  const wrong=JSON.stringify({...current,wire_sha256:"0".repeat(64)});
+  drafts.set(key,wrong);
+  const altered=page(base,{lookupReply:unknown(),createReply:noPost});
+  await altered.submit();
+  assert.deepEqual(altered.wires,[],"matching legacy signature is not enough when the full-wire digest differs");
+  assert.match(altered.nodes.get("submission-status").textContent,/bytes cannot be verified/);
+  await altered.check();
+  assert.equal(drafts.get(key),wrong);
+  drafts.clear();
+
+  for (const changed of [{scope:"another-account/default"}, {wire_format:"future-format"}]) {
+    const invalid=JSON.stringify({...current,...changed});
+    drafts.set(key,invalid);
+    const held=page(base,{lookupReply:unknown(),createReply:noPost});
+    await held.submit();
+    assert.deepEqual(held.wires,[]);
+    assert.deepEqual(held.receiptReads,[]);
+    assert.equal(drafts.get(key),invalid,"unknown or foreign stamp is preserved but not used");
+    drafts.clear();
+  }
+
+  const disk=page(base,{silentStorageWrite:true,createReply:noPost});
+  await disk.submit();
+  assert.deepEqual(disk.wires,[],"an apparent save with no exact storage readback is not a send");
+  assert.equal(disk.nodes.get("topic").value,payload.topic);
+  assert.equal(drafts.size,0);
+
+  async function pauseFinalDigest(change) {
+    let release, calls=0;
+    const digestGate=new Promise(resolve=>{release=resolve;});
+    const digest=async (...args)=>{
+      if (++calls===2) await digestGate;
+      return webcrypto.subtle.digest(...args);
+    };
+    const candidate=page(base,{digest,createReply:noPost});
+    await candidate.ready();
+    const pending=candidate.submit();
+    try {
+      for(let i=0;i<100&&calls<2;i++) await new Promise(resolve=>setTimeout(resolve,10));
+      assert.equal(calls,2,"the mocked exact-wire digest was reached");
+      await change(candidate);
+    } finally { release(); }
+    await pending;
+    assert.deepEqual(candidate.wires,[],"no original bytes should be sent after the final check fails");
+    assert.deepEqual(candidate.storageChanges,[],"no storage set or remove is attempted after the final check fails");
+    assert.equal(drafts.size,0,"no pending record should be created");
+    return candidate;
+  }
+  await pauseFinalDigest(page=>page.changeScope("another-account/default"));
+  for (const [field, name, newValue] of [
+    ["topic","value","A revised brief"],
+    ["cap","value","5.51"],
+    ["confirm","checked",false],
+  ]) {
+    const changed=await pauseFinalDigest(page=>{page.nodes.get(field)[name]=newValue;});
+    assert.equal(changed.nodes.get(field)[name],newValue);
+    assert.match(changed.nodes.get("error").textContent,/changed.*review/i);
+  }
+  assert.equal(unexpected,0);
+  console.log("PASS: no passive receipt lookup, legacy read-only recovery, exact wire mismatch and write hold.");
 }
 async function checkRunsView() {
   function item(tag="native") {return {tag,dataset:{},children:[],handlers:{},textContent:"",
@@ -198,21 +291,33 @@ async function checkOnboarding() {
   await checkRunsView();
   const base=process.argv[2], api=async path=>(await fetch(base+path,{headers:{Authorization:ownerAuth}})).json();
   await checkAuthoritativeOutcomes(base);
+  await checkWireBoundRecovery(base);
   const a=page(base,{drop:true});
   await a.submit();
   assert.equal(a.sent.length,1);
   assert.equal((await api("/api/runs")).runs.length,1);
   assert(!a.nodes.get("submission-recovery").hidden);
-  assert(![...drafts.values()][0].includes("Moon"));
-  const b=page(base);
+  const exactWire=a.wires[0];
+  const exactStored=[...drafts.values()][0];
+  assert(!exactStored.includes("Moon"));
+  assert.equal(JSON.parse(exactStored).scope,"default");
+  assert.equal(JSON.parse(exactStored).wire_format,"create-live-json-v1");
+  assert.equal(JSON.parse(exactStored).wire_sha256,createHash("sha256").update(exactWire,"utf8").digest("hex"));
+  const b=page(base,{initialTopic:""});
   await b.ready();
   assert(!b.nodes.get("submission-recovery").hidden);
+  assert.equal(b.nodes.get("topic").value,"","the earlier user brief is not restored after reload");
+  assert.match(b.nodes.get("submission-status").textContent,/brief text wasn’t saved.*Check saved submission.*re-enter the same brief and settings to retry/);
+  assert.deepEqual(b.wires,[]);
+  assert.deepEqual(b.receiptReads,[]);
   b.nodes.get("topic").value="Another topic entirely";
   await b.submit();
   assert.equal(b.sent.length,0);
+  // Explicit re-entry of the same normalized brief is needed for a retry.
   b.nodes.get("topic").value="   Which kind of light reaches the Moon?   ";
   await b.submit();
   assert.equal(a.sent[0].request_id,b.sent[0].request_id);
+  assert.deepEqual(b.wires,[exactWire],"explicit same-settings retry after reload sends exactly the original JSON bytes");
   assert.equal((await api("/api/runs")).runs.length,1);
   assert.equal(drafts.size,0);
   const c=page(base,{drop:true});
