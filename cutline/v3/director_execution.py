@@ -130,14 +130,18 @@ def _request(data):
 
 
 class DirectorExecution:
-    def __init__(self, store: V3Store, *, admission=None, clock=time.time):
+    def __init__(self, store: V3Store, *, admission=None, clock=time.time, initialize=True):
         if type(store) is not V3Store:
             raise TypeError("A trusted authenticated V3Store is required.")
         self.store, self.scope, self.admission, self.clock = store, store.scope.to_dict(), admission, clock
-        self.journal = DirectorJournal(store)
-        self.timing = TimingService(store, admission=self._admission if admission else None)
-        with store.tx() as cx:
-            self._schema(cx, initialize=True)
+        self._existing_direct_only = initialize is False
+        self.journal = DirectorJournal(store, initialize=initialize)
+        # Existing direct Review lineage never reads a measured-edit plan.
+        # Do not construct the timing service (it can create asset directories).
+        self.timing = None if self._existing_direct_only else TimingService(
+            store, admission=self._admission if admission else None)
+        with store.tx(initialize) as cx:
+            self._schema(cx, initialize=initialize)
 
     def _schema(self, cx, *, initialize=False):
         found = _schema_objects(cx)
@@ -153,6 +157,8 @@ class DirectorExecution:
 
     @contextmanager
     def _tx(self, write=False):
+        if write and self._existing_direct_only:
+            raise LineageError(409, "LINEAGE_READ_ONLY", "Only an existing direct lineage can be read here.")
         with self.store.tx(write) as cx:
             self._schema(cx)
             yield cx
@@ -502,6 +508,8 @@ class DirectorExecution:
                 _fail()
             return {"root_plan_id": root["plan_id"], "root_run_id": run_id,
                     "root_admission_sha256": admitted["admission_sha256"], "edits": []}
+        if self._existing_direct_only:
+            raise LineageError(404, "LINEAGE_UNAVAILABLE", "This run has no direct admitted director lineage.")
         row = cx.execute("SELECT e.timing_plan_id FROM v3_runs r JOIN v3_plan_lineage_edits e ON e.request_id=r.request_id WHERE r.id=?", (run_id,)).fetchone()
         if row is None:
             raise LineageError(404, "LINEAGE_UNAVAILABLE", "This run has no admitted director lineage. No source history is inferred from a copied manifest.")

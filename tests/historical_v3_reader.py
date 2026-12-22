@@ -28,6 +28,7 @@ def predecessor_modules(case):
     retained_render = retained_source(ROOT, "cutline/v3/render.py", record["unchanged"]["cutline/v3/render.py"])
     retained_worker = retained_source(ROOT, "cutline/v3/worker.py", record["unchanged"]["cutline/v3/worker.py"])
     retained_review = retained_source(ROOT, "cutline/v3/review_service.py", record["unchanged"]["cutline/v3/review_service.py"])
+    retained_assets = retained_source(ROOT, "cutline/v3/assets.py", record["unchanged"]["cutline/v3/assets.py"])
     for name, expected in record["unchanged"].items():
         source = retained_engine if name == "cutline/engine.py" else retained_source(ROOT, name, expected)
         case.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), expected,
@@ -52,6 +53,8 @@ def predecessor_modules(case):
                            "cutline.v3.asset_history")
         stack.enter_context(patch.object(sys.modules["cutline.v3"], "asset_history", old_history, create=True))
         old_store = load("cutline.v3._predecessor_store", PREDECESSOR / "store.py", "cutline.v3.store")
+        old_assets = load("cutline.v3._predecessor_assets", retained_assets, "cutline.v3.assets")
+        stack.enter_context(patch.object(sys.modules["cutline.v3"], "assets", old_assets, create=True))
         load("cutline.v3._predecessor_timeline", PREDECESSOR / "timeline.py", "cutline.v3.timeline")
         # These hash-checked modules bind timeline functions or V3Store at
         # import time. Reload them before constructing the historical bridge.
@@ -68,6 +71,12 @@ def predecessor_modules(case):
         case.assertIs(old_store.asset_history, old_history)
         case.assertIs(api.V3Store, old_store.V3Store)
         case.assertIs(api.ReviewService, old_review.ReviewService)
+        case.assertEqual(Path(old_assets.__file__), retained_assets)
+        case.assertIs(api.AssetStore, old_assets.AssetStore)
+        case.assertIs(old_review.AssetStore, old_assets.AssetStore)
+        case.assertIs(old_review.AssetRevision, old_assets.AssetRevision)
+        case.assertIs(old_worker.AssetStore, old_assets.AssetStore)
+        case.assertIs(old_worker.AssetRevision, old_assets.AssetRevision)
         case.assertEqual(Path(old_review.__file__), retained_review)
         case.assertIs(integration.V3Store, old_store.V3Store)
         case.assertIs(integration.offline_handlers, old_render.offline_handlers)

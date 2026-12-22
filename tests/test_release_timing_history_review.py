@@ -4,6 +4,7 @@ Only disposable local stores and calibration media are used. The shared fixture
 denies sockets, and the historical worker must never generate replacement media.
 """
 import copy
+from dataclasses import asdict
 import importlib
 import inspect
 import json
@@ -30,7 +31,7 @@ class TimingHostReaderReview(unittest.TestCase):
         self.enterContext(patch("socket.socket", side_effect=AssertionError("No network in independent reader checks")))
 
     def test_historical_loader_restores_canonical_imports_after_success_or_exception(self):
-        names = ("costing", "execution", "asset_history", "store", "worker", "timeline", "render", "review_service", "api", "integration")
+        names = ("costing", "execution", "asset_history", "assets", "store", "worker", "timeline", "render", "review_service", "api", "integration")
         package = importlib.import_module("cutline.v3")
         originals = {name: importlib.import_module("cutline.v3." + name) for name in names}
         attributes = {name: getattr(package, name) for name in names}
@@ -60,6 +61,10 @@ class TimingHostReaderReview(unittest.TestCase):
                         self.assertIs(integration.V3Store, old_store.V3Store)
                         self.assertIs(old_worker.V3Store, old_store.V3Store)
                         self.assertIs(old_review.V3Store, old_store.V3Store)
+                        old_assets = sys.modules["cutline.v3.assets"]
+                        self.assertIsNot(old_assets.AssetRevision, originals["assets"].AssetRevision)
+                        self.assertIs(api.AssetStore, old_assets.AssetStore)
+                        self.assertIs(package.assets, old_assets)
                         self.assertIs(integration.Worker, old_worker.Worker)
                         self.assertIs(api.ReviewService, old_review.ReviewService)
                         self.assertIsNot(old_store, originals["store"])
@@ -173,8 +178,14 @@ class CombinedPlanningHistoryReview(unittest.TestCase):
             self.assertEqual(old_api.store.get_run(case.parent), parent_before)
             for name, source in sources_before.items():
                 self.assertEqual(old_api.store.artifact_for_run(child, name), source.revision_id)
-                self.assertEqual(old_api.assets.get(source.revision_id), source)
-                old_api.assets.path(source, verify=True)
+                old_source = old_api.assets.get(source.revision_id)
+                self.assertIs(type(old_source), sys.modules["cutline.v3.assets"].AssetRevision)
+                self.assertIsNot(type(old_source), type(source))
+                # The Python dataclass identities intentionally differ across
+                # readers. Verify every persisted field and use the archived
+                # reader's own value for its exact retained-byte check.
+                self.assertEqual(asdict(old_source), asdict(source))
+                old_api.assets.path(old_source, verify=True)
             artifact = old_api.artifact(child, old_api.store.artifact_for_run(child, "_render"))
             self.assertEqual(probe_video(artifact.path)["frame_count"], 450)
 

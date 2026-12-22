@@ -10,6 +10,7 @@ from dataclasses import asdict
 import hashlib
 import json
 import re
+import sqlite3
 import time
 import unicodedata
 import uuid
@@ -145,7 +146,7 @@ class ReviewService:
         if type(store) is not V3Store:
             raise TypeError("A trusted authenticated V3Store is required.")
         self.store, self.scope, self.clock = store, store.scope, clock
-        self.assets = AssetStore(store)
+        self.assets = AssetStore(store, read_only=initialize is False)
         self.principal_id = _principal_id(self.scope)
         self.scope_json = canonical(self.scope.to_dict())
         with self.store.tx(initialize) as cx:
@@ -540,9 +541,56 @@ class ReviewService:
                 data["request_id"], digest_json(data), encoded, canonical(decision), digest_json(decision), now))
             return self._view(cx, session)
 
+    def _declared_factual_context(self, cx, view):
+        """Read-only context display; never creates a source-review evidence record."""
+        if not view["current_binding"]:
+            return None
+        from .director_execution import DirectorExecution, LineageError
+        from .director_journal import JournalError
+        from .timing_revisions import TimingError
+
+        try:
+            # Ordinary or measured-edit Review does not inherit source context
+            # from a manifest match, and does not provision director tables.
+            if not cx.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                              "AND name='v3_plan_lineage_admissions'").fetchone():
+                return None
+            run_id = view["run_id"]
+            if not cx.execute("SELECT 1 FROM v3_runs AS r JOIN v3_plan_lineage_admissions AS a "
+                              "ON a.request_id=r.request_id WHERE r.id=?", (run_id,)).fetchone():
+                return None
+            lineage = DirectorExecution(self.store, initialize=False).lineage(run_id)
+            plan, origin, admission = lineage["binding"], lineage["origin"], lineage["admission"]
+            review, execution = plan["review"], plan["execution"]
+            saved = view["binding"]
+            if (lineage["scope"] != saved["scope"] or lineage["run_id"] != run_id
+                    or lineage["current_binding"] is not True or lineage["factual_approval"] is not False
+                    or lineage["lineage_kind"] != "direct_director_admission"
+                    or origin["root_run_id"] != run_id or origin["edits"]
+                    or origin["root_admission_sha256"] != admission["admission_sha256"]
+                    or admission["run_id"] != run_id
+                    or plan["factual_intent"] != "nonfiction" or plan["source_reviewed"] is not False
+                    or review["source_support"] != "unverified" or review["response_source"] != "offline_import"
+                    or execution["revision_id"] != saved["execution_revision_id"]
+                    or execution["digest"] != saved["execution_digest"]
+                    or digest_json(review["manifest"]) != saved["manifest_sha256"]
+                    or digest_json(review["claims"]) != plan["claims_sha256"]):
+                return None
+            # The plans, claims and immutable pin identities stay server-side.
+            return {"claims_count": len(review["claims"]), "sources_count": len(review["sources"])}
+        except (Conflict, LineageError, JournalError, TimingError, sqlite3.Error, KeyError, ValueError, TypeError):
+            return None
+
     def session(self, run_id, session_id):
         with self._tx() as cx:
             return self._view(cx, self._session(cx, run_id, session_id))
+
+    def session_with_declared_context(self, cx, run_id, session_id):
+        # Caller owns a shared, scoped read snapshot. Do not bootstrap it.
+        self._schema(cx)
+        view = self._view(cx, self._session(cx, run_id, session_id))
+        context = self._declared_factual_context(cx, view)
+        return {**view, "declared_factual_context": context} if context is not None else view
 
     def history(self, run_id):
         with self._tx() as cx:
