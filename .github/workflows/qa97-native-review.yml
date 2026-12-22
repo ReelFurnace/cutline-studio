@@ -1,0 +1,176 @@
+name: QA97 stock Review native zoom and speech (no uploads)
+on:
+  pull_request:
+    branches: [development]
+    types: [labeled]
+    paths:
+      - '.github/workflows/qa97-native-review.yml'
+      - 'tools/qa97_native_review.py'
+      - 'tools/qa97_speech_probe.py'
+permissions:
+  contents: read
+concurrency:
+  group: qa97-one-shot-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  stock-review:
+    if: >-
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'enhancement' &&
+      join(github.event.pull_request.labels.*.name, ',') == 'enhancement' &&
+      github.event.sender.id == 90269544 &&
+      github.event.repository.id == 1486099011 &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.head.repo.id == 1486099011 &&
+      github.event.pull_request.base.repo.id == 1486099011 &&
+      github.event.pull_request.base.sha == '072a91dec34389f81a7add13c3ad008a80208ac6' &&
+      github.event.pull_request.head.ref == 'qa/97-native-review-setup-072a91d' &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      SOURCE_HEAD: 072a91dec34389f81a7add13c3ad008a80208ac6
+      SOURCE_TREE: 3bad7778d39a4eda65d1aab01a8e1ffc750695c7
+      HELPER_SHA256: 869dc582c1562fadd82d6325a889e3f024b4ab91780f38dc8bdc76cd5447e35a
+      PROBE_SHA256: 14f0e1cf2f0365fe6f101408e2ff4f18a7be7149d630649f1b66b7ca079c9ffe
+    steps:
+      - name: Install stock desktop prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          . /etc/os-release
+          test "$VERSION_CODENAME" = noble
+          grep -qx 'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' /etc/apt/sources.list.d/ubuntu.sources
+          packages=(orca speech-dispatcher speech-dispatcher-espeak-ng espeak-ng pulseaudio pulseaudio-utils
+                    xvfb xauth x11-utils xdotool dbus-x11 at-spi2-core openbox python3-cryptography)
+          desktop_ready() {
+            for name in "${packages[@]}"; do
+              test "$(dpkg-query -W -f='${db:Status-Status}' "$name" 2>/dev/null)" = installed || return 1
+            done
+            for exe in google-chrome chromedriver orca speech-dispatcher spd-say pulseaudio pactl parec Xvfb xauth xdpyinfo xdotool dbus-daemon openbox; do
+              command -v "$exe" >/dev/null || return 1
+            done
+            /usr/bin/python3 -I -B -c 'import cryptography'
+          }
+          if desktop_ready; then
+            printf '%s\n' QA97_DESKTOP_PREINSTALLED
+            exit 0
+          fi
+          sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-
+                   -o APT::Get::AllowUnauthenticated=false -o Acquire::Retries=1
+                   -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=25)
+          # Run only the signed runner sources before checking out product code.
+          # Emit only bounded phase tokens; never dump apt environment or raw output.
+          apt_stage() {
+            local mark="$1" deadline="$2" rc
+            shift 2
+            printf 'QA97_APT_%s_START\n' "$mark"
+            if sudo -n /usr/bin/timeout --kill-after=8s "$deadline" /usr/bin/env -i \
+                PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive \
+                /usr/bin/apt-get "${sources[@]}" "$@" >/dev/null 2>&1; then
+              printf 'QA97_APT_%s_OK\n' "$mark"
+            else
+              rc=$?
+              case "$rc" in
+                124|137) printf 'QA97_APT_%s_TIMEOUT\n' "$mark" ;;
+                *) printf 'QA97_APT_%s_FAILED\n' "$mark" ;;
+              esac
+              return 1
+            fi
+          }
+          apt_stage INDEX 115s -o APT::Update::Error-Mode=any update -qq
+          apt_stage DOWNLOAD 150s install -y --download-only --no-install-recommends "${packages[@]}"
+          apt_stage INSTALL 100s install -y --no-download --no-install-recommends "${packages[@]}"
+          if ! desktop_ready; then
+            printf '%s\n' QA97_DESKTOP_RUNTIME_INCOMPLETE
+            exit 1
+          fi
+          printf '%s\n' QA97_DESKTOP_PREREQUISITES_READY
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify exact candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git show -s --format=%P HEAD)" = "$SOURCE_HEAD"
+          test "$(git rev-parse "$SOURCE_HEAD^{tree}")" = "$SOURCE_TREE"
+          expected="$(printf 'A\t%s\nA\t%s\nA\t%s\n' \
+            .github/workflows/qa97-native-review.yml tools/qa97_native_review.py tools/qa97_speech_probe.py)"
+          test "$(git diff-tree --no-commit-id --no-renames -r --name-status "$SOURCE_HEAD" HEAD)" = "$expected"
+          for path in .github/workflows/qa97-native-review.yml tools/qa97_speech_probe.py tools/qa97_native_review.py; do
+            test "$(git ls-tree HEAD -- "$path" | cut -d ' ' -f1)" = 100644
+          done
+          printf '%s  %s\n' "$HELPER_SHA256" tools/qa97_speech_probe.py \
+            "$PROBE_SHA256" tools/qa97_native_review.py | sha256sum --status --check
+      - name: Run an isolated headed stock Review probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          user=qa97capture
+          sudo -n useradd --system --no-create-home --shell /usr/sbin/nologin "$user"
+          uid="$(id -u "$user")"; gid="$(id -g "$user")"
+          scratch="$(mktemp -d /var/tmp/qa97.XXXXXXXX)"
+          receipt="$(mktemp "$RUNNER_TEMP/qa97-receipt.XXXXXXXX")"
+          trap 'rm -f -- "$receipt"; sudo -n rm -rf -- "$scratch"' EXIT
+          mkdir -m700 "$scratch/repo" "$scratch/out"
+          git archive "$EXPECTED_HEAD" | tar --extract --directory "$scratch/repo" --no-same-owner --no-same-permissions
+          sudo -n chown "$uid:$gid" "$scratch" "$scratch/out"
+          sudo -n chmod -R a+rX,go-w "$scratch/repo"
+          if sudo -n /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/timeout --kill-after=5s 195s \
+            /usr/bin/unshare --net --mount --ipc --pid --fork --kill-child=KILL --mount-proc /bin/bash -ec '
+              /usr/bin/mount --make-rprivate /
+              /usr/bin/mount -t tmpfs -o mode=1777,size=768M,nosuid,nodev tmpfs /tmp
+              /usr/bin/mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+              /usr/bin/mount -t tmpfs -o mode=1777,size=192M,nosuid,nodev tmpfs /dev/shm
+              /usr/bin/install -d -m 1777 /tmp/.X11-unix
+              /usr/sbin/ip link set lo up
+              cd "$3/repo"
+              exec /usr/bin/setpriv --reuid "$1" --regid "$2" --clear-groups /usr/bin/env -i \
+                PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 -I -B \
+                tools/qa97_native_review.py "$3/out/sample"
+            ' _ "$uid" "$gid" "$scratch" >"$receipt" 2>&1; then
+            grep -qx QA97_CAPTURED_REQUIRES_INDEPENDENT_LISTENING "$receipt"
+          else
+            mark="$(tail -n1 "$receipt")"
+            case "$mark" in
+              QA97_HELD_STARTUP|QA97_HELD_DESKTOP|QA97_HELD_ORCA_READY|QA97_HELD_REVIEW_READY|QA97_HELD_NATIVE_ZOOM|QA97_HELD_KEYBOARD|QA97_HELD_PERSISTED_STATE|QA97_HELD_ORCA_SPEECH|QA97_HELD_VERIFY_READ_ONLY|QA97_HELD_ZOOM_RESET) ;;
+              *) mark=QA97_HELD_LAUNCHER_OR_UNKNOWN ;;
+            esac
+            printf '%s\n' "$mark"
+            exit 1
+          fi
+          sudo -n -u "$user" /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B -c '
+          import hashlib,io,json,pathlib,stat,sys,wave
+          path=pathlib.Path(sys.argv[1])
+          assert path.is_dir() and not path.is_symlink()
+          def read(name,cap):
+              f=path/name
+              s=f.lstat()
+              assert stat.S_ISREG(s.st_mode) and s.st_nlink==1 and 0<s.st_size<=cap
+              return f.read_bytes()
+          receipt=json.loads(read("report.json",12000))
+          name="review-cancelled-live.wav"
+          data=read(name,900044)
+          a=receipt["sample"]
+          assert receipt["scenario"] == a["scenario"] == "review-cancelled-live"
+          assert a["assessment"]=="CAPTURED_REQUIRES_INDEPENDENT_LISTENING"
+          assert a["clip"]==name and a["sha256"]==hashlib.sha256(data).hexdigest()
+          assert receipt["native_zoom_ratio"]==2.0 and receipt["initial_window"][1]==receipt["zoom_window"][1]
+          assert receipt["browser_mutations"]==receipt["provider_attempts"]==0
+          assert receipt["saved_outcome_changes"]==1 and receipt["independent_listening"]=="pending"
+          with wave.open(io.BytesIO(data),"rb") as r:
+              assert (r.getnchannels(),r.getsampwidth(),r.getframerate())==(1,2,16000)
+              payload=r.readframes(r.getnframes())
+          clean=io.BytesIO()
+          with wave.open(clean,"wb") as w:
+              w.setparams((1,2,16000,0,"NONE","not compressed")); w.writeframes(payload)
+          assert clean.getvalue()==data
+          ' "$scratch/out/sample"
+          printf '%s\n' QA97_NATIVE_ZOOM_KEYBOARD_ORCA_CAPTURED_NO_UPLOAD
