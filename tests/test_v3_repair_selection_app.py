@@ -470,6 +470,49 @@ class RepairSelectionAppTests(unittest.TestCase):
             self.assertEqual({table: cx.execute("SELECT count(*) FROM " + table).fetchone()[0] for table in before}, before)
         self.assert_uncharged()
 
+    def test_dom_quote_impact_is_scoped_to_exact_selection_and_never_authorizes_writes(self):
+        from test_v3_review_ui import HumanReviewUI
+
+        with patch.dict("os.environ", {"CUTLINE_V3_REPAIR_QUOTE_REHEARSAL": "1", "CUTLINE_V3_REVIEW_UI": "1"}):
+            self.studio = Studio(self.legacy, "local-offline-fixture")
+        self.assertEqual(self.call(self.path, data=self.selection())[0], 200)
+        basis_path = self.path.removesuffix("repair-selection") + "repair-quote-basis"
+        counts = self.counts()
+        reads = 0
+
+        def caller(path, *, method, body, headers):
+            nonlocal reads
+            wsgi = {"HTTP_" + k.upper().replace("-", "_"): v for k, v in headers.items()
+                    if k.lower() != "content-type"}
+            raw = None if body is None else body.encode("utf-8")
+            status, returned_headers, value = self.call(path, method=method, raw=raw, headers=wsgi)
+            if path == basis_path and method == "GET":
+                self.assertEqual(status, 200)
+                self.assertEqual(value["quote_status"], "held")
+                self.assertFalse(value["provider_dispatch_authorized"])
+                self.assertFalse(value["consent_available"])
+                self.assertEqual(value["affected_shots"], ["shot_0"])
+                self.assertEqual(value["unchanged_shots"], ["shot_1"])
+                reads += 1
+                # Keep genuine service state intact; exercise the UI against
+                # inconsistent representations of the successful read.
+                if reads == 2:
+                    value["selection_version"]["event_sha256"] = "0" * 64
+                elif reads == 3:
+                    value["scope"]["workspace_id"] = "f" * 32
+                elif reads == 4:
+                    value["affected_shots"] = ["shot_1"]
+            return {"status": status, "headers": returned_headers,
+                    "body": value.decode() if isinstance(value, bytes) else json.dumps(value)}
+
+        with patch.dict("os.environ", {"PATH": self.hosted_tools_path}):
+            calls = HumanReviewUI.dom(
+                self, "repair_quote_impact", caller=caller, session_id=self.review["session_id"])
+        self.assertEqual(reads, 4)
+        self.assertFalse(any(record["method"] != "GET" for record in calls))
+        self.assertEqual(self.counts(), counts)
+        self.assert_uncharged()
+
     def test_dom_rehearsal_ack_readback_preserves_exact_offline_commit(self):
         from cutline.v3.repair_quote_rehearsal import RepairQuoteRehearsal
         from test_v3_review_ui import HumanReviewUI

@@ -1134,6 +1134,29 @@
   }
   $("repair-select").addEventListener("click", () => changeRepair("select"));
   $("repair-clear").addEventListener("click", () => changeRepair("clear"));
+  function verifiedRepairImpact(value, selection) {
+    const chosen = selection?.selection, current = selection?.impact, returned = value?.selection;
+    const sameFields = (a, b, keys) => !!a && !!b && keys.every(k => typeof a[k] === "string" && a[k] === b[k]);
+    const shotIds = ids => Array.isArray(ids) && ids.length <= 96 && new Set(ids).size === ids.length
+      && ids.every(id => typeof id === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(id));
+    const sameIds = (a, b) => shotIds(a) && shotIds(b) && a.length === b.length && a.every((id, i) => id === b[i]);
+    const affected = value?.affected_shots, unchanged = value?.unchanged_shots;
+    if (value?.scope?.account_id !== account || value?.scope?.workspace_id !== workspace
+        || value.edit_id !== selection.edit_id || value.run_id !== runID
+        || !sameFields(returned, chosen, ["repair_revision", "repair_set_digest",
+          "proposed_binding_revision", "proposed_lineage_revision"])
+        || !sameFields(returned.previous, chosen.previous, ["run_id", "session_id", "decision_id",
+          "binding_sha256", "decision_sha256", "export_revision_id", "export_sha256"])
+        || !sameIds(affected, current?.affected_shots) || !sameIds(unchanged, current?.unchanged_shots)
+        || !Array.isArray(value.replacement_candidates) || affected.some(id => unchanged.includes(id))
+        || typeof value.export_reassessment_required !== "boolean"
+        || value.export_reassessment_required !== current?.export_reassessment_required
+        || value.consent_available !== false || !/^[a-f0-9]{64}$/.test(value.graph_digest || "")) {
+      throw new Error("The selected repair changed or no longer verifies. Refresh saved state.");
+    }
+    return {affected, unchanged, exportReassessment: value.export_reassessment_required};
+  }
+
   $("repair-quote-check").addEventListener("click", () => {
     if ($("repair-quote-check").disabled) return;
     void repairAction(async accepts => {
@@ -1144,25 +1167,26 @@
       target.textContent = "Checking the exact selected repair…";
       try {
         const value = await repairRequest(api + "/repair-quote-basis", undefined, repair.controller?.signal);
-        if (!accepts()) return;
+        if (!accepts() || repair.selection !== selection) return;
         if (value.schema_version !== "cutline.repair-quote-basis.v1" || value.run_id !== runID
             || value.selection_version?.generation !== expected.generation
             || value.selection_version?.event_sha256 !== expected.event_sha256
             || !/^[a-f0-9]{64}$/.test(value.basis_sha256 || "")
             || value.maximum_provider_cost_cents !== null || value.is_paid_quote !== false
-            || value.provider_dispatch_authorized !== false || value.quote_status !== "held"
-            || !Array.isArray(value.replacement_candidates) || !Array.isArray(value.unchanged_shots)) {
-          repair.selection = null; repair.proposal = null;
+            || value.provider_dispatch_authorized !== false || value.quote_status !== "held") {
           throw new Error("The selected repair changed or no longer verifies. Refresh saved state.");
         }
-        target.textContent = "No verified maximum cost. " + value.replacement_candidates.length
-          + " replacement candidates; " + value.unchanged_shots.length
-          + " unchanged shots kept. Paid replacements cannot start from this workspace.";
-        if (gate === repairRehearsalGate && rehearsalScopeCurrent(gate) && repair.selection === selection
-            && value.scope?.account_id === account && value.scope?.workspace_id === workspace
-            && value.selection?.repair_set_digest === selection.selection?.repair_set_digest) repairQuoteBasis = value;
+        const impact = verifiedRepairImpact(value, selection), names = ids => ids.join(", ") || "none";
+        target.textContent = "No verified maximum cost. Paid replacements cannot start from this workspace. "
+          + `Needs reassessment: ${names(impact.affected)}. Preserved shots: ${names(impact.unchanged)}. `
+          + (impact.exportReassessment ? "A new export needs review. " : "") + "The previous export is retained.";
+        if (gate === repairRehearsalGate && rehearsalScopeCurrent(gate)) repairQuoteBasis = value;
       } catch (failure) {
-        if (accepts()) target.textContent = "";
+        if (accepts() && repair.selection === selection) {
+          target.textContent = "";
+          repair.selection = null; repair.proposal = null; repairImpact(null);
+          clearRepairRehearsal();
+        }
         throw failure;
       }
     });
