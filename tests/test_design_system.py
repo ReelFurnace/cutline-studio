@@ -59,7 +59,7 @@ class DesignContractTests(unittest.TestCase):
     def test_each_template_declares_mode_sheet_and_working_skip(self):
         modes = {
             "public": "home", "read": "privacy terms", "access": "sign-in public-sign-in onboarding",
-            "operate": "index director run runs plan-inspector publishing review settings library",
+            "operate": "index director run runs plan-inspector publishing review settings library library-review",
         }
         expected = {stem: mode for mode, stems in modes.items() for stem in stems.split()}
         self.assertEqual({p.stem for p in WEB.glob("*.html")}, set(expected),
