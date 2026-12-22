@@ -452,8 +452,21 @@ class MeasuredTimingTests(unittest.TestCase):
             with self.subTest(case=name):
                 record = self.records[name]
                 before = self.snapshot(record["id"])
-                status, _, proposal = self.call("/api/v3/runs/" + record["id"] + "/timing-plans",
-                    data={"api_version": API_VERSION, **self.request(name)})
+                route = "/api/v3/runs/" + record["id"] + "/timing-plans"
+                decisions_body = {"api_version": API_VERSION, **self.request(name)}
+                caption_boundary = name == "suspense_door_30"
+                if caption_boundary:
+                    # Timing may rederive a sidecar; it doesn't grant direct
+                    # permission to overwrite a caption cue or transcript.
+                    history = self.service.history(record["id"])
+                    finance = self._timing_finance_snapshot()
+                    refused = {**decisions_body, "captions": [{"text": "Unsupported text edit."}]}
+                    status, _, error = self.call(route, data=refused)
+                    self.assertEqual((status, error["code"]), (400, "REQUEST_FIELDS"))
+                    self.assertEqual(self.service.history(record["id"]), history)
+                    self.assertEqual(self.snapshot(record["id"]), before)
+                    self.assertEqual(self._timing_finance_snapshot(), finance)
+                status, _, proposal = self.call(route, data=decisions_body)
                 self.assertEqual(status, 201, proposal)
                 status, _, admitted = self.call("/api/v3/timing-plans/" + proposal["plan_id"] + "/admit",
                     data={"api_version": API_VERSION, "request_id": "render-" + name, "confirmed_offline": True})
@@ -486,6 +499,40 @@ class MeasuredTimingTests(unittest.TestCase):
                 path = self.assets.path(export, verify=True)
                 measured = probe_video(path)
                 self.assertEqual(measured["frame_count"], timeline["duration_frames"])
+                if caption_boundary:
+                    self.assertEqual(proposal["cost"]["provider_calls"], 0)
+                    self.assertFalse(proposal["cost"]["is_paid_quote"])
+                    self.assertEqual(self._timing_finance_snapshot(), finance)
+                    exports = {item["label"]: item for item in run["exports"]}
+                    self.assertEqual(set(exports), {"Clean video", "Captions", "Technical evidence"})
+                    self.assertEqual(exports["Clean video"]["revision_id"], export.revision_id)
+                    caption = exports["Captions"]
+                    status, headers, vtt = self.call(caption["url"])
+                    self.assertEqual(status, 200)
+                    self.assertEqual(headers["Cache-Control"], "private, no-store")
+                    self.assertTrue(vtt.startswith(b"WEBVTT"))
+                    caption_asset = self.assets.get(self.store.artifact_for_run(admitted["id"], "_captions"))
+                    self.assertEqual(caption["revision_id"], caption_asset.revision_id)
+                    self.assertEqual(headers["ETag"], '"' + caption_asset.sha256 + '"')
+                    self.assertEqual(hashlib.sha256(vtt).hexdigest(), caption_asset.sha256)
+                    self.assertEqual(self.call(caption["url"], auth=False)[0], 401)
+                    self.assertEqual(self.call(caption["url"], headers={"HTTP_X_CUTLINE_WORKSPACE": "other"})[0], 409)
+                    other_run_url = f"/api/v3/runs/{record['id']}/exports/{caption_asset.revision_id}"
+                    self.assertEqual(self.call(other_run_url)[0], 404)
+                    proof = exports["Technical evidence"]
+                    self.assertEqual(proof["revision_id"], self.store.artifact_for_run(admitted["id"], "_verification"))
+                    status, proof_headers, raw_report = self.call(proof["url"])
+                    self.assertEqual(status, 200)
+                    proof_asset = self.assets.get(proof["revision_id"])
+                    self.assertEqual(proof_headers["ETag"], '"' + proof_asset.sha256 + '"')
+                    self.assertEqual(hashlib.sha256(raw_report).hexdigest(), proof_asset.sha256)
+                    report = json.loads(raw_report)
+                    self.assertEqual((report["technical_status"], report["creative_status"]), ("pass", "not_reviewed"))
+                    self.assertEqual(report["artifact_sha256"], export.sha256)
+                    self.assertEqual(report["timeline_digest"], digest_json(saved))
+                    self.assertEqual(report["source_revisions"], saved["source_revisions"])
+                    self.assertEqual(report["captions"]["cue_count"], len(saved["captions"]))
+                    self.assertFalse(report["captions"]["word_alignment"])
                 for logical, original in proposal["sources"].items():
                     self.assertEqual(self.store.artifact_for_run(admitted["id"], logical), original["revision_id"])
                     self.assertEqual(self.assets.get(original["revision_id"]).sha256, original["sha256"])
@@ -499,6 +546,15 @@ class MeasuredTimingTests(unittest.TestCase):
                 self.assertFalse(run["production_qualified"])
                 if self.evidence_root:
                     self.retain_evidence(name, record, proposal, run)
+
+    def _timing_finance_snapshot(self):
+        with self.store.tx(False) as cx:
+            names = {row[0] for row in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            # If a ledger is installed unexpectedly, the changed schema also
+            # makes the snapshot differ instead of treating absence as empty.
+            return {name: [tuple(row) for row in cx.execute("SELECT * FROM " + name + " ORDER BY rowid")]
+                    for name in ("budget_records", "v3_spend_reservations", "v3_spend_holds", "v3_spend_events")
+                    if name in names}
 
     def retain_evidence(self, name, original, proposal, run):
         directory = Path(self.evidence_root) / name
