@@ -1,8 +1,10 @@
 """No-provider browser acceptance of ordinary Review's retained export links."""
 from hashlib import sha256
+from itertools import islice
 import json
 import re
 import shutil
+from threading import Lock
 import time
 
 from cutline.v3.api import API_VERSION
@@ -108,7 +110,80 @@ def prepare_owner_export(fixture, home, *, shots=7):
     return run, observed, proof, expected
 
 
-def check_owner_export(fixture, command, api, cdp, js, home, page):
+class ExportDownloadWitness:
+    """Bounded observation of one existing synthetic browser download."""
+    def __init__(self):
+        self.lock = Lock()
+        self.target = None
+        self.rows = []
+        self.capped = False
+
+    def arm(self, href):
+        path, _, query = href.partition("?")
+        with self.lock:
+            self.rows = []
+            self.capped = False
+            self.target = (path, query)
+
+    def disarm(self):
+        with self.lock:
+            self.target = None
+            self.rows = []
+
+    def snapshot(self):
+        with self.lock:
+            rows = tuple(tuple(row) for row in self.rows)
+            return rows + (("GET_LOG_CAPPED",) if self.capped else ())
+
+    def observe(self, environ, start):
+        if environ.get("REQUEST_METHOD") != "GET":
+            return start
+        key = (environ.get("PATH_INFO"), environ.get("QUERY_STRING"))
+        with self.lock:
+            if key != self.target:
+                return start
+            if len(self.rows) >= 4:
+                self.capped = True
+                return start
+            mode = environ.get("HTTP_SEC_FETCH_MODE")
+            kind = ("NAVIGATION" if mode == "navigate" else
+                    "MEDIA" if environ.get("HTTP_SEC_FETCH_DEST") in {"video", "track"} else "OTHER")
+            row = [kind, "AWAITING_HEADERS", "UNKNOWN"]
+            self.rows.append(row)
+
+        def observed_start(status, headers, exc_info=None):
+            result = start(status, headers, exc_info)
+            code = status.split(" ", 1)[0]
+            status_kind = {
+                "200": "OK", "206": "PARTIAL_CONTENT", "302": "REDIRECT", "303": "REDIRECT",
+                "307": "REDIRECT", "308": "REDIRECT", "401": "AUTH", "403": "AUTH",
+                "404": "NOT_FOUND", "409": "CONFLICT", "416": "RANGE_REJECTED",
+            }.get(code, "SERVER_ERROR" if code.startswith("5") else "OTHER")
+            attachment = any(k.lower() == "content-disposition" and
+                             v.partition(";")[0].strip().lower() == "attachment" for k, v in headers)
+            with self.lock:
+                row[1:] = (status_kind, "ATTACHMENT" if attachment else "NOT_ATTACHMENT")
+            return result
+
+        return observed_start
+
+
+def _download_path_state(file, size_bytes, expected_names):
+    try:
+        named = "NAMED_MISSING"
+        if file.is_file():
+            named = "NAMED_RIGHT_SIZE" if file.stat().st_size == size_bytes else "NAMED_WRONG_SIZE"
+        nearby = list(islice(file.parent.iterdir(), 13))
+        partial = any(p.name.endswith(".crdownload") for p in nearby)
+        other = any(p.name not in expected_names and not p.name.endswith(".crdownload") for p in nearby)
+        return (named, "PARTIAL_PRESENT" if partial else "NO_PARTIAL",
+                "OTHER_ENTRY_PRESENT" if other else "NO_OTHER_ENTRY",
+                "LIST_CAPPED" if len(nearby) > 12 else "LIST_COMPLETE")
+    except OSError:
+        return ("FILESYSTEM_UNAVAILABLE",)
+
+
+def check_owner_export(fixture, command, api, cdp, js, home, page, *, export_download):
     run, observed, proof, expected = prepare_owner_export(fixture, home)
     run_url = "/api/v3/runs/" + run
     for width in (320, 390):
@@ -161,10 +236,23 @@ def check_owner_export(fixture, command, api, cdp, js, home, page):
             assert href == path + "?workspace_scope=default&review_scope=owner%2Fdefault"
             assert js(f"return document.querySelector({json.dumps(selector)}).textContent") == "Download " + label.lower()
             _ready_review_target(js, selector)
-            _click(command, api, selector)
             file = directory / name
-            _wait(lambda: file.is_file() and file.stat().st_size == revision.size_bytes,
-                  name, seconds=20)
+            export_download.arm(href)
+            try:
+                _click(command, api, selector)
+                try:
+                    _wait(lambda: file.is_file() and file.stat().st_size == revision.size_bytes,
+                          name, seconds=20)
+                except AssertionError:
+                    filesystem = _download_path_state(file, revision.size_bytes,
+                                                      {entry[1] for entry in expected.values()})
+                    statuses = export_download.snapshot() or ("NO_EXACT_GET_SEEN",)
+                    raise AssertionError(("ORDINARY_REVIEW_DOWNLOAD_TIMEOUT", width,
+                                          "MP4" if name == "video.mp4" else "VTT",
+                                          "FOREGROUND_VISIBLE_TOPMOST_BEFORE_CLICK", "NATIVE_CLICK_RETURNED",
+                                          statuses, filesystem)) from None
+            finally:
+                export_download.disarm()
             actual = file.read_bytes()
             assert sha256(actual).hexdigest() == revision.sha256
             assert (actual[4:8] == b"ftyp" if name == "video.mp4"

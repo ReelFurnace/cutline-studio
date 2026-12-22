@@ -35,7 +35,7 @@ from settings_key_feedback_browser import check_key_feedback, check_lifecycle
 from director_brief_browser import check_director_brief
 from workspace_names_browser import check_create_receipt_read, check_workspace_names, prepare_local_cert
 from repair_workbench_browser import check_repair_workbench
-from review_export_browser import check_owner_export, _click, _foreground_review, _ready_review_target, _wait
+from review_export_browser import ExportDownloadWitness, check_owner_export, _click, _foreground_review, _ready_review_target, _wait
 from quiet_join_review_browser import check_quiet_join_review
 from normalization_review_browser import check_normalization_review
 
@@ -89,12 +89,13 @@ def run(evidence_dir=None, *, local_recovery_only=False):
         f.auth = "Basic " + base64.b64encode(b"owner:browser-fixture").decode()
         assert f.studio.worker is None and f.studio.supervisor is None
         writes = []
+        export_download = ExportDownloadWitness()
         def app(e, start):
             if e["REQUEST_METHOD"] not in {"GET", "HEAD"}:
                 writes.append(e["PATH_INFO"])
                 start("405 Method Not Allowed", [("Content-Length","0")])
                 return [b""]
-            return f.studio(e, start)
+            return f.studio(e, export_download.observe(e, start))
         server = stack.enter_context(make_server("127.0.0.1", 0, app, handler_class=Quiet))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -267,7 +268,7 @@ def run(evidence_dir=None, *, local_recovery_only=False):
         f.studio = Studio(f.root, "browser-fixture")
         f.auth = f.studio.credential
         assert f.studio.worker is None and f.studio.supervisor is None
-        check_owner_export(f, command, api, cdp, js, home, page)
+        check_owner_export(f, command, api, cdp, js, home, page, export_download=export_download)
         assert not writes, writes
         check_workspace_names(command, api, cdp, js, home)
         check_create_receipt_read(command, api, cdp, js, home)

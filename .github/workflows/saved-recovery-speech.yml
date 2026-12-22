@@ -2,6 +2,7 @@ name: Saved recovery speech capture
 on:
   pull_request:
     branches: [development]
+    types: [labeled]
     paths:
       - 'web/index.html'
       - 'web/settings.css'
@@ -23,16 +24,25 @@ permissions:
   contents: read
 jobs:
   capture:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'qa-speech-capture' &&
+      github.event.pull_request.head.repo.id == github.event.repository.id &&
+      github.event.pull_request.base.repo.id == github.event.repository.id &&
+      github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
       - name: Prepare stock runner before checking out project code
+        env:
+          CAPTURE_LABEL: ${{ github.event.label.name }}
         shell: bash
         run: |
           set -euo pipefail
+          test "$CAPTURE_LABEL" = qa-speech-capture
           echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
           google-chrome --version
           chromedriver --version
