@@ -129,7 +129,8 @@ def _observed_coverage(timeline, verification, *, native_long, pinned_captions):
     return {"visual": visual, "audio": audio}
 
 
-def _assess(api, cx, run, revision):
+def read_verified_export(api, cx, run, revision):
+    """Authenticate retained technical artifacts in the caller's shared snapshot."""
     logical = _assets(api, cx, run, revision)
     render, checked, timeline_asset, captions = (logical[role] for role in ("_render", "_verification", "_timeline", "_captions"))
     api.assets.path(render, verify=True)
@@ -174,6 +175,13 @@ def _assess(api, cx, run, revision):
                  (720, 1280, 30, 1, frames)
              and all(measured.get(field) == video[field] for field in
                      ("width", "height", "fps_num", "fps_den", "frame_count", "duration_num", "duration_den")))
+    return logical, timeline, verification, native_long
+
+
+def _assess(api, cx, run, revision):
+    logical, timeline, verification, native_long = read_verified_export(api, cx, run, revision)
+    render, checked = logical["_render"], logical["_verification"]
+    frames, decision = timeline["duration_frames"], verification["technical_status"]
     reason = {"pass": "VERIFY_PASSED", "fail": "VERIFY_FAILED", "inconclusive": "VERIFY_INCONCLUSIVE"}[decision]
     coverage = (_observed_coverage(timeline, verification, native_long=native_long,
                                   pinned_captions=revision.compiler_version == CAPTION_COMPILER_VERSION)

@@ -9,6 +9,7 @@
 <link rel="icon" href="/home-mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/review.css">
+<!-- compiled-storyboard-script -->
 <script defer src="/review.js"></script>
 <link rel="stylesheet" href="/shell.css">
 <script defer src="/shell.js"></script>
@@ -144,12 +145,25 @@
 <p id="review-media-status" class="small" role="status"></p>
 <p id="review-evidence-playback-status" class="small" role="status"></p>
 <div id="review-downloads" class="buttons"></div>
-<details id="review-story-steps" class="review-run-details"><summary>Story, saved steps and audio</summary>
-<h3>Scenes and shots</h3><ol id="review-scenes"></ol>
+<details id="review-story-steps" class="review-run-details"><summary>Planned story, saved steps and audio</summary>
+<h3>Planned scenes and shots</h3><ol id="review-scenes"></ol>
 <h3 id="review-steps-title">Saved steps</h3>
 <ol id="review-steps" aria-labelledby="review-steps-title"></ol>
 <p id="review-steps-empty" class="small" hidden>No saved steps are available.</p>
-<h3>Audio placements</h3><ol id="review-audio"></ol>
+<h3>Planned audio placements</h3><ol id="review-audio"></ol>
+</details>
+<details id="review-storyboard-pane" class="review-run-details" hidden>
+<summary>Measured scenes, shots and audio</summary>
+<p class="small">Read timing from this exact saved export, not from the plan. No edit or render starts here.</p>
+<div class="buttons"><button id="review-storyboard-read" class="secondary" type="button">Check measured timing</button></div>
+<p id="review-storyboard-status" class="small" role="status" aria-live="polite"></p>
+<ol id="review-storyboard-scenes" aria-label="Measured scene and shot timing"></ol>
+<ul id="review-storyboard-audio" aria-label="Measured narration and silence timing"></ul>
+<p id="review-storyboard-captions" class="small"></p>
+<details id="review-storyboard-caption-details" hidden>
+<summary>Saved caption times and text</summary>
+<ol id="review-storyboard-cues"></ol>
+</details>
 </details>
 <details id="review-quiet-joins" class="review-run-details" hidden>
 <summary>Quiet narration joins</summary>

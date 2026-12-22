@@ -64,6 +64,10 @@
   const reviewLink = id => pin(`/reviews/${runID}${id ? `?session=${id}` : ""}`);
   const status = text => { $("review-status").textContent = text; };
   const error = text => { $("review-error").textContent = text; $("review-error").hidden = !text; };
+  const measuredStoryboard = window.cutlineMeasuredStoryboard?.({account, workspace, el,
+    getRun: () => checked && !busy && !halted && !scopeCheck && !document.hidden && run?.state === "review" ? run : null,
+    load: signal => request(api + "/compiled-storyboard", undefined, signal, true),
+    onScopeFailure: stopForScope});
   const validText = text => typeof text === "string" && text.trim().length > 0 && text.length <= 600 && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text);
   const canEdit = () => checked && !halted && !busy && !scopeCheck && storageOK && !saved.pending && session?.state === "open" && session.current_binding;
   const draft = () => saved.drafts[session?.session_id] || {evidence: {}, ratings: {}};
@@ -1956,6 +1960,7 @@
       ["Not established", "Continuous black or frozen footage checks, individual spoken words, and creative quality."]];
   }
   function resetTechnical() {
+    measuredStoryboard?.clear();
     technicalRequest?.abort(); technicalRequest = null;
     $("review-technical").hidden = true;
     $("review-technical-read").disabled = true;
@@ -2266,8 +2271,10 @@
     $("review-scoped-content").hidden = !available;
     $("review-index").hidden = !available || !!runID;
     $("review-detail").hidden = !available || !runID;
+    measuredStoryboard?.update();
   }
   function suspendEvidencePlayback() {
+    measuredStoryboard?.clear();
     clearRunRecovery();
     cancelEvidenceSeek();
     for (const player of $("review-scoped-content").querySelectorAll("video")) {

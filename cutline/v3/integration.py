@@ -52,6 +52,8 @@ def install(studio):
     studio.v3_review_ui_enabled = studio.v3_offline_enabled and os.getenv("CUTLINE_V3_REVIEW_UI") == "1"
     studio.v3_export_technical_status_enabled = (studio.v3_review_ui_enabled
         and not studio.accounts.public_signup and not studio.live.deployment_enabled)
+    studio.v3_compiled_storyboard_enabled = (studio.v3_export_technical_status_enabled
+        and os.getenv("CUTLINE_V3_REVIEW_STORYBOARD") == "1")
     studio.v3_director_journal_enabled = studio.v3_offline_enabled and os.getenv("CUTLINE_V3_DIRECTOR_JOURNAL") == "1"
     studio.v3_repair_selection_enabled = (studio.v3_offline_enabled
         and os.getenv("CUTLINE_V3_REPAIR_SELECTION") == "1" and not studio.accounts.public_signup

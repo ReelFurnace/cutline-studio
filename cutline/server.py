@@ -36,12 +36,14 @@ from .frontend_assets import InspectorBuild, BuildUnavailable, PREFIX as INSPECT
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+COMPILED_STORYBOARD = re.compile(rf"/api/v3/runs/({RUN})/compiled-storyboard")
 PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html","/publishing":"publishing.html","/reviews":"review.html","/director":"director.html"}
 ASSETS = {"/controls.css":("controls.css","text/css"),"/controls.js":("controls.js","text/javascript"),"/edit-bay.css":("edit-bay.css","text/css"),"/shell.css":("shell.css","text/css"),"/shell.js":("shell.js","text/javascript"),
           "/auth.css":("auth.css","text/css"),"/studio.css":("studio.css","text/css"),
           "/onboarding.js":("onboarding.js","text/javascript"),
           "/studio.js":("studio.js","text/javascript"),
           "/review.js":("review.js","text/javascript"),"/review.css":("review.css","text/css"),
+          "/review-storyboard.js":("review-storyboard.js","text/javascript"),
           "/director.js":("director.js","text/javascript"),"/director.css":("director.css","text/css"),
           "/home.css":("home.css","text/css"),"/home.js":("home.js","text/javascript"),"/home-mark.svg":("home-mark.svg","image/svg+xml"),
           "/settings.js":("settings.js","text/javascript"),"/settings.css":("settings.css","text/css"),"/publishing.js":("publishing.js","text/javascript"),
@@ -102,7 +104,9 @@ class Studio:
             path in ("/api/runs","/api/topic-suggestion") or re.fullmatch(rf"/api/runs/{RUN}/(?:resume|replace)",path)
             or path.startswith("/api/v3/")
         )
-        if not is_admission:
+        # This exact route handles only reads and rejects every other method
+        # before acquiring admission authority or bootstrapping a workspace.
+        if not is_admission or COMPILED_STORYBOARD.fullmatch(path):
             return self._dispatch(e,start)
         with admission_lock(self.release_lock) as admitted:
             if admitted:
@@ -201,6 +205,53 @@ class Studio:
         basic_session=bool(self.credential and hmac.compare_digest(e.get("HTTP_AUTHORIZATION","").encode(),self.credential.encode()))
         owner_session=google_session or basic_session
         member=None if owner_session else self.accounts.member(cookie)
+        def verify_read_scope(scope, review_scope):
+            # Pins compare with the authenticated, cookie-selected workspace.
+            # They never select a workspace or grant access.
+            try:
+                query = parse_qs(e.get("QUERY_STRING", ""), max_num_fields=5, keep_blank_values=True)
+            except ValueError:
+                raise APIError(400, "REQUEST_FIELDS", "Use a bounded saved-video link.") from None
+            supplied = query.get("workspace_scope")
+            header = e.get("HTTP_X_CUTLINE_WORKSPACE")
+            if ((header is not None and header != scope)
+                    or (supplied is not None and supplied != [scope])
+                    or (e.get("HTTP_X_CUTLINE_REVIEW_SCOPE") not in (None, review_scope))
+                    or (query.get("review_scope") not in (None, [review_scope]))):
+                raise APIError(409, "WORKSPACE_CHANGED", "The active account or workspace changed. Return to the review list before continuing.")
+            return query
+
+        storyboard = COMPILED_STORYBOARD.fullmatch(path)
+        if storyboard:
+            from .v3.compiled_storyboard import read_compiled_storyboard, unavailable
+            if not (owner_session or member):
+                more = () if public or not self.credential else [("WWW-Authenticate", 'Basic realm="ReelFurnace", charset="UTF-8"')]
+                return respond("401 Unauthorized", {"error": "Sign in before reviewing a saved video."}, more=more, private=True)
+            try:
+                if (not owner_session or member is not None or public or self.live.deployment_enabled
+                        or not getattr(self, "v3_compiled_storyboard_enabled", False)):
+                    raise unavailable()
+                if method not in ("GET", "HEAD"):
+                    return respond("405 Method Not Allowed", {"error": "Use GET or HEAD for saved storyboard timing."},
+                                   more=[("Allow", "GET, HEAD")], private=True)
+                # Only the initialized owner's catalog resolves the cookie. In
+                # particular do not instantiate a member or a cold named Store.
+                workspace = self.workspaces.active(cookie)
+                review_identity = "owner/" + workspace
+                query = verify_read_scope(workspace, review_identity)
+                if set(query) - {"workspace_scope", "review_scope"}:
+                    raise APIError(400, "REQUEST_FIELDS", "Use a scoped saved-video link without additional fields.")
+                if workspace != DEFAULT:
+                    raise unavailable()
+                value = read_compiled_storyboard(self.store, storyboard.group(1))
+                return respond("200 OK", value, more=[("X-Cutline-Workspace", workspace),
+                    ("X-Cutline-Review-Scope", review_identity)], private=True)
+            except APIError as error:
+                status = HTTPStatus(error.status)
+                return respond(f"{status.value} {status.phrase}", error.public(), private=True)
+            except (Conflict, sqlite3.Error, OSError):
+                return respond("503 Service Unavailable", {"error": "Saved workspace data is unavailable."}, private=True)
+
         if not (owner_session or member) and (public or self.credential or self.accounts.login_enabled or self.live.deployment_enabled):
             if public and method in ("GET","HEAD") and (path in PAGES or path=="/onboarding"
                                                        or re.fullmatch(rf"/runs/({RUN})",path) or review_page or director_page or inspector_page):
@@ -276,25 +327,9 @@ class Studio:
         def member_admission(*,request_id=None,new_run=False,run_id=None):
             return self.tenants.admit(member,self.accounts.members,store,request_id=request_id,new_run=new_run,hosted=public,run_id=run_id)
 
-        def verify_read_scope():
-            # A supplied pin only compares with the authenticated, cookie-selected
-            # workspace above. It never selects a workspace or grants access.
-            try:
-                query = parse_qs(e.get("QUERY_STRING", ""), max_num_fields=5, keep_blank_values=True)
-            except ValueError:
-                raise APIError(400, "REQUEST_FIELDS", "Use a bounded saved-video link.") from None
-            supplied = query.get("workspace_scope")
-            header = e.get("HTTP_X_CUTLINE_WORKSPACE")
-            if ((header is not None and header != scope)
-                    or (supplied is not None and supplied != [scope])
-                    or (e.get("HTTP_X_CUTLINE_REVIEW_SCOPE") not in (None, review_scope))
-                    or (query.get("review_scope") not in (None, [review_scope]))):
-                raise APIError(409, "WORKSPACE_CHANGED", "The active account or workspace changed. Return to the review list before continuing.")
-            return query
-
         if is_v3 and method in ("GET", "HEAD"):
             try:
-                verify_read_scope()
+                verify_read_scope(scope, review_scope)
                 value = v3_integration.api_for(self, member, workspace_id, store).get(path)
                 if not isinstance(value, Artifact):
                     return respond("200 OK", value, more=[("X-Cutline-Workspace", scope),
@@ -352,7 +387,7 @@ class Studio:
                     return respond("404 Not Found", {"error": "Inspector asset not found."}, private=True)
                 try:
                     if inspector_page:
-                        query = verify_read_scope()
+                        query = verify_read_scope(scope, review_scope)
                         if set(query) - {"workspace_scope", "review_scope"}:
                             raise APIError(400, "REQUEST_FIELDS", "Use a saved inspector link.")
                     build = InspectorBuild.open(WEB / "plan-inspector-build")
@@ -377,7 +412,7 @@ class Studio:
                 if not self.v3_director_journal_enabled:
                     return respond("404 Not Found", {"error": "Offline plan review is not enabled."}, private=True)
                 try:
-                    query = verify_read_scope()
+                    query = verify_read_scope(scope, review_scope)
                 except APIError as error:
                     return respond(f"{error.status} {HTTPStatus(error.status).phrase}", error.public(), private=True)
                 selected = query.get("plan", [""])
@@ -394,7 +429,7 @@ class Studio:
                 if not self.v3_review_ui_enabled:
                     return respond("404 Not Found", {"error": "Video review is not enabled."})
                 try:
-                    query = verify_read_scope()
+                    query = verify_read_scope(scope, review_scope)
                 except APIError as error:
                     return respond(f"{error.status} {HTTPStatus(error.status).phrase}", error.public(), private=True)
                 selected = query.get("session", [""])
@@ -405,6 +440,10 @@ class Studio:
                 tags = "".join('<meta name="review-' + key + '" content="' + html.escape(value, quote=True) + '">'
                                for key, value in context.items())
                 page = (WEB / "review.html").read_text().replace("<!-- review-context -->", tags)
+                if (getattr(self, "v3_compiled_storyboard_enabled", False) and owner_session
+                        and not member and not public and not self.live.deployment_enabled and workspace_id == DEFAULT):
+                    page = page.replace("<!-- compiled-storyboard-script -->",
+                                        '<script defer src="/review-storyboard.js"></script>')
                 page = page.replace("<!-- review-workspace -->", html.escape(store.workspace()["name"]))
                 return respond("200 OK", page.encode(), "text/html; charset=utf-8", private=True)
             page=PAGES.get(path)
@@ -588,7 +627,7 @@ class Studio:
                 if public and e.get("HTTP_ORIGIN")!=self.accounts.origin:
                     return respond("403 Forbidden",{"error":"Use this studio’s controls."})
                 if is_v3:
-                    verify_read_scope()
+                    verify_read_scope(scope, review_scope)
                 if public or path not in auth_paths:
                     workspace_mutation()
                 if is_v3:
