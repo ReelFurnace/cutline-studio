@@ -900,6 +900,10 @@
   async function claimAction(view, pending, write) {
     if (!pending?.raw || factualAction || session !== view || !checked || halted || scopeCheck || busy
         || document.hidden || readClaimPending(view)?.raw !== pending.raw || write && !canEdit()) return;
+    // A background panel read must not replace this exact receipt's view.
+    const background = factualRead;
+    factualRead = null;
+    background?.abort();
     const active = factualAction = new AbortController(), epoch = scopeEpoch, token = generation;
     const current = () => factualAction === active && session === view && epoch === scopeEpoch && token === generation
       && checked && !halted && !scopeCheck && !busy && !document.hidden && readClaimPending(view)?.raw === pending.raw;
@@ -1076,12 +1080,13 @@
     panel.append(retry); $("review-observations").after(panel);
   }
   async function loadFactualReadback(view, known) {
-    if (session !== view || !view.current_binding || !checked || halted || scopeCheck || busy || document.hidden) return;
+    if (session !== view || !view.current_binding || !checked || halted || scopeCheck || busy || factualAction
+        || document.hidden) return;
     factualRead?.abort();
     const active = factualRead = new AbortController(), epoch = scopeEpoch, token = generation;
     factualReadSession = view.session_id;
     const current = () => session === view && factualRead === active && epoch === scopeEpoch && token === generation
-      && checked && !halted && !scopeCheck && !busy && !document.hidden;
+      && checked && !halted && !scopeCheck && !busy && !factualAction && !document.hidden;
     try {
       const fresh = await request(`${api}/review-sessions/${view.session_id}/factual-observations`, undefined, active.signal, true);
       if (!current()) return;

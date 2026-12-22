@@ -526,7 +526,9 @@ class FactualSourceCaptionFixtureTests(bridge_fixtures.BridgeFixture, unittest.T
 
             with patch.object(self, "run_id", good, create=True), patch.multiple(
                     self.studio, v3_review_ui_enabled=True, v3_export_technical_status_enabled=True):
-                HumanReviewUI.dom(self, "factual_claim_ack")
+                for scenario in ("factual_claim_ack", "factual_claim_ack_optional_late"):
+                    with self.subTest(dom_order=scenario):
+                        HumanReviewUI.dom(self, scenario)
         historical = self.reader.submit(bad, bad_session, {
             "request_id": "legacy-unknown-facts-fixture", "dimensions": None, "attestation": RATING_ATTESTATION})
         self.assertFalse(historical["quality_accepted"])

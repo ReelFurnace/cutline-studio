@@ -123,6 +123,11 @@ function page(shared = new Map(), options = {}) {
     if (holdOriginalReceipt) state.holdOriginalReceiptPath = null;
     const holdSeek = state.delayNextEvidence && message.method === "GET" && path.endsWith("/review-sessions/" + selectedSession);
     if (holdSeek) state.delayNextEvidence = false;
+    const holdFactualPanel = state.delayFactualPanel && message.method === "GET" && path.endsWith("/factual-observations");
+    if (holdFactualPanel) state.delayFactualPanel = false;
+    const holdFactualReceipt = state.delayFactualReceipt && message.method === "GET"
+      && path.endsWith("/factual-observations/" + state.delayFactualReceipt);
+    if (holdFactualReceipt) state.delayFactualReceipt = null;
     const holdScope = state.delayNextScope && message.method === "GET" && path === "/api/v3/capabilities";
     if (holdScope) state.delayNextScope = false;
     const ambiguousScope = holdScope && state.ambiguousScope;
@@ -142,6 +147,20 @@ function page(shared = new Map(), options = {}) {
       throw new Error("Fixture lost transport before real WSGI received the saved command");
     }
     const response = await rpc(message);
+    if (holdFactualPanel || holdFactualReceipt) {
+      assert.equal(response.status, 200, "the held factual response is real scoped WSGI success");
+      assert.equal(response.headers["X-Cutline-Review-Scope"], "owner/default");
+      const value = JSON.parse(response.body);
+      assert.equal(value.run_id, rid);
+      assert.ok(value.factual_observations);
+      if (holdFactualReceipt) {
+        assert.equal(value.factual_observation_receipt.status, "recorded");
+        assert.ok(path.endsWith("/" + value.factual_observation_receipt.request_id));
+      }
+      await new Promise(resolve => {
+        state[holdFactualPanel ? "heldFactualPanel" : "heldFactualReceipt"] = {resolve, signal: opts.signal, value};
+      });
+    }
     if (rehearsalAck && state.loseAckAfterCommit) {
       assert.equal(response.status, 201, "the actual WSGI acknowledgment committed");
       const value = JSON.parse(response.body), body = JSON.parse(message.body);
@@ -333,7 +352,8 @@ async function run() {
   }
   const sharedCommand = scenario === "offline_recovery_command" ? {values: new Map(), locks: new Set(), tabs: new Set()} : null;
   const p = page(new Map(), {session: selectedSession, commandShared: sharedCommand});
-  if (scenario === "factual_claim_ack") {
+  if (["factual_claim_ack", "factual_claim_ack_optional_late"].includes(scenario)) {
+    const optionalFirst = scenario === "factual_claim_ack";
     const button = (text, target = p) => target.n("review-scoped-content").querySelectorAll("button").find(node => node.textContent === text);
     await loaded(p);
     p.failFactualRead = true;
@@ -370,14 +390,39 @@ async function run() {
     assert.equal(p.storage.get(claimKey()), requestRaw);
     assert.equal(reopened.n("review-submit-open").disabled, true);
     const replayBefore = postCount(reopened);
+    reopened.delayFactualPanel = true;
     reopened.n("review-retry").click();
-    await until(() => postCount(reopened) === replayBefore + 1 && !reopened.pending() && settled(reopened), "original ordinary observation acknowledged by identical replay");
+    await until(() => postCount(reopened) === replayBefore + 1 && !reopened.pending() && settled(reopened),
+      "original ordinary observation acknowledged by identical replay");
+    await until(() => reopened.heldFactualPanel, "genuine optional panel read is still in flight after ordinary replay");
     assert.equal(reopened.requests.filter(r => r.method === "POST").at(-1).body, ordinary);
     assert.equal(p.storage.get(claimKey()), requestRaw);
     await until(() => button("Check saved claim link", reopened), "private pending check survives the independent ordinary Review replay");
     const count = postCount(reopened);
+    reopened.delayFactualReceipt = id;
     button("Check saved claim link", reopened).click();
-    await until(() => !claimKey() && /Claim observation linked/.test(reopened.n("review-status").textContent), "exact scoped receipt clears only the private pending envelope");
+    await until(() => reopened.heldFactualReceipt, "explicit Check reaches the exact recorded WSGI receipt");
+    const {api_version: originalVersion, ...originalFields} = JSON.parse(requestRaw);
+    assert.equal(originalVersion, "cutline.api.v3");
+    assert.deepEqual(reopened.heldFactualReceipt.value.factual_observation_receipt, {...originalFields, status: "recorded"});
+    assert.equal(reopened.heldFactualPanel.signal.aborted, true, "explicit Check preempts optional panel hydration");
+    assert.equal(reopened.heldFactualReceipt.signal.aborted, false);
+    // Relay the old successful panel response anyway, even though its signal
+    // was aborted. Test both response orders across real, separate sessions.
+    if (optionalFirst) {
+      reopened.heldFactualPanel.resolve(); await tick(); await tick();
+      assert.equal(p.storage.get(claimKey()), requestRaw);
+      assert.match(reopened.n("review-scoped-content").textContent, /Checking the saved request without sending it/);
+    }
+    reopened.heldFactualReceipt.resolve();
+    await until(() => !claimKey() && /Claim observation linked/.test(reopened.n("review-status").textContent),
+      "exact scoped receipt clears only the private pending envelope");
+    if (!optionalFirst) {
+      reopened.heldFactualPanel.resolve(); await tick(); await tick();
+      assert.equal(claimKey(), undefined);
+      assert.match(reopened.n("review-status").textContent, /Claim observation linked/);
+      assert.equal(button("Check saved claim link", reopened), undefined);
+    }
     assert.equal(postCount(reopened), count, "checking the receipt never sends another POST");
     assert.ok(reopened.requests.some(r => r.method === "GET" && r.path.endsWith("/factual-observations/" + id)));
     assert.equal(reopened.n("review-submit-open").disabled, false);
