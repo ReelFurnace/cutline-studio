@@ -94,14 +94,39 @@ class RepairQuoteReader:
         for shot_id in sorted(report["before"]):
             asset, producer = self.repair._completed_shot(run_id, shot_id)
             assets_by_revision[asset.revision_id] = asset
-            attempt = cx.execute("SELECT CASE WHEN typeof(receipt)='text' "
-                "AND length(CAST(receipt AS BLOB))<=4096 THEN receipt END, receipt IS NOT NULL "
-                "FROM v3_attempts WHERE id=?", (producer["attempt_id"],)).fetchone()
-            _require(attempt is not None and (not attempt[1] or attempt[0] is not None), "REPAIR_QUOTE_RECEIPT_HOLD")
-            receipt_hash = None if attempt[0] is None else hashlib.sha256(attempt[0].encode("utf-8")).hexdigest()
-            result.append({"shot_id": shot_id, "asset": _pin(asset), "provenance": asset.provenance,
+            # Keep the original completed attempt identity *and* its current
+            # custody in the same scoped snapshot as the selection and graph.
+            # Receipt hashes and offline fixture state are never spend authority.
+            node_id = "video:" + shot_id
+            attempt = cx.execute(
+                "SELECT t.transport,t.state AS attempt_state,n.generation,r.state AS run_state,r.cancel_requested, "
+                "CASE WHEN typeof(t.receipt)='text' AND length(CAST(t.receipt AS BLOB)) BETWEEN 1 AND 4096 "
+                "THEN t.receipt END AS bounded_receipt, t.receipt IS NOT NULL AS has_receipt "
+                "FROM v3_attempts t JOIN v3_nodes n ON n.run_id=t.run_id AND n.node_id=t.node_id "
+                "JOIN v3_runs r ON r.id=t.run_id AND r.revision_id=t.revision_id "
+                "JOIN v3_assets a ON a.revision_id=t.asset_revision_id AND a.producer_attempt_id=t.id "
+                "WHERE t.id=? AND t.run_id=? AND t.node_id=? AND t.revision_id=? "
+                "AND t.request_digest=? AND a.revision_id=? AND n.asset_revision_id=a.revision_id "
+                "AND a.producer_node_id=n.node_id AND n.state='done' AND t.state='completed'",
+                (producer["attempt_id"], run_id, node_id, producer["execution_revision_id"],
+                 producer["request_digest"], asset.revision_id)).fetchone()
+            _require(attempt is not None and attempt["transport"] in ("local", "synthetic_offline")
+                     and type(attempt["generation"]) is int and attempt["generation"] >= 0
+                     and attempt["cancel_requested"] in (0, 1), "REPAIR_QUOTE_CUSTODY_HOLD")
+            receipt = attempt["bounded_receipt"]
+            _require(not attempt["has_receipt"] or receipt is not None, "REPAIR_QUOTE_RECEIPT_HOLD")
+            receipt_hash = None if receipt is None else hashlib.sha256(receipt.encode("utf-8")).hexdigest()
+            asset_pin = _pin(asset)
+            custody = digest_json({"schema_version": "cutline.repair-source-custody.v1",
+                "scope": self.store.scope.to_dict(), "run_id": run_id, "node_id": node_id,
+                "execution_revision_id": producer["execution_revision_id"], "asset": asset_pin,
+                "producer_attempt_id": producer["attempt_id"], "original_request_sha256": producer["request_digest"],
+                "receipt_sha256": receipt_hash, "transport": attempt["transport"],
+                "attempt_state": attempt["attempt_state"], "node_generation": attempt["generation"],
+                "run_state": attempt["run_state"], "cancel_requested": bool(attempt["cancel_requested"])})
+            result.append({"shot_id": shot_id, "asset": asset_pin, "provenance": asset.provenance,
                            "producer_attempt_id": producer["attempt_id"], "receipt_sha256": receipt_hash,
-                           "original_request_sha256": producer["request_digest"],
+                           "original_request_sha256": producer["request_digest"], "producer_custody_sha256": custody,
                            "status": ("preserve" if shot_id in report["unchanged_shots"] else "reassess")})
         _require(sum(a.size_bytes for a in assets_by_revision.values()) <= _MAX_SOURCE_BYTES,
                  "REPAIR_QUOTE_SOURCE_LIMIT")

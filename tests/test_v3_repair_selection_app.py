@@ -270,6 +270,8 @@ class RepairSelectionAppTests(unittest.TestCase):
         for shot in ("shot_0", "shot_1"):
             self.assertEqual(old[shot]["asset"]["revision_id"], self.store.artifact_for_run(self.run_id, shot))
             self.assertIsNone(old[shot]["receipt_sha256"])
+            self.assertRegex(old[shot]["producer_custody_sha256"], r"^[a-f0-9]{64}$")
+            self.assertNotIn("transport", old[shot])
         self.assertEqual(old["shot_0"]["status"], "reassess")
         self.assertEqual(old["shot_1"]["status"], "preserve")
         reopened_store = V3Store(Store(self.legacy.root, require_existing=True), self.scope, initialize=False)
@@ -423,11 +425,25 @@ class RepairSelectionAppTests(unittest.TestCase):
                                              (producer_id,)).fetchone()), ("local", None))
             cx.execute("UPDATE v3_attempts SET transport='synthetic_offline' WHERE id=?", (producer_id,))
         try:
-            # Synchronous fixture dispatch may leave no receipt. The old
-            # quote basis alone does not distinguish it from a local writer.
-            self.assertEqual(self.call(route + "repair-quote-basis")[2]["basis_sha256"], basis["basis_sha256"])
-            self.assertEqual(self.call(preview, data={**initial, "request_id": "must-be-real-local"})[0], 409)
-            self.assertEqual(self.call(acknowledge, data=consent)[0], 409)
+            fetched = self.call(route + "repair-quote-basis")
+            self.assertEqual(fetched[0], 200, fetched[2])
+            changed = fetched[2]
+            held = next(item for item in changed["historical_sources"] if item["status"] == "preserve")
+            self.assertEqual(held["asset"], preserve["asset"])
+            self.assertEqual(held["original_request_sha256"], preserve["original_request_sha256"])
+            self.assertIsNone(held["receipt_sha256"])
+            self.assertEqual(changed["graph_digest"], basis["graph_digest"])
+            self.assertNotEqual(held["producer_custody_sha256"], preserve["producer_custody_sha256"])
+            self.assertNotEqual(changed["basis_sha256"], basis["basis_sha256"])
+            self.assertFalse(changed["consent_available"])
+            self.assertIsNone(changed["maximum_provider_cost_cents"])
+            old_prepare = self.call(preview, data=initial)
+            self.assertEqual((old_prepare[0], old_prepare[2]["code"]), (409, "REPAIR_REHEARSAL_STALE"))
+            changed_prepare = self.call(preview, data={**initial, "request_id": "must-be-real-local",
+                "basis_sha256": changed["basis_sha256"]})
+            self.assertEqual((changed_prepare[0], changed_prepare[2]["code"]), (409, "REPAIR_REHEARSAL_HELD"))
+            stale_ack = self.call(acknowledge, data=consent)
+            self.assertEqual((stale_ack[0], stale_ack[2]["code"]), (409, "REPAIR_REHEARSAL_STALE"))
         finally:
             with self.store.tx() as cx:
                 cx.execute("UPDATE v3_attempts SET transport='local' WHERE id=?", (producer_id,))
@@ -468,6 +484,85 @@ class RepairSelectionAppTests(unittest.TestCase):
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_quotes").fetchone()[0], 4)
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_acknowledgements").fetchone()[0], 2)
             self.assertEqual({table: cx.execute("SELECT count(*) FROM " + table).fetchone()[0] for table in before}, before)
+        self.assert_uncharged()
+
+    def test_legacy_rehearsal_and_historical_receipt_hold_without_rewriting_evidence(self):
+        from cutline.v3.repair_quote_rehearsal import ACKNOWLEDGEMENT, RepairQuoteRehearsal
+
+        route = self.path.removesuffix("repair-selection")
+        endpoint = route + "repair-quote-rehearsal"
+        settings = {"CUTLINE_V3_REPAIR_QUOTE_REHEARSAL": "1", "CUTLINE_V3_REVIEW_UI": "1"}
+        self.enterContext(patch.object(RepairQuoteRehearsal, "_now", return_value=100))
+        with patch.dict("os.environ", settings):
+            self.studio = Studio(self.legacy, "local-offline-fixture")
+        selected = self.assert_selection(self.call(self.path, data=self.selection()), "selected", generation=1)
+        finance_tables = ("v3_spend_reservations", "v3_spend_holds", "budget_records")
+        with self.store.tx(False) as cx:
+            prior_attempt_count = cx.execute("SELECT count(*) FROM v3_attempts").fetchone()[0]
+            prior_finance = {table: [tuple(row) for row in cx.execute("SELECT * FROM " + table)]
+                             for table in finance_tables}
+        media = []
+        for kind in ("_render", "_captions"):
+            pinned = self.review["binding"]["artifacts"][kind]
+            path = self.assets.path(self.assets.get(pinned["revision_id"]), verify=True)
+            media.append((path, path.read_bytes()))
+
+        read_custody = RepairQuoteReader._source_pins
+
+        def legacy_sources(reader, cx, run_id, report):
+            return [{key: value for key, value in item.items() if key != "producer_custody_sha256"}
+                    for item in read_custody(reader, cx, run_id, report)]
+
+        with patch.object(RepairQuoteReader, "_source_pins", legacy_sources):
+            legacy_basis = self.call(route + "repair-quote-basis")[2]
+            saved = self.call(endpoint + "/prepare", data={"api_version": API_VERSION,
+                "request_id": "before-custody", "expected_version": selected["version"],
+                "basis_sha256": legacy_basis["basis_sha256"]})
+            self.assertEqual(saved[0], 201, saved[2])
+        record = saved[2]["receipt"]
+        current = self.call(route + "repair-quote-basis")[2]
+        self.assertEqual(current["graph_digest"], legacy_basis["graph_digest"])
+        self.assertNotEqual(current["basis_sha256"], legacy_basis["basis_sha256"])
+        old_ack = {"api_version": API_VERSION, "receipt_id": record["receipt_id"],
+            "receipt_sha256": saved[2]["receipt_sha256"], "synthetic_work_units": record["synthetic_work_units"],
+            "acknowledgement": ACKNOWLEDGEMENT, "confirmed": True}
+        for result in (self.call(endpoint), self.call(endpoint + "/acknowledge", data=old_ack)):
+            self.assertEqual((result[0], result[2]["code"]), (409, "REPAIR_REHEARSAL_STALE"))
+
+        # A saved operation identity remains historical evidence. Seeing it
+        # does not qualify a local-only receipt or authorize consumption.
+        source = next(item for item in current["historical_sources"] if item["status"] == "preserve")
+        marker = "fixture-original-operation-receipt"
+        with self.store.tx() as cx:
+            cx.execute("UPDATE v3_attempts SET receipt=? WHERE id=?", (marker, source["producer_attempt_id"]))
+        response = self.call(route + "repair-quote-basis")
+        self.assertEqual(response[0], 200, response[2])
+        held = response[2]
+        observed = next(item for item in held["historical_sources"] if item["status"] == "preserve")
+        self.assertRegex(observed["receipt_sha256"], r"^[a-f0-9]{64}$")
+        self.assertNotIn(marker, json.dumps(held))
+        self.assertNotEqual(observed["producer_custody_sha256"], source["producer_custody_sha256"])
+        self.assertEqual(held["quote_status"], "held")
+        self.assertIsNone(held["maximum_provider_cost_cents"])
+        self.assertFalse(held["consent_available"])
+        self.assertFalse(held["provider_dispatch_authorized"])
+        result = self.call(endpoint + "/prepare", data={"api_version": API_VERSION,
+            "request_id": "after-custody", "expected_version": selected["version"], "basis_sha256": held["basis_sha256"]})
+        self.assertEqual((result[0], result[2]["code"]), (409, "REPAIR_REHEARSAL_HELD"))
+
+        with self.store.tx(False) as cx:
+            receipts = cx.execute("SELECT body,sha256 FROM v3_repair_rehearsal_quotes").fetchall()
+            self.assertEqual(len(receipts), 1)
+            self.assertEqual(json.loads(receipts[0]["body"]), record)
+            self.assertEqual(receipts[0]["sha256"], saved[2]["receipt_sha256"])
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_acknowledgements").fetchone()[0], 0)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_runs").fetchone()[0], 1)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_attempts").fetchone()[0], prior_attempt_count)
+            self.assertEqual(cx.execute("SELECT receipt FROM v3_attempts WHERE id=?",
+                                       (source["producer_attempt_id"],)).fetchone()[0], marker)
+            self.assertEqual({table: [tuple(row) for row in cx.execute("SELECT * FROM " + table)]
+                              for table in finance_tables}, prior_finance)
+        self.assertEqual([(path, path.read_bytes()) for path, _ in media], media)
         self.assert_uncharged()
 
     def test_dom_quote_impact_is_scoped_to_exact_selection_and_never_authorizes_writes(self):

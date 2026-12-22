@@ -12,13 +12,19 @@ let libraryRuns=[], libraryBefore=null, libraryLoading=false;
 let storyboardView=null;
 const controls = new Set();
 const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const submissionKey = () => {
+const submissionScope = () => {
   // Public signup changes the owner request scope, not the owner workspace.
-  // Keep old owner drafts recoverable without exposing them to member scopes.
-  const scope=pageScope==="owner/"+pageWorkspace ? pageWorkspace : pageScope;
+  // Keep the deliberate owner-only compatibility alias, never a member alias.
+  return pageScope==="owner/"+pageWorkspace ? pageWorkspace : pageScope;
+};
+const submissionKey = () => {
+  const scope=submissionScope();
   return "cutline.pending-create.v1"+(scope&&scope!=="default" ? ":"+scope : "");
 };
-let recoveryAvailable = true;
+const CREATE_WIRE_FORMAT="create-live-json-v1";
+const digestHex=/^[0-9a-f]{64}$/;
+const storageHeld="This tab can’t safely remember the request. Check saved Runs before starting another Short.";
+let recoveryAvailable = true, pendingRaw = null;
 const suggestionScope = data => data.workspace_scope || data.active || data.workspace_id;
 let suggestionReady=false, suggesting=false, suggestedBrief=null, loadedBrief=null, workspaceChanged=false;
 let pendingSuggestion=null;
@@ -193,20 +199,43 @@ function restoreSubmission() {
   try {
     const raw=sessionStorage.getItem(submissionKey());
     if (raw===null) return;
+    if (typeof raw!=="string"||raw.length>768) throw Error();
     const entry=JSON.parse(raw);
-    if (!validId.test(entry.id)||!/^[0-9a-f]{64}$/.test(entry.signature)) throw Error();
+    if (!entry||typeof entry!=="object"||Array.isArray(entry)
+        ||typeof entry.id!=="string"||!validId.test(entry.id)
+        ||typeof entry.signature!=="string"||!digestHex.test(entry.signature)) throw Error();
+    const keys=Object.keys(entry).sort().join(",");
+    if (keys!=="id,signature") {
+      if (keys!=="id,scope,signature,wire_format,wire_sha256"||entry.wire_format!==CREATE_WIRE_FORMAT
+          ||typeof entry.scope!=="string"||entry.scope!==submissionScope()
+          ||typeof entry.wire_sha256!=="string"||!digestHex.test(entry.wire_sha256)) throw Error();
+    }
     submission=entry;
+    pendingRaw=raw;
   } catch (_) { recoveryAvailable=false; }
 }
 
-function rememberSubmission(entry) {
-  if (entry) sessionStorage.setItem(submissionKey(),JSON.stringify(entry));
-  else sessionStorage.removeItem(submissionKey());
-  submission=entry;
+function assertPendingStorage() {
+  try {
+    if (!recoveryAvailable||sessionStorage.getItem(submissionKey())!==pendingRaw) throw Error();
+  } catch (_) { recoveryAvailable=false;throw Error(storageHeld); }
 }
 
-async function signatureFor(payload) {
-  const input = new TextEncoder().encode(JSON.stringify(payload));
+function rememberSubmission(entry) {
+  assertPendingStorage();
+  const key=submissionKey();
+  const raw=entry ? JSON.stringify(entry) : null;
+  try {
+    if (entry) sessionStorage.setItem(key,raw);
+    else sessionStorage.removeItem(key);
+    if (sessionStorage.getItem(key)!==raw) throw Error();
+  } catch (_) { recoveryAvailable=false;throw Error(storageHeld); }
+  submission=entry;
+  pendingRaw=raw;
+}
+
+async function digestText(text) {
+  const input = new TextEncoder().encode(text);
   const digest = await crypto.subtle.digest("SHA-256",input);
   return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,"0")).join("");
 }
@@ -216,6 +245,9 @@ function recovery(message) {
   $("submission-status").textContent=message||"";
 }
 const maybeQueued="The last request may already be queued. Check it here, or submit the same settings to retry without creating a second run.";
+const legacyPending="This older saved request may already be queued. Check it here; this tab cannot verify its original submission bytes for retry.";
+const restoredPending="The last request may already be queued. The brief text wasn’t saved. Choose Check saved submission, or re-enter the same brief and settings to retry without creating a second run.";
+const pendingHint=(entry,restored=false)=>entry?.wire_format===CREATE_WIRE_FORMAT ? (restored?restoredPending:maybeQueued) : legacyPending;
 const el = (tag,text,cls) => {
   const x=document.createElement(tag);
   if (text != null) x.textContent=text;
@@ -229,6 +261,14 @@ function error(message) {
 }
 async function req(url,data) {
   const result=await fetch(url,data===undefined?{}:{method:"POST",headers:{"Content-Type":"application/json","X-Cutline-Intent":"studio","X-Cutline-Workspace":pageScope||pageWorkspace||"default"},body:JSON.stringify(data)});
+  return requestResult(result);
+}
+async function sendCreateWire(wire,scope) {
+  const result=await fetch("/api/runs",{method:"POST",headers:{"Content-Type":"application/json",
+    "X-Cutline-Intent":"studio","X-Cutline-Workspace":scope},body:wire});
+  return requestResult(result);
+}
+async function requestResult(result) {
   const response=await result.json();
   if (!result.ok) {
     const failure=Error(response.error||"The studio could not complete the request.");
@@ -318,12 +358,18 @@ $("check-submission")?.addEventListener("click",async () => {
     if (!sameSubmission(r,entry,scope)) return;
     if (r.admission.status==="admitted"&&r.id!==null) acknowledged(r.id);
     else if (definitiveNonAdmission(r,entry,scope)) return;
-    else recovery("This submission hasn’t appeared yet. If it is still in transit, it could still be accepted. Retry the same settings to reuse its ID.");
+    else recovery(entry.wire_format===CREATE_WIRE_FORMAT
+      ? "This submission hasn’t appeared yet. If it is still in transit, it could still be accepted. Retry the same settings to reuse its ID."
+      : legacyPending);
   } catch (_) {
-    recovery(mountedReceiptView===null ? maybeQueued
+    recovery(mountedReceiptView===null ? pendingHint(entry)
       : "The saved request is unchanged. Reload Create if your sign-in changed, then check it again.");
   } finally { createBusy(false); }
 });
+function currentCreatePayload() {
+  return {topic:$("topic").value.trim(),voice:$("voice").value,mode:"live",
+    cap:Math.round(Number($("cap").value)*100),confirmed:$("confirm").checked};
+}
 $("new")?.addEventListener("submit",async event => {
   event.preventDefault();
   if (locked||suggesting||workspaceChanged||!pageWorkspace||!liveEnabled) return;
@@ -331,28 +377,47 @@ $("new")?.addEventListener("submit",async event => {
   createBusy(true);
   error();
   let sent=false,entry=null;
-  const scope=pageScope;
+  const scope=pageScope, stamp=submissionScope(), original=submission;
   try {
-    const payload={topic:$("topic").value.trim(),voice:$("voice").value,mode:"live",
-      cap:Math.round(Number($("cap").value)*100),confirmed:$("confirm").checked};
-    if (!recoveryAvailable) throw Error("This tab can’t safely remember a submission. Check Runs, then open Create in a new tab.");
-    const signature=await signatureFor(payload);
-    if (submission&&submission.signature!==signature) {
+    assertPendingStorage();
+    if (original&&original.wire_format!==CREATE_WIRE_FORMAT) {
+      recovery(legacyPending);
+      return;
+    }
+    const payload=currentCreatePayload();
+    const settings=JSON.stringify(payload);
+    const signature=await digestText(settings);
+    if (pageScope!==scope||workspaceChanged||!liveEnabled) return;
+    if (original&&original.signature!==signature) {
       recovery("Check your previous submission before starting another Short. To retry it, use the same brief, voice and budget.");
       return;
     }
-    if(!submission) {
-      rememberSubmission({signature,id:crypto.randomUUID()});
+    const id=original?.id||crypto.randomUUID();
+    // Only this string is allowed to reach fetch. Storage keeps digests and
+    // recovery identity, never the prompt or full JSON. A reload can retry
+    // only by explicitly recreating the exact originally prepared wire bytes.
+    const wire=JSON.stringify({...payload,request_id:id});
+    const wire_sha256=await digestText(wire);
+    if (pageScope!==scope||submissionScope()!==stamp||workspaceChanged||!liveEnabled||submission!==original) return;
+    if (!$("confirm").checked||JSON.stringify(currentCreatePayload())!==settings) {
+      error("The brief, settings or confirmation changed. Review them before submitting again.");
+      return;
     }
+    if (original&&(original.scope!==stamp||original.wire_sha256!==wire_sha256)) {
+      recovery("The request bytes cannot be verified. Check the saved request instead; no retry was sent.");
+      return;
+    }
+    if (!original) rememberSubmission({id,signature,scope:stamp,wire_format:CREATE_WIRE_FORMAT,wire_sha256});
+    else assertPendingStorage();
     entry=submission;
     sent=true;
-    const r=await req("/api/runs",{...payload,request_id:entry.id});
+    const r=await sendCreateWire(wire,scope);
     if (sameSubmission(r,entry,scope)&&r.admission.status==="admitted") acknowledged(r.id);
   } catch (err) {
     if (!sent) { error(err.message);return; }
     try {
-      if (!definitiveNonAdmission(err.response,entry,scope,err.message)&&pageScope===scope&&!workspaceChanged) recovery(maybeQueued);
-    } catch (_) { recovery(maybeQueued); }
+      if (!definitiveNonAdmission(err.response,entry,scope,err.message)&&pageScope===scope&&!workspaceChanged) recovery(pendingHint(entry));
+    } catch (_) { recovery(pendingHint(entry)); }
   } finally { createBusy(false); }
 });
 // Version metadata is optional only for a wholly unversioned historical run.
@@ -796,7 +861,7 @@ async function refresh() {
       pageScope=scope;
       if ($("new")) {
         restoreSubmission();
-        if (submission) recovery(maybeQueued);
+        if (submission) recovery(pendingHint(submission,true));
       }
     }
     listSavedRecovery(data.runs);
