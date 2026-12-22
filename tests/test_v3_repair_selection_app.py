@@ -558,12 +558,18 @@ class RepairSelectionAppTests(unittest.TestCase):
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_acknowledgements").fetchone()[0], 0)
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_runs").fetchone()[0], 1)
             self.assertEqual(cx.execute("SELECT count(*) FROM v3_attempts").fetchone()[0], prior_attempt_count)
-            self.assertEqual(cx.execute("SELECT receipt FROM v3_attempts WHERE id=?",
-                                       (source["producer_attempt_id"],)).fetchone()[0], marker)
+            # The seeded historical receipt is the only permitted exception.
+            self.assertEqual([tuple(row) for row in cx.execute(
+                "SELECT id, receipt FROM v3_attempts WHERE receipt IS NOT NULL ORDER BY id"
+            )], [(source["producer_attempt_id"], marker)])
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_attempts "
+                                        "WHERE state IN ('dispatching','accepted','uncertain')").fetchone()[0], 0)
+            for table in ("budget_records", "v3_spend_reservations", "account_suggestion_spend"):
+                self.assertEqual(cx.execute("SELECT count(*) FROM " + table).fetchone()[0], 0)
             self.assertEqual({table: [tuple(row) for row in cx.execute("SELECT * FROM " + table)]
                               for table in finance_tables}, prior_finance)
         self.assertEqual([(path, path.read_bytes()) for path, _ in media], media)
-        self.assert_uncharged()
+        self.no_socket.assert_not_called()
 
     def test_dom_quote_impact_is_scoped_to_exact_selection_and_never_authorizes_writes(self):
         from test_v3_review_ui import HumanReviewUI
