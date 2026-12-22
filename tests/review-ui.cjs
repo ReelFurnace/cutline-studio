@@ -442,6 +442,30 @@ async function run() {
     process.stderr.write("PASS technical export: real WSGI/Verify, refused obsolete proof and scope change.\n");
     return;
   }
+  if (scenario === "repair_quote_impact") {
+    const check = p.n("repair-quote-check"), status = p.n("repair-quote-status"),
+      error = p.n("repair-error"), prepare = p.n("repair-rehearsal-prepare");
+    await until(() => !check.disabled && p.rehearsalCapabilityReads >= 2, "selected repair is current");
+    check.click();
+    await until(() => /A new export needs review/.test(status.textContent), "authoritative selected impact");
+    assert.match(status.textContent, /Needs reassessment: shot_0\. Preserved shots: shot_1\./);
+    assert.doesNotMatch(status.textContent, /Replacement candidates:|Removed from proposal:/);
+    assert.match(status.textContent, /No verified maximum cost.*Paid replacements cannot start.*previous export is retained/);
+    for (const reason of ["old selection token", "different workspace", "inconsistent impact"]) {
+      const before = p.rehearsalCapabilityReads;
+      p.n("review-refresh").click();
+      await loaded(p);
+      await until(() => !check.disabled && p.rehearsalCapabilityReads >= before + 2, "fresh saved selection");
+      check.click();
+      await until(() => /changed or no longer verifies/.test(error.textContent), reason + " must be refused");
+      assert.equal(status.textContent, "");
+      assert.equal(p.n("repair-impact").textContent, "");
+      assert.equal(prepare.disabled, true);
+    }
+    assert.equal(postCount(p), 0);
+    process.stderr.write("PASS selected repair impact: exact scoped read-only result and three inconsistent responses refused.\n");
+    return;
+  }
   if (scenario === "repair_rehearsal_ack_readback") {
     const section = p.n("repair-rehearsal"), check = p.n("repair-quote-check"), prep = p.n("repair-rehearsal-prepare"),
       confirm = p.n("repair-rehearsal-confirm"), ack = p.n("repair-rehearsal-ack"),
