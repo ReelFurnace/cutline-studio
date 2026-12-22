@@ -473,6 +473,32 @@ async function run() {
     process.stderr.write("PASS selected repair impact: exact scoped read-only result and three inconsistent responses refused.\n");
     return;
   }
+  if (scenario === "repair_rehearsal_exact_projection") {
+    const check = p.n("repair-quote-check"), prep = p.n("repair-rehearsal-prepare"),
+      confirm = p.n("repair-rehearsal-confirm"), ack = p.n("repair-rehearsal-ack");
+    await until(() => !check.disabled && p.rehearsalCapabilityReads >= 2, "initial saved repair");
+    for (const mismatch of ["displayed total", "replacement request", "preserved shots"]) {
+      check.click();
+      await until(() => !prep.disabled, "verified held repair basis");
+      prep.click();
+      await until(() => /offline rehearsal could not be verified/.test(p.n("repair-status").textContent),
+        "inconsistent " + mismatch + " refused");
+      assert.equal(p.n("repair-rehearsal").hidden, true);
+      assert.equal(confirm.checked, false);
+      assert.equal(confirm.disabled, true);
+      assert.equal(ack.disabled, true);
+      assert.doesNotMatch(p.n("repair-rehearsal-status").textContent, /Exact test receipt prepared/);
+      ack.dispatch("click"); await tick();
+      if (mismatch !== "preserved shots") {
+        const before = p.rehearsalCapabilityReads;
+        p.n("review-refresh").click(); await loaded(p);
+        await until(() => !check.disabled && p.rehearsalCapabilityReads > before, "fresh scoped proof");
+      }
+    }
+    assert.equal(postCount(p), 3, "only explicit synthetic Prepare calls, never acknowledgment");
+    process.stderr.write("PASS repair rehearsal rejects mismatched exact basis or synthetic total.\n");
+    return;
+  }
   if (scenario === "repair_rehearsal_ack_readback") {
     const section = p.n("repair-rehearsal"), check = p.n("repair-quote-check"), prep = p.n("repair-rehearsal-prepare"),
       confirm = p.n("repair-rehearsal-confirm"), ack = p.n("repair-rehearsal-ack"),

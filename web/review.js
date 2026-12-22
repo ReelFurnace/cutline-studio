@@ -1185,6 +1185,41 @@
     });
   });
 
+  // Receipt hashes are server identities, not browser proofs. Match the
+  // content before presenting an exact, acknowledgment-ready rehearsal.
+  function sameReceiptProjection(value, expected, depth = 0) {
+    if (value === expected) return true;
+    if (depth === 12 || !value || !expected || typeof value !== "object" || typeof expected !== "object"
+        || Array.isArray(value) !== Array.isArray(expected)) return false;
+    const keys = Object.keys(expected);
+    return Object.keys(value).length === keys.length && keys.every(key =>
+      Object.hasOwn(value, key) && sameReceiptProjection(value[key], expected[key], depth + 1));
+  }
+
+  function matchesHeldRepairBasis(receipt, basis) {
+    if (!receipt || !sameReceiptProjection(receipt.selected_repair, basis.selection)) return false;
+    const pins = ["previous_binding", "proposed_binding", "historical_sources", "repair_policy",
+      "affected_shots", "unchanged_shots", "removed_shots", "export_reassessment_required"];
+    if (!pins.every(key => Object.hasOwn(receipt, key) && Object.hasOwn(basis, key)
+        && sameReceiptProjection(receipt[key], basis[key]))) return false;
+    const lines = receipt.replacement_candidates, expected = basis.replacement_candidates;
+    if (!Array.isArray(lines) || !Array.isArray(expected) || lines.length !== expected.length
+        || lines.length < 1 || lines.length > 96) return false;
+    let total = 0;
+    const matched = lines.every((line, index) => {
+      if (!line || typeof line !== "object" || Array.isArray(line)) return false;
+      const {synthetic_work_units: units, ...replacement} = line;
+      const frames = expected[index]?.generation?.duration_frames;
+      if (!Number.isSafeInteger(frames) || frames < 1 || frames > 100000
+          || expected[index]?.capability?.provider !== "fixture"
+          || units !== 2 + Math.ceil(frames / 30)
+          || !sameReceiptProjection(replacement, expected[index])) return false;
+      total += units;
+      return true;
+    });
+    return matched && receipt.synthetic_work_units === total;
+  }
+
   function viewRepairRehearsal(value, basis, displayed = null) {
     const receipt = value.receipt, version = repair.selection?.version, ack = value.acknowledgement;
     if (value.schema_version !== "cutline.repair-quote-rehearsal.v1" || !["prepared", "acknowledged"].includes(value.status)
@@ -1195,7 +1230,7 @@
         || receipt.selection_version?.event_sha256 !== version?.event_sha256
         || receipt.basis_sha256 !== basis.basis_sha256 || receipt.graph_sha256 !== basis.graph_digest
         || receipt.edit_id !== basis.edit_id || receipt.principal_id !== basis.principal_id
-        || receipt.selected_repair?.repair_set_digest !== repair.selection?.selection?.repair_set_digest
+        || !matchesHeldRepairBasis(receipt, basis)
         || receipt.terms_version !== "cutline.synthetic-repair-work-units.v1" || receipt.is_paid_quote !== false
         || receipt.maximum_provider_cost_cents !== null || receipt.real_consent !== false
         || receipt.provider_dispatch_authorized !== false || receipt.production_qualified !== false
