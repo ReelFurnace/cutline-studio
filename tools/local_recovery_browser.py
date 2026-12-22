@@ -11,10 +11,13 @@ from wsgiref.simple_server import make_server
 
 from cutline.server import Quiet
 from cutline.v3.assets import AssetStore
+from cutline.v3.audio import synthesize_offline
 from cutline.v3.execution import TrustedScope, canonical
+from cutline.v3.integration import WorkspaceWorker
 from cutline.v3.render import offline_handlers
 from cutline.v3.store import V3Store
 from cutline.v3.worker import Worker
+from tools.v3_render_fixture import SCRIPT, fixture_manifest
 from review_export_browser import _click, _foreground_review, _ready_review_target, _wait
 
 
@@ -31,7 +34,9 @@ def check_local_recovery(fixture, previous, command, api, cdp, js, home):
     retained = [assets.path(item, verify=True).read_bytes() for item in exports]
     assert retained[0][4:8] == b"ftyp" and retained[1].startswith(b"WEBVTT") and b" --> " in retained[1]
 
-    status, _, admitted = fixture.admit(fixture.plan(), request_id="actual-native-local-recovery")
+    planned_audio = synthesize_offline(SCRIPT, home / "recovery-planning.wav")
+    plan = fixture.plan(manifest=fixture_manifest(2, speech_metadata=planned_audio))
+    status, _, admitted = fixture.admit(plan, request_id="actual-native-local-recovery")
     assert status == 201 and re.fullmatch(r"[a-f0-9-]{36}", admitted["id"])
     held = admitted["id"]
     run_url = "/api/v3/runs/" + held
@@ -443,35 +448,85 @@ def check_local_recovery(fixture, previous, command, api, cdp, js, home):
             assert requests == [("POST", command_path), ("GET", outcome_path), ("GET", outcome_path)]
             assert not unexpected
 
-            # The previous export is still available through the real Chrome
-            # Review download links after the new run's recovery.
-            output = home / "recovery-prior-downloads"
-            output.mkdir(mode=0o700)
-            cdp("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(output))
-            command(api + "/url", {"url": origin + "/reviews/" + previous})
-            _foreground_review(command, api, js)
-            _wait(lambda: js("return document.querySelectorAll('#review-downloads a').length===3"
-                             " && !document.querySelector('#review-downloads').closest('[hidden]')"),
-                  "previous verified Review downloads still available")
-            for item, name in zip(exports[:2], ("video.mp4", "captions.vtt")):
-                selector = '#review-downloads a[href^="' + prior_url + '/exports/' + item.revision_id + '?"]'
-                _ready_review_target(js, selector)
-                _click(command, api, selector)
-                received = output / name
-                _wait(lambda: received.is_file() and received.stat().st_size == item.size_bytes,
-                      "previous verified " + name, seconds=12)
-                assert sha256(received.read_bytes()).hexdigest() == item.sha256
+            # Complete the already committed native-browser recovery, not a
+            # second command or a separate synthetic run. Prior output and
+            # this run's upstream asset revisions must remain unchanged.
+            queued = fixture.call(run_url)[2]
+            assert (queued["id"], queued["revision_id"], queued["state"], queued["exports"]) == (
+                held, exact["revision_id"], "queued", [])
+            assert graph.completed_assets(held) == sources
+            worker = WorkspaceWorker(fixture.studio, None, "default", fixture.root)
+            authority = fixture.studio.tenants.admission
+            worker.set_dispatch_guard(lambda rid, **contract: authority.require_slot(
+                None, "default", rid, **contract))
+            for _ in range(16):
+                if not worker.tick():
+                    break
+            else:
+                raise AssertionError("The existing recovery did not become idle in 16 ticks.")
+            status, _, result = fixture.call(run_url)
+            assert status == 200 and result["state"] == "review"
+            assert (result["id"], result["execution_digest"], result["revision_id"], result["scope"]) == (
+                held, exact["execution_digest"], exact["revision_id"], exact["scope"])
+            assert result["provider_dispatch_authorized"] is False and result["production_qualified"] is False
+            kept = graph.completed_assets(held)
+            assert {name: kept.get(name) for name in sources} == sources
+
+            status, _, proof = fixture.call(run_url + "/export-technical-status", headers=scope_headers)
+            assert (status, proof["reason"], proof["run_id"], proof["execution_revision_id"]) == (
+                200, "VERIFY_PASSED", held, exact["revision_id"])
+            current_exports = [assets.get(graph.artifact_for_run(held, logical))
+                               for logical in ("_render", "_captions", "_verification")]
+            assert {r.revision_id for r in current_exports}.isdisjoint(r.revision_id for r in exports)
+            assert {row["revision_id"] for row in result["exports"]} == {r.revision_id for r in current_exports}
+            assert proof["evidence"]["render_revision_id"] == current_exports[0].revision_id
+            assert proof["evidence"]["verification_revision_id"] == current_exports[2].revision_id
+            assert fixture.call(outcome_path, headers=scope_headers)[2] == committed[0]
+
+            def download_exact(run_id, revisions, folder):
+                output = home / folder
+                output.mkdir(mode=0o700)
+                cdp("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(output))
+                command(api + "/url", {"url": origin + "/reviews/" + run_id})
+                _foreground_review(command, api, js)
+                _wait(lambda: js("return document.querySelectorAll('#review-downloads a').length===3"
+                                 " && !document.querySelector('#review-downloads').closest('[hidden]')"),
+                      "native Review offers this run's own verified exports")
+                for item, name in zip(revisions[:2], ("video.mp4", "captions.vtt")):
+                    selector = (f'#review-downloads a[href^="/api/v3/runs/{run_id}'
+                                f'/exports/{item.revision_id}?"]')
+                    _ready_review_target(js, selector)
+                    _click(command, api, selector)
+                    received = output / name
+                    _wait(lambda: received.is_file() and received.stat().st_size == item.size_bytes,
+                          "exact verified " + name, seconds=12)
+                    data = received.read_bytes()
+                    assert sha256(data).hexdigest() == item.sha256
+                    assert (data[4:8] == b"ftyp" if name.endswith(".mp4") else
+                            data.startswith(b"WEBVTT") and b" --> " in data)
+
+            download_exact(held, current_exports, "recovery-own-downloads")
+            download_exact(previous, exports, "recovery-prior-downloads")
+            assert requests == [("POST", command_path), ("GET", outcome_path), ("GET", outcome_path)]
             assert not unexpected
 
     with graph.tx(False) as cx:
         counts = dict(cx.execute("SELECT kind,count(*) FROM v3_events WHERE run_id=? "
                                 "AND kind IN ('resume','local_render_recovery_committed') GROUP BY kind", (held,)))
     assert counts == {"resume": 1, "local_render_recovery_committed": 1}
-    assert fixture.call(run_url)[2]["state"] == "queued" and graph.completed_assets(held) == sources
+    with graph.tx(False) as cx:
+        render_attempts = cx.execute(
+            "SELECT a.state,a.transport,a.receipt,a.asset_revision_id FROM v3_attempts a "
+            "JOIN v3_nodes n USING (run_id,node_id) WHERE a.run_id=? AND n.kind='render' ORDER BY a.rowid",
+            (held,)).fetchall()
+    assert [tuple(row) for row in render_attempts] == [
+        ("failed", "local", None, None),
+        ("completed", "local", None, current_exports[0].revision_id)]
+    assert fixture.call(run_url)[2]["state"] == "review"
     assert fixture.call(prior_url + "/export-technical-status", headers=scope_headers)[2] == old_status[2]
     assert [assets.path(item, verify=True).read_bytes() for item in exports] == retained
     assert finance() == before_finance
     print("PASS: normal scoped Chrome recovery; real lock and sibling storage event, exactly one authorized fixture "
-          "command, withheld ACK, reload receipt, previous media retained and no spend.", flush=True)
+          "command, withheld ACK, reload receipt, own verified export, prior media retained and no spend.", flush=True)
     print(f"Focused recovery: held Worker, native interactions and teardown in {time.monotonic() - timing:.1f}s",
           flush=True)
