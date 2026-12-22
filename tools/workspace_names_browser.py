@@ -202,12 +202,13 @@ def check_workspace_names(command, api, cdp, js, home):
 
 
 def check_create_receipt_read(command, api, cdp, js, home):
-    """Qualify an already-saved synthetic receipt during legitimate sign-in renewal."""
+    """Qualify an already-saved synthetic receipt across renewal and explicit recovery."""
     class LocalServer(ThreadingMixIn, WSGIServer):
         daemon_threads = True
 
     reached, release, finished = threading.Event(), threading.Event(), threading.Event()
-    trace, rejected_writes = [], []
+    reloaded = threading.Event()
+    trace, rejected_writes, unbound_receipt_reads = [], [], []
     marker_header = "X-Cutline-Create-Receipt"
     marker_env = "HTTP_X_CUTLINE_CREATE_RECEIPT"
     rid = str(uuid4())
@@ -218,6 +219,11 @@ def check_create_receipt_read(command, api, cdp, js, home):
         if method not in ("GET", "HEAD"):
             rejected_writes.append(method)
             start("405 Method Not Allowed", [("Content-Length", "0")])
+            return [b""]
+        if method == "GET" and path.startswith("/api/submissions/") and (
+                path != receipt_path or marker_env not in environ):
+            unbound_receipt_reads.append(path)
+            start("404 Not Found", [("Content-Length", "0")])
             return [b""]
         if method != "GET" or path not in (receipt_path, "/api/workspaces") or marker_env not in environ:
             return studio(environ, start)
@@ -232,19 +238,24 @@ def check_create_receipt_read(command, api, cdp, js, home):
         decoded = json.loads(body)
         trace.append((path, int(status.split()[0]), marker_header in dict(headers), set(decoded)))
         if path == receipt_path:
-            if reached.is_set() or status != "200 OK":
+            ordinal = sum(record[0] == receipt_path for record in trace)
+            if status != "200 OK" or ordinal not in (1, 2) or (ordinal == 2 and not reloaded.is_set()):
                 start("503 Service Unavailable", [("Content-Length", "0")])
                 return [b""]
             admission = decoded.get("admission", {})
             if (decoded.get("id") != run_id or admission.get("status") != "admitted"
                     or admission.get("request_id") != rid or admission.get("workspace_scope") != member + "/default"):
-                raise AssertionError("the held receipt did not match the exact admitted synthetic request")
-            reached.set()
-            if not release.wait(12):
-                start("503 Service Unavailable", [("Content-Length", "0")])
-                return [b""]
-        else:
+                raise AssertionError("the receipt did not match the exact admitted synthetic request")
+            if ordinal == 1:
+                reached.set()
+                if not release.wait(12):
+                    start("503 Service Unavailable", [("Content-Length", "0")])
+                    return [b""]
+        elif not reloaded.is_set():
             finished.set()
+        elif (status != "200 OK" or marker_header not in dict(headers)
+              or decoded.get("workspace_scope") != member + "/default"):
+            raise AssertionError("the reloaded tab did not confirm the original account and workspace")
         start(status, headers)
         return [body]
 
@@ -340,6 +351,25 @@ def check_create_receipt_read(command, api, cdp, js, home):
         assert len(trace) == 2
         assert trace[0][:3] == (receipt_path, 200, True) and "admission" in trace[0][3]
         assert trace[1] == ("/api/workspaces", 409, False, {"error"})
-        assert not rejected_writes and len(store.list()) == 1
-        print("PASS: native Create held its saved request after sign-in renewal during a receipt read; "
-              "one genuine read, one current-session refusal, no writes or duplicate run.")
+        assert not rejected_writes and not unbound_receipt_reads and len(store.list()) == 1
+
+        # Reloading into the renewed, original workspace retains the existing
+        # receipt record. Recovery must remain an explicit GET-only action.
+        command(api + "/refresh", {})
+        wait(lambda: js("return !document.querySelector('#submission-recovery')?.hidden && "
+                        + button + " && !" + button + ".disabled"), "reloaded Create did not offer saved Check")
+        assert len(trace) == 2, "mount must not check or resend the pending request"
+        assert js("return sessionStorage.getItem(" + json.dumps(storage_key) + ")") == pending
+        reloaded.set()
+        js(button + "?.scrollIntoView({block:'center',behavior:'instant'})")
+        element = command(api + "/element", {"using": "css selector", "value": "#check-submission"})
+        command(api + "/element/" + element["element-6066-11e4-a52e-4f735466cecf"] + "/click", {})
+        wait(lambda: js("return location.pathname") == "/runs/" + run_id,
+             "explicit Check in the original workspace did not open the same saved run")
+        assert len(trace) == 4
+        assert trace[2][:3] == (receipt_path, 200, True) and "admission" in trace[2][3]
+        assert trace[3][:3] == ("/api/workspaces", 200, True)
+        assert js("return sessionStorage.getItem(" + json.dumps(storage_key) + ")") is None
+        assert not rejected_writes and not unbound_receipt_reads and len(store.list()) == 1
+        print("PASS: native Create held the saved receipt after renewal, then recovered the same run "
+              "only on explicit GET-only Check after reloading the original workspace; no writes or duplicate run.")

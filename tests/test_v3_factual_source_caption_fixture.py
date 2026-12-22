@@ -340,8 +340,8 @@ class FactualSourceCaptionFixtureTests(bridge_fixtures.BridgeFixture, unittest.T
             self.assertIsNone(cx.execute("SELECT 1 FROM sqlite_master WHERE name='v3_review_schema'").fetchone())
         missing = ("/api/v3/runs/" + "0" * 8 + "-" + "0000-" * 3 + "0" * 12
                    + "/review-sessions/review_session_" + "0" * 32)
-        with patch.object(self, "studio", studio), patch.object(studio, "v3_export_technical_status_enabled", True), patch.object(
-                studio, "v3_director_journal_enabled", True):
+        with patch.object(self, "studio", studio), patch.multiple(studio, v3_review_ui_enabled=True,
+                v3_export_technical_status_enabled=True, v3_director_journal_enabled=True):
             optional = self.call(missing + "/factual-observations")
         self.assertEqual(optional["status"], 404, optional)
         self.assertEqual(json.loads(optional["body"])["code"], "FACTUAL_OBSERVATIONS_UNAVAILABLE")
@@ -375,9 +375,12 @@ class FactualSourceCaptionFixtureTests(bridge_fixtures.BridgeFixture, unittest.T
                 self.assertEqual(value["code"], code)
             return value
 
-        with patch.object(self.studio, "v3_export_technical_status_enabled", True):
+        # The inherited Director fixture intentionally starts with Review UI off.
+        # Exercise the actual private admission conjunction, not a partial flag.
+        with patch.multiple(self.studio, v3_review_ui_enabled=True, v3_export_technical_status_enabled=True):
             before = self._snapshot_rows()
             initial = read()
+            self.assertIn("factual_observations", initial, "Enabled private Review must expose the scoped claim panel.")
             panel = initial["factual_observations"]
             self.assertEqual(panel["claims"], [{"ordinal": 1, "statement": _KNOWN_STATEMENT}])
             self.assertEqual(panel["links"], [])
@@ -402,9 +405,14 @@ class FactualSourceCaptionFixtureTests(bridge_fixtures.BridgeFixture, unittest.T
             send({**heard, "start_frame": end, "end_frame": frames}, 400, "FACTUAL_OBSERVATION_INTERVAL")
             send(heard, 409, "WORKSPACE_CHANGED", headers={"X-Cutline-Review-Scope": "owner/other"})
             self.assertEqual(self._snapshot_rows(), protected)
-            with patch.object(self.studio, "v3_director_journal_enabled", False):
-                send(heard, 404, "FACTUAL_OBSERVATIONS_UNAVAILABLE")
-                self.assertNotIn("factual_observations", read())
+            for flag in ("v3_director_journal_enabled", "v3_review_ui_enabled"):
+                with self.subTest(disabled_flag=flag), patch.object(self.studio, flag, False):
+                    denied = self.call(target)
+                    self.assertEqual(denied["status"], 404, denied)
+                    self.assertEqual(json.loads(denied["body"])["code"], "FACTUAL_OBSERVATIONS_UNAVAILABLE")
+                    send(heard, 404, "FACTUAL_OBSERVATIONS_UNAVAILABLE")
+                    self.assertNotIn("factual_observations", read())
+            self.assertEqual(self._snapshot_rows(), protected)
             receipt_path = target + "/" + heard["request_id"]
             missing = self.call(receipt_path)
             self.assertEqual(missing["status"], 200, missing)
@@ -516,8 +524,8 @@ class FactualSourceCaptionFixtureTests(bridge_fixtures.BridgeFixture, unittest.T
         if shutil.which("node"):
             from test_v3_review_ui import HumanReviewUI
 
-            with patch.object(self, "run_id", good, create=True), patch.object(
-                    self.studio, "v3_export_technical_status_enabled", True):
+            with patch.object(self, "run_id", good, create=True), patch.multiple(
+                    self.studio, v3_review_ui_enabled=True, v3_export_technical_status_enabled=True):
                 HumanReviewUI.dom(self, "factual_claim_ack")
         historical = self.reader.submit(bad, bad_session, {
             "request_id": "legacy-unknown-facts-fixture", "dimensions": None, "attestation": RATING_ATTESTATION})
