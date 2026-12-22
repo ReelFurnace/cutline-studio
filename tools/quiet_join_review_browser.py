@@ -3,10 +3,11 @@ from contextlib import ExitStack
 from hashlib import sha256
 import json
 import os
+import socket
 import threading
 from unittest.mock import patch
 from urllib.parse import urlsplit
-from wsgiref.simple_server import make_server
+from wsgiref.simple_server import WSGIServer, make_server
 
 from cutline.db import Store
 from cutline.server import Quiet, Studio
@@ -19,6 +20,58 @@ from cutline.v3.store import V3Store
 from quiet_join_seed import seed_manifest
 from review_export_browser import _click, _wait
 from test_v3_routes import V3Routes
+
+
+class _QuietJoinFixtureServer(WSGIServer):
+    """Single threaded while serving; release only this fixture's socket on teardown."""
+    def __init__(self, *args, **kwargs):
+        self._accepted_guard = threading.Lock()
+        self._accepted = None
+        self._stopping = False
+        super().__init__(*args, **kwargs)
+
+    def get_request(self):
+        conn, address = super().get_request()
+        with self._accepted_guard:
+            if self._stopping:
+                conn.close()
+                raise OSError("The disposable listener is closing.")
+            self._accepted = conn
+        return conn, address
+
+    def close_request(self, request):
+        try:
+            super().close_request(request)
+        finally:
+            with self._accepted_guard:
+                if self._accepted is request:
+                    self._accepted = None
+
+    def stop_fixture(self):
+        with self._accepted_guard:
+            self._stopping = True
+            active = self._accepted
+        if active is not None:
+            try:
+                active.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                # The same accepted connection may have completed meanwhile.
+                # The bounded serve_forever shutdown below still has to pass.
+                pass
+        stopped = threading.Event()
+
+        def stop():
+            self.shutdown()
+            stopped.set()
+
+        thread = threading.Thread(target=stop, daemon=True)
+        thread.start()
+        if not stopped.wait(5):
+            raise TimeoutError("Disposable quiet-join HTTP listener did not stop.")
+        thread.join(timeout=1)
+        if thread.is_alive():
+            raise TimeoutError("Disposable quiet-join stop did not complete.")
+        print("Quiet-join cleanup: local listener stopped.", flush=True)
 
 
 def check_quiet_join_review(command, api, cdp, js, home):
@@ -77,10 +130,19 @@ def check_quiet_join_review(command, api, cdp, js, home):
                 mutations.append(environ["PATH_INFO"])
             return studio(environ, start)
 
-        server = stack.enter_context(make_server("127.0.0.1", 0, serve, handler_class=Quiet))
+        server = stack.enter_context(make_server(
+            "127.0.0.1", 0, serve, server_class=_QuietJoinFixtureServer, handler_class=Quiet))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        stack.callback(server.shutdown)
+        stack.callback(server.stop_fixture)
+
+        def release_tab():
+            print("Quiet-join cleanup: releasing native browser media.", flush=True)
+            # WebDriver command transport has its own bounded timeout. This
+            # runs before listener shutdown, even if an earlier assertion fails.
+            command(api + "/url", {"url": "about:blank"})
+
+        stack.callback(release_tab)
         origin = "http://127.0.0.1:" + str(server.server_port)
         cdp("Network.setExtraHTTPHeaders", headers={"Authorization": studio.credential})
         cdp("Emulation.setDeviceMetricsOverride", width=320, height=844, deviceScaleFactor=1, mobile=True)
@@ -136,5 +198,10 @@ def check_quiet_join_review(command, api, cdp, js, home):
         with graph.tx(False) as cx:
             assert cx.execute("SELECT count(*) FROM budget_records").fetchone()[0] == 0
             assert cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0] == 0
-        print("PASS: owner submitted one visible quiet-join Review action; real local source-preserving "
-              "MP4 and unchanged-caption VTT open/download at 320/390px; only the actual action posted.", flush=True)
+    # Browser and listener cleanup must not add an action or spending row.
+    assert mutations == [action], mutations
+    with graph.tx(False) as cx:
+        assert cx.execute("SELECT count(*) FROM budget_records").fetchone()[0] == 0
+        assert cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0] == 0
+    print("PASS: owner submitted one visible quiet-join Review action; real local source-preserving "
+          "MP4 and unchanged-caption VTT open/download at 320/390px; only the actual action posted.", flush=True)

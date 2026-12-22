@@ -29,7 +29,7 @@ function element(tag) {
 }
 const nodes=Object.fromEntries(["connection","run-title","run-detail","run-recovery-status","error","replacement","replace-cancel","replace-heading","replace-confirm","replacement-quote"].map(id=>[id,element("native")]));
 const videos=[], requests=[];
-const context={document:{getElementById:id=>nodes[id],createElement:tag=>{
+const context={document:{querySelector:()=>null,getElementById:id=>nodes[id],createElement:tag=>{
       const node=element(tag);if(tag==="video") videos.push(node);return node;}},
     location:{pathname:"/runs/"+rid},navigator:{},setInterval(){},setTimeout,clearTimeout,URL,
     fetch:(path,options)=>{requests.push([path,options.method||"GET",options.body]);return fetch(base+path,{
