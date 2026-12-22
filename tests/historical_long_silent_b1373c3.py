@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 from unittest.mock import patch
 
+from native_server_compat import checked_retained_server
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/long_silent_predecessor_b1373c3"
 ARCHIVE = {
@@ -16,7 +18,6 @@ ARCHIVE = {
     "integration": "b4a8b4d00cfd26abf9a81f0175163fabe430e05f2302658f0f8ad5ddd5b3ea3c",
 }
 UNCHANGED = {
-    "cutline/server.py": "b481020e50b6890113bcfac853f5382d745f476d5ee5596b0af35c204b09096e",
     "cutline/engine.py": "af10bf885377c54147277e9ebfbc20abea201877308bc3d4f9fce55a7519597b",
     "cutline/v3/api.py": "67b08a5989e875a9aa6407f0caf0dd6469fcba7f7c2c1495f3b38056a8e734dc",
     "cutline/v3/worker.py": "447ff5e827395a892b119b4f04c819a9c17f20caa97ecbaf9dca40c3478cbc74",
@@ -29,6 +30,7 @@ UNCHANGED = {
 @contextmanager
 def predecessor_long_silent(case):
     """Exercise the exact b1373c3 queue boundary, not an arbitrary rollback image."""
+    server_path = checked_retained_server(ROOT)
     for name, digest in UNCHANGED.items():
         case.assertEqual(sha256((ROOT / name).read_bytes()).hexdigest(), digest, name)
     for name, digest in ARCHIVE.items():
@@ -55,4 +57,15 @@ def predecessor_long_silent(case):
         # The normal WSGI server object binds this package object at import;
         # route through the original bridge while leaving auth/HTTP handling exact.
         patched.enter_context(patch.object(current_integration, "api_for", bridge.api_for))
+        # The mounted disposable Studio and its admission gate are unchanged
+        # outside _dispatch, as checked above. Exercise the old WSGI handler
+        # itself on that exact existing instance (no Store reopen or migration).
+        qualified = "cutline._long_silent_predecessor_b1373c3_server"
+        spec = importlib.util.spec_from_file_location(qualified, server_path)
+        module = importlib.util.module_from_spec(spec)
+        patched.enter_context(patch.dict(sys.modules, {qualified: module}))
+        spec.loader.exec_module(module)
+        case.assertIs(module.v3_integration.api_for, bridge.api_for)
+        archived_dispatcher = module.Studio._dispatch.__get__(case.studio)
+        patched.enter_context(patch.object(case.studio, "_dispatch", archived_dispatcher))
         yield bridge

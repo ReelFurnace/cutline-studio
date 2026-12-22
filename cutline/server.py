@@ -223,7 +223,15 @@ class Studio:
         def receipt_view():
             if not (google_session or member):
                 return None
-            return self.accounts.create_receipt_session_view(cookie, member=member, scope=scope)
+            # Use the same verified root browser session as the existing
+            # session-bound YouTube reads; this performs no provider request.
+            from hashlib import sha256
+            session = self.accounts.youtube_session_hash(cookie, self.accounts._now(), member=member)
+            if session is None:
+                return None
+            # Equality only; neither the cookie nor the private stored hash
+            # is exposed and this value is never accepted as authentication.
+            return sha256(("cutline-create-receipt-view-v1\0" + scope + "\0" + session).encode()).hexdigest()
 
         def receipt_view_headers():
             requested = e.get("HTTP_X_CUTLINE_CREATE_RECEIPT")
