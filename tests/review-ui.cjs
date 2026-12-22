@@ -34,6 +34,16 @@ function dom() {
     get options() { return this.querySelectorAll("option"); }
     append(...nodes) { for (let node of nodes) { if (typeof node === "string") { const text = new Node("text"); text.textContent = node; node = text; } node.parentNode = this; this.children.push(node); } }
     replaceChildren(...nodes) { this.children = []; this._text = ""; this.append(...nodes); }
+    after(node) {
+      const parent = this.parentNode;
+      if (!parent) return;
+      node.parentNode = parent; parent.children.splice(parent.children.indexOf(this) + 1, 0, node);
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const siblings = this.parentNode.children;
+      siblings.splice(siblings.indexOf(this), 1); this.parentNode = null;
+    }
     setAttribute(key, value) { if (key === "id") this.id = value; else this.attributes[key] = String(value); }
     getAttribute(key) { return this.attributes[key] ?? null; }
     removeAttribute(key) { delete this.attributes[key]; if (key === "src") this.src = ""; }
@@ -80,7 +90,7 @@ function page(shared = new Map(), options = {}) {
   const state = dom(); state.storage = shared; state.requests = []; state.rehearsalCapabilityReads = 0;
   state.failNextRead = false; state.loseNextWrite = false; state.delayNextRead = false; state.releases = [];
   state.recoveryReleases = []; state.recoveryReplies = 0; state.commandReleases = [];
-  const storage = {getItem: key => shared.get(key) || null, setItem(key, value) { if (state.storageBroken) throw new Error("Storage full"); shared.set(key, value); }};
+  const storage = {getItem: key => shared.get(key) || null, setItem(key, value) { if (state.storageBroken) throw new Error("Storage full"); shared.set(key, value); }, removeItem: key => shared.delete(key)};
   state.storageBroken = !!options.storageBroken;
   state.metadata.session = options.session || "";
   const request = async (path, opts = {}) => {
@@ -89,6 +99,17 @@ function page(shared = new Map(), options = {}) {
     state.requests.push(message); allRequests.push(message);
     assert.equal(opts.credentials, "same-origin"); assert.equal(opts.cache, "no-store");
     assert.equal(opts.headers["X-Cutline-Review-Scope"], "owner/default");
+    if (state.missFactualRead && message.method === "GET" && path.endsWith("/factual-observations")) {
+      state.missFactualRead = false;
+      return {status: 404, ok: false, headers: {get: () => null}, json: async () => {
+        state.missedFactualRead = true;
+        return {code: "FACTUAL_OBSERVATIONS_UNAVAILABLE", error: "Injected absent claim read"};
+      }};
+    }
+    if (state.failFactualRead && message.method === "GET" && path.endsWith("/factual-observations")) {
+      state.failFactualRead = false;
+      throw new Error("Optional factual read interrupted after Start commit");
+    }
     if (state.unavailableMotion && path === "/api/v3/capabilities") throw new Error("No capability response");
     if (state.failNextRead && message.method === "GET") { state.failNextRead = false; throw new Error("Software fixture unavailable read"); }
     const hold = state.delayNextRead && message.method === "GET" && (path === "/api/v3/runs" || path === api || path.endsWith("/cost-projection"));
@@ -186,6 +207,12 @@ function page(shared = new Map(), options = {}) {
     return {status: response.status, ok: response.status >= 200 && response.status < 300,
       headers: {get: key => response.headers[key] || null}, json: async () => {
         const value = JSON.parse(response.body);
+        if (state.mangleFactualAck && message.method === "POST" && path.endsWith("/factual-observations")) {
+          assert.equal(response.status, 201);
+          assert.equal(value.factual_observation_receipt.request_id, JSON.parse(message.body).request_id);
+          value.factual_observation_receipt.request_id = "00000000-0000-4000-8000-000000000000";
+          state.mangleFactualAck = false;
+        }
         if (path === "/api/v3/repair-workbench" && response.status === 200 && value.quote_rehearsal === true) {
           state.rehearsalCapabilityReads++;
         }
@@ -306,6 +333,91 @@ async function run() {
   }
   const sharedCommand = scenario === "offline_recovery_command" ? {values: new Map(), locks: new Set(), tabs: new Set()} : null;
   const p = page(new Map(), {session: selectedSession, commandShared: sharedCommand});
+  if (scenario === "factual_claim_ack") {
+    const button = (text, target = p) => target.n("review-scoped-content").querySelectorAll("button").find(node => node.textContent === text);
+    await loaded(p);
+    p.failFactualRead = true;
+    await started(p);
+    await until(() => button("Check saved claim notes"), "optional factual GET is independently retryable after Start");
+    assert.equal(postCount(p), 1);
+    assert.ok(!p.pending(), "Start mutation is confirmed independently");
+    button("Check saved claim notes").click();
+    await until(() => p.n("review-scoped-content").textContent.includes("Declared claims and playback notes"), "claim panel loads without another Start");
+    assert.equal(postCount(p), 1);
+    await observe(p, "audio_playback");
+    await until(() => button("Link claim observation"), "claim notification uses newly saved note");
+    const form = button("Link claim observation").parentNode.parentNode;
+    form.querySelectorAll("input").find(input => input.type === "checkbox").checked = true;
+    p.mangleFactualAck = true;
+    form.dispatch("submit");
+    const claimKey = () => [...p.storage.keys()].find(key => key.includes(":claim-observation.v1:"));
+    await until(() => p.n("review-scoped-content").textContent.includes("exact claim link could not be confirmed")
+      && claimKey(), "a matching relation with the wrong request ACK cannot clear the exact pending envelope");
+    const requestRaw = p.storage.get(claimKey());
+    const id = JSON.parse(requestRaw).request_id;
+    assert.equal(postCount(p), 3);
+    assert.ok(!p.pending(), "private claim pending leaves the historical v1 storage envelope writable");
+    assert.equal(p.n("review-submit-open").disabled, true, "decision cannot strand a valid private pending request");
+    p.loseNextWrite = true;
+    observationFields(p, "full_playback", "Generic observation and private claim pending coexist.");
+    p.n("review-evidence-form").dispatch("submit");
+    await until(() => /Save not confirmed/.test(p.n("review-status").textContent), "original generic evidence ACK lost independently");
+    const ordinary = p.pending().body;
+    assert.equal(p.storage.get(claimKey()), requestRaw);
+    const reopened = page(p.storage, {session: new URL(p.path, "http://localhost").searchParams.get("session")});
+    await loaded(reopened);
+    assert.equal(reopened.pending().body, ordinary);
+    assert.equal(p.storage.get(claimKey()), requestRaw);
+    assert.equal(reopened.n("review-submit-open").disabled, true);
+    const replayBefore = postCount(reopened);
+    reopened.n("review-retry").click();
+    await until(() => postCount(reopened) === replayBefore + 1 && !reopened.pending() && settled(reopened), "original ordinary observation acknowledged by identical replay");
+    assert.equal(reopened.requests.filter(r => r.method === "POST").at(-1).body, ordinary);
+    assert.equal(p.storage.get(claimKey()), requestRaw);
+    await until(() => button("Check saved claim link", reopened), "private pending check survives the independent ordinary Review replay");
+    const count = postCount(reopened);
+    button("Check saved claim link", reopened).click();
+    await until(() => !claimKey() && /Claim observation linked/.test(reopened.n("review-status").textContent), "exact scoped receipt clears only the private pending envelope");
+    assert.equal(postCount(reopened), count, "checking the receipt never sends another POST");
+    assert.ok(reopened.requests.some(r => r.method === "GET" && r.path.endsWith("/factual-observations/" + id)));
+    assert.equal(reopened.n("review-submit-open").disabled, false);
+    assert.match(reopened.n("review-scoped-content").textContent, /Source support: Inconclusive/);
+    ratings(reopened, true);
+    reopened.failFactualRead = true;
+    reopened.n("review-ratings-form").dispatch("submit");
+    assert.equal(reopened.n("review-confirm").open, true, reopened.n("review-error").textContent);
+    reopened.n("review-ratings-attest").checked = true;
+    reopened.n("review-ratings-attest").dispatch("change"); reopened.n("review-confirm-save").click();
+    await until(() => !reopened.n("review-result").hidden && button("Check saved claim notes", reopened),
+      "Submit acknowledged independently of its unavailable optional claim readback");
+    assert.equal(postCount(reopened), count + 1);
+    assert.ok(!reopened.pending());
+    reopened.missFactualRead = true;
+    button("Check saved claim notes", reopened).click();
+    await until(() => button("Refresh saved review", reopened), "known exact panel uses a neutral hold on 404");
+    assert.equal(postCount(reopened), count + 1);
+    const held = button("Refresh saved review", reopened).parentNode;
+    assert.match(held.textContent, /Claim notes unavailable/);
+    assert.doesNotMatch(held.textContent, /Note linked|The marker crossed at twenty-four seconds/);
+    assert.equal(button("Link claim observation", reopened), undefined);
+    button("Refresh saved review", reopened).click();
+    await until(() => /Note linked/.test(reopened.n("review-scoped-content").textContent),
+      "submitted Review restores current claim panel with an explicit scope-checked read");
+    assert.equal(postCount(reopened), count + 1);
+    assert.equal(button("Link claim observation", reopened), undefined);
+
+    const unseen = page();
+    await loaded(unseen);
+    unseen.missFactualRead = true;
+    await started(unseen);
+    await until(() => unseen.missedFactualRead, "a fresh session receives its first optional 404");
+    await tick();
+    assert.equal(postCount(unseen), 1);
+    assert.equal(button("Refresh saved review", unseen), undefined, "never-loaded claim panel 404 remains silent");
+    assert.equal(button("Check saved claim notes", unseen), undefined);
+    assert.doesNotMatch(unseen.n("review-scoped-content").textContent, /Claim notes unavailable/);
+    process.stderr.write("PASS factual claim readback and exact request receipt\n"); return;
+  }
   if (scenario === "scope_index_refresh") {
     const list = p.n("review-runs"), boundary = p.n("review-scoped-content");
     await until(() => /Saved video list checked/.test(p.n("review-status").textContent) && settled(p), "initial scoped index");
