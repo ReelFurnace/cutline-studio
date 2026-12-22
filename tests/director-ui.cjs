@@ -595,6 +595,51 @@ async function main() {
     assert.equal(p.pending(), null);
     const counts = JSON.parse((await rpc({control: "counts"})).body);
     assert.equal(counts.jobs, 1); assert.equal(counts.plans, 0); assert.equal(counts.runs, 0); assert.equal(counts.money, 0);
+  } else if (scenario === "rollback_context") {
+    const counts = async () => JSON.parse((await rpc({control: "counts"})).body);
+    const storage = new Map(), p = page(storage);
+    await ready(p); fill(p, fixture);
+    const before = await counts(), contextPath = "/api/v3/director/contexts", jobPath = "/api/v3/director/jobs";
+    await rpc({control: "rollback_next_context"});
+    p.n("import-form").dispatch("submit");
+    await until(() => !!p.pending() && !p.n("error").hidden, "precommit context refusal retains exact pending input");
+    const pending = p.pending();
+    assert.equal(pending.kind, "context");
+    assert.deepEqual(posts(p).map(x => x.path), [contextPath]);
+    assert.equal(posts(p)[0].body, pending.body);
+    assert.equal(p.n("revise").hidden, true);
+    assert.equal(p.n("import-save").disabled, true);
+    assert.match(p.n("error").textContent, /Could not confirm whether this save finished/);
+    assert.deepEqual(await counts(), before);
+    p.n("brief").value = "Edited during context rollback.";
+    p.n("brief").dispatch("input");
+    assert.deepEqual(p.pending(), pending);
+    p.windowListeners.get("pagehide")();
+
+    const q = page(storage);
+    await ready(q);
+    q.n("refresh").click();
+    await ready(q);
+    assert.equal(postCount(q), 0);
+    assert.equal(q.n("brief").value, "Edited during context rollback.");
+    assert.deepEqual(q.pending(), pending);
+    assert.equal(q.n("revise").hidden, true);
+
+    let committedContext;
+    q.inspectDeliveredPath = contextPath;
+    q.inspectDeliveredWrite = response => { committedContext = response; };
+    q.n("retry").click();
+    await settled(q);
+    assert.deepEqual(posts(q).map(x => x.path), [contextPath, jobPath]);
+    assert.equal(posts(q)[0].body, pending.body);
+    assert.equal(committedContext?.status, 201);
+    const context = JSON.parse(committedContext.body);
+    assert.equal(context.replayed, false);
+    assert.equal(context.input.request_id, JSON.parse(pending.body).request_id);
+    assert.equal(context.source_status, "supplied_unverified");
+    assert.equal(posts(q)[1].body, JSON.stringify({api_version: "cutline.api.v3", ...pending.continuation,
+      source_context_revision_id: context.revision_id}));
+    assert.deepEqual(await counts(), {...before, contexts: before.contexts + 1, jobs: before.jobs + 1});
   } else if (["lost_context", "lost_job", "lost_context_floor_off", "lost_job_floor_off"].includes(scenario)) {
     const storage = new Map(), p = page(storage); await ready(p); fill(p, fixture);
     const floorWasOff = scenario.endsWith("_floor_off");
