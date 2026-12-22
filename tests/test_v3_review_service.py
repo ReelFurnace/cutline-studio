@@ -525,7 +525,7 @@ class ReviewServiceTests(unittest.TestCase):
         self.error("REVIEW_SCHEMA_HOLD", ReviewService, self.store)
 
     def test_actual_authenticated_wsgi_routes_preserve_auth_origin_scope_and_body_guards(self):
-        with patch.dict("os.environ", {"CUTLINE_V3_OFFLINE": "1"}, clear=True):
+        with patch.dict("os.environ", {"CUTLINE_V3_OFFLINE": "1", "CUTLINE_V3_DIRECTOR_JOURNAL": "1"}, clear=True):
             studio = Studio(self.legacy, "review-fixture-password")
         auth = "Basic " + base64.b64encode(b"owner:review-fixture-password").decode()
         def call(path, data=None, **headers):
@@ -548,7 +548,16 @@ class ReviewServiceTests(unittest.TestCase):
         self.assertTrue(session["reviewer"]["shared_owner_account"])
         self.assertEqual(call(endpoint, body)[0], 200)
         session_url = endpoint + "/" + session["session_id"]
-        self.assertEqual(call(session_url)[0], 200)
+        def saved_rows():
+            with self.store.tx(False) as cx:
+                return {table: list(map(tuple, cx.execute("SELECT * FROM " + table + " ORDER BY rowid")))
+                        for table in ("sqlite_master", "v3_runs", "v3_attempts", "v3_assets", "v3_review_sessions",
+                                      "v3_review_evidence", "v3_review_decisions", "budget_records")}
+        before_read = saved_rows()
+        read_status, unrelated = call(session_url)
+        self.assertEqual(read_status, 200, unrelated)
+        self.assertNotIn("declared_factual_context", unrelated)
+        self.assertEqual(saved_rows(), before_read)
         self.assertEqual(call(session_url, HTTP_AUTHORIZATION="")[0], 401)
         status, session = call(session_url + "/evidence", {"api_version": API_VERSION, **self.evidence(session)})
         self.assertEqual(status, 201, session)

@@ -818,6 +818,13 @@
     return [["Caption timing", coverage.get(delivery.coverage) || "Inconclusive"],
       ["Spoken words", "Not automatically verified; listen to the saved video"]];
   }
+  function declaredFactualRows(view) {
+    const context = view.declared_factual_context;
+    if (view.current_binding !== true || !context || Object.keys(context).length !== 2
+        || !Number.isSafeInteger(context.claims_count) || context.claims_count < 0
+        || !Number.isSafeInteger(context.sources_count) || context.sources_count < 0) return [];
+    return [["Declared nonfiction context", `Planned claims: ${context.claims_count}. Supplied sources: ${context.sources_count}. Sources, speech and on-screen claims are not verified.`]];
+  }
   function renderSession(value) {
     session = value;
     saved.selected = session.session_id; persist();
@@ -834,7 +841,7 @@
       ["Creative review", session.review ? statusLabels[session.current_creative_status] : "Not submitted"],
       ["Factual support", session.current_binding && factual ? statusLabels[factual.status] : "Inconclusive — source context unavailable"],
       ["Current saved video", session.current_binding ? "Matches this review" : "This review is held"],
-      ...captionTimingRows(session), ["Production release", "Unavailable here"]]);
+      ...declaredFactualRows(session), ...captionTimingRows(session), ["Production release", "Unavailable here"]]);
     $("review-holds").replaceChildren(...[...new Set([...session.binding.holds, ...(decision?.holds || []), ...(session.hold_reason ? [session.hold_reason] : [])])]
       .map(code => el("li", holds[code] || "This record cannot currently be validated. Restore its saved media and review data, or start a new review when available.")));
     $("review-identity").textContent = session.reviewer.shared_owner_account
