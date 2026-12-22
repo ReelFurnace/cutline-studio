@@ -226,8 +226,13 @@ def run():
 
         key("#repair-quote-check")
         _ready_review_target(js, "#repair-rehearsal-prepare")
-        assert js("return document.querySelector('#repair-quote-status').textContent"
-                  ".includes('1 replacement candidates; 1 unchanged shots kept')"
+        affected = ", ".join(basis["affected_shots"]) or "none"
+        unchanged = ", ".join(basis["unchanged_shots"]) or "none"
+        expected_impact = f"Needs reassessment: {affected}. Preserved shots: {unchanged}."
+        assert js("const status=document.querySelector('#repair-quote-status').textContent;"
+                  "return (status.includes('1 replacement candidates; 1 unchanged shots kept') || status.includes("
+                  + json.dumps(expected_impact) + "))"
+                  " && status.includes('Paid replacements cannot start')"
                   " && document.querySelector('#repair-rehearsal').innerText.includes('not a price or payment approval')"
                   " && document.querySelector('#repair-rehearsal-ack').disabled")
         assert not received and not unexpected
