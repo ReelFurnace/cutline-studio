@@ -4,6 +4,7 @@ This tests save recovery and scope boundaries, not browser rendering, keyboard
 hardware, visual quality or human creative acceptance. All records are isolated
 software fixtures; no HTTP server, network, provider or external credential.
 """
+from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal
 import json
@@ -16,6 +17,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from cutline.v3.director_journal import DirectorJournal, JournalError
 from cutline.v3.execution import canonical
 from cutline.v3.store import V3Store
 import test_v3_director_execution as fixtures
@@ -41,6 +43,7 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
         deadline = time.monotonic() + 40
         selector = selectors.DefaultSelector(); selector.register(child.stdout, selectors.EVENT_READ)
         failure_patch = None
+        rollback_context = False
         active_workspace_cookie = None
         try:
             while child.poll() is None:
@@ -88,6 +91,9 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
                         active_workspace_cookie = "reelfurnace-workspace=" + workspace
                     elif kind == "restore_real_workspace":
                         active_workspace_cookie = None
+                    elif kind == "rollback_next_context":
+                        self.assertFalse(rollback_context)
+                        rollback_context = True
                     elif kind == "rollback_next_admission":
                         from cutline.db import Conflict
                         failure_patch = patch.object(V3Store, "_event", side_effect=Conflict("Fixture transaction refused before commit"))
@@ -103,8 +109,32 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
                     headers = dict(message.get("headers") or {})
                     if active_workspace_cookie is not None:
                         headers["Cookie"] = active_workspace_cookie
-                    response = self.call(message["path"], method=message.get("method", "GET"),
-                                         body=message.get("body"), headers=headers)
+                    if (rollback_context and message.get("method") == "POST"
+                            and message["path"] == "/api/v3/director/contexts"):
+                        rollback_context = False
+                        request_id = json.loads(message["body"])["request_id"]
+                        original_tx = DirectorJournal._tx
+
+                        @contextmanager
+                        def rollback_after_context_insert(journal, write=False):
+                            with original_tx(journal, write) as cx:
+                                self.assertTrue(write)
+                                query = "SELECT id FROM v3_director_contexts WHERE request_id=?"
+                                self.assertIsNone(cx.execute(query, (request_id,)).fetchone())
+                                yield cx
+                                self.assertIsNotNone(cx.execute(query, (request_id,)).fetchone())
+                                raise JournalError(503, "DIRECTOR_FIXTURE_ROLLBACK", "Isolated fixture interrupted the context save.")
+
+                        with patch.object(DirectorJournal, "_tx", rollback_after_context_insert):
+                            response = self.call(message["path"], method="POST",
+                                                 body=message["body"], headers=headers)
+                        self.assertEqual(response["status"], 503, response)
+                        with self.store.tx(False) as cx:
+                            self.assertIsNone(cx.execute(
+                                "SELECT id FROM v3_director_contexts WHERE request_id=?", (request_id,)).fetchone())
+                    else:
+                        response = self.call(message["path"], method=message.get("method", "GET"),
+                                             body=message.get("body"), headers=headers)
                     if changed_account and 200 <= response["status"] < 300:
                         response["headers"]["X-Cutline-Review-Scope"] = "different-account/default"
                 child.stdin.write(json.dumps({"id": message["id"], **response}) + "\n"); child.stdin.flush()
@@ -326,6 +356,11 @@ class DirectorReviewUI(fixtures.BridgeFixture, unittest.TestCase):
 
     def test_lost_source_context_ack_preserves_both_original_stage_identifiers_after_reload(self):
         self.dom("lost_context")
+
+    def test_precommit_context_rollback_preserves_original_import_after_reload(self):
+        requests = self.dom("rollback_context")
+        self.assertEqual([r["path"] for r in requests if r.get("method") == "POST"],
+                         ["/api/v3/director/contexts", "/api/v3/director/contexts", "/api/v3/director/jobs"])
 
     def test_lost_job_ack_never_replaces_original_body_with_edited_form(self):
         self.dom("lost_job")
