@@ -36,14 +36,12 @@ from .frontend_assets import InspectorBuild, BuildUnavailable, PREFIX as INSPECT
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 RUN = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
-COMPILED_STORYBOARD = re.compile(rf"/api/v3/runs/({RUN})/compiled-storyboard")
 PAGES = {"/":"home.html","/create":"index.html","/runs":"runs.html","/library":"library.html","/settings":"settings.html","/publishing":"publishing.html","/reviews":"review.html","/director":"director.html"}
 ASSETS = {"/controls.css":("controls.css","text/css"),"/controls.js":("controls.js","text/javascript"),"/edit-bay.css":("edit-bay.css","text/css"),"/shell.css":("shell.css","text/css"),"/shell.js":("shell.js","text/javascript"),
           "/auth.css":("auth.css","text/css"),"/studio.css":("studio.css","text/css"),
           "/onboarding.js":("onboarding.js","text/javascript"),
           "/studio.js":("studio.js","text/javascript"),
           "/review.js":("review.js","text/javascript"),"/review.css":("review.css","text/css"),
-          "/review-storyboard.js":("review-storyboard.js","text/javascript"),
           "/director.js":("director.js","text/javascript"),"/director.css":("director.css","text/css"),
           "/home.css":("home.css","text/css"),"/home.js":("home.js","text/javascript"),"/home-mark.svg":("home-mark.svg","image/svg+xml"),
           "/settings.js":("settings.js","text/javascript"),"/settings.css":("settings.css","text/css"),"/publishing.js":("publishing.js","text/javascript"),
@@ -104,9 +102,7 @@ class Studio:
             path in ("/api/runs","/api/topic-suggestion") or re.fullmatch(rf"/api/runs/{RUN}/(?:resume|replace)",path)
             or path.startswith("/api/v3/")
         )
-        # This exact route handles only reads and rejects every other method
-        # before acquiring admission authority or bootstrapping a workspace.
-        if not is_admission or COMPILED_STORYBOARD.fullmatch(path):
+        if not is_admission:
             return self._dispatch(e,start)
         with admission_lock(self.release_lock) as admitted:
             if admitted:
@@ -221,7 +217,19 @@ class Studio:
                 raise APIError(409, "WORKSPACE_CHANGED", "The active account or workspace changed. Return to the review list before continuing.")
             return query
 
-        storyboard = COMPILED_STORYBOARD.fullmatch(path)
+        if path == "/review-storyboard.js":
+            if (method not in ("GET", "HEAD") or not owner_session or public or self.live.deployment_enabled
+                    or not getattr(self, "v3_compiled_storyboard_enabled", False)):
+                return respond("404 Not Found", {"error": "Not found."}, private=True)
+            try:
+                if self.workspaces.active(cookie) != DEFAULT:
+                    return respond("404 Not Found", {"error": "Not found."}, private=True)
+                raw = (WEB / "review-storyboard.js").read_bytes()
+            except (Conflict, sqlite3.Error, OSError):
+                return respond("503 Service Unavailable", {"error": "Saved storyboard display is unavailable."}, private=True)
+            return respond("200 OK", raw, "text/javascript; charset=utf-8", private=True)
+
+        storyboard = re.fullmatch(rf"/api/v3/runs/({RUN})/compiled-storyboard", path)
         if storyboard:
             from .v3.compiled_storyboard import read_compiled_storyboard, unavailable
             if not (owner_session or member):

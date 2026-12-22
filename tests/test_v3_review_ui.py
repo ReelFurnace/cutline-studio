@@ -140,8 +140,13 @@ class HumanReviewUI(unittest.TestCase):
     def test_measured_storyboard_read_does_not_bootstrap_and_pins_exact_saved_media(self):
         endpoint = self.api + "/compiled-storyboard"
         self.assertEqual(self.call(endpoint)["status"], 404)  # feature starts off
+        script_path = "/review-storyboard.js"
+        self.assertEqual(self.call(script_path)["status"], 404)
         with patch.dict(os.environ, {"CUTLINE_V3_REVIEW_STORYBOARD": "1"}):
             self.studio = Studio(self.store, "review-ui-fixture")
+        lock = Path(self.temp.name) / "storyboard-admission.lock"
+        lock.touch(mode=0o600)
+        self.studio.release_lock = str(lock)
 
         def durable_state():
             with self.store.tx(False) as cx:
@@ -160,8 +165,22 @@ class HumanReviewUI(unittest.TestCase):
             self.assertEqual(self.call(endpoint, method="POST")["status"], 405)
             self.assertEqual(self.call(endpoint, headers={"X-Cutline-Review-Scope": "other/default"})["status"], 409)
             self.assertEqual(self.call(endpoint + "?selected_asset=untrusted")["status"], 400)
-            response = self.call(endpoint)
-            head = self.call(endpoint, method="HEAD")
+            self.assertEqual(self.call(script_path, authenticated=False)["status"], 404)
+            self.assertEqual(self.call(script_path, method="POST")["status"], 404)
+            with lock.open("rb") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                denied = self.call(endpoint, method="POST")
+                self.assertEqual(denied["status"], 503)
+                self.assertEqual(denied["headers"]["Retry-After"], "10")
+                response = self.call(endpoint)
+                head = self.call(endpoint, method="HEAD")
+                script = self.call(script_path)
+                script_head = self.call(script_path, method="HEAD")
+        self.assertEqual(script["status"], 200)
+        self.assertEqual(script["headers"]["Cache-Control"], "private, no-store")
+        self.assertEqual(script["headers"]["Content-Type"], "text/javascript; charset=utf-8")
+        self.assertIn("window.cutlineMeasuredStoryboard", script["body"])
+        self.assertEqual((script_head["status"], script_head["body"]), (200, ""))
         self.assertEqual(response["status"], 200, response["body"])
         self.assertEqual(head["status"], 200)
         self.assertEqual(head["body"], "")
@@ -209,6 +228,7 @@ class HumanReviewUI(unittest.TestCase):
                 patch("cutline.v3.integration.api_for", side_effect=AssertionError("generic V3 API bootstrapped")):
             self.assertEqual(self.call(endpoint)["status"], 409)
             self.cookie = "reelfurnace-workspace=" + named
+            self.assertEqual(self.call("/review-storyboard.js")["status"], 404)
             self.assertEqual(self.call(endpoint)["status"], 409)  # original tab's pins
             self.assertEqual(self.call(endpoint, headers={"X-Cutline-Workspace": named,
                 "X-Cutline-Review-Scope": "owner/" + named})["status"], 404)
