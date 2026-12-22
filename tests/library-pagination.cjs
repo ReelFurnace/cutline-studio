@@ -20,7 +20,7 @@ function node(tag) {
   };
 }
 const nodes=Object.fromEntries(["saved-recovery","saved-recovery-list","connection","error","library","library-more","library-page-status"].map(id=>[id,node("fixture")]));
-const doc={body:node("body"),createElement:node,getElementById:id=>nodes[id]};
+const doc={querySelector:()=>null,body:node("body"),createElement:node,getElementById:id=>nodes[id]};
 doc.activeElement=doc.body;
 const runs=Array.from({length:31},(_,i)=>({id:"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"),topic:"Saved Short "+(i+1),state:"review",mode:"fixture"}));
 const cursor=runs[29].id, next="/api/library?before="+cursor;
