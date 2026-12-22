@@ -513,6 +513,51 @@ class RepairSelectionAppTests(unittest.TestCase):
         self.assertEqual(self.counts(), counts)
         self.assert_uncharged()
 
+    def test_dom_rehearsal_rejects_inconsistent_projection_without_acknowledging(self):
+        from test_v3_review_ui import HumanReviewUI
+
+        with patch.dict("os.environ", {"CUTLINE_V3_REPAIR_QUOTE_REHEARSAL": "1", "CUTLINE_V3_REVIEW_UI": "1"}):
+            self.studio = Studio(self.legacy, "local-offline-fixture")
+        self.assertEqual(self.call(self.path, data=self.selection())[0], 200)
+        endpoint = self.path.removesuffix("repair-selection") + "repair-quote-rehearsal"
+        genuine_prepares = 0
+        counts = self.counts()
+
+        def caller(path, *, method, body, headers):
+            nonlocal genuine_prepares
+            wsgi = {"HTTP_" + key.upper().replace("-", "_"): value for key, value in headers.items()
+                    if key.lower() != "content-type"}
+            raw = None if body is None else body.encode("utf-8")
+            status, returned_headers, value = self.call(path, method=method, raw=raw, headers=wsgi)
+            if path == endpoint + "/prepare" and method == "POST":
+                self.assertEqual((status, value["status"]), (201, "prepared"))
+                receipt = value["receipt"]
+                self.assertEqual(digest_json(receipt), value["receipt_sha256"])
+                self.assertFalse(receipt["is_paid_quote"])
+                self.assertFalse(receipt["provider_dispatch_authorized"])
+                genuine_prepares += 1
+                # Alter the presentation only. Retain the exact server receipt
+                # tokens so this exercises content, not just digest syntax.
+                if genuine_prepares == 1:
+                    receipt["synthetic_work_units"] += 1
+                elif genuine_prepares == 2:
+                    receipt["replacement_candidates"][0]["effective_request_sha256"] = "0" * 64
+                elif genuine_prepares == 3:
+                    receipt["unchanged_shots"] = []
+            return {"status": status, "headers": returned_headers,
+                    "body": value.decode() if isinstance(value, bytes) else json.dumps(value)}
+
+        with patch.dict("os.environ", {"PATH": self.hosted_tools_path}):
+            calls = HumanReviewUI.dom(
+                self, "repair_rehearsal_exact_projection", caller=caller, session_id=self.review["session_id"])
+        self.assertEqual(genuine_prepares, 3)
+        self.assertEqual([r["path"] for r in calls if r["method"] != "GET"], [endpoint + "/prepare"] * 3)
+        with self.store.tx(False) as cx:
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_quotes").fetchone()[0], 3)
+            self.assertEqual(cx.execute("SELECT count(*) FROM v3_repair_rehearsal_acknowledgements").fetchone()[0], 0)
+        self.assertEqual(self.counts(), counts)
+        self.assert_uncharged()
+
     def test_dom_rehearsal_ack_readback_preserves_exact_offline_commit(self):
         from cutline.v3.repair_quote_rehearsal import RepairQuoteRehearsal
         from test_v3_review_ui import HumanReviewUI
