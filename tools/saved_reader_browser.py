@@ -174,6 +174,30 @@ def check_exact_library_selection(fixture, command, api, js, page, origin, recor
         record[0] = None
     print("PASS: native exact Library metadata at 390 CSS px; header-only pin, direct/reload/held refusal, "
           "no fallback, media or app writes.", flush=True)
+    with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1",
+                                 "CUTLINE_V3_LIBRARY_EXPORT_PLAYBACK": "1"}):
+        page("/library", 390, "document.querySelector('#library-selection-open:not([disabled])')")
+        open_card()
+        _wait(lambda: js("return document.querySelector('video')?.readyState >= 1"), "exact Library MP4 metadata")
+        assert js("return document.querySelector('video').duration > 2")
+        js("const p = document.querySelector('video'); p.textTracks[0].mode = 'showing'; p.currentTime = 1.5")
+        _wait(lambda: js("const p = document.querySelector('video');"
+                         "return p && !p.seeking && Math.abs(p.currentTime-1.5)<0.25 && "
+                         "p.readyState>=2 && p.querySelector('track').readyState===2"), "native Library seek and captions")
+        assert js("const p = document.querySelector('video'); return p.textTracks[0].cues.length > 0")
+        assert js("return document.querySelectorAll('a[href*=\"/library-export-media/\"]').length === 2")
+        command(api + "/refresh", {})
+        settle("could not be checked")
+    with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1",
+                                 "CUTLINE_V3_LIBRARY_V3_INVENTORY": "1"}):
+        pick = "#library-v3-rows button"
+        page("/library", 390, "document.querySelector('#library-v3-rows button')")
+        assert js("return !document.querySelector('#library-selection-open')")
+        _ready_review_target(js, pick)
+        _click(command, api, pick)
+        settle("The exact saved revision was verified")
+    assert database() == previous, "Library playback must not change fixture DB"
+    print("PASS: native exact Library playback and seek, saved captions and protected download links; no writes.", flush=True)
 
 
 def run(evidence_dir=None, *, local_recovery_only=False):
