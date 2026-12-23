@@ -333,38 +333,78 @@ function createBusy(value) {
   suggestionControls();
 }
 const mountedReceiptView=document.querySelector('meta[name="create-receipt-view"]')?.content||null;
-async function checkSavedReceipt(entry,scope) {
-  if (mountedReceiptView===null) return req("/api/submissions/"+entry.id);
-  const held="This tab’s sign-in can’t be verified. Reload Create before checking the saved request.";
-  if (!/^[0-9a-f]{64}$/.test(mountedReceiptView)) throw Error(held);
+const receiptHeld="This tab’s sign-in can’t be verified. Reload Create before checking the saved request.";
+let createReceiptEpoch=0, activeCreateReceipt=null;
+function invalidateCreateReceipt() {
+  createReceiptEpoch++;
+  activeCreateReceipt?.abort();
+}
+if ($("check-submission")) {
+  globalThis.addEventListener?.("pagehide",invalidateCreateReceipt);
+  document.addEventListener?.("visibilitychange",()=>{
+    if (document.hidden) invalidateCreateReceipt();
+  });
+}
+/** @typedef {{id: string|null, admission: {status: "admitted"|"unknown"|"rejected", request_id: string, workspace_scope: string, safe_to_start_new: boolean}}} CreateReceipt */
+/** @returns {CreateReceipt} */
+function parseCreateReceipt(value,id,scope) {
+  const outcome=value?.admission;
+  if (!value||typeof value!=="object"||Array.isArray(value)||
+      !outcome||typeof outcome!=="object"||Array.isArray(outcome)||
+      outcome.request_id!==id||outcome.workspace_scope!==scope) throw Error(receiptHeld);
+  const run=value.id, status=outcome.status, safe=outcome.safe_to_start_new;
+  if (status==="admitted" ? (typeof run!=="string"||!validId.test(run)||safe!==false)
+      : status==="unknown" ? (run!==null||safe!==false)
+      : status==="rejected" ? (run!==null||safe!==true) : true) throw Error(receiptHeld);
+  return {id:run,admission:{status,request_id:id,workspace_scope:scope,safe_to_start_new:safe}};
+}
+async function checkSavedReceipt(entry,scope,signal,stillCurrent) {
+  const bound=mountedReceiptView!==null;
+  if (bound&&!/^[0-9a-f]{64}$/.test(mountedReceiptView)) throw Error(receiptHeld);
   const read=async url=>{
+    if (!stillCurrent()) throw Error(receiptHeld);
     const response=await fetch(url,{
-      cache:"no-store",credentials:"same-origin",headers:{"X-Cutline-Create-Receipt":mountedReceiptView}
+      method:"GET",cache:"no-store",credentials:"same-origin",redirect:"error",signal,
+      ...(bound?{headers:{"X-Cutline-Create-Receipt":mountedReceiptView}}:{})
     });
-    if (!response.ok||response.headers.get("X-Cutline-Create-Receipt")!==mountedReceiptView) throw Error(held);
-    return response.json();
+    if (!stillCurrent()||!response.ok||
+        (bound&&response.headers.get("X-Cutline-Create-Receipt")!==mountedReceiptView)) throw Error(receiptHeld);
+    const data=await response.json();
+    if (!stillCurrent()) throw Error(receiptHeld);
+    return data;
   };
-  const result=await read("/api/submissions/"+entry.id);
-  const current=await read("/api/workspaces");
-  if (current.workspace_scope!==scope) throw Error(held);
+  const result=parseCreateReceipt(await read("/api/submissions/"+entry.id),entry.id,scope);
+  if (bound) {
+    const current=await read("/api/workspaces");
+    if (current?.workspace_scope!==scope) throw Error(receiptHeld);
+  }
   return result;
 }
 $("check-submission")?.addEventListener("click",async () => {
-  if (locked||!submission) return;
+  if (locked||!submission||workspaceChanged||!pageScope||document.hidden) return;
   createBusy(true);
-  const entry=submission,scope=pageScope;
+  const entry=submission,scope=pageScope,epoch=++createReceiptEpoch;
+  const control=new AbortController();
+  activeCreateReceipt=control;
+  const stillCurrent=()=>!control.signal.aborted&&epoch===createReceiptEpoch&&
+    !workspaceChanged&&pageScope===scope&&submission===entry&&!document.hidden;
   try {
-    const r=await checkSavedReceipt(entry,scope);
-    if (!sameSubmission(r,entry,scope)) return;
+    const r=await checkSavedReceipt(entry,scope,control.signal,stillCurrent);
+    if (!stillCurrent()||!sameSubmission(r,entry,scope)) return;
     if (r.admission.status==="admitted"&&r.id!==null) acknowledged(r.id);
     else if (definitiveNonAdmission(r,entry,scope)) return;
     else recovery(entry.wire_format===CREATE_WIRE_FORMAT
       ? "This submission hasn’t appeared yet. If it is still in transit, it could still be accepted. Retry the same settings to reuse its ID."
       : legacyPending);
   } catch (_) {
-    recovery(mountedReceiptView===null ? pendingHint(entry)
+    if (stillCurrent()) recovery(mountedReceiptView===null ? pendingHint(entry)
       : "The saved request is unchanged. Reload Create if your sign-in changed, then check it again.");
-  } finally { createBusy(false); }
+  } finally {
+    if (activeCreateReceipt===control) {
+      activeCreateReceipt=null;
+      createBusy(false);
+    }
+  }
 });
 function currentCreatePayload() {
   return {topic:$("topic").value.trim(),voice:$("voice").value,mode:"live",
@@ -893,6 +933,7 @@ async function refresh() {
     const scope=data.workspace_scope||workspace;
     if (pageScope&&pageScope!==scope) {
       workspaceChanged=true;
+      if ($("check-submission")) invalidateCreateReceipt();
       if ($("library")) holdLibraryScope();
       pendingSuggestion=null;
       suggestionReady=false;

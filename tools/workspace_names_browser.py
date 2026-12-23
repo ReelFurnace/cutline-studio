@@ -307,8 +307,8 @@ def check_create_receipt_read(command, api, cdp, js, home):
     class LocalServer(ThreadingMixIn, WSGIServer):
         daemon_threads = True
 
-    reached, release, finished = threading.Event(), threading.Event(), threading.Event()
-    reloaded = threading.Event()
+    holds = tuple((threading.Event(), threading.Event()) for _ in range(2))
+    finished, reloaded = threading.Event(), threading.Event()
     trace, rejected_writes, unbound_receipt_reads = [], [], []
     marker_header = "X-Cutline-Create-Receipt"
     marker_env = "HTTP_X_CUTLINE_CREATE_RECEIPT"
@@ -340,14 +340,15 @@ def check_create_receipt_read(command, api, cdp, js, home):
         trace.append((path, int(status.split()[0]), marker_header in dict(headers), set(decoded)))
         if path == receipt_path:
             ordinal = sum(record[0] == receipt_path for record in trace)
-            if status != "200 OK" or ordinal not in (1, 2) or (ordinal == 2 and not reloaded.is_set()):
+            if status != "200 OK" or ordinal not in (1, 2, 3) or (ordinal == 3 and not reloaded.is_set()):
                 start("503 Service Unavailable", [("Content-Length", "0")])
                 return [b""]
             admission = decoded.get("admission", {})
             if (decoded.get("id") != run_id or admission.get("status") != "admitted"
                     or admission.get("request_id") != rid or admission.get("workspace_scope") != member + "/default"):
                 raise AssertionError("the receipt did not match the exact admitted synthetic request")
-            if ordinal == 1:
+            if ordinal <= len(holds):
+                reached, release = holds[ordinal - 1]
                 reached.set()
                 if not release.wait(12):
                     start("503 Service Unavailable", [("Content-Length", "0")])
@@ -404,7 +405,8 @@ def check_create_receipt_read(command, api, cdp, js, home):
             cdp("Network.setExtraHTTPHeaders", headers={})
 
         def clean_browser():
-            release.set()
+            for _, release in holds:
+                release.set()
             for handle in reversed(children):
                 activate(handle)
                 command(api + "/window", method="DELETE")
@@ -428,30 +430,64 @@ def check_create_receipt_read(command, api, cdp, js, home):
         button = "document.querySelector('#check-submission')"
         wait(lambda: js("return !document.querySelector('#submission-recovery')?.hidden && "
                         + button + " && !" + button + ".disabled"), "stock Create Check did not become available")
-        js(button + "?.scrollIntoView({block:'center',behavior:'instant'})")
-        element = command(api + "/element", {"using": "css selector", "value": "#check-submission"})
-        command(api + "/element/" + element["element-6066-11e4-a52e-4f735466cecf"] + "/click", {})
-        assert reached.wait(8), "saved receipt was not processed in the mounted session"
+        def check_saved():
+            js(button + "?.scrollIntoView({block:'center',behavior:'instant'})")
+            element = command(api + "/element", {"using": "css selector", "value": "#check-submission"})
+            command(api + "/element/" + element["element-6066-11e4-a52e-4f735466cecf"] + "/click", {})
+
+        # Observe the stock fetch signal without altering request or response.
+        js("window.qaReceiptVisibility={hidden:0, signals:[]};"
+           "document.addEventListener('visibilitychange',()=>{"
+           "if(document.hidden) window.qaReceiptVisibility.hidden++;});"
+           "const realFetch=window.fetch;"
+           "window.fetch=function(input, options){"
+           "if(typeof input==='string' && input.startsWith('/api/submissions/'))"
+           "window.qaReceiptVisibility.signals.push(options?.signal);"
+           "return Reflect.apply(realFetch,this,arguments);};")
+        assert js("return document.visibilityState") == "visible"
+        check_saved()
+        assert holds[0][0].wait(8), "the first saved receipt was not processed"
+        assert js("return window.qaReceiptVisibility.signals[0]?.aborted") is False
 
         other = command(api + "/window/new", {"type": "tab"})["handle"]
         children.append(other)
         activate(other)
+        cdp("Page.bringToFront")
+        wait(lambda: js("return document.visibilityState==='visible'"), "the second native tab did not foreground")
+        activate(initial)
+        cdp("Page.bringToFront")
+        wait(lambda: js("return document.visibilityState==='visible' && window.qaReceiptVisibility.hidden>0"
+                        " && window.qaReceiptVisibility.signals[0]?.aborted && !" + button + ".disabled"),
+             "the original native tab did not observe hide and abort the held read")
+        holds[0][1].set()
+        assert js("return location.pathname") == "/create"
+        assert js("return sessionStorage.getItem(" + json.dumps(storage_key) + ")") == pending
+        assert len(trace) == 1 and not finished.is_set()
+        assert trace[0][:3] == (receipt_path, 200, True) and "admission" in trace[0][3]
+        assert not rejected_writes and not unbound_receipt_reads and len(store.list()) == 1
+
+        # Keep the original tab visible for the independent server 409 witness.
+        hidden_count = js("return window.qaReceiptVisibility.hidden")
+        check_saved()
+        assert holds[1][0].wait(8), "the second saved receipt was not processed"
+        assert js("return window.qaReceiptVisibility.signals[1]?.aborted") is False
         renewal_time = studio.accounts._now()
         renewed = studio.accounts._create_member_session(
             member_subject, SESSION_COOKIE+"="+session, renewal_time+3600, renewal_time+3600)
         assert studio.accounts.member(SESSION_COOKIE+"="+renewed) == member and session != renewed
         assert studio.accounts.member(SESSION_COOKIE+"="+session) is None
         put_session(renewed)
-        activate(initial)
-        release.set()
+        assert js("return document.visibilityState==='visible' && window.qaReceiptVisibility.signals[1]?.aborted===false")
+        assert js("return window.qaReceiptVisibility.hidden") == hidden_count
+        holds[1][1].set()
         assert finished.wait(8), "the separate current-session confirmation did not arrive"
         wait(lambda: js("return document.querySelector('#submission-status')?.textContent."
                         "includes('The saved request is unchanged.')"), "the browser did not preserve the held request")
         assert js("return location.pathname") == "/create"
         assert js("return sessionStorage.getItem(" + json.dumps(storage_key) + ")") == pending
-        assert len(trace) == 2
-        assert trace[0][:3] == (receipt_path, 200, True) and "admission" in trace[0][3]
-        assert trace[1] == ("/api/workspaces", 409, False, {"error"})
+        assert len(trace) == 3
+        assert trace[1][:3] == (receipt_path, 200, True) and "admission" in trace[1][3]
+        assert trace[2] == ("/api/workspaces", 409, False, {"error"})
         assert not rejected_writes and not unbound_receipt_reads and len(store.list()) == 1
 
         # Reloading into the renewed, original workspace retains the existing
@@ -459,18 +495,17 @@ def check_create_receipt_read(command, api, cdp, js, home):
         command(api + "/refresh", {})
         wait(lambda: js("return !document.querySelector('#submission-recovery')?.hidden && "
                         + button + " && !" + button + ".disabled"), "reloaded Create did not offer saved Check")
-        assert len(trace) == 2, "mount must not check or resend the pending request"
+        assert len(trace) == 3, "mount must not check or resend the pending request"
         assert js("return sessionStorage.getItem(" + json.dumps(storage_key) + ")") == pending
         reloaded.set()
-        js(button + "?.scrollIntoView({block:'center',behavior:'instant'})")
-        element = command(api + "/element", {"using": "css selector", "value": "#check-submission"})
-        command(api + "/element/" + element["element-6066-11e4-a52e-4f735466cecf"] + "/click", {})
+        check_saved()
         wait(lambda: js("return location.pathname") == "/runs/" + run_id,
              "explicit Check in the original workspace did not open the same saved run")
-        assert len(trace) == 4
-        assert trace[2][:3] == (receipt_path, 200, True) and "admission" in trace[2][3]
-        assert trace[3][:3] == ("/api/workspaces", 200, True)
+        assert len(trace) == 5
+        assert trace[3][:3] == (receipt_path, 200, True) and "admission" in trace[3][3]
+        assert trace[4][:3] == ("/api/workspaces", 200, True)
         assert js("return sessionStorage.getItem(" + json.dumps(storage_key) + ")") is None
         assert not rejected_writes and not unbound_receipt_reads and len(store.list()) == 1
-        print("PASS: native Create held the saved receipt after renewal, then recovered the same run "
-              "only on explicit GET-only Check after reloading the original workspace; no writes or duplicate run.")
+        print("PASS: native Create aborted a held read on actual tab hide without a follow-up; a separate "
+              "visible-tab renewal rejected the old marker; only explicit GET-only recovery after reload opened "
+              "the original run, with no writes or duplicates.")

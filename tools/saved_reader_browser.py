@@ -9,6 +9,7 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -36,6 +37,7 @@ from director_brief_browser import check_director_brief
 from workspace_names_browser import check_create_receipt_read, check_workspace_names, prepare_local_cert
 from repair_workbench_browser import check_repair_workbench
 from review_export_browser import ExportDownloadWitness, check_owner_export, _click, _foreground_review, _ready_review_target, _wait
+from library_export_browser import check_older_library_export
 from quiet_join_review_browser import check_quiet_join_review
 from normalization_review_browser import check_normalization_review
 
@@ -73,6 +75,132 @@ def seed(f):
     return held, speech_held, future, legacy
 
 
+def check_exact_library_selection(fixture, command, api, js, page, origin, record):
+    from cutline.v3.library_export_selection import recent_library_export_binding
+
+    binding = recent_library_export_binding(fixture.root, TrustedScope("owner", "default"))
+    assert binding is not None, "missing ordinary fixture export"
+    run, pin = binding["run_id"], binding["selection_digest"]
+    shell = "/library/review/" + run
+    selection = "/api/v3/runs/" + run + "/library-export-selection"
+    ready = "document.querySelector('#library li a') || document.querySelector('#library .collection-empty')"
+    button = "#library-selection-open"
+    status = "document.querySelector('#library-selection-review')?.textContent"
+    events = []
+
+    def watcher(environ, start):
+        path = environ["PATH_INFO"]
+        query = environ["QUERY_STRING"]
+        mode = environ["REQUEST_METHOD"]
+        if path == shell:
+            kind = "NONCE" if (re.fullmatch(r"handoff=[a-f0-9-]{36}", query) and pin not in query) else (
+                "CLEAN" if not query else "UNEXPECTED_QUERY")
+        elif path == selection:
+            kind = "EXACT" if (mode == "GET" and not query
+                and environ.get("HTTP_X_CUTLINE_LIBRARY_SELECTION") == pin
+                and environ.get("HTTP_X_CUTLINE_WORKSPACE") == "default"
+                and environ.get("HTTP_X_CUTLINE_REVIEW_SCOPE") == "owner/default") else "UNEXPECTED_SELECTION"
+        elif (path.startswith(("/reviews", "/api/v3/runs/"))
+                or (path.startswith("/api/runs/") and path.endswith(("/video", "/captions")))):
+            kind = "ORDINARY_OR_MEDIA"
+        else:
+            return start
+
+        def observed(status, headers, exc_info=None):
+            result = start(status, headers, exc_info)
+            if len(events) < 20:
+                events.append((kind, int(status.split()[0])))
+            else:
+                events[-1] = ("CAPPED", 0)
+            return result
+
+        return observed
+
+    def database():
+        with fixture.root.tx(False) as cx:
+            assert not cx.execute("SELECT count(*) FROM budget_records").fetchone()[0]
+            assert not cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0]
+            return tuple(cx.iterdump())
+
+    def open_card():
+        if not js("return document.hasFocus()"):
+            _click(command, api, ".page-heading h1")
+        _ready_review_target(js, button)
+        _click(command, api, button)
+
+    def safe_shell():
+        assert js("return innerWidth===390 && location.origin===" + json.dumps(origin)
+                  + " && location.pathname===" + json.dumps(shell) + " && !location.search && !location.hash"
+                  " && !document.querySelector('video,a[href^=\"/reviews/\"],a[href*=\"/exports/\"],form,button')")
+
+    def settle(phrase):
+        _wait(lambda: js("return (" + status + " || '').includes(" + json.dumps(phrase) + ")"),
+              "scoped Library selection terminal status")
+        safe_shell()
+
+    previous = database()
+    record[0] = watcher
+    try:
+        page("/library", 390, ready)
+        assert js("return !document.querySelector('#library-selection-open')")
+        with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1"}):
+            page(shell, 390, status)
+            settle("could not be checked")
+            assert events == [("CLEAN", 200)], "direct shell must hold without a metadata read"
+            page("/library", 390, "document.querySelector('#library-selection-open:not([disabled])')")
+            open_card()
+            settle("The exact saved revision was verified")
+            assert events == [("CLEAN", 200), ("NONCE", 200), ("EXACT", 200)], "one exact metadata GET only"
+            command(api + "/refresh", {})
+            settle("could not be checked")
+            assert events == [("CLEAN", 200), ("NONCE", 200), ("EXACT", 200), ("CLEAN", 200)], "reload cannot repeat lookup"
+            page("/library", 390, "document.querySelector('#library-selection-open:not([disabled])')")
+            assert database() == previous, "private selection must not change fixture DB"
+            # Change only disposable fixture state after the real issued card
+            # has loaded. No browser or app mutation is authorized.
+            with fixture.root.tx() as cx:
+                assert cx.execute("UPDATE v3_runs SET state='hold' WHERE id=? AND state='review'", (run,)).rowcount == 1
+            try:
+                held = database()
+                open_card()
+                settle("could not be checked")
+                assert events == [("CLEAN", 200), ("NONCE", 200), ("EXACT", 200), ("CLEAN", 200),
+                                  ("NONCE", 200), ("EXACT", 409)], "held prior card must not open a different export"
+                assert database() == held, "held selection must not change fixture DB"
+            finally:
+                with fixture.root.tx() as cx:
+                    assert cx.execute("UPDATE v3_runs SET state='review' WHERE id=? AND state='hold'", (run,)).rowcount == 1
+        assert database() == previous, "fixture state restoration did not match"
+    finally:
+        record[0] = None
+    print("PASS: native exact Library metadata at 390 CSS px; header-only pin, direct/reload/held refusal, "
+          "no fallback, media or app writes.", flush=True)
+    with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1",
+                                 "CUTLINE_V3_LIBRARY_EXPORT_PLAYBACK": "1"}):
+        page("/library", 390, "document.querySelector('#library-selection-open:not([disabled])')")
+        open_card()
+        _wait(lambda: js("return document.querySelector('video')?.readyState >= 1"), "exact Library MP4 metadata")
+        assert js("return document.querySelector('video').duration > 2")
+        js("const p = document.querySelector('video'); p.textTracks[0].mode = 'showing'; p.currentTime = 1.5")
+        _wait(lambda: js("const p = document.querySelector('video');"
+                         "return p && !p.seeking && Math.abs(p.currentTime-1.5)<0.25 && "
+                         "p.readyState>=2 && p.querySelector('track').readyState===2"), "native Library seek and captions")
+        assert js("const p = document.querySelector('video'); return p.textTracks[0].cues.length > 0")
+        assert js("return document.querySelectorAll('a[href*=\"/library-export-media/\"]').length === 2")
+        command(api + "/refresh", {})
+        settle("could not be checked")
+    with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1",
+                                 "CUTLINE_V3_LIBRARY_V3_INVENTORY": "1"}):
+        pick = "#library-v3-rows button"
+        page("/library", 390, "document.querySelector('#library-v3-rows button')")
+        assert js("return !document.querySelector('#library-selection-open')")
+        _ready_review_target(js, pick)
+        _click(command, api, pick)
+        settle("The exact saved revision was verified")
+    assert database() == previous, "Library playback must not change fixture DB"
+    print("PASS: native exact Library playback and seek, saved captions and protected download links; no writes.", flush=True)
+
+
 def run(evidence_dir=None, *, local_recovery_only=False):
     if os.geteuid() == 0 or {name for _,name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("Requires a non-root user inside a loopback-only network namespace.")
@@ -90,12 +218,15 @@ def run(evidence_dir=None, *, local_recovery_only=False):
         assert f.studio.worker is None and f.studio.supervisor is None
         writes = []
         export_download = ExportDownloadWitness()
+        selection_watch = [None]
         def app(e, start):
             if e["REQUEST_METHOD"] not in {"GET", "HEAD"}:
                 writes.append(e["PATH_INFO"])
                 start("405 Method Not Allowed", [("Content-Length","0")])
                 return [b""]
-            return f.studio(e, export_download.observe(e, start))
+            watch = selection_watch[0]
+            observed = watch(e, start) if watch is not None else start
+            return f.studio(e, export_download.observe(e, observed))
         server = stack.enter_context(make_server("127.0.0.1", 0, app, handler_class=Quiet))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -271,6 +402,9 @@ def run(evidence_dir=None, *, local_recovery_only=False):
         f.auth = f.studio.credential
         assert f.studio.worker is None and f.studio.supervisor is None
         check_owner_export(f, command, api, cdp, js, home, page, export_download=export_download)
+        assert not writes, writes
+        check_exact_library_selection(f, command, api, js, page, origin, selection_watch)
+        check_older_library_export(f, command, api, cdp, js, home, page, export_download, selection_watch)
         assert not writes, writes
         check_workspace_names(command, api, cdp, js, home)
         check_create_receipt_read(command, api, cdp, js, home)

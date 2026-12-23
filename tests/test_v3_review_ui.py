@@ -65,7 +65,7 @@ class HumanReviewUI(unittest.TestCase):
         self.cookie = ""
         self.api = "/api/v3/runs/" + self.run_id
 
-    def call(self, path, *, method="GET", body=None, headers=None, authenticated=True):
+    def call(self, path, *, method="GET", body=None, headers=None, authenticated=True, raw_response=False):
         parsed = urlsplit(path)
         raw = body.encode() if isinstance(body, str) else json.dumps(body or {}).encode()
         e = {"PATH_INFO": parsed.path, "QUERY_STRING": parsed.query, "REQUEST_METHOD": method,
@@ -79,7 +79,7 @@ class HumanReviewUI(unittest.TestCase):
             e[name if name in ("CONTENT_TYPE", "CONTENT_LENGTH") else "HTTP_" + name] = value
         meta = []
         output = b"".join(self.studio(e, lambda status, fields: meta.extend([int(status.split()[0]), dict(fields)])))
-        return {"status": meta[0], "headers": meta[1], "body": output.decode(errors="replace")}
+        return {"status": meta[0], "headers": meta[1], "body": output if raw_response else output.decode(errors="replace")}
 
     def post(self, path, payload):
         result = self.call(path, method="POST", body={"api_version": API_VERSION, **payload})
@@ -236,6 +236,302 @@ class HumanReviewUI(unittest.TestCase):
             self.assertEqual(tuple(cx.iterdump()), before)
         self.assertFalse((cold.root / "v3").exists())
         self.assertNotIn(named, self.studio.workspaces._cached)
+
+    def test_private_library_binding_rechecks_the_exact_whole_verified_bundle(self):
+        from cutline.v3.api import APIError
+        from cutline.v3.execution import digest_json
+        from cutline.v3.library_export_selection import (
+            SCHEMA, current_library_export_binding, verify_library_export_selection,
+        )
+
+        scope = TrustedScope("owner", "default")
+        graph = V3Store(self.store, scope, initialize=False)
+        reader = AssetStore(graph, read_only=True)
+        expected_assets = {}
+        for role, logical in (("timeline", "_timeline"), ("video", "_render"),
+                              ("captions", "_captions"), ("verify", "_verification")):
+            asset = reader.get(graph.artifact_for_run(self.run_id, logical))
+            expected_assets[role] = {"revision_id": asset.revision_id, "sha256": asset.sha256}
+
+        def database():
+            with self.store.tx(False) as cx:
+                return tuple(cx.iterdump())
+
+        before = database()
+        with patch("cutline.v3.integration.api_for", side_effect=AssertionError("generic V3 bootstrap")):
+            current = current_library_export_binding(self.store, scope, self.run_id)
+            self.assertEqual(current["schema_version"], SCHEMA)
+            self.assertEqual(current["scope"], scope.to_dict())
+            self.assertEqual(current["run_id"], self.run_id)
+            self.assertEqual(current["artifacts"], expected_assets)
+            self.assertEqual(current["duration_frames"], 720)
+            basis = {k: v for k, v in current.items() if k != "selection_digest"}
+            pin = digest_json(basis)
+            self.assertEqual(current["selection_digest"], pin)
+            self.assertEqual(verify_library_export_selection(self.store, scope, self.run_id, pin), current)
+            for changed_role, changed_field in (("video", "revision_id"), ("captions", "sha256"),
+                                                ("timeline", "sha256"), ("verify", "sha256")):
+                altered = {"artifacts": {**expected_assets, changed_role: {
+                    **expected_assets[changed_role], changed_field: ("f" * 64 if changed_field == "sha256"
+                                                                    else "asset_" + "f" * 32)}}}
+                with self.subTest(role=changed_role), self.assertRaises(APIError) as stale:
+                    verify_library_export_selection(self.store, scope, self.run_id, digest_json({**basis, **altered}))
+                self.assertEqual((stale.exception.status, stale.exception.code),
+                                 (409, "LIBRARY_EXPORT_SELECTION_STALE"))
+            for foreign in (TrustedScope("another", "default"), TrustedScope("owner", "other")):
+                with self.assertRaises(APIError) as denied:
+                    verify_library_export_selection(self.store, foreign, self.run_id, pin)
+                self.assertEqual((denied.exception.status, denied.exception.code),
+                                 (404, "LIBRARY_EXPORT_UNAVAILABLE"))
+            with self.assertRaises(APIError) as invalid:
+                verify_library_export_selection(self.store, scope, self.run_id, current)
+            self.assertEqual((invalid.exception.status, invalid.exception.code),
+                             (400, "LIBRARY_EXPORT_SELECTION_INVALID"))
+        self.assertEqual(database(), before)
+
+        # A missing retained VTT is not answered with the previous valid
+        # bundle or the still-available MP4. Never rewrite either identity.
+        vtt = reader.get(expected_assets["captions"]["revision_id"])
+        video = reader.get(expected_assets["video"]["revision_id"])
+        video_path = reader.path(video, verify=True)
+        reader.path(vtt, verify=True).unlink()
+        with self.assertRaises(APIError) as unavailable:
+            verify_library_export_selection(self.store, scope, self.run_id, pin)
+        self.assertEqual((unavailable.exception.status, unavailable.exception.code),
+                         (409, "STORYBOARD_EVIDENCE_HOLD"))
+        self.assertEqual(reader.path(video, verify=True), video_path)
+        self.assertEqual(database(), before)
+
+    def test_private_library_selection_route_does_not_bootstrap_or_bypass_admission(self):
+        from cutline.v3.library_export_selection import current_library_export_binding
+
+        endpoint = self.api + "/library-export-selection"
+        self.assertEqual(self.call(endpoint)["status"], 404)
+        expected = current_library_export_binding(self.store, TrustedScope("owner", "default"), self.run_id)
+        header = {"X-Cutline-Library-Selection": expected["selection_digest"]}
+        lock = Path(self.temp.name) / "selected-export-admission.lock"
+        lock.touch(mode=0o600)
+        self.studio.release_lock = str(lock)
+
+        def snapshot(store):
+            with store.tx(False) as cx:
+                db = tuple(cx.iterdump())
+            return db, {str(p.relative_to(store.root)): p.read_bytes() for p in store.root.rglob("*")
+                        if p.is_file() and p != store.db
+                        and not p.name.endswith((".sqlite3-wal", ".sqlite3-shm", ".sqlite3-journal"))}
+
+        before = snapshot(self.store)
+        with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "true"}):
+            self.assertEqual(self.call(endpoint, headers=header)["status"], 404)
+        with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1"}), \
+                patch.object(self.studio.tenants, "workspaces", side_effect=AssertionError("generic catalog bootstrap")), \
+                patch.object(self.studio.workspaces, "store", side_effect=AssertionError("named Store bootstrap")), \
+                patch("cutline.v3.integration.api_for", side_effect=AssertionError("generic V3 API bootstrap")):
+            self.assertEqual(self.call(endpoint, headers=header, authenticated=False)["status"], 401)
+            denied = self.call(endpoint, method="POST", headers=header)
+            self.assertEqual((denied["status"], denied["headers"]["Allow"]), (405, "GET, HEAD"))
+            self.assertEqual(self.call(endpoint)["status"], 400)
+            stale = self.call(endpoint, headers={"X-Cutline-Library-Selection": "0" * 64})
+            self.assertEqual((stale["status"], json.loads(stale["body"])["code"]),
+                             (409, "LIBRARY_EXPORT_SELECTION_STALE"))
+            self.assertEqual(self.call(endpoint + "?selection=" + expected["selection_digest"])["status"], 400)
+            self.assertEqual(self.call(endpoint, headers={**header, "X-Cutline-Review-Scope": "other/default"})["status"], 409)
+            with lock.open("rb") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                blocked = self.call(endpoint, method="POST", headers=header)
+                self.assertEqual((blocked["status"], blocked["headers"]["Retry-After"]), (503, "10"))
+                response = self.call(endpoint, headers=header)
+                head = self.call(endpoint, method="HEAD", headers=header)
+            self.assertEqual((head["status"], head["body"]), (200, ""))
+            self.assertEqual((response["status"], json.loads(response["body"])), (200, expected))
+            self.assertEqual(response["headers"]["Cache-Control"], "private, no-store")
+            self.assertEqual(response["headers"]["X-Cutline-Workspace"], "default")
+            self.assertEqual(response["headers"]["X-Cutline-Review-Scope"], "owner/default")
+        self.assertEqual(snapshot(self.store), before)
+
+        with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1"}):
+            cold = Store(Path(self.temp.name) / "cold-selection")
+            self.studio = Studio(cold, "review-ui-fixture")
+        named = self.studio.workspaces.create("Do not initialize this workspace")
+        cold_before = snapshot(cold)
+        with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1"}), \
+                patch.object(self.studio.tenants, "workspaces", side_effect=AssertionError("generic catalog bootstrap")), \
+                patch.object(self.studio.workspaces, "store", side_effect=AssertionError("named Store bootstrap")), \
+                patch("cutline.v3.integration.api_for", side_effect=AssertionError("generic V3 API bootstrap")):
+            self.assertEqual(self.call(endpoint, headers=header)["status"], 409)
+            self.cookie = "reelfurnace-workspace=" + named
+            self.assertEqual(self.call(endpoint, headers=header)["status"], 409)
+            self.assertEqual(self.call(endpoint, headers={**header, "X-Cutline-Workspace": named,
+                "X-Cutline-Review-Scope": "owner/" + named})["status"], 404)
+        self.assertEqual(snapshot(cold), cold_before)
+        self.assertFalse((cold.root / "v3").exists())
+        self.assertNotIn(named, self.studio.workspaces._cached)
+
+    def test_private_library_media_exact_range_download_and_stale_hold(self):
+        from cutline.v3.library_export_selection import current_library_export_binding
+        from cutline.v3.library_export_media import filename_for, urls
+
+        owner = TrustedScope("owner", "default")
+        selected = current_library_export_binding(self.store, owner, self.run_id)
+        locator = urls(selected)
+        video, captions = locator["video"], locator["captions"]
+        reader = AssetStore(V3Store(self.store, owner, initialize=False), read_only=True)
+        source = reader.path(reader.get(selected["artifacts"]["video"]["revision_id"]))
+        vtt = reader.path(reader.get(selected["artifacts"]["captions"]["revision_id"]))
+        self.assertEqual(self.call(video)["status"], 404)
+        with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1",
+                                     "CUTLINE_V3_LIBRARY_EXPORT_PLAYBACK": "1"}):
+            metadata = self.call(self.api + "/library-export-selection",
+                                 headers={"X-Cutline-Library-Selection": selected["selection_digest"]})
+            view = json.loads(metadata["body"])
+            self.assertEqual(view["media"], locator)
+            details = view["export"]
+            self.assertEqual((details["width"], details["height"], details["frame_count"], details["fps"],
+                              details["video_format"], details["captions_format"]),
+                             (720, 1280, selected["duration_frames"], 30, "MP4", "WebVTT"))
+            self.assertEqual(details["video_filename"],
+                             filename_for(self.run_id, selected["artifacts"]["video"]["revision_id"], "video"))
+            self.assertEqual(details["captions_filename"],
+                             filename_for(self.run_id, selected["artifacts"]["captions"]["revision_id"], "captions"))
+            self.assertTrue(all(selected["selection_digest"] not in link for link in locator.values()))
+            self.assertEqual(self.call(locator["poster"], authenticated=False)["status"], 404)
+            self.assertEqual(self.call(locator["poster"], headers={"X-Cutline-Review-Scope": "other/default"})["status"], 409)
+            poster = self.call(locator["poster"], raw_response=True)
+            self.assertEqual((poster["status"], poster["headers"]["Content-Type"], poster["headers"]["Cache-Control"]),
+                             (200, "image/png", "private, no-store"))
+            self.assertEqual(poster["body"][:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(int.from_bytes(poster["body"][16:20], "big"), 135)
+            self.assertEqual(int.from_bytes(poster["body"][20:24], "big"), 240)
+            self.assertEqual(self.call(locator["poster"], raw_response=True)["body"], poster["body"])
+            self.assertEqual(self.call(video, authenticated=False, headers={"Range": "bytes=1-5"})["status"], 404)
+            self.assertEqual(self.call(video, headers={"X-Cutline-Workspace": "other", "Range": "bytes=1-5"})["status"], 409)
+            self.assertEqual(self.call(video, method="POST")["status"], 405)
+            part = self.call(video, headers={"Range": "bytes=8-19"}, raw_response=True)
+            data = source.read_bytes()
+            self.assertEqual((part["status"], part["body"]), (206, data[8:20]))
+            self.assertEqual(part["headers"]["Content-Range"], f"bytes 8-19/{len(data)}")
+            self.assertEqual(part["headers"]["Cache-Control"], "private, no-store")
+            self.assertEqual(self.call(video, headers={"Range": "bytes=9-3"})["status"], 416)
+            head = self.call(video, method="HEAD")
+            self.assertEqual((head["status"], head["body"], head["headers"]["Content-Length"]),
+                             (200, "", str(len(data))))
+            clip = self.call(locator["download-video"], raw_response=True)
+            self.assertEqual((clip["status"], clip["body"]), (200, data))
+            self.assertEqual(clip["headers"]["Content-Disposition"],
+                             f'attachment; filename="{details["video_filename"]}"')
+            expected_vtt = vtt.read_bytes()
+            for path in (captions, locator["download-captions"]):
+                track = self.call(path, raw_response=True)
+                self.assertEqual((track["status"], track["body"]), (200, expected_vtt))
+            stale = video.replace(selected["artifacts"]["captions"]["revision_id"], "asset_" + "0" * 32)
+            self.assertEqual(self.call(stale, headers={"Range": "bytes=8-19"})["status"], 409)
+            # A same-length replacement of only the sidecar must also hold MP4 seeks.
+            vtt.write_bytes(bytes([expected_vtt[0] ^ 1]) + expected_vtt[1:])
+            self.assertEqual(self.call(video, headers={"Range": "bytes=8-19"})["status"], 409)
+            self.assertEqual(self.call(locator["download-captions"])["status"], 409)
+            self.assertEqual(self.call(locator["poster"])["status"], 409)
+
+    def test_paged_library_does_not_hash_assets_and_checks_the_registered_exact_pick(self):
+        inventory = "/api/v3/library-inventory"
+        exact = self.api + "/library-export-selection"
+        with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1",
+                                     "CUTLINE_V3_LIBRARY_V3_INVENTORY": "1"}):
+            with patch.object(AssetStore, "path", side_effect=AssertionError("Inventory read saved artifact bytes")):
+                shell = self.call("/library")
+                self.assertIn('id="library-v3-inventory"', shell["body"])
+                self.assertNotIn('id="library-selection-open"', shell["body"])
+                response = self.call(inventory)
+                self.assertEqual(response["status"], 200)
+                self.assertEqual(self.call(inventory, authenticated=False)["status"], 404)
+                self.assertEqual(self.call(inventory, headers={"X-Cutline-Library-Cursor": "wrong"})["status"], 409)
+            rows = json.loads(response["body"])["runs"]
+            entry = next(row for row in rows if row["run_id"] == self.run_id)
+            self.assertEqual(entry["export_status"], "check_required")
+            self.assertRegex(entry["selection_pin"], r"^[a-f0-9]{64}$")
+            result = self.call(exact, headers={"X-Cutline-Library-Inventory": entry["selection_pin"]})
+            self.assertEqual(result["status"], 200)
+            self.assertEqual(json.loads(result["body"])["inventory_pin"], entry["selection_pin"])
+            self.assertEqual(self.call(exact, headers={"X-Cutline-Library-Inventory": "0" * 64})["status"], 409)
+
+    def test_private_library_inventory_never_substitutes_an_older_verified_export(self):
+        from cutline.v3.api import APIError
+        from cutline.v3.library_export_selection import (
+            current_library_export_binding, recent_library_export_binding,
+        )
+
+        owner = TrustedScope("owner", "default")
+        current = current_library_export_binding(self.store, owner, self.run_id)
+        self.assertEqual(recent_library_export_binding(self.store, owner), current)
+        with self.assertRaises(APIError) as forbidden:
+            recent_library_export_binding(self.store, TrustedScope("different", "default"))
+        self.assertEqual((forbidden.exception.status, forbidden.exception.code),
+                         (404, "LIBRARY_EXPORT_UNAVAILABLE"))
+
+        # Use a newer persisted run pointer with no completed graph as an
+        # illustration of impossible/incomplete saved evidence; don't copy
+        # actual media, create another export, or fake a successful read.
+        fabricated = "0" * 8 + "-" + "0" * 4 + "-" + "0" * 4 + "-" + "0" * 4 + "-" + "0" * 12
+        with self.store.tx() as cx:
+            changed = cx.execute(
+                "INSERT INTO v3_runs (id,revision_id,request_id,request_digest,state,created) "
+                "SELECT ?,revision_id,'library-incomplete-fixture',request_digest,'review',created+1 "
+                "FROM v3_runs WHERE id=?", (fabricated, self.run_id)).rowcount
+            self.assertEqual(changed, 1)
+        with self.assertRaises(APIError) as held:
+            recent_library_export_binding(self.store, owner)
+        self.assertEqual((held.exception.status, held.exception.code), (409, "STORYBOARD_EVIDENCE_HOLD"))
+
+        with self.store.tx() as cx:
+            cx.execute("UPDATE v3_runs SET state='hold' WHERE id=?", (fabricated,))
+        # A held row is not a candidate; this is separate from a chosen
+        # completed-looking row failing exact retained verification above.
+        self.assertEqual(recent_library_export_binding(self.store, owner), current)
+        with self.store.tx() as cx:
+            cx.execute("UPDATE v3_runs SET state='hold' WHERE id=?", (self.run_id,))
+        self.assertIsNone(recent_library_export_binding(self.store, owner))
+
+    def test_private_library_card_and_separate_review_shell_have_no_media_authority(self):
+        from cutline.v3.library_export_selection import current_library_export_binding
+
+        start = "/library"
+        shell = start + "/review/" + self.run_id
+        script = "/library-selection.js"
+        legacy = self.call(start)
+        self.assertEqual(legacy["status"], 200)
+        self.assertNotIn("library-selection-open", legacy["body"])
+        self.assertNotIn("<!-- library-v3-selection -->", legacy["body"])
+        self.assertEqual(self.call(shell)["status"], 404)
+        self.assertEqual(self.call(script)["status"], 404)
+        pin = current_library_export_binding(self.store, TrustedScope("owner", "default"), self.run_id)["selection_digest"]
+        with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1"}):
+            card = self.call(start)
+            self.assertEqual(card["status"], 200)
+            self.assertEqual(card["headers"]["Cache-Control"], "private, no-store")
+            self.assertIn(f'data-run="{self.run_id}" data-selection="{pin}" disabled', card["body"])
+            self.assertNotIn("?handoff=", card["body"])
+            self.assertNotIn("/exports/", card["body"])
+            self.assertEqual(self.call(shell, authenticated=False)["status"], 404)
+            self.assertEqual(self.call(script, authenticated=False)["status"], 404)
+            with patch.object(self.studio.tenants, "workspaces", side_effect=AssertionError("generic catalog bootstrap")), \
+                    patch.object(self.studio.workspaces, "store", side_effect=AssertionError("named Store bootstrap")), \
+                    patch("cutline.v3.integration.api_for", side_effect=AssertionError("generic V3 API bootstrap")):
+                review = self.call(shell + "?handoff=00000000-0000-0000-0000-000000000000")
+                head = self.call(shell, method="HEAD")
+                self.assertEqual((head["status"], head["body"]), (200, ""))
+                self.assertEqual(review["status"], 200)
+                self.assertEqual(review["headers"]["Cache-Control"], "private, no-store")
+                self.assertIn(f'data-run="{self.run_id}"', review["body"])
+                self.assertNotIn(pin, review["body"])
+                self.assertNotIn("<video", review["body"])
+                self.assertNotIn("/reviews/", review["body"])
+                self.assertNotIn("/exports/", review["body"])
+                self.assertEqual(self.call(script)["headers"]["Content-Type"], "text/javascript; charset=utf-8")
+                self.assertEqual(self.call(shell, method="POST")["status"], 404)
+            with self.store.tx() as cx:
+                cx.execute("UPDATE v3_runs SET state='hold' WHERE id=?", (self.run_id,))
+            held = self.call(start)
+            self.assertNotIn("library-selection-open", held["body"])
+            self.assertNotIn(pin, held["body"])
 
     def test_real_render_disk_hold_shows_action_without_enabling_review(self):
         graph = V3Store(self.store, TrustedScope("owner", "default"))
