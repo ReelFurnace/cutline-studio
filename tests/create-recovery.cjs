@@ -4,15 +4,18 @@ const fs=require("node:fs");
 const vm=require("node:vm");
 const {createHash,randomUUID,webcrypto}=require("node:crypto");
 const source=fs.readFileSync("web/studio.js","utf8");
+const priorPath="tests/fixtures/create_rollback_predecessor_be4d0b11/web/studio.js";
 const ownerAuth="Basic "+Buffer.from("owner:offline-recovery-harness-only").toString("base64");
 const drafts=new Map(), storage={
   getItem:k=>drafts.get(k)??null,
   setItem:(k,v)=>drafts.set(k,v),
   removeItem:k=>drafts.delete(k)
 };
-function page(base,{drop=false,failStorage=false,silentStorageWrite=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false, waitForSuggestion=null,workspaceChecks=null,createReply=null,lookupReply=null,spendingReply=null,digest=null,initialTopic="Which kind of light reaches the Moon?"}={}) {
+function page(base,{drop=false,failStorage=false,silentStorageWrite=false,suggestion=null,active="default",currentScope="default",activeScope=active,editWhileWaiting=false, waitForSuggestion=null,workspaceChecks=null,createReply=null,lookupReply=null,spendingReply=null,digest=null,receiptMarker=null,receiptResponse=null,scopeResponse=null,initialTopic="Which kind of light reaches the Moon?",pageSource=source,expectedPaused=false}={}) {
   const nodes=new Map(), sent=[], wires=[], receiptReads=[], visited=[], storageChanges=[];
-  const dom={querySelector:()=>null,body:{},getElementById:id=>nodes.get(id),createElement:element};
+  const events={}, windowEvents={};
+  const dom={querySelector:selector=>selector==='meta[name="create-receipt-view"]'&&receiptMarker?{content:receiptMarker}:null,
+    body:{},getElementById:id=>nodes.get(id),createElement:element,addEventListener:(event,callback)=>{events[event]=callback;}};
   function element() {
     return {hidden:false,options:[],value:"",checked:false,handlers:{},attributes:{},
       addEventListener(k,cb){this.handlers[k]=cb},replaceChildren(...items){this.options=items},
@@ -27,7 +30,8 @@ function page(base,{drop=false,failStorage=false,silentStorageWrite=false,sugges
   nodes.get("topic").value=initialTopic;
   dom.activeElement=nodes.get("topic");
   const context={document:dom, location:{pathname:"/create",assign:id=>visited.push(id)},
-    crypto:{randomUUID,subtle:digest?{digest}:webcrypto.subtle}, TextEncoder, URL,
+    crypto:{randomUUID,subtle:digest?{digest}:webcrypto.subtle}, TextEncoder, URL, AbortController,
+    addEventListener:(event,callback)=>{windowEvents[event]=callback;},
     sessionStorage:failStorage?{getItem(){throw Error("disabled");}}:{
       getItem:storage.getItem,
       setItem(k,v){storageChanges.push("set");if(!silentStorageWrite)storage.setItem(k,v)},
@@ -39,6 +43,8 @@ function page(base,{drop=false,failStorage=false,silentStorageWrite=false,sugges
       if(path.startsWith("/api/submissions/")) receiptReads.push(path);
       if(path==="/api/runs"&&options.method==="POST"&&createReply) return createReply(JSON.parse(options.body));
       if(path==="/api/v3/spending"&&spendingReply) return spendingReply(options);
+      if(path.startsWith("/api/submissions/")&&receiptResponse) return receiptResponse(path.split("/").pop(),options);
+      if(path==="/api/workspaces"&&scopeResponse) return scopeResponse(options);
       if(path.startsWith("/api/submissions/")&&lookupReply) return lookupReply(path.split("/").pop());
       if (suggestion && path==="/api/topic-suggestion") {
         if (waitForSuggestion) await waitForSuggestion;
@@ -65,17 +71,19 @@ function page(base,{drop=false,failStorage=false,silentStorageWrite=false,sugges
       }
       return response;
     }};
-  vm.runInNewContext(source,context);
+  vm.runInNewContext(pageSource,context);
   async function ready() {
     for(let i=0;i<100;i++){
-      if(!nodes.get("queue").disabled) return;
+      if(expectedPaused ? nodes.get("connection").textContent==="Account connected" : !nodes.get("queue").disabled) return;
       await new Promise(r=>setTimeout(r,10));
     }
     throw Error("Create did not load the workspace.");
   }
   return {nodes,sent,wires,receiptReads,visited,storageChanges,ready,dom,submit:async()=>{await ready();return nodes.get("new").handlers.submit({preventDefault(){}})},
     check:async()=>{await ready();return nodes.get("check-submission").handlers.click()},
-    changeScope:async scope=>{currentScope=scope;await context.refresh();}};
+    changeScope:async scope=>{currentScope=scope;await context.refresh();},
+    hide:()=>{dom.hidden=true;events.visibilitychange?.();},
+    pagehide:()=>windowEvents.pagehide?.()};
 }
 async function checkAuthoritativeOutcomes(base) {
   drafts.clear();
@@ -200,6 +208,148 @@ async function checkWireBoundRecovery(base) {
   assert.equal(unexpected,0);
   console.log("PASS: no passive receipt lookup, legacy read-only recovery, exact wire mismatch and write hold.");
 }
+async function checkReceiptEpoch(base) {
+  const key="cutline.pending-create.v1", marker="8".repeat(64), id=randomUUID(), run=randomUUID();
+  const pending=JSON.stringify({id,signature:"7".repeat(64)}), seen="/api/submissions/"+id;
+  const reply=value=>Response.json(value,{headers:{"X-Cutline-Create-Receipt":marker}});
+  const admitted={id:run,admission:{status:"admitted",request_id:id,workspace_scope:"default",safe_to_start_new:false}};
+  const freshScope=()=>reply({workspace_scope:"default"});
+  const request=(opts)=>{
+    assert.equal(opts.method,"GET");assert.equal(opts.redirect,"error");
+    assert.equal(opts.headers["X-Cutline-Create-Receipt"],marker);
+    return opts.signal;
+  };
+  function held() {
+    let reached,finish;
+    const started=new Promise(resolve=>{reached=resolve;});
+    const response=new Promise(resolve=>{finish=resolve;});
+    return {started,response,reached,finish};
+  }
+  for (const transition of ["workspace","hidden","pagehide"]) {
+    drafts.set(key,pending);
+    const gate=held();
+    let scopes=0;
+    const f=page(base,{receiptMarker:marker,receiptResponse:(got,opts)=>{
+      assert.equal(got,id);
+      const signal=request(opts);
+      if (transition==="workspace") {gate.reached(signal);return gate.response;}
+      return reply(admitted);
+    },scopeResponse:opts=>{
+      scopes++;gate.reached(request(opts));return gate.response;
+    }});
+    await f.ready();
+    const copy=f.nodes.get("submission-status").textContent;
+    assert.deepEqual(f.receiptReads,[]);
+    const action=f.check();
+    let signal;
+    try {
+      signal=await Promise.race([gate.started,new Promise((_,reject)=>{
+        const t=setTimeout(()=>reject(Error("The expected synthetic read did not reach its gate.")),1000);
+        t.unref();
+      })]);
+      assert.equal(signal.aborted,false);
+      if (transition==="workspace") await f.changeScope("other/default");
+      else f[transition==="hidden"?"hide":"pagehide"]();
+      assert.equal(signal.aborted,true);
+    } finally {gate.finish(transition==="workspace"?reply(admitted):freshScope());}
+    await action;
+    assert.deepEqual(f.receiptReads,[seen]);assert.equal(scopes,transition==="workspace"?0:1);
+    assert.deepEqual(f.visited,[]);assert.deepEqual(f.sent,[]);assert.deepEqual(f.storageChanges,[]);
+    assert.equal(drafts.get(key),pending);
+    assert.equal(f.nodes.get("submission-status").textContent,copy,"a stale completion must not change copy");
+  }
+  for (const malformed of [
+    {...admitted,id:"not-a-run-id"},
+    {...admitted,admission:{...admitted.admission,status:"unknown",id:null,safe_to_start_new:false}},
+    {id:null,admission:{...admitted.admission,status:"rejected",safe_to_start_new:"true"}}
+  ]) {
+    drafts.set(key,pending);
+    let scopes=0;
+    const f=page(base,{receiptMarker:marker,receiptResponse:()=>reply(malformed),
+      scopeResponse:()=>{scopes++;return freshScope();}});
+    await f.check();
+    assert.equal(scopes,0,"malformed data cannot start a second read");
+    assert.deepEqual(f.receiptReads,[seen]);assert.deepEqual(f.visited,[]);assert.deepEqual(f.storageChanges,[]);
+    assert.equal(drafts.get(key),pending);
+  }
+  drafts.set(key,pending);
+  let scopes=0;
+  const exact=page(base,{receiptMarker:marker,receiptResponse:()=>reply(admitted),
+    scopeResponse:()=>{scopes++;return freshScope();}});
+  await exact.check();
+  assert.deepEqual(exact.receiptReads,[seen]);assert.equal(scopes,1);
+  assert.deepEqual(exact.visited,["/runs/"+run]);assert.deepEqual(exact.sent,[]);
+  assert.deepEqual(exact.storageChanges,["remove"]);
+  assert.equal(drafts.size,0);
+}
+async function checkReadOnlyPredecessorRoundtrip(base,pausedBase) {
+  assert.match(pausedBase,/^http:\/\/127\.0\.0\.1:\d+$/,"the predecessor case requires its paused loopback Studio");
+  const prior=fs.readFileSync(priorPath);
+  assert.equal(createHash("sha256").update(prior).digest("hex"),"f08258656507fbcf427bafad9d5b19222b157bf784794829fd45bb637584cdf6","exact previous handler bytes");
+  assert.equal(drafts.size,0);
+  const brief="A private synthetic brief for a saved request";
+  let original;
+  const current=page(base,{initialTopic:brief,createReply:payload=>{
+    original=payload.request_id;
+    // Lose this private synthetic attempt before it reaches the service. The
+    // real scoped read then returns unknown, without granting safe-new.
+    throw Error("Offline fixture transport did not deliver the request.");
+  }});
+  await current.submit();
+  assert.equal(current.wires.length,1);
+  const key="cutline.pending-create.v1", retained=drafts.get(key);
+  assert.equal(JSON.parse(retained).id,original);
+  assert.equal(JSON.parse(retained).wire_sha256,createHash("sha256").update(current.wires[0],"utf8").digest("hex"));
+  assert(!retained.includes(brief),"full brief stays out of temporary browser storage");
+
+  const predecessor=page(pausedBase,{pageSource:prior.toString("utf8"),expectedPaused:true,initialTopic:""});
+  await predecessor.ready();
+  assert.equal(predecessor.nodes.get("queue").disabled,true);
+  assert.equal(predecessor.nodes.get("topic").value,"");
+  assert.deepEqual(predecessor.wires,[]);
+  assert.deepEqual(predecessor.receiptReads,[]);
+  const idPath="/api/submissions/"+original;
+  await predecessor.check();
+  assert.match(predecessor.nodes.get("submission-status").textContent,/hasn’t appeared yet/);
+  assert.deepEqual(predecessor.receiptReads,[idPath]);
+  assert.deepEqual(predecessor.storageChanges,[]);
+  assert.deepEqual(predecessor.visited,[]);
+  assert.equal(drafts.get(key),retained);
+  // The paused app disables the original submit handler; do not exercise an
+  // unrestricted predecessor. The fixture transport perimeter denies writes.
+  predecessor.nodes.get("topic").value=brief;
+  await predecessor.submit();
+  assert.deepEqual(predecessor.sent,[]);
+  assert.equal(drafts.get(key),retained);
+
+  const returned=page(base,{initialTopic:""});
+  await returned.ready();
+  assert.equal(returned.nodes.get("topic").value,"");
+  assert.match(returned.nodes.get("submission-status").textContent,/brief text wasn’t saved/);
+  assert.deepEqual(returned.receiptReads,[]);
+  assert.deepEqual(returned.wires,[]);
+  await returned.check();
+  assert.deepEqual(returned.receiptReads,[idPath]);
+  assert.deepEqual(returned.storageChanges,[]);
+  assert.deepEqual(returned.sent,[]);
+  assert.deepEqual(returned.visited,[]);
+  assert.equal(drafts.get(key),retained,"the old visit may not replace the pending command");
+  const authorization={Authorization:ownerAuth};
+  for (const address of [base,pausedBase]) {
+    const runResponse=await fetch(address+"/api/runs",{headers:authorization});
+    assert.equal(runResponse.status,200);
+    assert.deepEqual((await runResponse.json()).runs,[]);
+    const receipt=await fetch(address+idPath,{headers:authorization});
+    assert.equal(receipt.status,200);
+    const value=await receipt.json();
+    assert.equal(value.id,null);
+    assert.deepEqual(value.admission,{status:"unknown",safe_to_start_new:false,request_id:original,workspace_scope:"default",
+                                    reason_code:"OUTCOME_UNKNOWN"});
+  }
+  // Scope the shared browser-storage double back to the unrelated existing cases.
+  drafts.clear();
+  console.log("PASS: immutable pending identity survives a write-disabled predecessor roundtrip, explicit original Check only.");
+}
 async function checkRunsView() {
   function item(tag="native") {return {tag,dataset:{},children:[],handlers:{},textContent:"",
       setAttribute(){},querySelectorAll(){return[]},
@@ -292,6 +442,8 @@ async function checkOnboarding() {
   const base=process.argv[2], api=async path=>(await fetch(base+path,{headers:{Authorization:ownerAuth}})).json();
   await checkAuthoritativeOutcomes(base);
   await checkWireBoundRecovery(base);
+  await checkReceiptEpoch(base);
+  await checkReadOnlyPredecessorRoundtrip(base,process.argv[3]);
   const a=page(base,{drop:true});
   await a.submit();
   assert.equal(a.sent.length,1);
