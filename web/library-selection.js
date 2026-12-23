@@ -1,4 +1,4 @@
-/* Same-tab exact Library handoff. Holds only comparison metadata; no playback or mutation. */
+/* Same-tab exact Library handoff and read-only private saved playback. */
 (() => {
   "use strict";
   const runPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -23,10 +23,14 @@
       next.hidden = true;
       restart.hidden = false;
     };
-    async function showPage(mark = null) {
+    async function showPage(mark = null, trigger = null) {
       if (request) return;
       const controller = new AbortController();
+      const returnFocus = trigger !== null && document.activeElement === trigger;
+      let focusTarget = null;
       request = controller;
+      list.inert = true;
+      list.setAttribute("aria-busy", "true");
       next.disabled = restart.disabled = true;
       note.textContent = "Loading saved V3 runs…";
       try {
@@ -53,6 +57,7 @@
           }
           ids.add(row.run_id);
           const li = document.createElement("li"), title = document.createElement("span");
+          li.dataset.run = row.run_id;
           title.textContent = "Run " + row.run_id.slice(0, 8) + " · " + states[row.state];
           li.append(title);
           if (row.export_status === "check_required" && row.selection_pin) {
@@ -88,22 +93,33 @@
           : "No saved V3 runs on this page.";
         next.hidden = cursor === null;
         restart.hidden = mark === null;
-        if (mark !== null && next.hidden && document.activeElement === next) restart.focus();
+        focusTarget = rows[0]?.querySelector("button") ?? rows[0] ?? note;
       } catch (_) {
-        if (request === controller) clearPage("This page could not be checked. Start again to reload saved V3 runs.");
+        if (request === controller) {
+          clearPage("This page could not be checked. Start again to reload saved V3 runs.");
+          focusTarget = restart;
+        }
       } finally {
         if (request === controller) {
           request = null;
+          list.inert = false;
+          list.removeAttribute("aria-busy");
           next.disabled = restart.disabled = false;
+          if (returnFocus && focusTarget && (document.activeElement === trigger || document.activeElement === document.body)) {
+            if (focusTarget.matches("li,p")) focusTarget.tabIndex = -1;
+            focusTarget.focus();
+          }
         }
       }
     }
-    next.addEventListener("click", () => { if (cursor !== null) void showPage(cursor); });
-    restart.addEventListener("click", () => { void showPage(); });
+    next.addEventListener("click", () => { if (cursor !== null) void showPage(cursor, next); });
+    restart.addEventListener("click", () => { void showPage(null, restart); });
     addEventListener("pagehide", () => {
       request?.abort();
       request = null;
       clearPage("Start again to check the current workspace.");
+      list.inert = false;
+      list.removeAttribute("aria-busy");
       restart.disabled = false;
     });
     void showPage();
@@ -152,8 +168,16 @@
     const revisions = roles.map(role => value.artifacts?.[role]?.revision_id);
     if (!revisions.every(id => typeof id === "string" && /^asset_[a-f0-9]{32}$/.test(id))) throw new Error();
     const base = "/api/v3/runs/" + run + "/library-export-media/" + revisions.join("/") + "/";
-    const actions = ["video", "captions", "download-video", "download-captions"];
-    if (!actions.every(action => value.media?.[action] === base + action)) throw new Error();
+    const actions = ["poster", "video", "captions", "download-video", "download-captions"];
+    const exportData = value.export;
+    const name = (revision, ext) => "reelfurnace-" + run + "-" + revision + "." + ext;
+    if (!actions.every(action => value.media?.[action] === base + action) ||
+        !Number.isSafeInteger(exportData?.width) || exportData.width <= 0 ||
+        !Number.isSafeInteger(exportData?.height) || exportData.height <= 0 ||
+        exportData.frame_count !== value.duration_frames || exportData.fps !== value.fps ||
+        exportData.video_format !== "MP4" || exportData.captions_format !== "WebVTT" ||
+        exportData.video_filename !== name(revisions[0], "mp4") ||
+        exportData.captions_filename !== name(revisions[1], "vtt")) throw new Error();
 
     mediaPanel = document.createElement("section");
     mediaPanel.className = "review-playback panel";
@@ -162,6 +186,7 @@
     player.controls = true;
     player.preload = "metadata";
     player.playsInline = true;
+    player.poster = value.media.poster;
     player.setAttribute("aria-label", "Exact saved video");
     const track = document.createElement("track");
     track.kind = "captions";
@@ -178,7 +203,22 @@
       item.append(link);
       links.append(item);
     }
-    mediaPanel.append(player, links);
+    const details = document.createElement("dl");
+    details.id = "library-selection-export-details";
+    for (const [label, value] of [
+      ["Video file", exportData.video_filename], ["Video format", "MP4"],
+      ["Frame dimensions", exportData.width + " × " + exportData.height],
+      ["Duration", (exportData.frame_count / exportData.fps).toFixed(2) + " seconds"],
+      ["Caption file", exportData.captions_filename], ["Caption format", "WebVTT"],
+      ["Technical verification", "Passed for this saved revision"],
+      ["Creative approval", "Not assessed here"], ["Release", "Private offline export only"],
+    ]) {
+      const key = document.createElement("dt"), description = document.createElement("dd");
+      key.textContent = label;
+      description.textContent = value;
+      details.append(key, description);
+    }
+    mediaPanel.append(player, details, links);
     status.after(mediaPanel);
     player.src = value.media.video;
     status.textContent = "Exact saved export verified (" +
@@ -188,6 +228,7 @@
     if (player) {
       player.pause();
       player.removeAttribute("src");
+      player.removeAttribute("poster");
       player.replaceChildren();
       player.load();
       player = null;

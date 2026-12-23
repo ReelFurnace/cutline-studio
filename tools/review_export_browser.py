@@ -67,7 +67,8 @@ def _review_reader_state(js):
               " downloads:document.querySelectorAll('#review-downloads a').length};")
 
 
-def prepare_owner_export(fixture, home, *, shots=7, split_scene=False):
+def prepare_owner_export(fixture, home, *, shots=7, split_scene=False,
+                         request_id="ordinary-owner-export-browser"):
     # Preparation uses the real WSGI app and worker, not fake Review
     # responses, route overrides, working-database grafts, or receipt writes.
     required = ("ffmpeg", "ffprobe", "prlimit")
@@ -87,7 +88,7 @@ def prepare_owner_export(fixture, home, *, shots=7, split_scene=False):
         for shot in alternate:
             shot["scene_id"] = "scene_1"
     plan = fixture.plan(manifest=manifest)
-    status, _, admitted = fixture.admit(plan, request_id="ordinary-owner-export-browser")
+    status, _, admitted = fixture.admit(plan, request_id=request_id)
     assert status == 201, (status, admitted.get("code", "NO_API_CODE"))
     run = admitted["id"]
     assert re.fullmatch(r"[a-f0-9-]{36}", run)
