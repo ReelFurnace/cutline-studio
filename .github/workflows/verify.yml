@@ -231,8 +231,46 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - *update-media-indexes
-      - *install-media-packages
+      - name: Update media package indexes (staging or manual)
+        if: ${{ needs.ci_route.outputs.mode != 'parallel' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- update
+      - name: Install media packages (staging or manual)
+        if: ${{ needs.ci_route.outputs.mode != 'parallel' || github.event_name == 'workflow_dispatch' }}
+        run: sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- install -y --no-install-recommends ffmpeg util-linux fonts-dejavu-core
+      - name: Bounded signed media setup (automatic development)
+        if: ${{ needs.ci_route.outputs.mode == 'parallel' && github.event_name != 'workflow_dispatch' }}
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          source_file=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$source_file"
+          packages=(ffmpeg util-linux fonts-dejavu-core)
+          apt_media() {
+            local budget=$1
+            shift
+            sudo timeout --kill-after=5s "$budget" apt-get \
+              -o "Dir::Etc::sourcelist=$source_file" -o Dir::Etc::sourceparts=- \
+              -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 "$@"
+          }
+          phase() {
+            local label=$1 start=$SECONDS rc=0
+            shift
+            "$@" || rc=$?
+            printf 'cutline_media phase=%s seconds=%s exit=%s\n' "$label" "$((SECONDS-start))" "$rc"
+            return "$rc"
+          }
+          acquire() {
+            phase "indexes-$1" apt_media 30s -o APT::Update::Error-Mode=any update &&
+              phase "archives-$1" apt_media 50s --download-only install -y --no-install-recommends "${packages[@]}"
+          }
+          if ! acquire 1; then
+            echo 'Retrying signed media acquisition once; no packages have been installed.'
+            acquire 2
+          fi
+          phase install apt_media 45s --no-download install -y --no-install-recommends "${packages[@]}"
       - name: Report media package provenance
         continue-on-error: true
         timeout-minutes: 1
