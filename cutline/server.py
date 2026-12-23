@@ -233,6 +233,34 @@ class Studio:
             return (os.getenv("CUTLINE_V3_LIBRARY_EXPORT_SELECTION") == "1" and not public
                     and not self.live.deployment_enabled and getattr(self, "v3_review_ui_enabled", False))
 
+        def library_inventory_enabled():
+            return library_selection_enabled() and os.getenv("CUTLINE_V3_LIBRARY_V3_INVENTORY") == "1"
+
+        if path == "/api/v3/library-inventory":
+            if not library_inventory_enabled() or not owner_session or member is not None:
+                return respond("404 Not Found", {"error": "Saved V3 Library is unavailable."}, private=True)
+            if method not in ("GET", "HEAD"):
+                return respond("405 Method Not Allowed", {"error": "Use GET or HEAD for saved runs."},
+                               more=[("Allow", "GET, HEAD")], private=True)
+            from .v3.execution import TrustedScope
+            from .v3.library_inventory import read_library_inventory
+
+            try:
+                workspace = self.workspaces.active(cookie)
+                if workspace != DEFAULT:
+                    return respond("404 Not Found", {"error": "Saved V3 Library is unavailable."}, private=True)
+                if verify_read_scope(workspace, "owner/" + workspace):
+                    raise APIError(400, "REQUEST_FIELDS", "Use the Library controls to browse saved runs.")
+                value = read_library_inventory(self.store, TrustedScope("owner", workspace),
+                                               cursor=e.get("HTTP_X_CUTLINE_LIBRARY_CURSOR"))
+                return respond("200 OK", value, more=[("X-Cutline-Workspace", workspace),
+                    ("X-Cutline-Review-Scope", "owner/" + workspace)], private=True)
+            except APIError as error:
+                status = HTTPStatus(error.status)
+                return respond(f"{status.value} {status.phrase}", error.public(), private=True)
+            except (Conflict, OSError, sqlite3.Error):
+                return respond("409 Conflict", {"error": "Saved workspace data is unavailable."}, private=True)
+
         library_review = re.fullmatch(rf"/library/review/({RUN})", path)
         if library_review or path == "/library-selection.js":
             if (not library_selection_enabled() or not owner_session or member is not None
@@ -314,7 +342,7 @@ class Studio:
                 return respond("405 Method Not Allowed", {"error": "Use GET or HEAD to check a saved export."},
                                more=[("Allow", "GET, HEAD")], private=True)
             from .v3.execution import TrustedScope
-            from .v3.library_export_selection import verify_library_export_selection
+            from .v3.library_export_selection import current_library_export_binding, verify_library_export_selection
 
             try:
                 workspace = self.workspaces.active(cookie)
@@ -326,10 +354,22 @@ class Studio:
                     return respond("404 Not Found", {"error": "Saved export selection is unavailable."}, private=True)
                 # An exact digest is an equality comparison, not admission,
                 # creative approval, or authorization for the media path.
-                value = verify_library_export_selection(
-                    self.store, TrustedScope("owner", workspace), library_selection.group(1),
-                    e.get("HTTP_X_CUTLINE_LIBRARY_SELECTION"),
-                )
+                trusted = TrustedScope("owner", workspace)
+                run_id = library_selection.group(1)
+                inventory_pin = e.get("HTTP_X_CUTLINE_LIBRARY_INVENTORY")
+                exact_pin = e.get("HTTP_X_CUTLINE_LIBRARY_SELECTION")
+                if inventory_pin is not None:
+                    if (not library_inventory_enabled() or exact_pin is not None
+                            or not re.fullmatch(r"[a-f0-9]{64}", inventory_pin)):
+                        raise APIError(400, "LIBRARY_EXPORT_SELECTION_INVALID", "Use the Library selection controls.")
+                    from .v3.library_inventory import selection_pin
+                    value = current_library_export_binding(self.store, trusted, run_id)
+                    actual = selection_pin(run_id, value["execution_revision_id"], value["artifacts"])
+                    if not hmac.compare_digest(actual, inventory_pin):
+                        raise APIError(409, "LIBRARY_EXPORT_SELECTION_STALE", "Choose the current saved export in the Library.")
+                    value = {**value, "inventory_pin": inventory_pin}
+                else:
+                    value = verify_library_export_selection(self.store, trusted, run_id, exact_pin)
                 if os.getenv("CUTLINE_V3_LIBRARY_EXPORT_PLAYBACK") == "1":
                     from .v3.library_export_media import urls
                     value = {**value, "media": urls(value)}
@@ -577,7 +617,14 @@ class Studio:
                     raw = raw.replace(b"<!-- v3-director-link -->", b'<a class="link-button secondary" href="/director">Review an imported plan</a>')
                 private_library = (page == "library.html" and library_selection_enabled()
                                    and owner_session and member is None and workspace_id == DEFAULT)
-                if private_library:
+                if private_library and library_inventory_enabled():
+                    raw = raw.replace(b"<!-- library-v3-selection -->",
+                        b'<section class="panel" aria-labelledby="library-v3-title" id="library-v3-inventory">'
+                        b'<h2 id="library-v3-title">Saved V3 runs</h2><p id="library-v3-status" role="status"></p>'
+                        b'<ul id="library-v3-rows"></ul><button type="button" id="library-v3-next" hidden>Next page</button>'
+                        b'<button type="button" id="library-v3-restart" hidden>Start again</button></section>'
+                        b'<script defer src="/library-selection.js"></script>')
+                elif private_library:
                     from .v3.execution import TrustedScope
                     from .v3.library_export_selection import recent_library_export_binding
 

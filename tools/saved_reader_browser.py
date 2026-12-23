@@ -188,6 +188,14 @@ def check_exact_library_selection(fixture, command, api, js, page, origin, recor
         assert js("return document.querySelectorAll('a[href*=\"/library-export-media/\"]').length === 2")
         command(api + "/refresh", {})
         settle("could not be checked")
+    with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1",
+                                 "CUTLINE_V3_LIBRARY_V3_INVENTORY": "1"}):
+        pick = "#library-v3-rows button"
+        page("/library", 390, "document.querySelector('#library-v3-rows button')")
+        assert js("return !document.querySelector('#library-selection-open')")
+        _ready_review_target(js, pick)
+        _click(command, api, pick)
+        settle("The exact saved revision was verified")
     assert database() == previous, "Library playback must not change fixture DB"
     print("PASS: native exact Library playback and seek, saved captions and protected download links; no writes.", flush=True)
 

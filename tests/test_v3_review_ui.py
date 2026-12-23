@@ -411,6 +411,28 @@ class HumanReviewUI(unittest.TestCase):
             self.assertEqual(self.call(video, headers={"Range": "bytes=8-19"})["status"], 409)
             self.assertEqual(self.call(locator["download-captions"])["status"], 409)
 
+    def test_paged_library_does_not_hash_assets_and_checks_the_registered_exact_pick(self):
+        inventory = "/api/v3/library-inventory"
+        exact = self.api + "/library-export-selection"
+        with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1",
+                                     "CUTLINE_V3_LIBRARY_V3_INVENTORY": "1"}):
+            with patch.object(AssetStore, "path", side_effect=AssertionError("Inventory read saved artifact bytes")):
+                shell = self.call("/library")
+                self.assertIn('id="library-v3-inventory"', shell["body"])
+                self.assertNotIn('id="library-selection-open"', shell["body"])
+                response = self.call(inventory)
+                self.assertEqual(response["status"], 200)
+                self.assertEqual(self.call(inventory, authenticated=False)["status"], 404)
+                self.assertEqual(self.call(inventory, headers={"X-Cutline-Library-Cursor": "wrong"})["status"], 409)
+            rows = json.loads(response["body"])["runs"]
+            entry = next(row for row in rows if row["run_id"] == self.run_id)
+            self.assertEqual(entry["export_status"], "check_required")
+            self.assertRegex(entry["selection_pin"], r"^[a-f0-9]{64}$")
+            result = self.call(exact, headers={"X-Cutline-Library-Inventory": entry["selection_pin"]})
+            self.assertEqual(result["status"], 200)
+            self.assertEqual(json.loads(result["body"])["inventory_pin"], entry["selection_pin"])
+            self.assertEqual(self.call(exact, headers={"X-Cutline-Library-Inventory": "0" * 64})["status"], 409)
+
     def test_private_library_inventory_never_substitutes_an_older_verified_export(self):
         from cutline.v3.api import APIError
         from cutline.v3.library_export_selection import (

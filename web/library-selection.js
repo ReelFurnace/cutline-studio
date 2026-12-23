@@ -7,6 +7,108 @@
   const prefix = "cutline.library-export-handoff.v1:";
   const lifetime = 30000;
   const hold = "This saved export could not be checked. Return to the Library and choose it again.";
+  const inventory = document.getElementById("library-v3-inventory");
+  if (inventory) {
+    const list = document.getElementById("library-v3-rows");
+    const note = document.getElementById("library-v3-status");
+    const next = document.getElementById("library-v3-next");
+    const restart = document.getElementById("library-v3-restart");
+    const cursorPattern = /^v1\.[1-9][0-9]{0,18}\.[1-9][0-9]{0,11}\.[a-f0-9-]{36}\.[a-f0-9]{64}$/;
+    const states = {queued: "Queued", running: "Running", hold: "On hold", review: "Review", cancelled: "Cancelled"};
+    let cursor = null, request = null;
+    const clearPage = message => {
+      cursor = null;
+      list.replaceChildren();
+      note.textContent = message;
+      next.hidden = true;
+      restart.hidden = false;
+    };
+    async function showPage(mark = null) {
+      if (request) return;
+      const controller = new AbortController();
+      request = controller;
+      next.disabled = restart.disabled = true;
+      note.textContent = "Loading saved V3 runs…";
+      try {
+        const headers = {"X-Cutline-Workspace": "default", "X-Cutline-Review-Scope": scope};
+        if (mark !== null) headers["X-Cutline-Library-Cursor"] = mark;
+        const response = await fetch("/api/v3/library-inventory", {cache: "no-store", credentials: "same-origin",
+          redirect: "error", signal: controller.signal, headers});
+        if (!response.ok || response.headers.get("X-Cutline-Review-Scope") !== scope ||
+            response.headers.get("X-Cutline-Workspace") !== "default") throw new Error();
+        const data = await response.json();
+        if (request !== controller) return;
+        if (data.schema_version !== "cutline.library-v3-inventory.v1" ||
+            data.scope?.account_id !== "owner" || data.scope?.workspace_id !== "default" ||
+            !Array.isArray(data.runs) || data.runs.length > 30 ||
+            !(data.next_cursor === null || (typeof data.next_cursor === "string" && cursorPattern.test(data.next_cursor)))) {
+          throw new Error();
+        }
+        const ids = new Set();
+        const rows = data.runs.map(row => {
+          if (typeof row?.run_id !== "string" || !runPattern.test(row.run_id) || ids.has(row.run_id) ||
+              !Object.hasOwn(states, row.state) || !["check_required", "not_ready"].includes(row.export_status) ||
+              !(row.selection_pin === null || (typeof row.selection_pin === "string" && hashPattern.test(row.selection_pin)))) {
+            throw new Error();
+          }
+          ids.add(row.run_id);
+          const li = document.createElement("li"), title = document.createElement("span");
+          title.textContent = "Run " + row.run_id.slice(0, 8) + " · " + states[row.state];
+          li.append(title);
+          if (row.export_status === "check_required" && row.selection_pin) {
+            const action = document.createElement("button");
+            action.type = "button";
+            action.textContent = "Check saved export";
+            action.setAttribute("aria-label", "Check saved export for " + title.textContent);
+            action.addEventListener("click", () => {
+              action.disabled = true;
+              let key;
+              try {
+                const nonce = crypto.randomUUID();
+                if (!runPattern.test(nonce)) throw new Error();
+                key = prefix + nonce;
+                sessionStorage.setItem(key, JSON.stringify({run: row.run_id, digest: row.selection_pin,
+                  mode: "inventory", scope, issued: Date.now()}));
+                location.assign("/library/review/" + row.run_id + "?handoff=" + nonce);
+              } catch (_) {
+                try { if (key) sessionStorage.removeItem(key); } catch (_) {}
+                note.textContent = hold;
+                action.disabled = false;
+              }
+            });
+            li.append(" ", action);
+          } else if (row.state === "review") {
+            li.append(" · No complete saved export registered");
+          }
+          return li;
+        });
+        cursor = data.next_cursor;
+        list.replaceChildren(...rows);
+        note.textContent = rows.length ? "Listed from saved metadata. Files are checked only when selected."
+          : "No saved V3 runs on this page.";
+        next.hidden = cursor === null;
+        restart.hidden = mark === null;
+        if (mark !== null && next.hidden && document.activeElement === next) restart.focus();
+      } catch (_) {
+        if (request === controller) clearPage("This page could not be checked. Start again to reload saved V3 runs.");
+      } finally {
+        if (request === controller) {
+          request = null;
+          next.disabled = restart.disabled = false;
+        }
+      }
+    }
+    next.addEventListener("click", () => { if (cursor !== null) void showPage(cursor); });
+    restart.addEventListener("click", () => { void showPage(); });
+    addEventListener("pagehide", () => {
+      request?.abort();
+      request = null;
+      clearPage("Start again to check the current workspace.");
+      restart.disabled = false;
+    });
+    void showPage();
+    return;
+  }
   const open = document.getElementById("library-selection-open");
   if (open) {
     const status = document.getElementById("library-selection-status");
@@ -112,18 +214,22 @@
       if (entry?.run !== run || entry.scope !== scope || typeof entry.digest !== "string" ||
           !hashPattern.test(entry.digest) || !Number.isSafeInteger(entry.issued) ||
           age < 0 || age > lifetime) throw new Error();
+      const fromInventory = entry.mode === "inventory";
+      if (!fromInventory && entry.mode !== undefined) throw new Error();
+      const pinHeader = fromInventory ? "X-Cutline-Library-Inventory" : "X-Cutline-Library-Selection";
       status.textContent = "Checking the exact saved export…";
       const response = await fetch("/api/v3/runs/" + run + "/library-export-selection", {
         credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
         headers: {"X-Cutline-Workspace": "default", "X-Cutline-Review-Scope": scope,
-          "X-Cutline-Library-Selection": entry.digest},
+          [pinHeader]: entry.digest},
       });
       if (!response.ok || response.headers.get("X-Cutline-Workspace") !== "default" ||
           response.headers.get("X-Cutline-Review-Scope") !== scope) throw new Error();
       const value = await response.json();
       if (value.schema_version !== "cutline.library-export-selection.v1" ||
           value.run_id !== run || value.scope?.account_id !== "owner" || value.scope?.workspace_id !== "default" ||
-          value.selection_digest !== entry.digest || !Number.isSafeInteger(value.duration_frames) ||
+          (fromInventory ? value.inventory_pin : value.selection_digest) !== entry.digest ||
+          !Number.isSafeInteger(value.duration_frames) ||
           value.duration_frames <= 0 || value.fps !== 30) throw new Error();
       if (active && !document.hidden) {
         status.textContent = "The exact saved revision was verified (" +
