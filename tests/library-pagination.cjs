@@ -44,7 +44,9 @@ const cursor=runs[29].id, next="/api/library?before="+cursor;
 const later=runs[30].id, afterAppend="/api/library?before="+later;
 const page=(items,next_before)=>({workspace_scope:"owner/default",runs:items,next_before});
 const json=(body,status=200)=>({ok:status<400,status,json:async()=>body});
-const unavailable=()=>json({error:"This library page is no longer available. Reload to start again."},404);
+const cursorCode="LIBRARY_CURSOR_UNAVAILABLE";
+const legacyCursorCopy="This library page is no longer available. Reload to start again.";
+const unavailable=()=>json({error:"Different copy explaining an unavailable page.",code:cursorCode},404);
 async function settle(test) {
   for(let i=0;i<30&&!test();i++) await new Promise(resolve=>setImmediate(resolve));
   assert.ok(test(),"the simulated browser didn't settle");
@@ -53,11 +55,12 @@ async function paging() {
   let reads=0;
   const f=fixture(path=>{
     reads++;
-    if(reads===4){assert.equal(path,afterAppend);return unavailable();}
+    if(reads===5){assert.equal(path,afterAppend);return unavailable();}
     assert.equal(path,next);
-    if(reads===1)return json({error:"Try again."},503);
+    if(reads===1)return json({error:"Try again.",code:cursorCode},503);
     if(reads===2)return json({error:"Unrelated response."},404);
-    assert.equal(reads,3);
+    if(reads===3)return json({error:legacyCursorCopy,code:"UNRELATED_NOT_FOUND"},404);
+    assert.equal(reads,4);
     return json(page([runs[30]],later));
   });
   const {nodes,doc,list,more,status,restart,requests}=f;
@@ -87,6 +90,10 @@ async function paging() {
   assert.equal(list.children.length,30);
   assert.equal(restart.hidden,true);
   more.handlers.click();
+  await settle(()=>status.textContent===legacyCursorCopy&&!more.disabled);
+  assert.equal(list.children.length,30,"a present unrelated code must not fall back to old human copy");
+  assert.equal(restart.hidden,true);
+  more.handlers.click();
   await settle(()=>list.children.length===31&&!more.disabled);
   assert.equal(more.hidden,false);
   assert.equal(doc.activeElement.href,"/runs/"+runs[30].id);
@@ -97,7 +104,17 @@ async function paging() {
   assert.deepEqual(list.querySelectorAll("a"),[],"obsolete rows and downloads are not left actionable");
   assert.equal(doc.activeElement,restart);
   more.handlers.click();more.handlers.click();
-  assert.deepEqual(requests,["/api/runs","/api/library",next,next,next,afterAppend],"no automatic reload or stale-cursor retry");
+  assert.deepEqual(requests,["/api/runs","/api/library",next,next,next,next,afterAppend],"no automatic reload or stale-cursor retry");
+}
+async function legacyCursorFallback() {
+  const f=fixture(path=>{assert.equal(path,next);return json({error:legacyCursorCopy},404);});
+  await settle(()=>f.list.children.length===30&&!f.more.disabled);
+  f.more.handlers.click();
+  await settle(()=>!f.restart.hidden&&!f.list.attrs["aria-busy"]);
+  assert.equal(f.more.hidden,true);
+  assert.deepEqual(f.list.querySelectorAll("a"),[]);
+  f.more.handlers.click();
+  assert.deepEqual(f.requests,["/api/runs","/api/library",next]);
 }
 async function exhaustion() {
   const {doc,list,more,status,restart,requests}=fixture(path=>{
@@ -179,6 +196,7 @@ async function idleScopeChange() {
 }
 (async()=>{
   await paging();
+  await legacyCursorFallback();
   await exhaustion();
   await foreignInitial();
   await foreignOlder();

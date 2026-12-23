@@ -48,10 +48,10 @@ class LibraryPagingContract(unittest.TestCase):
         cx.execute("INSERT INTO runs(id,state,topic,voice,mode,cap,created) VALUES (?,?,?,?,?,?,?)",
                    (run_id, state, "Private synthetic paging fixture", "Kore", "fixture", 0, created))
 
-    def get(self, before=None, *, workspace=None, signed=True):
+    def get(self, before=None, *, workspace=None, signed=True, path="/api/library"):
         environ = {}
         setup_testing_defaults(environ)
-        environ.update(PATH_INFO="/api/library", REQUEST_METHOD="GET",
+        environ.update(PATH_INFO=path, REQUEST_METHOD="GET",
                        QUERY_STRING=urlencode({"before": before}) if before else "")
         if signed:
             environ["HTTP_AUTHORIZATION"] = AUTH
@@ -81,7 +81,8 @@ class LibraryPagingContract(unittest.TestCase):
     def held_cursor(self, marker, *, workspace=None):
         status, value = self.get(marker, workspace=workspace)
         self.assertEqual(status, 404)
-        self.assertEqual(value, {"error": "This library page is no longer available. Reload to start again."})
+        self.assertEqual(value, {"error": "This library page is no longer available. Reload to start again.",
+                                 "code": "LIBRARY_CURSOR_UNAVAILABLE"})
 
     def test_exact_tied_pages_are_stable_across_a_newer_insert(self):
         expected = tuple(reversed(TIED_IDS))
@@ -121,6 +122,10 @@ class LibraryPagingContract(unittest.TestCase):
         expected = tuple(reversed(TIED_IDS))
         first = self.page(expected[:30], next_before=expected[29])
         self.assertEqual(self.get(signed=False)[0], 401)
+        self.assertEqual(self.get(path="/api/library/unrelated"), (404, {"error": "Not found."}))
+        invalid_status, invalid = self.get("not-a-valid-library-cursor")
+        self.assertEqual(invalid_status, 400)
+        self.assertNotIn("code", invalid)
         other = self.studio.workspaces.create("Other pagination workspace")
         status, rows = self.get(workspace=other)
         self.assertEqual((status, rows["workspace_id"], rows["runs"], rows["next_before"]), (200, other, [], None))

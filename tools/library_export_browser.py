@@ -6,10 +6,12 @@ from unittest.mock import patch
 
 from cutline.v3.assets import AssetStore
 from cutline.v3.execution import TrustedScope
+from cutline.v3.integration import WorkspaceWorker, api_for
 from cutline.v3.library_export_media import filename_for, urls
 from cutline.v3.library_export_selection import current_library_export_binding
 from cutline.v3.store import V3Store
-from review_export_browser import _click, _ready_review_target, _wait, prepare_owner_export
+from cutline.v3.timing_revisions import TimingService
+from review_export_browser import _click, _ready_review_target, _wait
 
 
 def check_older_library_export(fixture, command, api, cdp, js, home, page, export_download, record):
@@ -25,11 +27,50 @@ def check_older_library_export(fixture, command, api, cdp, js, home, page, expor
     expected_names = {role: filename_for(older, asset.revision_id, role) for role, asset in assets.items()}
     locator = urls(selected)
 
-    directory = home / "library-newer-export-fixture"
-    directory.mkdir(mode=0o700)
-    newer, _, proof, _ = prepare_owner_export(fixture, directory, shots=2,
-                                               request_id="newer-library-export-browser")
-    assert newer != older and proof["artifact_sha256"] != assets["video"].sha256
+    # Use the supported retained-source Timing path for a new real child.
+    # Trimming matching final motion and silence leaves the original voices
+    # and captions intact; the child still obtains its own export bundle.
+    service_api = api_for(fixture.studio, None, "default", fixture.root)
+    edits = TimingService(service_api.store, admission=service_api.admission)
+    original = graph.load_revision(older)
+    retained = edits.inputs(older)
+    track = original.manifest["timeline"]
+    silence = [item for item in retained["audio"] if item["kind"] == "silence"]
+    assert len(silence) == 1 and len(track["audio"]) == 2 and silence[0]["duration_frames"] > 1
+    trim = min(30, silence[0]["duration_frames"] - 1)
+    final = track["video"][-1]["id"]
+    reason = "Trim the matching end of the final motion and final silence; keep retained speech and earlier cuts."
+    proposal = edits.preview(older, {
+        "request_id": "library-older-export-timing-proposal",
+        "parent_execution_digest": original.digest, "reason": reason,
+        "video": [{"placement_id": item["id"], "source_in_frame": item["source_in_frame"],
+                   "duration_frames": item["duration_frames"] - (trim if item["id"] == final else 0),
+                   "reason": reason} for item in track["video"]],
+        "silence": [{"placement_id": track["audio"][-1]["id"],
+                     "duration_frames": silence[0]["duration_frames"] - trim, "reason": reason}],
+    })
+    assert proposal["parent"]["run_id"] == older
+    assert proposal["execution"]["digest"] != original.digest
+    assert proposal["cost"]["provider_calls"] == 0
+    admitted = edits.admit(proposal["plan_id"], {"request_id": "library-older-export-timing-child",
+                                                "confirmed_offline": True})
+    newer = admitted["id"]
+    assert newer != older and admitted["provider_dispatch_authorized"] is False
+    worker = WorkspaceWorker(fixture.studio, None, "default", fixture.root)
+    for _ in range(48):
+        if not worker.tick():
+            break
+    else:
+        raise AssertionError("The retained-source timing child did not reach idle.")
+    fresh = current_library_export_binding(fixture.root, owner, newer)
+    active_assets = {role: reader.get(fresh["artifacts"][role]["revision_id"]) for role in ("video", "captions")}
+    active_urls = urls(fresh)
+    assert fresh["execution_revision_id"] == proposal["execution"]["revision_id"]
+    assert fresh["duration_frames"] == selected["duration_frames"] - trim
+    assert active_assets["video"].sha256 != assets["video"].sha256
+    assert active_assets["captions"].revision_id != assets["captions"].revision_id
+    # A valid younger run does not invalidate the historical good bundle.
+    assert current_library_export_binding(fixture.root, owner, older) == selected
 
     # Inventory-only rows are synthetic queued metadata, not fake exports.
     # The older and newer selectable exports above both came from real workers.
@@ -48,6 +89,7 @@ def check_older_library_export(fixture, command, api, cdp, js, home, page, expor
     next_page, restart = "#library-v3-next", "#library-v3-restart"
     rows = "#library-v3-rows li"
     pick = f'#library-v3-rows li[data-run="{older}"] button'
+    fresh_pick = f'#library-v3-rows li[data-run="{newer}"] button'
 
     def press(selector):
         _ready_review_target(js, selector)
@@ -71,7 +113,22 @@ def check_older_library_export(fixture, command, api, cdp, js, home, page, expor
 
     def stored_state():
         with graph.tx(False) as cx:
+            assert not cx.execute("SELECT count(*) FROM budget_records").fetchone()[0]
+            assert not cx.execute("SELECT count(*) FROM v3_spend_reservations").fetchone()[0]
             return tuple(cx.iterdump())
+
+    def download(href, asset, name):
+        selector = f'a[href="{href}"]'
+        file = downloads / name
+        export_download.arm(href)
+        try:
+            press(selector)
+            _wait(lambda: file.is_file() and file.stat().st_size == asset.size_bytes,
+                  "exact " + asset.kind + " browser download", seconds=20)
+            assert export_download.snapshot() == (("NAVIGATION", "OK", "ATTACHMENT"),)
+        finally:
+            export_download.disarm()
+        assert sha256(file.read_bytes()).hexdigest() == asset.sha256
 
     record[0] = witness
     try:
@@ -114,20 +171,45 @@ def check_older_library_export(fixture, command, api, cdp, js, home, page, expor
                              "Math.abs(v.currentTime-5.25)<0.25 && v.readyState>=2 && v.textTracks[0].cues?.length>0"),
                   "older exact saved video seek and loaded captions")
             for role, asset in assets.items():
-                href = locator["download-" + role]
-                selector = f'a[href="{href}"]'
-                file = downloads / expected_names[role]
-                export_download.arm(href)
-                try:
-                    press(selector)
-                    _wait(lambda: file.is_file() and file.stat().st_size == asset.size_bytes,
-                          "older exact " + role + " browser download", seconds=20)
-                    assert export_download.snapshot() == (("NAVIGATION", "OK", "ATTACHMENT"),)
-                finally:
-                    export_download.disarm()
-                assert sha256(file.read_bytes()).hexdigest() == asset.sha256
-            assert stored_state() == durable, "viewing and downloading older Library media must not change the fixture"
+                download(locator["download-" + role], asset, expected_names[role])
+            # Even a valid caption from the other export cannot be combined
+            # with this video's lineage pins, and neither URL falls back.
+            for chosen, wrong in ((locator, active_assets), (active_urls, assets)):
+                expected = assets if chosen is locator else active_assets
+                for action in ("video", "download-captions"):
+                    mixed = chosen[action].replace(expected["captions"].revision_id, wrong["captions"].revision_id)
+                    assert mixed != chosen[action]
+                    status, _, value = fixture.call(mixed, headers={"HTTP_RANGE": "bytes=1-9"})
+                    assert status == 409 and value["code"] == "LIBRARY_EXPORT_SELECTION_STALE"
+            old_caption = reader.path(assets["captions"], verify=True)
+            withheld = old_caption.with_suffix(".withheld")
+            assert not withheld.exists()
+            try:
+                old_caption.rename(withheld)
+                assert fixture.call(locator["video"], headers={"HTTP_RANGE": "bytes=1-9"})[0] == 409
+                assert fixture.call(locator["poster"])[0] == 409
+                assert fixture.call(locator["download-captions"])[0] == 409
+                page("/library", 390, "document.querySelector(" + json.dumps(fresh_pick) + ")")
+                press(fresh_pick)
+                _wait(lambda: js("return location.pathname") == "/library/review/" + newer,
+                      "fresh retimed child's explicitly selected saved export")
+                _wait(lambda: js("return document.querySelector('video')?.readyState>=1"), "fresh child video decoded")
+                assert js("return document.querySelector('video').getAttribute('src')") == active_urls["video"]
+                assert js("return document.querySelector('track').getAttribute('src')") == active_urls["captions"]
+                assert abs(js("return document.querySelector('video').duration")
+                           - fresh["duration_frames"] / fresh["fps"]) < 0.15
+                js("const v=document.querySelector('video'); v.textTracks[0].mode='showing'; v.currentTime=5.25")
+                _wait(lambda: js("const v=document.querySelector('video');return v && !v.seeking && "
+                                 "Math.abs(v.currentTime-5.25)<0.25 && v.readyState>=2 && v.textTracks[0].cues?.length>0"),
+                      "fresh child's own video seek and captions")
+                for role, asset in active_assets.items():
+                    download(active_urls["download-" + role], asset, filename_for(newer, asset.revision_id, role))
+            finally:
+                if withheld.exists():
+                    withheld.rename(old_caption)
+            assert current_library_export_binding(fixture.root, owner, older) == selected
+            assert stored_state() == durable, "viewing and downloading either Library bundle changed fixture records"
     finally:
         record[0] = None
-    print("PASS: native older Library export, authenticated first-frame poster, exact video seek and MP4/VTT downloads, "
-          "keyboard paging/restart and zero fixture writes.", flush=True)
+    print("PASS: native older and real retimed child Library exports, authenticated first-frame poster, exact seek "
+          "and MP4/VTT downloads, mixed/withheld bundle refusal, keyboard paging/restart and no app writes.", flush=True)
