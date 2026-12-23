@@ -44,8 +44,54 @@
   const query = new URLSearchParams(location.search);
   const nonces = query.getAll("handoff");
   const controller = new AbortController();
-  let active = true;
+  let active = true, mediaPanel = null, player = null;
+  function showMedia(value) {
+    const roles = ["video", "captions", "timeline", "verify"];
+    const revisions = roles.map(role => value.artifacts?.[role]?.revision_id);
+    if (!revisions.every(id => typeof id === "string" && /^asset_[a-f0-9]{32}$/.test(id))) throw new Error();
+    const base = "/api/v3/runs/" + run + "/library-export-media/" + revisions.join("/") + "/";
+    const actions = ["video", "captions", "download-video", "download-captions"];
+    if (!actions.every(action => value.media?.[action] === base + action)) throw new Error();
+
+    mediaPanel = document.createElement("section");
+    mediaPanel.className = "review-playback panel";
+    mediaPanel.setAttribute("aria-label", "Verified saved export");
+    player = document.createElement("video");
+    player.controls = true;
+    player.preload = "metadata";
+    player.playsInline = true;
+    player.setAttribute("aria-label", "Exact saved video");
+    const track = document.createElement("track");
+    track.kind = "captions";
+    track.label = "Saved captions";
+    track.src = value.media.captions;
+    player.addEventListener("error", stop, {once: true});
+    track.addEventListener("error", stop, {once: true});
+    player.append(track);
+    const links = document.createElement("ul");
+    for (const [action, label] of [["download-video", "Download MP4"], ["download-captions", "Download captions (VTT)"]]) {
+      const item = document.createElement("li"), link = document.createElement("a");
+      link.href = value.media[action];
+      link.textContent = label;
+      item.append(link);
+      links.append(item);
+    }
+    mediaPanel.append(player, links);
+    status.after(mediaPanel);
+    player.src = value.media.video;
+    status.textContent = "Exact saved export verified (" +
+      (value.duration_frames / value.fps).toFixed(2) + " seconds). Creative approval is not assessed here.";
+  }
   function stop() {
+    if (player) {
+      player.pause();
+      player.removeAttribute("src");
+      player.replaceChildren();
+      player.load();
+      player = null;
+    }
+    mediaPanel?.remove();
+    mediaPanel = null;
     active = false;
     controller.abort();
     status.textContent = hold;
@@ -83,6 +129,7 @@
         status.textContent = "The exact saved revision was verified (" +
           (value.duration_frames / value.fps).toFixed(2) +
           " seconds). Playback and download are not available in this selection check.";
+        if (value.media !== undefined) showMedia(value);
       }
     } catch (_) { stop(); }
   }

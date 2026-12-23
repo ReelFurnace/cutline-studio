@@ -65,7 +65,7 @@ class HumanReviewUI(unittest.TestCase):
         self.cookie = ""
         self.api = "/api/v3/runs/" + self.run_id
 
-    def call(self, path, *, method="GET", body=None, headers=None, authenticated=True):
+    def call(self, path, *, method="GET", body=None, headers=None, authenticated=True, raw_response=False):
         parsed = urlsplit(path)
         raw = body.encode() if isinstance(body, str) else json.dumps(body or {}).encode()
         e = {"PATH_INFO": parsed.path, "QUERY_STRING": parsed.query, "REQUEST_METHOD": method,
@@ -79,7 +79,7 @@ class HumanReviewUI(unittest.TestCase):
             e[name if name in ("CONTENT_TYPE", "CONTENT_LENGTH") else "HTTP_" + name] = value
         meta = []
         output = b"".join(self.studio(e, lambda status, fields: meta.extend([int(status.split()[0]), dict(fields)])))
-        return {"status": meta[0], "headers": meta[1], "body": output.decode(errors="replace")}
+        return {"status": meta[0], "headers": meta[1], "body": output if raw_response else output.decode(errors="replace")}
 
     def post(self, path, payload):
         result = self.call(path, method="POST", body={"api_version": API_VERSION, **payload})
@@ -366,6 +366,50 @@ class HumanReviewUI(unittest.TestCase):
         self.assertEqual(snapshot(cold), cold_before)
         self.assertFalse((cold.root / "v3").exists())
         self.assertNotIn(named, self.studio.workspaces._cached)
+
+    def test_private_library_media_exact_range_download_and_stale_hold(self):
+        from cutline.v3.library_export_selection import current_library_export_binding
+        from cutline.v3.library_export_media import urls
+
+        owner = TrustedScope("owner", "default")
+        selected = current_library_export_binding(self.store, owner, self.run_id)
+        locator = urls(selected)
+        video, captions = locator["video"], locator["captions"]
+        reader = AssetStore(V3Store(self.store, owner, initialize=False), read_only=True)
+        source = reader.path(reader.get(selected["artifacts"]["video"]["revision_id"]))
+        vtt = reader.path(reader.get(selected["artifacts"]["captions"]["revision_id"]))
+        self.assertEqual(self.call(video)["status"], 404)
+        with patch.dict(os.environ, {"CUTLINE_V3_LIBRARY_EXPORT_SELECTION": "1",
+                                     "CUTLINE_V3_LIBRARY_EXPORT_PLAYBACK": "1"}):
+            metadata = self.call(self.api + "/library-export-selection",
+                                 headers={"X-Cutline-Library-Selection": selected["selection_digest"]})
+            self.assertEqual(json.loads(metadata["body"])["media"], locator)
+            self.assertTrue(all(selected["selection_digest"] not in link for link in locator.values()))
+            self.assertEqual(self.call(video, authenticated=False, headers={"Range": "bytes=1-5"})["status"], 404)
+            self.assertEqual(self.call(video, headers={"X-Cutline-Workspace": "other", "Range": "bytes=1-5"})["status"], 409)
+            self.assertEqual(self.call(video, method="POST")["status"], 405)
+            part = self.call(video, headers={"Range": "bytes=8-19"}, raw_response=True)
+            data = source.read_bytes()
+            self.assertEqual((part["status"], part["body"]), (206, data[8:20]))
+            self.assertEqual(part["headers"]["Content-Range"], f"bytes 8-19/{len(data)}")
+            self.assertEqual(part["headers"]["Cache-Control"], "private, no-store")
+            self.assertEqual(self.call(video, headers={"Range": "bytes=9-3"})["status"], 416)
+            head = self.call(video, method="HEAD")
+            self.assertEqual((head["status"], head["body"], head["headers"]["Content-Length"]),
+                             (200, "", str(len(data))))
+            clip = self.call(locator["download-video"], raw_response=True)
+            self.assertEqual((clip["status"], clip["body"]), (200, data))
+            self.assertEqual(clip["headers"]["Content-Disposition"], 'attachment; filename="video.mp4"')
+            expected_vtt = vtt.read_bytes()
+            for path in (captions, locator["download-captions"]):
+                track = self.call(path, raw_response=True)
+                self.assertEqual((track["status"], track["body"]), (200, expected_vtt))
+            stale = video.replace(selected["artifacts"]["captions"]["revision_id"], "asset_" + "0" * 32)
+            self.assertEqual(self.call(stale, headers={"Range": "bytes=8-19"})["status"], 409)
+            # A same-length replacement of only the sidecar must also hold MP4 seeks.
+            vtt.write_bytes(bytes([expected_vtt[0] ^ 1]) + expected_vtt[1:])
+            self.assertEqual(self.call(video, headers={"Range": "bytes=8-19"})["status"], 409)
+            self.assertEqual(self.call(locator["download-captions"])["status"], 409)
 
     def test_private_library_inventory_never_substitutes_an_older_verified_export(self):
         from cutline.v3.api import APIError

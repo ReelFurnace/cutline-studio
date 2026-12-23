@@ -251,6 +251,54 @@ class Studio:
             except (Conflict, sqlite3.Error, OSError):
                 return respond("503 Service Unavailable", {"error": "Saved workspace data is unavailable."}, private=True)
 
+        if path.startswith("/api/v3/runs/") and "/library-export-media/" in path:
+            from .v3.library_export_media import SUFFIX, VerifiedWindow, asset_for, byte_window
+            from .v3.execution import TrustedScope
+
+            media = re.fullmatch(rf"/api/v3/runs/({RUN})/library-export-media" + SUFFIX, path)
+            if (not media or not library_selection_enabled() or not owner_session or member is not None
+                    or os.getenv("CUTLINE_V3_LIBRARY_EXPORT_PLAYBACK") != "1"):
+                return respond("404 Not Found", {"error": "Saved export is unavailable."}, private=True)
+            if method not in ("GET", "HEAD"):
+                return respond("405 Method Not Allowed", {"error": "Use GET or HEAD for saved media."},
+                               more=[("Allow", "GET, HEAD")], private=True)
+            try:
+                workspace = self.workspaces.active(cookie)
+                if workspace != DEFAULT:
+                    return respond("404 Not Found", {"error": "Saved export is unavailable."}, private=True)
+                if verify_read_scope(workspace, "owner/" + workspace):
+                    raise APIError(400, "LIBRARY_EXPORT_SELECTION_INVALID", "Use the exact saved media link.")
+                run, *revisions, action = media.groups()
+                asset, source = asset_for(self.store, TrustedScope("owner", workspace), run, tuple(revisions), action)
+                etag = '"' + asset.sha256 + '"'
+                supplied = e.get("HTTP_RANGE") if e.get("HTTP_IF_RANGE") in (None, etag) else None
+                total = asset.size_bytes
+                window = byte_window(total, supplied)
+                if window is None:
+                    return respond("416 Range Not Satisfiable", {"error": "Invalid byte range."},
+                                   more=[("Content-Range", f"bytes */{total}")], private=True)
+                begin, end = window
+                video = action.endswith("video")
+                kind, name = ("video/mp4", "video.mp4") if video else ("text/vtt; charset=utf-8", "captions.vtt")
+                disposition = "attachment" if action.startswith("download-") else "inline"
+                headers = [("Accept-Ranges", "bytes"), ("ETag", etag),
+                           ("X-Cutline-Workspace", workspace), ("X-Cutline-Review-Scope", "owner/" + workspace),
+                           ("Content-Disposition", f'{disposition}; filename="{name}"')]
+                if supplied:
+                    headers.append(("Content-Range", f"bytes {begin}-{end}/{total}"))
+                payload = FilePart(source, begin, end) if method == "HEAD" else VerifiedWindow(asset, source, begin, end)
+                try:
+                    return respond("206 Partial Content" if supplied else "200 OK", payload, kind, headers, private=True)
+                except BaseException:
+                    if isinstance(payload, VerifiedWindow):
+                        payload.close()
+                    raise
+            except APIError as error:
+                status = HTTPStatus(error.status)
+                return respond(f"{status.value} {status.phrase}", error.public(), private=True)
+            except (Conflict, OSError, sqlite3.Error):
+                return respond("409 Conflict", {"error": "The selected saved media is unavailable."}, private=True)
+
         library_selection = re.fullmatch(rf"/api/v3/runs/({RUN})/library-export-selection", path)
         if library_selection:
             # Request headers compare with, but cannot select, an authenticated
@@ -282,6 +330,9 @@ class Studio:
                     self.store, TrustedScope("owner", workspace), library_selection.group(1),
                     e.get("HTTP_X_CUTLINE_LIBRARY_SELECTION"),
                 )
+                if os.getenv("CUTLINE_V3_LIBRARY_EXPORT_PLAYBACK") == "1":
+                    from .v3.library_export_media import urls
+                    value = {**value, "media": urls(value)}
                 return respond("200 OK", value, more=[("X-Cutline-Workspace", workspace),
                     ("X-Cutline-Review-Scope", review_identity)], private=True)
             except APIError as error:
