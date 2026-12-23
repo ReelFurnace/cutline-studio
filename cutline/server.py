@@ -229,6 +229,158 @@ class Studio:
                 return respond("503 Service Unavailable", {"error": "Saved storyboard display is unavailable."}, private=True)
             return respond("200 OK", raw, "text/javascript; charset=utf-8", private=True)
 
+        def library_selection_enabled():
+            return (os.getenv("CUTLINE_V3_LIBRARY_EXPORT_SELECTION") == "1" and not public
+                    and not self.live.deployment_enabled and getattr(self, "v3_review_ui_enabled", False))
+
+        def library_inventory_enabled():
+            return library_selection_enabled() and os.getenv("CUTLINE_V3_LIBRARY_V3_INVENTORY") == "1"
+
+        if path == "/api/v3/library-inventory":
+            if not library_inventory_enabled() or not owner_session or member is not None:
+                return respond("404 Not Found", {"error": "Saved V3 Library is unavailable."}, private=True)
+            if method not in ("GET", "HEAD"):
+                return respond("405 Method Not Allowed", {"error": "Use GET or HEAD for saved runs."},
+                               more=[("Allow", "GET, HEAD")], private=True)
+            from .v3.execution import TrustedScope
+            from .v3.library_inventory import read_library_inventory
+
+            try:
+                workspace = self.workspaces.active(cookie)
+                if workspace != DEFAULT:
+                    return respond("404 Not Found", {"error": "Saved V3 Library is unavailable."}, private=True)
+                if verify_read_scope(workspace, "owner/" + workspace):
+                    raise APIError(400, "REQUEST_FIELDS", "Use the Library controls to browse saved runs.")
+                value = read_library_inventory(self.store, TrustedScope("owner", workspace),
+                                               cursor=e.get("HTTP_X_CUTLINE_LIBRARY_CURSOR"))
+                return respond("200 OK", value, more=[("X-Cutline-Workspace", workspace),
+                    ("X-Cutline-Review-Scope", "owner/" + workspace)], private=True)
+            except APIError as error:
+                status = HTTPStatus(error.status)
+                return respond(f"{status.value} {status.phrase}", error.public(), private=True)
+            except (Conflict, OSError, sqlite3.Error):
+                return respond("409 Conflict", {"error": "Saved workspace data is unavailable."}, private=True)
+
+        library_review = re.fullmatch(rf"/library/review/({RUN})", path)
+        if library_review or path == "/library-selection.js":
+            if (not library_selection_enabled() or not owner_session or member is not None
+                    or method not in ("GET", "HEAD")):
+                return respond("404 Not Found", {"error": "Saved export selection is unavailable."}, private=True)
+            try:
+                if self.workspaces.active(cookie) != DEFAULT:
+                    return respond("404 Not Found", {"error": "Saved export selection is unavailable."}, private=True)
+                if library_review:
+                    raw = (WEB / "library-review.html").read_bytes().replace(
+                        b"<!-- library-selection-run -->", library_review.group(1).encode("ascii"))
+                    return respond("200 OK", raw, "text/html; charset=utf-8",
+                                   [("Referrer-Policy", "no-referrer")], private=True)
+                raw = (WEB / "library-selection.js").read_bytes()
+                return respond("200 OK", raw, "text/javascript; charset=utf-8", private=True)
+            except (Conflict, sqlite3.Error, OSError):
+                return respond("503 Service Unavailable", {"error": "Saved workspace data is unavailable."}, private=True)
+
+        if path.startswith("/api/v3/runs/") and "/library-export-media/" in path:
+            from .v3.library_export_media import SUFFIX, VerifiedWindow, asset_for, byte_window
+            from .v3.execution import TrustedScope
+
+            media = re.fullmatch(rf"/api/v3/runs/({RUN})/library-export-media" + SUFFIX, path)
+            if (not media or not library_selection_enabled() or not owner_session or member is not None
+                    or os.getenv("CUTLINE_V3_LIBRARY_EXPORT_PLAYBACK") != "1"):
+                return respond("404 Not Found", {"error": "Saved export is unavailable."}, private=True)
+            if method not in ("GET", "HEAD"):
+                return respond("405 Method Not Allowed", {"error": "Use GET or HEAD for saved media."},
+                               more=[("Allow", "GET, HEAD")], private=True)
+            try:
+                workspace = self.workspaces.active(cookie)
+                if workspace != DEFAULT:
+                    return respond("404 Not Found", {"error": "Saved export is unavailable."}, private=True)
+                if verify_read_scope(workspace, "owner/" + workspace):
+                    raise APIError(400, "LIBRARY_EXPORT_SELECTION_INVALID", "Use the exact saved media link.")
+                run, *revisions, action = media.groups()
+                asset, source = asset_for(self.store, TrustedScope("owner", workspace), run, tuple(revisions), action)
+                etag = '"' + asset.sha256 + '"'
+                supplied = e.get("HTTP_RANGE") if e.get("HTTP_IF_RANGE") in (None, etag) else None
+                total = asset.size_bytes
+                window = byte_window(total, supplied)
+                if window is None:
+                    return respond("416 Range Not Satisfiable", {"error": "Invalid byte range."},
+                                   more=[("Content-Range", f"bytes */{total}")], private=True)
+                begin, end = window
+                video = action.endswith("video")
+                kind, name = ("video/mp4", "video.mp4") if video else ("text/vtt; charset=utf-8", "captions.vtt")
+                disposition = "attachment" if action.startswith("download-") else "inline"
+                headers = [("Accept-Ranges", "bytes"), ("ETag", etag),
+                           ("X-Cutline-Workspace", workspace), ("X-Cutline-Review-Scope", "owner/" + workspace),
+                           ("Content-Disposition", f'{disposition}; filename="{name}"')]
+                if supplied:
+                    headers.append(("Content-Range", f"bytes {begin}-{end}/{total}"))
+                payload = FilePart(source, begin, end) if method == "HEAD" else VerifiedWindow(asset, source, begin, end)
+                try:
+                    return respond("206 Partial Content" if supplied else "200 OK", payload, kind, headers, private=True)
+                except BaseException:
+                    if isinstance(payload, VerifiedWindow):
+                        payload.close()
+                    raise
+            except APIError as error:
+                status = HTTPStatus(error.status)
+                return respond(f"{status.value} {status.phrase}", error.public(), private=True)
+            except (Conflict, OSError, sqlite3.Error):
+                return respond("409 Conflict", {"error": "The selected saved media is unavailable."}, private=True)
+
+        library_selection = re.fullmatch(rf"/api/v3/runs/({RUN})/library-export-selection", path)
+        if library_selection:
+            # Request headers compare with, but cannot select, an authenticated
+            # workspace. This flag is process configuration, not a request flag.
+            if not library_selection_enabled():
+                return respond("404 Not Found", {"error": "Saved export selection is unavailable."}, private=True)
+            if not (owner_session or member):
+                more = () if not self.credential else [("WWW-Authenticate", 'Basic realm="ReelFurnace", charset="UTF-8"')]
+                return respond("401 Unauthorized", {"error": "Sign in before selecting a saved export."}, more=more, private=True)
+            if not owner_session or member is not None:
+                return respond("404 Not Found", {"error": "Saved export selection is unavailable."}, private=True)
+            if method not in ("GET", "HEAD"):
+                return respond("405 Method Not Allowed", {"error": "Use GET or HEAD to check a saved export."},
+                               more=[("Allow", "GET, HEAD")], private=True)
+            from .v3.execution import TrustedScope
+            from .v3.library_export_selection import current_library_export_binding, verify_library_export_selection
+
+            try:
+                workspace = self.workspaces.active(cookie)
+                review_identity = "owner/" + workspace
+                query = verify_read_scope(workspace, review_identity)
+                if query or e.get("QUERY_STRING"):
+                    raise APIError(400, "LIBRARY_EXPORT_SELECTION_INVALID", "Use an exact saved export selection.")
+                if workspace != DEFAULT:
+                    return respond("404 Not Found", {"error": "Saved export selection is unavailable."}, private=True)
+                # An exact digest is an equality comparison, not admission,
+                # creative approval, or authorization for the media path.
+                trusted = TrustedScope("owner", workspace)
+                run_id = library_selection.group(1)
+                inventory_pin = e.get("HTTP_X_CUTLINE_LIBRARY_INVENTORY")
+                exact_pin = e.get("HTTP_X_CUTLINE_LIBRARY_SELECTION")
+                if inventory_pin is not None:
+                    if (not library_inventory_enabled() or exact_pin is not None
+                            or not re.fullmatch(r"[a-f0-9]{64}", inventory_pin)):
+                        raise APIError(400, "LIBRARY_EXPORT_SELECTION_INVALID", "Use the Library selection controls.")
+                    from .v3.library_inventory import selection_pin
+                    value = current_library_export_binding(self.store, trusted, run_id)
+                    actual = selection_pin(run_id, value["execution_revision_id"], value["artifacts"])
+                    if not hmac.compare_digest(actual, inventory_pin):
+                        raise APIError(409, "LIBRARY_EXPORT_SELECTION_STALE", "Choose the current saved export in the Library.")
+                    value = {**value, "inventory_pin": inventory_pin}
+                else:
+                    value = verify_library_export_selection(self.store, trusted, run_id, exact_pin)
+                if os.getenv("CUTLINE_V3_LIBRARY_EXPORT_PLAYBACK") == "1":
+                    from .v3.library_export_media import urls
+                    value = {**value, "media": urls(value)}
+                return respond("200 OK", value, more=[("X-Cutline-Workspace", workspace),
+                    ("X-Cutline-Review-Scope", review_identity)], private=True)
+            except APIError as error:
+                status = HTTPStatus(error.status)
+                return respond(f"{status.value} {status.phrase}", error.public(), private=True)
+            except (Conflict, sqlite3.Error, OSError):
+                return respond("503 Service Unavailable", {"error": "Saved workspace data is unavailable."}, private=True)
+
         storyboard = re.fullmatch(rf"/api/v3/runs/({RUN})/compiled-storyboard", path)
         if storyboard:
             from .v3.compiled_storyboard import read_compiled_storyboard, unavailable
@@ -463,6 +615,36 @@ class Studio:
                     raw = raw.replace(b"<!-- v3-review-link -->", b'<a class="link-button secondary" href="/reviews">Review saved videos</a>')
                 if self.v3_director_journal_enabled:
                     raw = raw.replace(b"<!-- v3-director-link -->", b'<a class="link-button secondary" href="/director">Review an imported plan</a>')
+                private_library = (page == "library.html" and library_selection_enabled()
+                                   and owner_session and member is None and workspace_id == DEFAULT)
+                if private_library and library_inventory_enabled():
+                    raw = raw.replace(b"<!-- library-v3-selection -->",
+                        b'<section class="panel" aria-labelledby="library-v3-title" id="library-v3-inventory">'
+                        b'<h2 id="library-v3-title">Saved V3 runs</h2><p id="library-v3-status" role="status"></p>'
+                        b'<ul id="library-v3-rows"></ul><button type="button" id="library-v3-next" hidden>Next page</button>'
+                        b'<button type="button" id="library-v3-restart" hidden>Start again</button></section>'
+                        b'<script defer src="/library-selection.js"></script>')
+                elif private_library:
+                    from .v3.execution import TrustedScope
+                    from .v3.library_export_selection import recent_library_export_binding
+
+                    try:
+                        selection = recent_library_export_binding(store, TrustedScope("owner", DEFAULT))
+                    except APIError:
+                        selection = None
+                    if selection is not None:
+                        run = html.escape(selection["run_id"], quote=True)
+                        digest = html.escape(selection["selection_digest"], quote=True)
+                        card = ('<section class="panel" aria-labelledby="library-v3-title">'
+                                '<h2 id="library-v3-title">Saved V3 export</h2>'
+                                '<p>Check the exact verified revision before opening a review.</p>'
+                                '<button type="button" id="library-selection-open" '
+                                f'data-run="{run}" data-selection="{digest}" disabled>Check saved export</button>'
+                                '<p id="library-selection-status" role="status"></p></section>'
+                                '<script defer src="/library-selection.js"></script>')
+                        raw = raw.replace(b"<!-- library-v3-selection -->", card.encode())
+                if page == "library.html":
+                    raw = raw.replace(b"<!-- library-v3-selection -->", b"")
                 signed_create = page == "index.html" and bool(google_session or member)
                 if signed_create:
                     try:
@@ -471,7 +653,7 @@ class Studio:
                         view = "unavailable"
                     raw = raw.replace(b"<!-- create-receipt-view -->",
                                       ('<meta name="create-receipt-view" content="' + view + '">').encode())
-                return respond("200 OK",raw,"text/html; charset=utf-8",private=signed_create)
+                return respond("200 OK",raw,"text/html; charset=utf-8",private=signed_create or private_library)
         if method=="GET" and path=="/api/settings":
             sessions={"count":0,"sessions":[]}
             if google_session or member:
