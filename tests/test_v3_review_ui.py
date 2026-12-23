@@ -369,7 +369,7 @@ class HumanReviewUI(unittest.TestCase):
 
     def test_private_library_media_exact_range_download_and_stale_hold(self):
         from cutline.v3.library_export_selection import current_library_export_binding
-        from cutline.v3.library_export_media import urls
+        from cutline.v3.library_export_media import filename_for, urls
 
         owner = TrustedScope("owner", "default")
         selected = current_library_export_binding(self.store, owner, self.run_id)
@@ -383,8 +383,26 @@ class HumanReviewUI(unittest.TestCase):
                                      "CUTLINE_V3_LIBRARY_EXPORT_PLAYBACK": "1"}):
             metadata = self.call(self.api + "/library-export-selection",
                                  headers={"X-Cutline-Library-Selection": selected["selection_digest"]})
-            self.assertEqual(json.loads(metadata["body"])["media"], locator)
+            view = json.loads(metadata["body"])
+            self.assertEqual(view["media"], locator)
+            details = view["export"]
+            self.assertEqual((details["width"], details["height"], details["frame_count"], details["fps"],
+                              details["video_format"], details["captions_format"]),
+                             (720, 1280, selected["duration_frames"], 30, "MP4", "WebVTT"))
+            self.assertEqual(details["video_filename"],
+                             filename_for(self.run_id, selected["artifacts"]["video"]["revision_id"], "video"))
+            self.assertEqual(details["captions_filename"],
+                             filename_for(self.run_id, selected["artifacts"]["captions"]["revision_id"], "captions"))
             self.assertTrue(all(selected["selection_digest"] not in link for link in locator.values()))
+            self.assertEqual(self.call(locator["poster"], authenticated=False)["status"], 404)
+            self.assertEqual(self.call(locator["poster"], headers={"X-Cutline-Review-Scope": "other/default"})["status"], 409)
+            poster = self.call(locator["poster"], raw_response=True)
+            self.assertEqual((poster["status"], poster["headers"]["Content-Type"], poster["headers"]["Cache-Control"]),
+                             (200, "image/png", "private, no-store"))
+            self.assertEqual(poster["body"][:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(int.from_bytes(poster["body"][16:20], "big"), 135)
+            self.assertEqual(int.from_bytes(poster["body"][20:24], "big"), 240)
+            self.assertEqual(self.call(locator["poster"], raw_response=True)["body"], poster["body"])
             self.assertEqual(self.call(video, authenticated=False, headers={"Range": "bytes=1-5"})["status"], 404)
             self.assertEqual(self.call(video, headers={"X-Cutline-Workspace": "other", "Range": "bytes=1-5"})["status"], 409)
             self.assertEqual(self.call(video, method="POST")["status"], 405)
@@ -399,7 +417,8 @@ class HumanReviewUI(unittest.TestCase):
                              (200, "", str(len(data))))
             clip = self.call(locator["download-video"], raw_response=True)
             self.assertEqual((clip["status"], clip["body"]), (200, data))
-            self.assertEqual(clip["headers"]["Content-Disposition"], 'attachment; filename="video.mp4"')
+            self.assertEqual(clip["headers"]["Content-Disposition"],
+                             f'attachment; filename="{details["video_filename"]}"')
             expected_vtt = vtt.read_bytes()
             for path in (captions, locator["download-captions"]):
                 track = self.call(path, raw_response=True)
@@ -410,6 +429,7 @@ class HumanReviewUI(unittest.TestCase):
             vtt.write_bytes(bytes([expected_vtt[0] ^ 1]) + expected_vtt[1:])
             self.assertEqual(self.call(video, headers={"Range": "bytes=8-19"})["status"], 409)
             self.assertEqual(self.call(locator["download-captions"])["status"], 409)
+            self.assertEqual(self.call(locator["poster"])["status"], 409)
 
     def test_paged_library_does_not_hash_assets_and_checks_the_registered_exact_pick(self):
         inventory = "/api/v3/library-inventory"
