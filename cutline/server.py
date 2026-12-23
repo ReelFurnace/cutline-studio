@@ -280,7 +280,8 @@ class Studio:
                 return respond("503 Service Unavailable", {"error": "Saved workspace data is unavailable."}, private=True)
 
         if path.startswith("/api/v3/runs/") and "/library-export-media/" in path:
-            from .v3.library_export_media import SUFFIX, VerifiedWindow, asset_for, byte_window
+            from .v3.library_export_media import (SUFFIX, VerifiedWindow, asset_for, byte_window,
+                                                  filename_for, render_poster)
             from .v3.execution import TrustedScope
 
             media = re.fullmatch(rf"/api/v3/runs/({RUN})/library-export-media" + SUFFIX, path)
@@ -298,6 +299,10 @@ class Studio:
                     raise APIError(400, "LIBRARY_EXPORT_SELECTION_INVALID", "Use the exact saved media link.")
                 run, *revisions, action = media.groups()
                 asset, source = asset_for(self.store, TrustedScope("owner", workspace), run, tuple(revisions), action)
+                if action == "poster":
+                    return respond("200 OK", render_poster(asset, source), "image/png",
+                                   [("X-Cutline-Workspace", workspace),
+                                    ("X-Cutline-Review-Scope", "owner/" + workspace)], private=True)
                 etag = '"' + asset.sha256 + '"'
                 supplied = e.get("HTTP_RANGE") if e.get("HTTP_IF_RANGE") in (None, etag) else None
                 total = asset.size_bytes
@@ -307,7 +312,8 @@ class Studio:
                                    more=[("Content-Range", f"bytes */{total}")], private=True)
                 begin, end = window
                 video = action.endswith("video")
-                kind, name = ("video/mp4", "video.mp4") if video else ("text/vtt; charset=utf-8", "captions.vtt")
+                kind = "video/mp4" if video else "text/vtt; charset=utf-8"
+                name = filename_for(run, asset.revision_id, "video" if video else "captions")
                 disposition = "attachment" if action.startswith("download-") else "inline"
                 headers = [("Accept-Ranges", "bytes"), ("ETag", etag),
                            ("X-Cutline-Workspace", workspace), ("X-Cutline-Review-Scope", "owner/" + workspace),
@@ -371,8 +377,8 @@ class Studio:
                 else:
                     value = verify_library_export_selection(self.store, trusted, run_id, exact_pin)
                 if os.getenv("CUTLINE_V3_LIBRARY_EXPORT_PLAYBACK") == "1":
-                    from .v3.library_export_media import urls
-                    value = {**value, "media": urls(value)}
+                    from .v3.library_export_media import export_details, urls
+                    value = {**value, "media": urls(value), "export": export_details(self.store, trusted, value)}
                 return respond("200 OK", value, more=[("X-Cutline-Workspace", workspace),
                     ("X-Cutline-Review-Scope", review_identity)], private=True)
             except APIError as error:

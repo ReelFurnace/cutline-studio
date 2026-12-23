@@ -37,6 +37,7 @@ from director_brief_browser import check_director_brief
 from workspace_names_browser import check_create_receipt_read, check_workspace_names, prepare_local_cert
 from repair_workbench_browser import check_repair_workbench
 from review_export_browser import ExportDownloadWitness, check_owner_export, _click, _foreground_review, _ready_review_target, _wait
+from library_export_browser import check_older_library_export
 from quiet_join_review_browser import check_quiet_join_review
 from normalization_review_browser import check_normalization_review
 
@@ -403,6 +404,7 @@ def run(evidence_dir=None, *, local_recovery_only=False):
         check_owner_export(f, command, api, cdp, js, home, page, export_download=export_download)
         assert not writes, writes
         check_exact_library_selection(f, command, api, js, page, origin, selection_watch)
+        check_older_library_export(f, command, api, cdp, js, home, page, export_download, selection_watch)
         assert not writes, writes
         check_workspace_names(command, api, cdp, js, home)
         check_create_receipt_read(command, api, cdp, js, home)
